@@ -1,3 +1,102 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/bindings/domname.rs b/servo-script/dom/bindings/domname.rs
+--- a/servo-script/dom/bindings/domname.rs
++++ b/servo-script/dom/bindings/domname.rs
+@@ -4,10 +4,84 @@
+ 
+ //! Functions for validating names as defined in the DOM Standard: <https://dom.spec.whatwg.org/#namespaces>
+ 
++use std::sync::atomic::{AtomicBool, Ordering};
++
+ use html5ever::{LocalName, Namespace, Prefix, ns};
+ use script_bindings::error::{Error, Fallible};
+ use script_bindings::str::DOMString;
+ 
++/// Whether names are checked, and parentless elements matched, as the standards of the
++/// time of the Acid3 test (2008) had it, where today's say otherwise. Off unless the
++/// embedder asks for it ([`set_acid3_rules`]).
++///
++/// Three things change with it, which are what Acid3 still tests of that time:
++///
++/// - The name of an element made by script has to be an XML name. Since 2025 the DOM
++///   standard lets through nearly all that the HTML parser would make an element of.
++/// - A qualified name has to be an XML qualified name, with a `NamespaceError` if it
++///   is a name but not a qualified one. Today a doctype's name is hardly checked at
++///   all, and what is wrong with a qualified name is an `InvalidCharacterError`.
++/// - An element without a parent element (a document's root, an element in no tree)
++///   matches none of `:first-child`, `:last-child`, `:nth-child()` and their like.
++///   Selectors 4 dropped that condition.
++static ACID3_RULES: AtomicBool = AtomicBool::new(false);
++
++/// See [`ACID3_RULES`]. To be set before pages are loaded.
++pub fn set_acid3_rules(on: bool) {
++    ACID3_RULES.store(on, Ordering::Relaxed);
++}
++
++pub(crate) fn acid3_rules() -> bool {
++    ACID3_RULES.load(Ordering::Relaxed)
++}
++
++/// <https://www.w3.org/TR/xml/#NT-NameStartChar>
++fn is_xml_name_start(c: char) -> bool {
++    matches!(c,
++        ':' | 'A'..='Z' | '_' | 'a'..='z' |
++        '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}' |
++        '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}' |
++        '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}' |
++        '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
++}
++
++/// <https://www.w3.org/TR/xml/#NT-NameChar>
++fn is_xml_name_char(c: char) -> bool {
++    is_xml_name_start(c) ||
++        matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
++}
++
++/// <https://www.w3.org/TR/xml/#NT-Name>
++pub(crate) fn is_xml_name(name: &str) -> bool {
++    let mut chars = name.chars();
++    chars.next().is_some_and(is_xml_name_start) && chars.all(is_xml_name_char)
++}
++
++/// <https://www.w3.org/TR/xml-names/#NT-QName>: a name without a colon, or two such
++/// with one colon between them.
++pub(crate) fn is_xml_qualified_name(name: &str) -> bool {
++    let without_colon = |part: &str| is_xml_name(part) && !part.contains(':');
++    match name.split_once(':') {
++        Some((prefix, local_name)) => without_colon(prefix) && without_colon(local_name),
++        None => is_xml_name(name),
++    }
++}
++
++/// The check of a qualified name as the DOM standard had it before its names were
++/// loosened: an `InvalidCharacterError` for what is no XML name, a `NamespaceError` for
++/// a name that is no qualified name.
++pub(crate) fn validate_as_xml_qualified_name(qualified_name: &str) -> Fallible<()> {
++    if !is_xml_name(qualified_name) {
++        return Err(Error::InvalidCharacter(Some("Not an XML name".into())));
++    }
++    if !is_xml_qualified_name(qualified_name) {
++        return Err(Error::Namespace(Some(
++            "Not an XML qualified name".into(),
++        )));
++    }
++    Ok(())
++}
++
+ /// <https://infra.spec.whatwg.org/#xml-namespace>
+ const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
+ 
+@@ -140,6 +214,10 @@
+ ) -> Fallible<(Namespace, Option<Prefix>, LocalName)> {
+     let qualified_name = String::from(&*qualified_name.str());
+ 
++    if acid3_rules() {
++        validate_as_xml_qualified_name(&qualified_name)?;
++    }
++
+     // Step 1. If namespace is the empty string, then set it to null.
+     let namespace = namespace_from_domstring(namespace);
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document.rs b/servo-script/dom/document/document.rs
 --- a/servo-script/dom/document/document.rs
 +++ b/servo-script/dom/document/document.rs
@@ -51,6 +150,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
+@@ -6045,7 +6074,9 @@
+         options: StringOrElementCreationOptions,
+     ) -> Fallible<DomRoot<Element>> {
+         // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
+-        if !is_valid_element_local_name(&local_name.str()) {
++        if !is_valid_element_local_name(&local_name.str()) ||
++            (domname::acid3_rules() && !domname::is_xml_name(&local_name.str()))
++        {
+             return Err(Error::InvalidCharacter(Some(
+                 "Provided element local name is invalid".into(),
+             )));
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/domimplementation.rs b/servo-script/dom/document/domimplementation.rs
+--- a/servo-script/dom/document/domimplementation.rs
++++ b/servo-script/dom/document/domimplementation.rs
+@@ -15,7 +15,7 @@
+ };
+ use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
+ use crate::dom::bindings::codegen::UnionTypes::StringOrElementCreationOptions;
+-use crate::dom::bindings::domname::{is_valid_doctype_name, namespace_from_domstring};
++use crate::dom::bindings::domname::{self, is_valid_doctype_name, namespace_from_domstring};
+ use crate::dom::bindings::error::Fallible;
+ use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+@@ -66,6 +66,9 @@
+     ) -> Fallible<DomRoot<DocumentType>> {
+         // Step 1. If name is not a valid doctype name, then throw an
+         //      "InvalidCharacterError" DOMException.
++        if domname::acid3_rules() {
++            domname::validate_as_xml_qualified_name(&qualified_name.str())?;
++        }
+         if !is_valid_doctype_name(&qualified_name) {
+             return Err(Error::InvalidCharacter(Some(
+                 "Doctype name contains ASCII whitespace".into(),
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/element/element.rs b/servo-script/dom/element/element.rs
 --- a/servo-script/dom/element/element.rs
 +++ b/servo-script/dom/element/element.rs
@@ -2009,7 +2141,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      fn id(&self) -> Option<&Atom> {
          // Script can't mutate the element while layout runs.
-@@ -785,12 +791,22 @@
+@@ -679,6 +685,16 @@
+         self.as_node().parent_node()?.as_element()
+     }
+ 
++    /// Not by today's Selectors, in which an element without a parent matches
++    /// `:first-child` and its like. By the older rule (see `domname::ACID3_RULES`) it
++    /// matches none of them: a document's root, and an element in no tree. (The top of
++    /// a shadow tree has no parent element either, but did not exist then: it matches.)
++    fn ignores_nth_child_selectors(&self) -> bool {
++        crate::dom::bindings::domname::acid3_rules() &&
++            self.parent_element().is_none() &&
++            !self.parent_node_is_shadow_root()
++    }
++
+     fn parent_node_is_shadow_root(&self) -> bool {
+         self.as_node().parent_node().is_some_and(|parent_node| {
+             parent_node.node.type_id_for_layout() ==
+@@ -785,12 +801,22 @@
      fn match_non_ts_pseudo_class(
          &self,
          pseudo_class: &NonTSPseudoClass,
@@ -2039,10 +2188,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/lib.rs b/servo-script/lib.rs
 --- a/servo-script/lib.rs
 +++ b/servo-script/lib.rs
-@@ -49,6 +49,7 @@
+@@ -49,6 +49,8 @@
  mod window_named_properties;
  mod xpath;
  
++pub use dom::bindings::domname::set_acid3_rules;
 +pub use dom::html::links::visited::{add_visited_link, clear_visited_links};
  pub use event_loop::script_thread::ScriptThread;
  pub(crate) use script_bindings::DomTypes;

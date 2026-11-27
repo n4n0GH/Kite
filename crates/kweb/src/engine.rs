@@ -97,6 +97,8 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     if let Some(user_agent) = &config.user_agent {
         preferences.user_agent = user_agent.clone();
     }
+    script::set_acid3_rules(config.acid3_rules);
+
     // CSS masks (`mask-image`): Servo's style engine has them behind a switch that Servo
     // itself never sets. kweb's patch to Servo's layout paints them.
     stylo_static_prefs::set_pref!("layout.css.masking.enabled", true);

@@ -65,6 +65,13 @@ pub struct Config {
     pub user_agent: Option<String>,
     /// Asked for every request, on the engine's thread.
     pub request_filter: Option<RequestFilter>,
+    /// Follow the rules of the time of the Acid3 test (2008) in the four places where
+    /// today's standards differ from them and the test still checks: which names an
+    /// element or doctype made by script may have, which error a malformed qualified
+    /// name gives, and that a document's root matches no `:first-child` or its like.
+    /// With it Acid3 scores 100; without, 96, which is what following today's standards
+    /// comes to.
+    pub acid3_rules: bool,
     /// Without one, copying and pasting stay inside the engine.
     pub clipboard: Option<Arc<dyn Clipboard>>,
     /// Engine features that are off unless asked for, by their names in Servo's

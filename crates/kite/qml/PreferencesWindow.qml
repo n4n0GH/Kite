@@ -1002,6 +1002,8 @@ ManagerWindow {
             Check { Kirigami.FormData.label: "PDF documents:"; text: "Show in the tab"; key: "web.pdfViewer" }
             Hint { text: "Off: PDF documents are downloaded instead." }
             Check { Kirigami.FormData.label: "Engine:"; text: "Show web pages with kweb (experimental)"; key: "engine.kweb"; visible: Browser.kwebAvailable() }
+            Check { text: "In kweb, follow the older rules that the Acid3 test checks"; key: "engine.kwebAcid3Rules"; visible: Browser.kwebAvailable() }
+            Hint { visible: Browser.kwebAvailable(); text: "Four things Acid3 tests have since been changed in the standards: which names a script may give an element or a doctype, which error a malformed name gives, and whether a page's root element counts as a first child. On: kweb scores 100 on Acid3. Off: kweb follows today's standards, as Chrome and Firefox do, and scores 96. Applies when Kite is next started." }
             Hint { visible: Browser.kwebAvailable(); text: "kweb is Kite's own engine, built on Servo. Many sites don't work in it yet, and extensions, content scripts, downloads, find and printing don't either. Applies to tabs opened from now on; a single tab is switched with “Switch this tab's engine” in the command palette or the “kweb” mark in the address bar. Private windows and container tabs always use QtWebEngine." }
             // (Its lists and rules are on the Content Blocking page, listed while this is on.)
             Check { Kirigami.FormData.label: "Content blocking:"; text: "Block ads and trackers"; key: "adblock.enabled" }

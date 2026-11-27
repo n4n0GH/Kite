@@ -175,19 +175,21 @@ Until then a tab that needs an extension is a QtWebEngine tab.
 
 ## Acid3
 
-[Acid3](http://acid3.acidtests.org/) scores 96 of 100 in kweb. Servo 0.8.0 as published
-scores 83; the thirteen points are kweb's patches to Servo. The four that are left
-test behaviour the standards have since changed, which no current browser passes
-(Chrome scores 97 and Firefox 96, by Wikipedia's count). The picture the test draws
-differs from the reference rendering only in the score and two boxes (those four
-subtests) and, by a pixel, in one underline. `crates/kweb/servo-patches/README.md` has each
-subtest, what was wrong, how `<object>` got to load documents, and the limits of the
-fixes.
+[Acid3](http://acid3.acidtests.org/) scores 100 of 100 in kweb as Kite sets it up.
+Servo 0.8.0 as published scores 83. Thirteen of the points are fixes to Servo. The
+last four are subtests that check what the standards have since changed, which no
+browser following today's standards passes (Chrome scores 97 and Firefox 96, by
+Wikipedia's count): kweb passes them by following the older rules in those four
+places, which is a setting (`engine.kwebAcid3Rules`, Settings → Browsing, on unless
+switched off; without it kweb scores 96). The picture the test draws differs from the
+reference rendering by one pixel in one underline.
+`crates/kweb/servo-patches/README.md` has each subtest, what was wrong, the four
+older rules, and the limits of the fixes.
 
 To run it without Kite, with the list of subtests that fail:
 
 ```sh
-cargo run -p kweb --example shot -- http://acid3.acidtests.org/ acid3.png 1024 768 \
+KWEB_ACID3_RULES=1 cargo run -p kweb --example shot -- http://acid3.acidtests.org/ acid3.png 1024 768 \
     'document.getElementById("score").textContent + " | " + log' 8000
 ```
 

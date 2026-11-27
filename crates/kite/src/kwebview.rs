@@ -105,6 +105,7 @@ fn engine() -> &'static kweb::Engine {
             user_agent: None,
             request_filter: Some(filter),
             clipboard: Some(Arc::new(DesktopClipboard)),
+            acid3_rules: a.shared.settings().get_bool("engine.kwebAcid3Rules"),
             enable: Vec::new(),
         })
     })

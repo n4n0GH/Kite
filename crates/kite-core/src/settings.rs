@@ -155,6 +155,9 @@ pub fn defaults() -> Map<String, Value> {
         // Show web pages with kweb, Kite's own engine (experimental), instead of
         // QtWebEngine. A tab can be switched either way by hand.
         "engine.kweb": false,
+        // kweb follows the older rules that the Acid3 test checks, in the four places
+        // where today's standards say otherwise (crates/kweb: Config::acid3_rules).
+        "engine.kwebAcid3Rules": true,
         "downloads.saveAsFolder": "",
         "downloads.saveAsFormat": "complete",
         "downloads.notifications": true,       // "Download complete" (and Plasma's download jobs)
