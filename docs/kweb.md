@@ -173,12 +173,13 @@ Until then a tab that needs an extension is a QtWebEngine tab.
 
 ## Acid3
 
-[Acid3](http://acid3.acidtests.org/) scores 93 of 100 in kweb. Servo 0.8.0 as published
-scores 83; the ten points are kweb's patches to Servo. Four of the seven that are left
+[Acid3](http://acid3.acidtests.org/) scores 96 of 100 in kweb. Servo 0.8.0 as published
+scores 83; the thirteen points are kweb's patches to Servo. The four that are left
 test behaviour the standards have since changed, which no current browser passes
-(Chrome scores 97 and Firefox 96, by Wikipedia's count). The other three need `<object>` to load documents,
-which Servo's does not do at all. `crates/kweb/servo-patches/README.md` has each
-subtest, what was wrong and what is left.
+(Chrome scores 97 and Firefox 96, by Wikipedia's count). The picture the test draws
+is not the reference rendering yet. `crates/kweb/servo-patches/README.md` has each
+subtest, what was wrong, how `<object>` got to load documents, and the limits of the
+fixes.
 
 To run it without Kite, with the list of subtests that fail:
 

@@ -48,6 +48,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [CEReactions]
             attribute DOMString type;
    // [CEReactions]
+@@ -20,8 +20,9 @@
+           attribute DOMString width;
+   [CEReactions]
+           attribute DOMString height;
+-  //readonly attribute Document? contentDocument;
+-  //readonly attribute WindowProxy? contentWindow;
++  readonly attribute Document? contentDocument;
++  readonly attribute WindowProxy? contentWindow;
++  Document? getSVGDocument();
+ 
+   readonly attribute boolean willValidate;
+   readonly attribute ValidityState validity;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedLength.webidl b/servo-script-bindings/webidls/SVGAnimatedLength.webidl
 --- a/servo-script-bindings/webidls/SVGAnimatedLength.webidl
 +++ b/servo-script-bindings/webidls/SVGAnimatedLength.webidl
