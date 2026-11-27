@@ -108,6 +108,13 @@ pub enum Event {
     FullScreen(bool),
     /// A line a page wrote to its console.
     Console { level: &'static str, message: String },
+    /// The page was right-clicked: a context menu is due.
+    ContextMenu(MenuRequest),
+    /// A drop-down list was opened.
+    Select(SelectRequest),
+    /// The page took back a menu or list it asked for (it went elsewhere, say): what is
+    /// shown for it should close. No answer is wanted any more.
+    ControlClosed(u64),
     /// A page opened another one (`window.open`, a link with a target). The view is
     /// already loading; dropping it closes it.
     Opened(View),
@@ -117,6 +124,60 @@ pub enum Event {
     Evaluated { id: u64, result: Result<String, String> },
     /// The page's content process failed.
     Crashed(String),
+}
+
+/// A right click on a page: where, and on what. To be answered with
+/// [`View::answer_menu`], whatever the user does.
+#[derive(Clone, Debug)]
+pub struct MenuRequest {
+    pub id: u64,
+    /// Where, in device pixels from the view's top left corner.
+    pub x: i32,
+    pub y: i32,
+    /// The link under the pointer, and the picture.
+    pub link: Option<String>,
+    pub image: Option<String>,
+    /// A field that takes text.
+    pub editable: bool,
+    /// Selected text is under the pointer.
+    pub selection: bool,
+}
+
+/// What only the engine can do for a context menu's entry. The rest (opening a link in
+/// a tab, copying an address) the browser does itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuAction {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+/// A drop-down list (`<select>`) was opened: what it offers, and where the element is.
+/// To be answered with [`View::answer_select`].
+#[derive(Clone, Debug)]
+pub struct SelectRequest {
+    pub id: u64,
+    /// The element, in device pixels from the view's top left corner.
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub rows: Vec<SelectRow>,
+    /// Several options can be chosen at once.
+    pub multiple: bool,
+}
+
+/// A line of a drop-down list: an option, or the heading of a group of them.
+#[derive(Clone, Debug)]
+pub struct SelectRow {
+    pub label: String,
+    /// The option's number, to answer with. None: a group's heading.
+    pub option: Option<usize>,
+    pub disabled: bool,
+    pub selected: bool,
+    /// An option that belongs to the group above it.
+    pub grouped: bool,
 }
 
 /// A pointer button.
@@ -204,6 +265,8 @@ pub(crate) enum ViewCmd {
     Dark(bool),
     Evaluate(u64, String),
     ExitFullScreen,
+    AnswerMenu(u64, Option<MenuAction>),
+    AnswerSelect(u64, Option<Vec<usize>>),
     Close,
 }
 
@@ -361,6 +424,16 @@ impl View {
     }
     pub fn exit_full_screen(&self) {
         self.send(ViewCmd::ExitFullScreen)
+    }
+    /// What became of a context menu ([`Event::ContextMenu`]): the entry for the engine
+    /// to carry out, or None when the menu was closed or the browser did the entry itself.
+    pub fn answer_menu(&self, id: u64, action: Option<MenuAction>) {
+        self.send(ViewCmd::AnswerMenu(id, action))
+    }
+    /// What was chosen in a drop-down list ([`Event::Select`]): the options' numbers, or
+    /// None to leave the list as it was.
+    pub fn answer_select(&self, id: u64, options: Option<Vec<usize>>) {
+        self.send(ViewCmd::AnswerSelect(id, options))
     }
 }
 

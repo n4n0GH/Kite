@@ -183,7 +183,7 @@ Item {
     // ---- the content blocker (Main.prepareAdblock) ----
     // (`tick`: for a binding to ask again.)
     function canBlockElements(tick) {
-        return /^https?:/i.test(url) && app.setting("adblock.enabled") && Browser.contentBlocker(window.privateMode) === "" && !Browser.adblockAllowed(Browser.hostOf(url))
+        return !shownByKweb && /^https?:/i.test(url) && app.setting("adblock.enabled") && Browser.contentBlocker(window.privateMode) === "" && !Browser.adblockAllowed(Browser.hostOf(url))
     }
     function blockElement(x, y) {
         if (!_elementPicker) _elementPicker = elementPickerComponent.createObject(viewHolder, {tab: wt})
@@ -697,6 +697,7 @@ Item {
     // The element the context menu was opened on. (Developer tools first: until
     // they're attached to the page, there's nothing to select it in.)
     function inspectElement() {
+        if (shownByKweb) { view.notYet("show developer tools"); return }
         showDevTools()
         web.triggerWebAction(WebEngineView.InspectElement)
     }

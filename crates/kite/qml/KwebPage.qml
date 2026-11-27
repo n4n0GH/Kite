@@ -1,4 +1,8 @@
 import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import QtWebEngine
+import org.kde.kirigami as Kirigami
 import org.kde.kite
 
 // A tab's page when kweb shows it (Kite's own engine: crates/kweb, cpp/kwebview.h)
@@ -26,16 +30,172 @@ KwebView {
     function printToPdf() { notYet("print") }
     function goBackOrForward(offset) { if (offset < 0) goBack(); else if (offset > 0) goForward() }
     function fullScreenCancelled() { exitFullScreen() }
+    // What the menus ask of a WebEngineView, as far as kweb can do it.
     function triggerWebAction(action) {
         switch (action) {
-        // (WebEngineView's numbers: that type isn't known in this file.)
-        case 0: goBack(); break
-        case 1: goForward(); break
-        case 3: case 10: reload(); break
-        case 4: cut(); break
-        case 5: copy(); break
-        case 6: paste(); break
+        case WebEngineView.Back: goBack(); break
+        case WebEngineView.Forward: goForward(); break
+        case WebEngineView.Reload: case WebEngineView.ReloadAndBypassCache: reload(); break
+        case WebEngineView.Cut: engineAction("cut"); break
+        case WebEngineView.Copy: engineAction("copy"); break
+        case WebEngineView.Paste: case WebEngineView.PasteAndMatchStyle: engineAction("paste"); break
+        case WebEngineView.SelectAll: engineAction("selectAll"); break
+        case WebEngineView.CopyLinkToClipboard: if (_menu) Browser.copyText(_menu.link); break
+        case WebEngineView.CopyImageUrlToClipboard: if (_menu) Browser.copyText(_menu.image); break
+        case WebEngineView.DownloadLinkToDisk: case WebEngineView.DownloadImageToDisk: case WebEngineView.DownloadMediaToDisk: notYet("download"); break
+        case WebEngineView.CopyImageToClipboard: notYet("copy pictures"); break
         default: notYet("do that")
+        }
+    }
+
+    // ---- the context menu ----
+    // kweb says where the right click was and on what (a link, a picture, a field,
+    // selected text); the menu is Kite's own page menu, which is handed a request that
+    // reads like QtWebEngine's. kweb waits for an answer to each: an entry only it can
+    // carry out (cut, copy, paste, select all), or that the menu is done with.
+    property var _menu: null
+    onContextMenuRequested: request => {
+        if (_menu) answerContextMenu(_menu.id, "")
+        _menu = request
+        const show = text => {
+            // (By its number: what a property hands back is not the object put into it.)
+            if (!_menu || _menu.id !== request.id) return
+            wt.pageContextMenu().show({linkUrl: request.link, mediaUrl: request.image, mediaType: request.image ? ContextMenuRequest.MediaTypeImage : ContextMenuRequest.MediaTypeNone,
+                                       selectedText: text || "", isContentEditable: request.editable, linkText: "", position: Qt.point(request.x, request.y)})
+        }
+        // (The engine only says that text is selected there. The text is the page's to tell.)
+        if (request.selection) runJavaScript("String(window.getSelection())", show)
+        else show("")
+    }
+    // An entry of the menu that is kweb's to do. Without a menu (a shortcut, the Edit
+    // menu) it is done as an editing command.
+    function engineAction(name) {
+        if (_menu) { const id = _menu.id; _menu = null; answerContextMenu(id, name) }
+        else if (name === "copy") copy()
+        else if (name === "cut") cut()
+        else if (name === "paste") paste()
+        else notYet("select everything from here")
+    }
+    // From the page menu when it closes. A moment later: the entry that was clicked,
+    // if one was, gets its turn first.
+    function contextMenuClosed() {
+        const request = _menu
+        if (request) Qt.callLater(() => { if (_menu && _menu.id === request.id) { _menu = null; answerContextMenu(request.id, "") } })
+    }
+
+    // ---- drop-down lists ----
+    // A <select> that is clicked asks for its list to be shown: a popup at the element.
+    property var _select: null
+    onSelectRequested: request => {
+        if (_select) _select.close()
+        _select = selectComponent.createObject(page, {request: request})
+        _select.open()
+        _select.contentItem.forceActiveFocus(Qt.PopupFocusReason)
+    }
+    onControlClosed: id => {
+        if (_menu && _menu.id === id) { _menu = null; wt.pageContextMenu().close() }
+        if (_select && _select.request.id === id) { _select.answered = true; _select.close() }
+    }
+    Component {
+        id: selectComponent
+        QQC2.Popup {
+            id: pop
+            required property var request
+            // What is chosen in a list that takes several.
+            property var chosen: request.rows.filter(r => r.selected && r.option >= 0).map(r => r.option)
+            property bool answered: false
+            function answer(options) {
+                if (answered) return
+                answered = true
+                page.answerSelect(request.id, options)
+                close()
+            }
+            function pick(row) {
+                if (!row || row.option < 0 || row.disabled) return
+                if (!request.multiple) { answer([row.option]); return }
+                chosen = chosen.includes(row.option) ? chosen.filter(o => o !== row.option) : chosen.concat([row.option])
+            }
+            readonly property real widest: {
+                let w = 0
+                for (const r of request.rows) w = Math.max(w, metrics.advanceWidth(r.label) + (r.grouped ? Kirigami.Units.gridUnit : 0))
+                return w + Kirigami.Units.gridUnit * 3
+            }
+            FontMetrics { id: metrics }
+            // About a row's height, known before there are rows: a list that waits for
+            // its rows to say how high it is stays empty. Once they are there they say.
+            QQC2.ItemDelegate { id: probe; visible: false; text: "X" }
+            onOpened: list.positionViewAtIndex(list.currentIndex, ListView.Contain)
+            width: Math.min(page.width, Math.max(request.width, widest))
+            x: Math.max(0, Math.min(request.x, page.width - width))
+            // Under the element, or above it where there is no room below.
+            y: request.y + request.height + height <= page.height || request.y < height ? Math.min(request.y + request.height, Math.max(0, page.height - height)) : request.y - height
+            padding: 1
+            focus: true
+            closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutside
+            contentItem: ListView {
+                id: list
+                implicitHeight: Math.min(contentHeight > 0 ? contentHeight : pop.request.rows.length * probe.implicitHeight, Math.max(probe.implicitHeight * 3, Math.min(page.height * 0.6, Kirigami.Units.gridUnit * 24)))
+                reuseItems: false
+                clip: true
+                focus: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: pop.request.rows
+                currentIndex: Math.max(0, pop.request.rows.findIndex(r => r.selected))
+                keyNavigationEnabled: false
+                // The next row that can be chosen, up or down: headings and options
+                // that are switched off are stepped over.
+                function step(by) {
+                    const rows = pop.request.rows
+                    for (let i = currentIndex + by; i >= 0 && i < rows.length; i += by)
+                        if (rows[i].option >= 0 && !rows[i].disabled) { currentIndex = i; positionViewAtIndex(i, ListView.Contain); return }
+                }
+                Keys.onDownPressed: step(1)
+                Keys.onUpPressed: step(-1)
+                Keys.onReturnPressed: pop.request.multiple ? pop.answer(pop.chosen) : pop.pick(pop.request.rows[currentIndex])
+                Keys.onEnterPressed: pop.request.multiple ? pop.answer(pop.chosen) : pop.pick(pop.request.rows[currentIndex])
+                Keys.onSpacePressed: pop.pick(pop.request.rows[currentIndex])
+                Keys.onEscapePressed: pop.close()
+                QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+                delegate: QQC2.ItemDelegate {
+                    id: row
+                    required property var modelData
+                    required property int index
+                    readonly property bool heading: modelData.option < 0
+                    width: list.width
+                    enabled: !modelData.disabled && !heading
+                    highlighted: list.currentIndex === index && !heading
+                    onHoveredChanged: if (hovered && !heading) list.currentIndex = index
+                    onClicked: pop.pick(modelData)
+                    contentItem: RowLayout {
+                        spacing: Kirigami.Units.smallSpacing
+                        QQC2.Label {
+                            // (A character, not an icon: icon themes disagree on a tick's name.)
+                            visible: pop.request.multiple
+                            opacity: pop.chosen.includes(row.modelData.option) ? 1 : 0
+                            text: "✓"
+                            color: row.highlighted ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+                        }
+                        QQC2.Label {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: row.modelData.grouped ? Kirigami.Units.gridUnit : 0
+                            text: row.modelData.label
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            font.bold: row.heading
+                            // (A heading is not to be chosen, but reads as text, not as switched off.)
+                            opacity: row.heading || row.enabled ? 1 : 0.5
+                            color: row.highlighted ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+                        }
+                    }
+                }
+            }
+            // Closed without a choice (Escape, a click elsewhere): a list that takes
+            // several keeps what was ticked, the other stays as it was.
+            onClosed: {
+                if (!answered) { answered = true; page.answerSelect(request.id, request.multiple ? chosen : undefined) }
+                if (page._select === pop) page._select = null
+                destroy()
+            }
         }
     }
 

@@ -50,11 +50,14 @@ QQC2.Menu {
         info = {contexts: contexts, pageUrl: tab.url, frameUrl: tab.url, linkUrl: linkUrl || undefined, linkText: request.linkText || undefined,
                 srcUrl: mediaUrl || undefined, selectionText: selection || undefined, editable: editable,
                 mediaType: mediaType === ContextMenuRequest.MediaTypeImage ? "image" : mediaType === ContextMenuRequest.MediaTypeVideo ? "video" : mediaType === ContextMenuRequest.MediaTypeAudio ? "audio" : undefined}
-        extItems = tab.isExtensionPage ? [] : tab.window.pluginContextItems(Object.assign({linkIsImage: linkIsImage}, info)).concat(JSON.parse(Extensions.menus(JSON.stringify(Object.assign({incognito: tab.window.privateMode}, info)))))
+        // (Extensions and plugins don't run in a page kweb shows.)
+        extItems = tab.isExtensionPage || tab.shownByKweb ? [] : tab.window.pluginContextItems(Object.assign({linkIsImage: linkIsImage}, info)).concat(JSON.parse(Extensions.menus(JSON.stringify(Object.assign({incognito: tab.window.privateMode}, info)))))
         popup()
     }
 
     function act(a) { tab.view.triggerWebAction(a) }
+    // (kweb waits to hear what became of the menu: KwebPage.qml.)
+    onClosed: if (tab && tab.shownByKweb) tab.view.contextMenuClosed()
     function saveAs(a) { tab.app.askBeforeNextDownload(); act(a) }
 
     // Navigation (page)

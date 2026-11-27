@@ -9,7 +9,8 @@ use std::sync::Arc;
 use dpi::PhysicalSize;
 use euclid::{Point2D, Scale};
 use servo::{
-    ClipboardAction, ConsoleLogLevel, CreateNewWebViewRequest, Cursor, DeviceIntRect, DevicePoint,
+    ClipboardAction, ConsoleLogLevel, ContextMenuAction, ContextMenuElementInformationFlags,
+    CreateNewWebViewRequest, Cursor, EmbedderControlId, SelectElementOptionOrOptgroup, DeviceIntRect, DevicePoint,
     EmbedderControl, EventLoopWaker, InputEvent, JSValue, KeyboardEvent, LoadStatus,
     MouseButton, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
     NavigationRequest, Opts, PixelFormat, PrefValue, Preferences, RenderingContext, Servo,
@@ -19,7 +20,13 @@ use servo::{
 };
 use url::Url;
 
-use crate::{Button, Clipboard, Cmd, Config, Edit, Event, Frame, Load, Request, Shared, View, ViewCmd};
+use crate::{
+    Button, Clipboard, Cmd, Config, Edit, Event, Frame, Load, MenuAction, MenuRequest, Request,
+    SelectRequest, SelectRow, Shared, View, ViewCmd,
+};
+
+/// The menus and lists a page waits for an answer to, by the number kweb gave them.
+type Controls = Rc<RefCell<HashMap<u64, EmbedderControl>>>;
 
 pub(crate) fn spawn(config: Config) -> Sender<Cmd> {
     let (tx, rx) = channel();
@@ -49,6 +56,7 @@ struct Page {
     webview: WebView,
     context: Rc<SoftwareRenderingContext>,
     shared: Arc<Shared>,
+    controls: Controls,
 }
 
 struct Core {
@@ -137,9 +145,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     core.pages.borrow_mut().remove(&id);
                 },
                 Cmd::View(id, cmd) => {
-                    let page = core.pages.borrow().get(&id).map(|p| (p.webview.clone(), p.context.clone(), p.shared.clone()));
-                    if let Some((webview, context, shared)) = page {
-                        view_command(&webview, &context, &shared, cmd)
+                    let page = core.pages.borrow().get(&id).map(|p| (p.webview.clone(), p.context.clone(), p.shared.clone(), p.controls.clone()));
+                    if let Some((webview, context, shared, controls)) = page {
+                        view_command(&webview, &context, &shared, &controls, cmd)
                     }
                 },
             }
@@ -166,7 +174,8 @@ impl Core {
             shared.push(Event::Crashed("kweb could not make a surface to paint on".into()));
             return;
         };
-        let delegate = Rc::new(Delegate { core: self.clone(), shared: shared.clone(), context: context.clone(), wanted: Cell::new(true) });
+        let controls = Controls::default();
+        let delegate = Rc::new(Delegate { core: self.clone(), shared: shared.clone(), context: context.clone(), wanted: Cell::new(true), controls: controls.clone() });
         let mut builder = WebViewBuilder::new(servo, context.clone())
             .hidpi_scale_factor(Scale::new(scale))
             .delegate(delegate)
@@ -181,7 +190,7 @@ impl Core {
             webview.notify_theme_change(if dark { Theme::Dark } else { Theme::Light });
         }
         webview.set_focused(true);
-        self.pages.borrow_mut().insert(id, Page { webview, context, shared });
+        self.pages.borrow_mut().insert(id, Page { webview, context, shared, controls });
     }
 }
 
@@ -198,7 +207,7 @@ fn new_context(width: u32, height: u32) -> Option<Rc<SoftwareRenderingContext>> 
     }
 }
 
-fn view_command(webview: &WebView, context: &Rc<SoftwareRenderingContext>, shared: &Arc<Shared>, cmd: ViewCmd) {
+fn view_command(webview: &WebView, context: &Rc<SoftwareRenderingContext>, shared: &Arc<Shared>, controls: &Controls, cmd: ViewCmd) {
     let at = |x: f32, y: f32| DevicePoint::new(x, y).into();
     match cmd {
         ViewCmd::Load(url) => match Url::parse(&url) {
@@ -276,6 +285,29 @@ fn view_command(webview: &WebView, context: &Rc<SoftwareRenderingContext>, share
             });
         },
         ViewCmd::ExitFullScreen => webview.exit_fullscreen(),
+        ViewCmd::AnswerMenu(id, action) => {
+            log::debug!("kweb: control {id} answered: {action:?}");
+            // (Taken out before it is answered: answering can bring the next one.)
+            let control = controls.borrow_mut().remove(&id);
+            if let Some(EmbedderControl::ContextMenu(menu)) = control {
+                match action {
+                    Some(MenuAction::Cut) => menu.select(ContextMenuAction::Cut),
+                    Some(MenuAction::Copy) => menu.select(ContextMenuAction::Copy),
+                    Some(MenuAction::Paste) => menu.select(ContextMenuAction::Paste),
+                    Some(MenuAction::SelectAll) => menu.select(ContextMenuAction::SelectAll),
+                    None => menu.dismiss(),
+                }
+            }
+        },
+        ViewCmd::AnswerSelect(id, options) => {
+            let control = controls.borrow_mut().remove(&id);
+            if let Some(EmbedderControl::SelectElement(mut select)) = control {
+                if let Some(options) = options {
+                    select.select(options);
+                }
+                select.submit();
+            }
+        },
         ViewCmd::Close => {},
     }
 }
@@ -319,6 +351,7 @@ struct Delegate {
     context: Rc<SoftwareRenderingContext>,
     /// False once the page asked to be closed.
     wanted: Cell<bool>,
+    controls: Controls,
 }
 
 impl WebViewDelegate for Delegate {
@@ -401,7 +434,8 @@ impl WebViewDelegate for Delegate {
         let size = parent.rendering_context().size();
         let Some(context) = new_context(size.width, size.height) else { return };
         let shared = Shared::new();
-        let delegate = Rc::new(Delegate { core: self.core.clone(), shared: shared.clone(), context: context.clone(), wanted: Cell::new(true) });
+        let controls = Controls::default();
+        let delegate = Rc::new(Delegate { core: self.core.clone(), shared: shared.clone(), context: context.clone(), wanted: Cell::new(true), controls: controls.clone() });
         let webview = request
             .builder(context.clone())
             .hidpi_scale_factor(parent.hidpi_scale_factor())
@@ -409,7 +443,7 @@ impl WebViewDelegate for Delegate {
             .clipboard_delegate(Rc::new(ClipboardBridge(self.core.config.clipboard.clone())))
             .build();
         let id = crate::next_id();
-        self.core.pages.borrow_mut().insert(id, Page { webview, context, shared: shared.clone() });
+        self.core.pages.borrow_mut().insert(id, Page { webview, context, shared: shared.clone(), controls });
         self.shared.push(Event::Opened(View { id, shared, tx: self.core.tx.clone() }));
     }
 
@@ -432,9 +466,72 @@ impl WebViewDelegate for Delegate {
     }
 
     fn show_embedder_control(&self, _: WebView, control: EmbedderControl) {
-        // Menus, pickers and dialogs are not shown yet. Dropping one answers it with its
-        // default (a dismissed dialog, no file, no choice), so a page is never left waiting.
-        log::debug!("kweb: a control was asked for and dismissed: {:?}", control.id());
+        let id = crate::next_id();
+        let event = match &control {
+            EmbedderControl::ContextMenu(menu) => {
+                let info = menu.element_info();
+                let at = menu.position().min;
+                Event::ContextMenu(MenuRequest {
+                    id,
+                    x: at.x,
+                    y: at.y,
+                    link: info.link_url.as_ref().map(|url| url.to_string()),
+                    image: info.image_url.as_ref().map(|url| url.to_string()),
+                    editable: info.flags.contains(ContextMenuElementInformationFlags::EditableText),
+                    selection: info.flags.contains(ContextMenuElementInformationFlags::Selection),
+                })
+            },
+            EmbedderControl::SelectElement(select) => {
+                let chosen = select.selected_options();
+                let mut rows = Vec::new();
+                let option_row = |option: &servo::SelectElementOption, grouped: bool| SelectRow {
+                    label: option.label.clone(),
+                    option: Some(option.id),
+                    disabled: option.is_disabled,
+                    selected: chosen.contains(&option.id),
+                    grouped,
+                };
+                for entry in select.options() {
+                    match entry {
+                        SelectElementOptionOrOptgroup::Option(option) => rows.push(option_row(option, false)),
+                        SelectElementOptionOrOptgroup::Optgroup { label, options } => {
+                            rows.push(SelectRow { label: label.clone(), option: None, disabled: true, selected: false, grouped: false });
+                            rows.extend(options.iter().map(|option| option_row(option, true)));
+                        },
+                    }
+                }
+                let rect = select.position();
+                Event::Select(SelectRequest {
+                    id,
+                    x: rect.min.x,
+                    y: rect.min.y,
+                    width: rect.width(),
+                    height: rect.height(),
+                    rows,
+                    multiple: select.allow_select_multiple(),
+                })
+            },
+            // Pickers for colours and files, dialogs and input methods are not shown yet.
+            // Dropping one answers it with its default (a dismissed dialog, no file), so a
+            // page is never left waiting.
+            other => {
+                log::debug!("kweb: a control was asked for and dismissed: {:?}", other.id());
+                return;
+            },
+        };
+        log::debug!("kweb: control {id} asked for: {}", match &event { Event::ContextMenu(_) => "a context menu", _ => "a list" });
+        self.controls.borrow_mut().insert(id, control);
+        self.shared.push(event);
+    }
+
+    fn hide_embedder_control(&self, _: WebView, control_id: EmbedderControlId) {
+        let id = self.controls.borrow().iter().find(|(_, control)| control.id() == control_id).map(|(id, _)| *id);
+        if let Some(id) = id {
+            // (Dropped: the page doesn't wait for it any more.)
+            let control = self.controls.borrow_mut().remove(&id);
+            drop(control);
+            self.shared.push(Event::ControlClosed(id));
+        }
     }
 
     fn show_console_message(&self, _: WebView, level: ConsoleLogLevel, message: String) {

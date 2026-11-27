@@ -190,6 +190,11 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                 json!({"t": "opened", "token": token.to_string()})
             }
             kweb::Event::CloseRequested => json!({"t": "close"}),
+            kweb::Event::ContextMenu(m) => json!({"t": "menu", "id": m.id.to_string(), "x": m.x, "y": m.y, "link": m.link.unwrap_or_default(),
+                "image": m.image.unwrap_or_default(), "editable": m.editable, "selection": m.selection}),
+            kweb::Event::Select(s) => json!({"t": "select", "id": s.id.to_string(), "x": s.x, "y": s.y, "width": s.width, "height": s.height, "multiple": s.multiple,
+                "rows": s.rows.iter().map(|r| json!({"label": r.label, "option": r.option.map_or(-1, |o| o as i64), "disabled": r.disabled, "selected": r.selected, "grouped": r.grouped})).collect::<Vec<_>>()}),
+            kweb::Event::ControlClosed(id) => json!({"t": "controlClosed", "id": id.to_string()}),
             kweb::Event::Evaluated { id, result } => match result {
                 Ok(value) => json!({"t": "evaluated", "id": id.to_string(), "value": value}),
                 Err(error) => json!({"t": "evaluated", "id": id.to_string(), "error": error}),
@@ -269,6 +274,32 @@ pub unsafe extern "C" fn kweb_view_set(h: *mut KwebHandle, what: c_int, on: c_in
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_zoom(h: *mut KwebHandle, zoom: f32) {
     (*h).view.set_zoom(zoom)
+}
+
+/// What became of a context menu: 0 closed (or done by Kite), 1 cut, 2 copy, 3 paste, 4 select all.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_answer_menu(h: *mut KwebHandle, id: u64, action: c_int) {
+    let action = match action {
+        1 => Some(kweb::MenuAction::Cut),
+        2 => Some(kweb::MenuAction::Copy),
+        3 => Some(kweb::MenuAction::Paste),
+        4 => Some(kweb::MenuAction::SelectAll),
+        _ => None,
+    };
+    (*h).view.answer_menu(id, action)
+}
+
+/// What was chosen in a drop-down list: `count` option numbers, or `keep` to leave it as it was.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_answer_select(h: *mut KwebHandle, id: u64, options: *const u32, count: usize, keep: c_int) {
+    let chosen = if keep != 0 || (options.is_null() && count > 0) {
+        None
+    } else if count == 0 {
+        Some(Vec::new())
+    } else {
+        Some(std::slice::from_raw_parts(options, count).iter().map(|&o| o as usize).collect())
+    };
+    (*h).view.answer_select(id, chosen)
 }
 
 /// Runs a script in the page; the answer is the "evaluated" event with the returned id.

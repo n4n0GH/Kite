@@ -73,6 +73,12 @@ public:
     // As WebEngineView's: (code), (code, callback), (code, world, callback). kweb has
     // one world, the page's own, so the world is not followed.
     Q_INVOKABLE void runJavaScript(const QString &code, const QJSValue &a = QJSValue(), const QJSValue &b = QJSValue());
+    // What became of a context menu (contextMenuRequested): "cut", "copy", "paste" or
+    // "selectAll" for kweb to do, anything else when it was closed or Kite did the entry.
+    Q_INVOKABLE void answerContextMenu(const QString &id, const QString &action);
+    // What was chosen in a drop-down list (selectRequested): the options' numbers.
+    // Not a list: the list stays as it was.
+    Q_INVOKABLE void answerSelect(const QString &id, const QVariant &options);
     // Closes a view a page opened (newViewRequested) that isn't going to be shown.
     Q_INVOKABLE void refuse(const QString &token);
     // Whether kweb may show pages in this profile.
@@ -95,6 +101,15 @@ Q_SIGNALS:
     // The page opened another page: make a KwebView with `adopt: token`, or refuse(token).
     void newViewRequested(const QString &token);
     void windowCloseRequested();
+    // A right click: {id, x, y (in the item), link, image, editable, selection}. To be
+    // answered with answerContextMenu.
+    void contextMenuRequested(const QVariantMap &request);
+    // A drop-down list was opened: {id, x, y, width, height (the element, in the item),
+    // multiple, rows: [{label, option (-1: a group's heading), disabled, selected,
+    // grouped}]}. To be answered with answerSelect.
+    void selectRequested(const QVariantMap &request);
+    // The page took back the menu or list with this id.
+    void controlClosed(const QString &id);
     void fullScreenRequested(bool on);
     void consoleMessage(const QString &level, const QString &message);
 

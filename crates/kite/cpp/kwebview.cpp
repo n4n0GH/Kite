@@ -36,6 +36,8 @@ void kweb_view_resize(KwebHandle *view, quint32 width, quint32 height, float sca
 void kweb_view_set(KwebHandle *view, int what, int on);
 void kweb_view_zoom(KwebHandle *view, float zoom);
 quint64 kweb_view_evaluate(KwebHandle *view, const char *script);
+void kweb_view_answer_menu(KwebHandle *view, quint64 id, int action);
+void kweb_view_answer_select(KwebHandle *view, quint64 id, const quint32 *options, size_t count, int keep);
 void kweb_view_mouse_move(KwebHandle *view, float x, float y);
 void kweb_view_mouse_left(KwebHandle *view);
 void kweb_view_mouse_button(KwebHandle *view, float x, float y, int button, int down);
@@ -219,6 +221,27 @@ void KwebView::cut() { if (m_view) kweb_view_do(m_view, 5); }
 void KwebView::paste() { if (m_view) kweb_view_do(m_view, 6); }
 void KwebView::refuse(const QString &token) { kweb_view_refuse(token.toULongLong()); }
 
+void KwebView::answerContextMenu(const QString &id, const QString &action)
+{
+    if (!m_view) return;
+    static const QHash<QString, int> actions = {{QStringLiteral("cut"), 1}, {QStringLiteral("copy"), 2}, {QStringLiteral("paste"), 3}, {QStringLiteral("selectAll"), 4}};
+    kweb_view_answer_menu(m_view, id.toULongLong(), actions.value(action, 0));
+}
+
+void KwebView::answerSelect(const QString &id, const QVariant &options)
+{
+    if (!m_view) return;
+    // (From QML a list arrives as a list of variants or wrapped in a script value.)
+    const QVariant value = options.userType() == qMetaTypeId<QJSValue>() ? options.value<QJSValue>().toVariant() : options;
+    if (!value.canConvert<QVariantList>() || value.typeId() == QMetaType::QString || value.isNull()) {
+        kweb_view_answer_select(m_view, id.toULongLong(), nullptr, 0, 1);
+        return;
+    }
+    QList<quint32> chosen;
+    for (const QVariant &o : value.toList()) chosen.append(o.toUInt());
+    kweb_view_answer_select(m_view, id.toULongLong(), chosen.constData(), size_t(chosen.size()), 0);
+}
+
 void KwebView::runJavaScript(const QString &code, const QJSValue &a, const QJSValue &b)
 {
     if (!m_view) return;
@@ -322,6 +345,22 @@ void KwebView::pump()
             else refuse(token);
         } else if (t == QLatin1String("close")) {
             Q_EMIT windowCloseRequested();
+        } else if (t == QLatin1String("menu") || t == QLatin1String("select")) {
+            // (Places are the engine's device pixels: the item's own from here on.)
+            QVariantMap request = e.toVariantMap();
+            const qreal s = scale();
+            for (const char *k : {"x", "y", "width", "height"})
+                if (request.contains(QLatin1String(k))) request[QLatin1String(k)] = request.value(QLatin1String(k)).toDouble() / s;
+            const QString id = request.value(QStringLiteral("id")).toString();
+            if (t == QLatin1String("menu")) {
+                if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::contextMenuRequested))) Q_EMIT contextMenuRequested(request);
+                else answerContextMenu(id, QString());
+            } else {
+                if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::selectRequested))) Q_EMIT selectRequested(request);
+                else answerSelect(id, QVariant());
+            }
+        } else if (t == QLatin1String("controlClosed")) {
+            Q_EMIT controlClosed(e.value(QLatin1String("id")).toString());
         } else if (t == QLatin1String("evaluated")) {
             QJSValue callback = m_callbacks.take(e.value(QLatin1String("id")).toString().toULongLong());
             if (!callback.isCallable()) continue;
@@ -447,5 +486,9 @@ void KwebView::focusInEvent(QFocusEvent *event)
 void KwebView::focusOutEvent(QFocusEvent *event)
 {
     QQuickItem::focusOutEvent(event);
+    // A menu or list opened for the page takes the keyboard while it is up. The page
+    // isn't told: to it that would be the user leaving, and it would take its list back
+    // (and many a page closes what it has open when it loses the keyboard).
+    if (event->reason() == Qt::PopupFocusReason) return;
     if (m_view) kweb_view_set(m_view, 0, 0);
 }
