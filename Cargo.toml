@@ -24,10 +24,11 @@ url = "2"
 [profile.dev.package."*"]
 opt-level = 3
 
-# kweb's own changes to Servo (crates/kweb/servo-patches). The four crates they touch
+# kweb's own changes to Servo (crates/kweb/servo-patches). The crates they touch
 # are taken from third_party/servo, which `crates/kweb/servo-patches/prepare.sh` makes
 # from the published crates and the patches; it is not in git.
 [patch.crates-io]
+servo-layout = { path = "third_party/servo/servo-layout" }
 servo-script = { path = "third_party/servo/servo-script" }
 servo-script-bindings = { path = "third_party/servo/servo-script-bindings" }
 stylo = { path = "third_party/servo/stylo" }

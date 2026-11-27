@@ -1,6 +1,6 @@
 #!/bin/sh
 # Makes third_party/servo: the Servo crates kweb changes, as published, with kweb's
-# patches (the .patch files beside this script) applied. Cargo takes these four crates
+# patches (the .patch files beside this script) applied. Cargo takes these crates
 # from there (see [patch.crates-io] in the workspace's Cargo.toml), so this has to run
 # once before the first build, and again whenever a patch changes.
 #

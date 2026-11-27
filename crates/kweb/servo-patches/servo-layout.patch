@@ -1,0 +1,369 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/background.rs b/servo-layout/display_list/background.rs
+--- a/servo-layout/display_list/background.rs
++++ b/servo-layout/display_list/background.rs
+@@ -166,6 +166,16 @@
+     }
+ }
+ 
++/// How a layer's picture is sized, placed and repeated: the values of the `background-*`
++/// properties of a background layer, or of the `mask-*` properties of a mask layer.
++pub(super) struct LayerPlacement<'a> {
++    pub size: &'a Size,
++    pub repeat: &'a RepeatXY,
++    pub position_x: &'a LengthPercentage,
++    pub position_y: &'a LengthPercentage,
++    pub blend_mode: BackgroundBlendMode,
++}
++
+ pub(super) fn layout_layer(
+     fragment_builder: &super::BuilderForBoxFragment,
+     painter: &BackgroundPainter,
+@@ -179,6 +189,31 @@
+     let common =
+         painter.common_properties(fragment_builder, builder, state, layer_index, painting_area);
+ 
++    let b = painter.style.get_background();
++    place_layer(
++        painting_area,
++        positioning_area,
++        common,
++        natural_sizes,
++        LayerPlacement {
++            size: get_cyclic(&b.background_size.0, layer_index),
++            repeat: get_cyclic(&b.background_repeat.0, layer_index),
++            position_x: get_cyclic(&b.background_position_x.0, layer_index),
++            position_y: get_cyclic(&b.background_position_y.0, layer_index),
++            blend_mode: *get_cyclic(&b.background_blend_mode.0, layer_index),
++        },
++    )
++}
++
++/// Where the tiles of a layer's picture go, for a picture of the given natural size.
++pub(super) fn place_layer(
++    painting_area: units::LayoutRect,
++    positioning_area: units::LayoutRect,
++    common: wr::CommonItemProperties,
++    natural_sizes: NaturalSizes,
++    placement: LayerPlacement,
++) -> Option<BackgroundLayer> {
++
+     // https://drafts.csswg.org/css-backgrounds/#background-size
+     enum ContainOrCover {
+         Contain,
+@@ -204,8 +239,7 @@
+         tile_size
+     };
+ 
+-    let b = painter.style.get_background();
+-    let mut tile_size = match get_cyclic(&b.background_size.0, layer_index) {
++    let mut tile_size = match placement.size {
+         Size::Contain => size_contain_or_cover(ContainOrCover::Contain),
+         Size::Cover => size_contain_or_cover(ContainOrCover::Cover),
+         Size::ExplicitSize { width, height } => {
+@@ -257,11 +291,11 @@
+         return None;
+     }
+ 
+-    let RepeatXY(repeat_x, repeat_y) = *get_cyclic(&b.background_repeat.0, layer_index);
++    let RepeatXY(repeat_x, repeat_y) = *placement.repeat;
+     let result_x = layout_1d(
+         &mut tile_size.width,
+         repeat_x,
+-        get_cyclic(&b.background_position_x.0, layer_index),
++        placement.position_x,
+         painting_area.min.x - positioning_area.min.x,
+         painting_area.size().width,
+         positioning_area.size().width,
+@@ -269,7 +303,7 @@
+     let result_y = layout_1d(
+         &mut tile_size.height,
+         repeat_y,
+-        get_cyclic(&b.background_position_y.0, layer_index),
++        placement.position_y,
+         painting_area.min.y - positioning_area.min.y,
+         painting_area.size().height,
+         positioning_area.size().height,
+@@ -280,7 +314,7 @@
+     );
+     let tile_spacing = units::LayoutSize::new(result_x.tile_spacing, result_y.tile_spacing);
+ 
+-    let blend_mode = *get_cyclic(&b.background_blend_mode.0, layer_index);
++    let blend_mode = placement.blend_mode;
+     Some(BackgroundLayer {
+         common,
+         bounds,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/mod.rs b/servo-layout/display_list/mod.rs
+--- a/servo-layout/display_list/mod.rs
++++ b/servo-layout/display_list/mod.rs
+@@ -30,11 +30,12 @@
+ use style::computed_values::text_decoration_thickness::T as TextDecorationThickness;
+ use style::dom::OpaqueNode;
+ use style::properties::ComputedValues;
++use style::computed_value_flags::ComputedValueFlags;
+ use style::properties::longhands::visibility::computed_value::T as Visibility;
+ use style::properties::style_structs::Border;
+ use style::values::computed::basic_shape::ClipPath as ComputedClipPath;
+ use style::values::computed::{
+-    BorderImageSideWidth, BorderImageWidth, BorderStyle, LengthPercentage,
++    BorderImageSideWidth, BorderImageWidth, BorderStyle, Image, LengthPercentage,
+     NonNegativeLengthOrNumber, NumberOrPercentage, OutlineStyle,
+ };
+ use style::values::generics::NonNegative;
+@@ -70,6 +71,23 @@
+ use crate::replaced::NaturalSizes;
+ use crate::style_ext::{BorderStyleColor, ComputedValuesExt};
+ 
++/// The style to take colours from when painting with `style`.
++///
++/// For a visited link and what is inside it that is the style its `:visited` rules
++/// give, which the style engine keeps apart from the style scripts get to see (see
++/// `style::properties::ComputedValues::visited_style`). It holds colours only: all
++/// else is to be taken from `style` itself.
++pub(crate) fn style_for_colors(style: &ComputedValues) -> &ComputedValues {
++    if style
++        .flags
++        .contains(ComputedValueFlags::IS_RELEVANT_LINK_VISITED)
++    {
++        style.visited_style().unwrap_or(style)
++    } else {
++        style
++    }
++}
++
+ mod background;
+ mod clip;
+ mod conversions;
+@@ -1187,7 +1205,7 @@
+         }
+ 
+         let parent_style = fragment.style();
+-        let color = parent_style.slow_clone_color();
++        let color = style_for_colors(&parent_style).slow_clone_color();
+         // Gecko gets the text bounding box based on the ink overflow bounds. Since
+         // we don't need to calculate this yet (as we do not implement `contain:
+         // paint`), we just need to make sure these boundaries are big enough to
+@@ -1823,7 +1841,8 @@
+         painter: &BackgroundPainter,
+     ) {
+         let b = painter.style.get_background();
+-        let background_color = painter.style.resolve_color(&b.background_color);
++        let colors = style_for_colors(painter.style);
++        let background_color = colors.resolve_color(&colors.get_background().background_color);
+         if background_color.alpha > 0.0 {
+             // https://drafts.csswg.org/css-backgrounds/#background-color
+             // “The background color is clipped according to the background-clip
+@@ -1924,9 +1943,152 @@
+             painting_area_override: None,
+             positioning_area_override: None,
+         };
++        if self.build_masked_background(builder, state, &painter) {
++            return;
++        }
+         self.build_background_for_painter(builder, state, &painter);
+     }
+ 
++    /// <https://drafts.fxtf.org/css-masking-1/#the-mask-image>, for the case it is most
++    /// used for: an element whose own painting is one plain colour, with pictures as its
++    /// mask. That is how sites draw icons that take the text's colour.
++    ///
++    /// A mask shows the element where the mask's picture is opaque. For a plain colour
++    /// that is the picture itself in that colour, which is what is painted here: the
++    /// picture, through a filter that keeps its alpha and replaces its colour.
++    ///
++    /// Returns whether it painted the background. It does not where the element has a
++    /// background picture or a gradient as a mask: those are painted without the mask,
++    /// as before. What else the element paints (a border, its content) is not masked.
++    fn build_masked_background(
++        &mut self,
++        builder: &mut DisplayListBuilder,
++        state: &TraversalState,
++        painter: &BackgroundPainter,
++    ) -> bool {
++        let style = painter.style;
++        let svg = style.get_svg();
++        let masks = &svg.mask_image.0;
++        if masks.iter().all(|image| matches!(image, Image::None)) {
++            return false;
++        }
++        let b = style.get_background();
++        if b.background_image
++            .0
++            .iter()
++            .any(|image| !matches!(image, Image::None))
++        {
++            return false;
++        }
++        let colors = style_for_colors(style);
++        let color = colors.resolve_color(&colors.get_background().background_color);
++        if color.alpha <= 0.0 {
++            return false;
++        }
++
++        let node = self.fragment.base.tag.map(|tag| tag.node);
++        let mut layers = Vec::new();
++        for (index, image) in masks.iter().enumerate().rev() {
++            if matches!(image, Image::None) {
++                continue;
++            }
++            match builder.image_resolver.resolve_image(node, image) {
++                Ok(ResolvedImage::Image { image, size, .. }) => layers.push((index, image, size)),
++                Ok(_) => return false,
++                // A picture that is not there (yet) masks everything out.
++                Err(_) => continue,
++            }
++        }
++
++        // The filter: every pixel becomes the background's colour, with the picture's
++        // alpha times the colour's. (Columns are what red, green, blue and alpha of the
++        // picture add to the result, then what is added to all.)
++        let tint = rgba(color);
++        #[rustfmt::skip]
++        let filter = wr::FilterOp::ColorMatrix([
++            0.0, 0.0, 0.0, 0.0,
++            0.0, 0.0, 0.0, 0.0,
++            0.0, 0.0, 0.0, 0.0,
++            0.0, 0.0, 0.0, tint.a,
++            tint.r, tint.g, tint.b, 0.0,
++        ]);
++
++        // (`mask-origin` and `mask-clip` are not there in Servo's style engine: both are
++        // at their initial value, the border box.)
++        let area = self.border_rect;
++        let scale = builder.device_pixel_ratio.get();
++        for (index, image, size) in layers {
++            let mut common = builder.common_properties(state, area, style);
++            if let Some(clip_chain_id) = self.border_edge_clip(builder, state, false) {
++                common.clip_chain_id = clip_chain_id;
++            }
++            let Some(layer) = background::place_layer(
++                area,
++                area,
++                common,
++                NaturalSizes::from_width_and_height(size.width, size.height),
++                background::LayerPlacement {
++                    size: background::get_cyclic(&svg.mask_size.0, index),
++                    repeat: background::get_cyclic(&svg.mask_repeat.0, index),
++                    position_x: background::get_cyclic(&svg.mask_position_x.0, index),
++                    position_y: background::get_cyclic(&svg.mask_position_y.0, index),
++                    blend_mode: BackgroundBlendMode::Normal,
++                },
++            ) else {
++                continue;
++            };
++            let preferred_size: DeviceIntSize = Size2D::new(
++                layer.tile_size.width * scale,
++                layer.tile_size.height * scale,
++            )
++            .to_i32();
++            let Some(image_key) =
++                builder
++                    .image_resolver
++                    .image_key_from_cached_image(&image, preferred_size, node)
++            else {
++                continue;
++            };
++
++            let spatial_id = builder.spatial_id(state.spatial_id);
++            builder.wr().push_stacking_context(
++                spatial_id,
++                PrimitiveFlags::default(),
++                None,
++                TransformStyle::Flat,
++                wr::MixBlendMode::Normal,
++                &[filter],
++                &[],
++                RasterSpace::Screen,
++                StackingContextFlags::empty(),
++                None,
++            );
++            if layer.repeat {
++                builder.wr().push_repeating_image(
++                    &layer.common,
++                    layer.bounds,
++                    layer.tile_size,
++                    layer.tile_spacing,
++                    style.get_image_rendering().to_webrender(),
++                    wr::AlphaType::PremultipliedAlpha,
++                    image_key,
++                    wr::ColorF::WHITE,
++                )
++            } else {
++                builder.wr().push_image(
++                    &layer.common,
++                    layer.bounds,
++                    style.get_image_rendering().to_webrender(),
++                    wr::AlphaType::PremultipliedAlpha,
++                    image_key,
++                    wr::ColorF::WHITE,
++                )
++            }
++            builder.wr().pop_stacking_context();
++        }
++        true
++    }
++
+     fn build_background_image(
+         &self,
+         builder: &mut DisplayListBuilder,
+@@ -2255,8 +2417,17 @@
+             return;
+         }
+ 
+-        let current_color = style.get_inherited_text().get_color();
+-        let style_color = BorderStyleColor::from_border(border, current_color);
++        // (The sides' styles are the element's; their colours a visited link's, if it is one.)
++        let colors = style_for_colors(style);
++        let current_color = colors.get_inherited_text().get_color();
++        let mut style_color = BorderStyleColor::from_border(border, current_color);
++        if !std::ptr::eq(colors, &**style) {
++            let visited = BorderStyleColor::from_border(colors.get_border(), current_color);
++            style_color.top.color = visited.top.color;
++            style_color.right.color = visited.right.color;
++            style_color.bottom.color = visited.bottom.color;
++            style_color.left.color = visited.left.color;
++        }
+         let details = wr::BorderDetails::Normal(wr::NormalBorder {
+             top: self.build_border_side(style_color.top),
+             right: self.build_border_side(style_color.right),
+@@ -2421,7 +2592,10 @@
+         };
+         let side = self.build_border_side(BorderStyleColor {
+             style: border_style,
+-            color: style.resolve_color(&outline.outline_color),
++            color: {
++                let colors = style_for_colors(style);
++                colors.resolve_color(&colors.get_outline().outline_color)
++            },
+         });
+         let details = wr::BorderDetails::Normal(wr::NormalBorder {
+             top: side,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/paint_traversal.rs b/servo-layout/display_list/paint_traversal.rs
+--- a/servo-layout/display_list/paint_traversal.rs
++++ b/servo-layout/display_list/paint_traversal.rs
+@@ -628,10 +628,11 @@
+             &TextDecorationLine::NONE => propagated_text_decorations,
+             line => {
+                 let mut new_vector = (*propagated_text_decorations).clone();
+-                let color = &style.get_inherited_text().color;
++                let colors = super::style_for_colors(style);
++                let color = &colors.get_inherited_text().color;
+                 new_vector.push(FragmentTextDecoration {
+                     line: *line,
+-                    color: style.get_text_decoration_color().resolve_to_absolute(color),
++                    color: colors.get_text_decoration_color().resolve_to_absolute(color),
+                     style: style.slow_clone_text_decoration_style(),
+                     thickness: style.slow_clone_text_decoration_thickness(),
+                 });
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/layout_impl.rs b/servo-layout/layout_impl.rs
+--- a/servo-layout/layout_impl.rs
++++ b/servo-layout/layout_impl.rs
+@@ -937,7 +937,8 @@
+             stylist: &self.stylist,
+             options: GLOBAL_STYLE_DATA.options.clone(),
+             guards,
+-            visited_styles_enabled: false,
++            // (What becomes of them: `display_list::style_for_colors`.)
++            visited_styles_enabled: true,
+             animations: animations.clone(),
+             registered_speculative_painters: &self.registered_painters,
+             current_time_for_animations: animation_timeline_value,

@@ -10,6 +10,10 @@ description = "kweb — Kite's web engine, built on Servo"
 # "bundled" carries Servo's resource files inside the binary.
 servo = { version = "0.8.0", default-features = false, features = ["bundled", "js_jit"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
+# (For the record of visited links, which Servo's own interface has no way to yet.)
+servo-script = { version = "0.8.0", default-features = false }
+# (For a switch of the style engine that Servo has no preference for: CSS masks.)
+stylo_static_prefs = "0.23"
 url.workspace = true
 dpi = "0.1"
 euclid = "0.22"

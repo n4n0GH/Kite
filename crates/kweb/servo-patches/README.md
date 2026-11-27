@@ -22,8 +22,16 @@ mend the patches that no longer apply. A fix that has landed upstream goes from 
 
 ## What is changed
 
-All of it came from working through the [Acid3](http://acid3.acidtests.org/) test,
-which Servo 0.8.0 scores 83 on and kweb 96. The number is Acid3's subtest.
+Most of it came from working through the [Acid3](http://acid3.acidtests.org/) test,
+which Servo 0.8.0 scores 83 on and kweb 96. The number is Acid3's subtest. Two more
+came from what pages looked like: icons drawn with CSS masks, and visited links.
+
+| What was wrong | The fix | Where |
+|---|---|---|
+| `mask-image` was not there: an element with a colour and a picture as its mask, which is how sites draw icons, was a block of that colour | The mask properties are switched on, and the case of a plain colour with pictures as mask is painted, see below | `servo-layout`: `display_list/mod.rs`, `background.rs`; the switch is set by kweb (`crates/kweb/src/engine.rs`) |
+| `:visited` never matched, and nothing recorded what was visited | Visited links are painted with their `:visited` colours, without pages being able to tell, see below | `servo-script`: `dom/html/links/visited.rs` (new), `layout_dom/servo_dangerous_style_element.rs`, `event_loop/script_thread.rs`, the `a` and `area` elements, `lib.rs`; `servo-layout`: `layout_impl.rs`, `display_list/mod.rs`, `paint_traversal.rs` |
+
+And by Acid3's subtests:
 
 | Acid3 | What was wrong | The fix | Where |
 |---|---|---|---|
@@ -68,7 +76,49 @@ the element first has something to load. An `<img>` in the same tree shows a pic
   loading. An object that never had anything to load has no shadow tree at all and is
   what it was before.
 
+### How masks are painted
+
+A mask shows an element where the mask's picture is opaque. Painting that in general
+needs the element drawn into a layer of its own and that layer combined with the
+picture. For an element that paints nothing but one colour there is a shorter way
+that gives the same: the picture itself, drawn in that colour. `build_masked_background`
+does that, with a colour filter that keeps the picture's alpha and replaces its colour.
+Size, position and repeating of the mask go through the same code as a background's
+(`background::place_layer`).
+
+### How visited links are kept from pages
+
+A page that could ask whether a link is visited could ask where the user has been. So
+the style engine (as in Firefox, whose engine this is) styles a link twice: once as
+everything gets to see it, with `:link` matching and `:visited` not; and once more as
+a visited link, into a second style of colours only
+(`ComputedValues::visited_style`). Servo had this switched off and its matching said
+"never visited". Now:
+
+- `:link` and `:visited` match by the pass that asks (`VisitedHandlingMode`), not by the
+  link. Computed styles, `matches()` and `querySelector()` use the ordinary pass.
+- Whether a link is visited is a state of the element (`ElementState::VISITED`), set
+  from the record in `visited.rs` when its `href` changes and when an address is newly
+  recorded. It decides only which of the two styles layout paints with
+  (`display_list::style_for_colors`): text, background, border, outline and
+  text decoration colours.
+- The record is every address a document was loaded from in this process, plus what
+  the embedder adds (`script::add_visited_link`, which kweb hands on as
+  `kweb::add_visited`). Kite gives it its history when the engine starts, adds each
+  visit, and hands it over anew when history is removed (`crates/kite/src/kwebview.rs`).
+
 Known limits of these fixes:
+
+- **Masks:** only on elements with a plain background colour and pictures as masks. A
+  masked element with a background picture, or a gradient as mask, is painted without
+  the mask, as before. What else a masked element paints (a border, its children) is
+  not masked. `mask-clip`, `mask-origin`, `mask-mode` and `mask-composite` are not in
+  Servo's style engine.
+- **Visited links:** of the colours that may differ, `fill`, `stroke`, `caret-color`,
+  `column-rule-color` and text emphasis are not painted from the visited style yet.
+  Timing differences between painting a visited and an unvisited link are not hidden.
+  An address added by the embedder shows on pages already open only when they are
+  next styled anew.
 
 - **SVG lengths** convert between absolute units and user units. A length in `%`, `em`
   or `ex` gives its number and unit, but its `value` in user units throws
@@ -109,5 +159,4 @@ rendering. Against that rendering, drawn by kweb itself, this is what differs:
 | What | Why |
 |---|---|
 | "96/100", and the second and third box grey | The four subtests above |
-| "YOU SHOULD NOT SEE THIS AT ALL" in red, top left | It is a link the test has just visited, styled white with `:visited`. Servo matches `:visited` never: it keeps no record of visited links. To do it right the record is the browser's history, and what a page can read of a visited link's style has to be held back, or any page can ask which sites were visited. |
 | The underline of the link in the last line, by one pixel | Not looked into |
