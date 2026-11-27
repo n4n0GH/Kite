@@ -1,0 +1,19 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_atoms/static_atoms.txt b/stylo_atoms/static_atoms.txt
+--- a/stylo_atoms/static_atoms.txt
++++ b/stylo_atoms/static_atoms.txt
+@@ -43,6 +43,7 @@
+ close
+ closing
+ color
++color-index
+ command
+ complete
+ compositionend
+@@ -112,6 +113,7 @@
+ message
+ messageerror
+ meter
++monochrome
+ monospace
+ month
+ mousedown

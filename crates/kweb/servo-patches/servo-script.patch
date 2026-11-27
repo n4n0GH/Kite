@@ -1,0 +1,1250 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document.rs b/servo-script/dom/document/document.rs
+--- a/servo-script/dom/document/document.rs
++++ b/servo-script/dom/document/document.rs
+@@ -737,6 +737,10 @@
+     /// All websockets created that are associated with this document.
+     websockets: DOMTracker<WebSocket>,
+ 
++    /// The `NodeIterator`s whose root is a node of this document: they are told before
++    /// a node is removed.
++    node_iterators: DOMTracker<NodeIterator>,
++
+     /// <https://html.spec.whatwg.org/multipage/#playing-the-media-resource>
+     /// Active media elements that are kept alive while playing or eligible for autoplay.
+     active_media_elements: DomRefCell<FxHashSet<Dom<HTMLMediaElement>>>,
+@@ -4366,6 +4370,7 @@
+             creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
+             favicon: RefCell::new(None),
+             websockets: DOMTracker::new(),
++            node_iterators: DOMTracker::new(),
+             active_media_elements: Default::default(),
+             details_name_groups: Default::default(),
+             protocol_handler_automation_mode: Default::default(),
+@@ -4807,6 +4812,17 @@
+         self.id_map.get(no_gc, self.upcast(), id)
+     }
+ 
++    pub(crate) fn track_node_iterator(&self, iterator: &NodeIterator) {
++        self.node_iterators.track(iterator);
++    }
++
++    /// The part of <https://dom.spec.whatwg.org/#concept-node-remove> for
++    /// `NodeIterator`s: each one of this document adjusts to `node` going away.
++    pub(crate) fn node_iterator_pre_remove_steps(&self, node: &Node) {
++        self.node_iterators
++            .for_each(|iterator| iterator.pre_remove_steps(node));
++    }
++
+     pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
+         let map = self.pending_restyles.borrow_mut();
+         RefMut::map(map, |m| {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/element/element.rs b/servo-script/dom/element/element.rs
+--- a/servo-script/dom/element/element.rs
++++ b/servo-script/dom/element/element.rs
+@@ -5075,17 +5075,33 @@
+             s.children_changed(cx, mutation);
+         }
+ 
++        // A selector that looks at an element's siblings (`:nth-last-of-type()`, `~`,
++        // `+`, `:first-child`) can be the left part of a longer one, so what matches
++        // changes for everything below the elements it is about, not for them alone:
++        // their whole subtrees are matched anew.
++        let restyle_subtree = |element: &Element| {
++            if element.upcast::<Node>().is_connected() {
++                let document = element.owner_document();
++                document
++                    .ensure_pending_restyle(element)
++                    .hint
++                    .insert(RestyleHint::restyle_subtree());
++            }
++        };
++
+         let flags = self.get_selector_flags();
+         if flags.intersects(ElementSelectorFlags::HAS_SLOW_SELECTOR) {
+             // All children of this node need to be restyled when any child changes.
+             self.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
++            restyle_subtree(self);
+         } else {
+             if flags.intersects(ElementSelectorFlags::HAS_SLOW_SELECTOR_LATER_SIBLINGS) &&
+                 let Some(next_child) = mutation.next_child()
+             {
+                 for child in next_child.inclusively_following_siblings_unrooted(cx.no_gc()) {
+-                    if child.is::<Element>() {
++                    if let Some(element) = child.downcast::<Element>() {
+                         child.dirty(cx.no_gc(), NodeDamage::Other);
++                        restyle_subtree(element);
+                     }
+                 }
+             }
+@@ -5093,6 +5109,9 @@
+                 let Some(child) = mutation.modified_edge_element(cx.no_gc())
+             {
+                 child.dirty(cx.no_gc(), NodeDamage::Other);
++                if let Some(element) = child.downcast::<Element>() {
++                    restyle_subtree(element);
++                }
+             }
+         }
+     }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmliframeelement.rs b/servo-script/dom/html/embedded_content/htmliframeelement.rs
+--- a/servo-script/dom/html/embedded_content/htmliframeelement.rs
++++ b/servo-script/dom/html/embedded_content/htmliframeelement.rs
+@@ -27,6 +27,7 @@
+ use style::attr::{AttrValue, LengthOrPercentageOrAuto};
+ use stylo_atoms::Atom;
+ 
++use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
+ use crate::dom::bindings::codegen::Bindings::HTMLIFrameElementBinding::HTMLIFrameElementMethods;
+ use crate::dom::bindings::codegen::Bindings::WindowBinding::Window_Binding::WindowMethods;
+ use crate::dom::bindings::codegen::UnionTypes::TrustedHTMLOrString;
+@@ -1017,6 +1018,17 @@
+             .and_then(|id| self.script_window_proxies.find_window_proxy(id))
+     }
+ 
++    /// <https://html.spec.whatwg.org/multipage/#dom-media-getsvgdocument>
++    fn GetSVGDocument(&self) -> Option<DomRoot<Document>> {
++        // Step 1. Let document be this's content document.
++        // Step 2. If document is non-null and was created by the page load processing
++        // model for XML files section because the computed type of the resource in the
++        // navigate algorithm was image/svg+xml, then return document.
++        // Step 3. Return null.
++        self.GetContentDocument()
++            .filter(|document| &*document.ContentType().str() == "image/svg+xml")
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#concept-bcc-content-document>
+     fn GetContentDocument(&self) -> Option<DomRoot<Document>> {
+         // Step 1. If container's content navigable is null, then return null.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlobjectelement.rs b/servo-script/dom/html/embedded_content/htmlobjectelement.rs
+--- a/servo-script/dom/html/embedded_content/htmlobjectelement.rs
++++ b/servo-script/dom/html/embedded_content/htmlobjectelement.rs
+@@ -16,7 +16,7 @@
+ use crate::dom::bindings::codegen::Bindings::HTMLObjectElementBinding::HTMLObjectElementMethods;
+ use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::bindings::root::{DomRoot, LayoutDom, MutNullableDom};
+-use crate::dom::bindings::str::DOMString;
++use crate::dom::bindings::str::{DOMString, USVString};
+ use crate::dom::document::Document;
+ use crate::dom::element::attributes::storage::AttrRef;
+ use crate::dom::element::{AttributeMutation, Element};
+@@ -90,6 +90,12 @@
+ }
+ 
+ impl HTMLObjectElementMethods<crate::DomTypeHolder> for HTMLObjectElement {
++    // https://html.spec.whatwg.org/multipage/#dom-object-data
++    make_url_getter!(Data, "data");
++
++    // https://html.spec.whatwg.org/multipage/#dom-object-data
++    make_url_setter!(SetData, "data");
++
+     // https://html.spec.whatwg.org/multipage/#dom-object-type
+     make_getter!(Type, "type");
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmlbuttonelement.rs b/servo-script/dom/html/form_controls/htmlbuttonelement.rs
+--- a/servo-script/dom/html/form_controls/htmlbuttonelement.rs
++++ b/servo-script/dom/html/form_controls/htmlbuttonelement.rs
+@@ -373,7 +373,15 @@
+                 self.validity_state(cx)
+                     .perform_validation_and_update(cx, ValidationFlags::all());
+             },
+-            local_name!("type") => self.set_type(cx, attr.to_dom_string()),
++            // (On removal `attr` still holds the value that was removed: the type falls
++            // back to its default then, submit.)
++            local_name!("type") => self.set_type(
++                cx,
++                match mutation {
++                    AttributeMutation::Removed => DOMString::new(),
++                    AttributeMutation::Set(..) => attr.to_dom_string(),
++                },
++            ),
+             local_name!("command") => self.set_type(
+                 cx,
+                 self.upcast::<Element>()
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/nodeiterator.rs b/servo-script/dom/node/nodeiterator.rs
+--- a/servo-script/dom/node/nodeiterator.rs
++++ b/servo-script/dom/node/nodeiterator.rs
+@@ -3,18 +3,19 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use std::cell::Cell;
++use std::rc::Rc;
+ 
+ use dom_struct::dom_struct;
+ use js::context::JSContext;
+ use script_bindings::callback::{OwnerWindow, RootedCallback, TracedCallback};
+-use script_bindings::reflector::{Reflector, reflect_dom_object};
++use script_bindings::reflector::{Reflector, reflect_weak_referenceable_dom_object};
+ 
+ use crate::dom::bindings::callback::ExceptionHandling::Rethrow;
+ use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
+ use crate::dom::bindings::codegen::Bindings::NodeFilterBinding::{NodeFilter, NodeFilterConstants};
+ use crate::dom::bindings::codegen::Bindings::NodeIteratorBinding::NodeIteratorMethods;
+ use crate::dom::bindings::error::{Error, Fallible};
+-use crate::dom::bindings::root::{Dom, DomRoot, MutDom};
++use crate::dom::bindings::root::{Dom, DomRoot, MutDom, MutNullableDom};
+ use crate::dom::document::Document;
+ use crate::dom::iterators::ShadowIncluding;
+ use crate::dom::node::Node;
+@@ -26,6 +27,12 @@
+     #[ignore_malloc_size_of = "Defined in rust-mozjs"]
+     reference_node: MutDom<Node>,
+     pointer_before_reference_node: Cell<bool>,
++    /// <https://dom.spec.whatwg.org/#nodeiterator-candidate-reference>
++    ///
++    /// Where a traversal under way has got to: its node, and below whether the pointer
++    /// is before it. Null outside of a traversal.
++    candidate_reference_node: MutNullableDom<Node>,
++    pointer_before_candidate_reference_node: Cell<bool>,
+     what_to_show: u32,
+     filter: Filter,
+     active: Cell<bool>,
+@@ -42,6 +49,8 @@
+             root_node: Dom::from_ref(root_node),
+             reference_node: MutDom::new(root_node),
+             pointer_before_reference_node: Cell::new(true),
++            candidate_reference_node: Default::default(),
++            pointer_before_candidate_reference_node: Cell::new(false),
+             what_to_show,
+             filter: match node_filter {
+                 None => Filter::None,
+@@ -58,9 +67,11 @@
+         what_to_show: u32,
+         node_filter: Option<RootedCallback<NodeFilter>>,
+     ) -> DomRoot<NodeIterator> {
+-        reflect_dom_object(
++        // (Weakly referenceable: its root's document keeps track of it without keeping
++        // it alive, see `Document::track_node_iterator`.)
++        reflect_weak_referenceable_dom_object(
+             cx,
+-            Box::new(NodeIterator::new_inherited(
++            Rc::new(NodeIterator::new_inherited(
+                 root_node,
+                 what_to_show,
+                 node_filter,
+@@ -76,7 +87,165 @@
+         what_to_show: u32,
+         node_filter: Option<RootedCallback<NodeFilter>>,
+     ) -> DomRoot<NodeIterator> {
+-        NodeIterator::new_with_filter(cx, document, root_node, what_to_show, node_filter)
++        let iterator =
++            NodeIterator::new_with_filter(cx, document, root_node, what_to_show, node_filter);
++        // The document of the root is the one that tells its iterators of removals.
++        root_node.owner_doc().track_node_iterator(&iterator);
++        iterator
++    }
++
++    /// <https://dom.spec.whatwg.org/#concept-nodeiterator-traverse>
++    fn traverse(&self, cx: &mut JSContext, next: bool) -> Fallible<Option<DomRoot<Node>>> {
++        // Step 1. Set iterator's candidate reference to iterator's reference.
++        self.candidate_reference_node
++            .set(Some(&self.reference_node.get()));
++        self.pointer_before_candidate_reference_node
++            .set(self.pointer_before_reference_node.get());
++
++        // Step 2. Let result be null.
++        let mut result = None;
++
++        // Step 3. While true:
++        // (The candidate is read anew at each turn: the filter of the turn before may
++        // have removed nodes, which moves it. See `pre_remove_steps`.)
++        while let Some(candidate) = self.candidate_reference_node.get() {
++            let before = self.pointer_before_candidate_reference_node.get();
++            if next {
++                // Step 3.1. If type is "next":
++                if !before {
++                    let Some(following) = candidate
++                        .following_nodes(&self.root_node, ShadowIncluding::No)
++                        .next()
++                    else {
++                        break;
++                    };
++                    self.candidate_reference_node.set(Some(&following));
++                } else {
++                    self.pointer_before_candidate_reference_node.set(false);
++                }
++            } else {
++                // Step 3.2. Otherwise:
++                if before {
++                    let Some(preceding) = candidate.preceding_nodes(&self.root_node).next() else {
++                        break;
++                    };
++                    self.candidate_reference_node.set(Some(&preceding));
++                } else {
++                    self.pointer_before_candidate_reference_node.set(true);
++                }
++            }
++
++            // Step 3.3. Let node be iterator's candidate reference's node.
++            let Some(node) = self.candidate_reference_node.get() else {
++                break;
++            };
++
++            // Step 3.4. Let filterResult be the result of filtering node within iterator.
++            // If this throws an exception, then set iterator's candidate reference to
++            // null and rethrow that exception.
++            let filter_result = match self.accept_node(cx, &node) {
++                Ok(filter_result) => filter_result,
++                Err(error) => {
++                    self.candidate_reference_node.set(None);
++                    return Err(error);
++                },
++            };
++
++            // Step 3.5. If filterResult is FILTER_ACCEPT:
++            if filter_result == NodeFilterConstants::FILTER_ACCEPT {
++                // Set iterator's reference to iterator's candidate reference. (Which is
++                // no longer `node` if the filter removed it.)
++                if let Some(candidate) = self.candidate_reference_node.get() {
++                    self.reference_node.set(&candidate);
++                    self.pointer_before_reference_node
++                        .set(self.pointer_before_candidate_reference_node.get());
++                }
++                result = Some(node);
++                break;
++            }
++        }
++
++        // Step 4. Set iterator's candidate reference to null.
++        self.candidate_reference_node.set(None);
++
++        // Step 5. Return result.
++        Ok(result)
++    }
++
++    /// <https://dom.spec.whatwg.org/#nodeiterator-pre-remove-steps>
++    pub(crate) fn pre_remove_steps(&self, to_be_removed_node: &Node) {
++        // Step 1. Set nodeIterator's reference to the result of adjusting a node pointer
++        // given nodeIterator's reference, nodeIterator, and toBeRemovedNode.
++        let (node, before) = self.adjust_node_pointer(
++            &self.reference_node.get(),
++            self.pointer_before_reference_node.get(),
++            to_be_removed_node,
++        );
++        self.reference_node.set(&node);
++        self.pointer_before_reference_node.set(before);
++
++        // Step 2. If nodeIterator's candidate reference is non-null, then set it to the
++        // result of adjusting a node pointer given it, nodeIterator, and toBeRemovedNode.
++        if let Some(candidate) = self.candidate_reference_node.get() {
++            let (node, before) = self.adjust_node_pointer(
++                &candidate,
++                self.pointer_before_candidate_reference_node.get(),
++                to_be_removed_node,
++            );
++            self.candidate_reference_node.set(Some(&node));
++            self.pointer_before_candidate_reference_node.set(before);
++        }
++    }
++
++    /// <https://dom.spec.whatwg.org/#nodeiterator-adjust-a-node-pointer>
++    fn adjust_node_pointer(
++        &self,
++        node: &Node,
++        pointer_before: bool,
++        to_be_removed_node: &Node,
++    ) -> (DomRoot<Node>, bool) {
++        // Step 1. If toBeRemovedNode is not an inclusive ancestor of nodePointer's node,
++        // or toBeRemovedNode is an inclusive ancestor of nodeIterator's root, then
++        // return nodePointer.
++        if !to_be_removed_node.is_inclusive_ancestor_of(node) ||
++            to_be_removed_node.is_inclusive_ancestor_of(&self.root_node)
++        {
++            return (DomRoot::from_ref(node), pointer_before);
++        }
++
++        // Step 2. If nodePointer's pointer before is true:
++        if pointer_before {
++            // Step 2.1. Let next be toBeRemovedNode's first following node that is an
++            // inclusive descendant of nodeIterator's root and is not an inclusive
++            // descendant of toBeRemovedNode, if there is such a node; otherwise null.
++            let next = to_be_removed_node
++                .following_nodes(&self.root_node, ShadowIncluding::No)
++                .find(|following| !to_be_removed_node.is_inclusive_ancestor_of(following));
++
++            // Step 2.2. If next is non-null, then return (next, true).
++            if let Some(next) = next {
++                return (next, true);
++            }
++        }
++
++        // Step 3. Let newNode be toBeRemovedNode's parent, if toBeRemovedNode's previous
++        // sibling is null; otherwise the inclusive descendant of toBeRemovedNode's
++        // previous sibling that appears last in tree order.
++        let new_node = match to_be_removed_node.GetPreviousSibling() {
++            Some(previous_sibling) => previous_sibling
++                .descending_last_children()
++                .last()
++                .unwrap_or(previous_sibling),
++            // (A node that is removed has a parent. Should it have none, the pointer
++            // stays where it is.)
++            None => match to_be_removed_node.GetParentNode() {
++                Some(parent) => parent,
++                None => return (DomRoot::from_ref(node), pointer_before),
++            },
++        };
++
++        // Step 4. Return (newNode, false).
++        (new_node, false)
+     }
+ }
+ 
+@@ -111,90 +280,12 @@
+ 
+     /// <https://dom.spec.whatwg.org/#dom-nodeiterator-nextnode>
+     fn NextNode(&self, cx: &mut JSContext) -> Fallible<Option<DomRoot<Node>>> {
+-        // https://dom.spec.whatwg.org/#concept-NodeIterator-traverse
+-        // Step 1.
+-        let node = self.reference_node.get();
+-
+-        // Step 2.
+-        let mut before_node = self.pointer_before_reference_node.get();
+-
+-        // Step 3-1.
+-        if before_node {
+-            before_node = false;
+-
+-            // Step 3-2.
+-            let result = self.accept_node(cx, &node)?;
+-
+-            // Step 3-3.
+-            if result == NodeFilterConstants::FILTER_ACCEPT {
+-                // Step 4.
+-                self.reference_node.set(&node);
+-                self.pointer_before_reference_node.set(before_node);
+-
+-                return Ok(Some(node));
+-            }
+-        }
+-
+-        // Step 3-1.
+-        for following_node in node.following_nodes(&self.root_node, ShadowIncluding::No) {
+-            // Step 3-2.
+-            let result = self.accept_node(cx, &following_node)?;
+-
+-            // Step 3-3.
+-            if result == NodeFilterConstants::FILTER_ACCEPT {
+-                // Step 4.
+-                self.reference_node.set(&following_node);
+-                self.pointer_before_reference_node.set(before_node);
+-
+-                return Ok(Some(following_node));
+-            }
+-        }
+-
+-        Ok(None)
++        self.traverse(cx, true)
+     }
+ 
+     /// <https://dom.spec.whatwg.org/#dom-nodeiterator-previousnode>
+     fn PreviousNode(&self, cx: &mut JSContext) -> Fallible<Option<DomRoot<Node>>> {
+-        // https://dom.spec.whatwg.org/#concept-NodeIterator-traverse
+-        // Step 1.
+-        let node = self.reference_node.get();
+-
+-        // Step 2.
+-        let mut before_node = self.pointer_before_reference_node.get();
+-
+-        // Step 3-1.
+-        if !before_node {
+-            before_node = true;
+-
+-            // Step 3-2.
+-            let result = self.accept_node(cx, &node)?;
+-
+-            // Step 3-3.
+-            if result == NodeFilterConstants::FILTER_ACCEPT {
+-                // Step 4.
+-                self.reference_node.set(&node);
+-                self.pointer_before_reference_node.set(before_node);
+-
+-                return Ok(Some(node));
+-            }
+-        }
+-
+-        // Step 3-1.
+-        for preceding_node in node.preceding_nodes(&self.root_node) {
+-            // Step 3-2.
+-            let result = self.accept_node(cx, &preceding_node)?;
+-
+-            // Step 3-3.
+-            if result == NodeFilterConstants::FILTER_ACCEPT {
+-                // Step 4.
+-                self.reference_node.set(&preceding_node);
+-                self.pointer_before_reference_node.set(before_node);
+-
+-                return Ok(Some(preceding_node));
+-            }
+-        }
+-
+-        Ok(None)
++        self.traverse(cx, false)
+     }
+ 
+     /// <https://dom.spec.whatwg.org/#dom-nodeiterator-detach>
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/node.rs b/servo-script/dom/node/node.rs
+--- a/servo-script/dom/node/node.rs
++++ b/servo-script/dom/node/node.rs
+@@ -3111,7 +3111,10 @@
+             document.live_range_pre_remove_steps(cx.no_gc(), node, parent, &mut lazy_index);
+         }
+ 
+-        // TODO: Step 4. Pre-removing steps for node iterators
++        // Step 4. For each NodeIterator object iterator whose root's node document is
++        // node's node document: run the NodeIterator pre-remove steps given node and
++        // iterator.
++        node.owner_doc().node_iterator_pre_remove_steps(node);
+ 
+         // Step 5.
+         let old_previous_sibling = node.GetPreviousSibling();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/encoding.rs b/servo-script/dom/servoparser/encoding.rs
+--- a/servo-script/dom/servoparser/encoding.rs
++++ b/servo-script/dom/servoparser/encoding.rs
+@@ -3,7 +3,9 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use std::borrow::Cow;
++use std::cell::Cell;
+ use std::mem;
++use std::rc::Rc;
+ use std::time::{Duration, Instant};
+ 
+ use chardetng::{Iso2022JpDetection, Utf8Detection};
+@@ -39,6 +41,9 @@
+     decoder: Option<LossyDecoder<NetworkSink>>,
+     #[no_trace]
+     pub(super) encoding: &'static Encoding,
++    /// Shared with the decoder's sink: see [`NetworkSink::malformed_at`].
++    #[ignore_malloc_size_of = "Rc"]
++    malformed_at: Rc<Cell<Option<usize>>>,
+ }
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+@@ -217,12 +222,15 @@
+                 if let Some(encoding) = encoding_detector.buffer(chunk, document, AtEndOfFile::No) {
+                     document.set_encoding(encoding);
+                     let buffered_bytes = mem::take(&mut encoding_detector.buffered_bytes);
++                    let sink = NetworkSink::default();
++                    let malformed_at = sink.malformed_at.clone();
+                     *self = Self::Decoding(DecodingState {
+                         decoder: Some(LossyDecoder::new_from_encoding_rs_decoder(
+                             encoding.new_decoder_without_bom_handling(),
+-                            NetworkSink::default(),
++                            sink,
+                         )),
+                         encoding,
++                        malformed_at,
+                     });
+                     return self.push(&buffered_bytes, document);
+                 }
+@@ -246,18 +254,28 @@
+                 let encoding = encoding_detector.finish(document);
+                 document.set_encoding(encoding);
+                 let buffered_bytes = mem::take(&mut encoding_detector.buffered_bytes);
++                let sink = NetworkSink::default();
++                let malformed_at = sink.malformed_at.clone();
+                 let mut decoder = LossyDecoder::new_from_encoding_rs_decoder(
+                     encoding.new_decoder_without_bom_handling(),
+-                    NetworkSink::default(),
++                    sink,
+                 );
+                 decoder.process(ByteTendril::from(&*buffered_bytes));
+                 *self = Self::Decoding(DecodingState {
+                     // Important to set `None` here to indicate that we're done decoding
+                     decoder: None,
+                     encoding,
++                    malformed_at: malformed_at.clone(),
+                 });
+                 let mut chunk = std::mem::take(&mut decoder.inner_sink_mut().output);
++                // (The sink counts from where its output starts, which is anew from
++                // here: a first invalid byte in what is left counts from the chunk's start.)
++                let seen_before = malformed_at.get().is_some();
++                let decoded_so_far = chunk.len();
+                 chunk.push_tendril(&decoder.finish());
++                if !seen_before && let Some(at) = malformed_at.get() {
++                    malformed_at.set(Some(decoded_so_far + at));
++                }
+                 chunk
+             },
+             Self::Decoding(network_decoder) => network_decoder
+@@ -268,6 +286,16 @@
+         }
+     }
+ 
++    /// Where in the text handed out last (by `push` or `finish`) the first byte
++    /// sequence stood that is not valid in the encoding, if there was one: the offset
++    /// of the replacement character that was put there.
++    pub(super) fn take_malformed_at(&mut self) -> Option<usize> {
++        match self {
++            Self::Detecting(_) => None,
++            Self::Decoding(network_decoder) => network_decoder.malformed_at.take(),
++        }
++    }
++
+     pub(super) fn is_finished(&self) -> bool {
+         match self {
+             Self::Detecting(_) => false,
+@@ -282,6 +310,10 @@
+ pub(crate) struct NetworkSink {
+     #[no_trace]
+     pub(crate) output: StrTendril,
++    /// How long `output` was when the first invalid byte sequence was met since this
++    /// was last taken. HTML shows a replacement character there and goes on; in XML it
++    /// is a fatal error (<https://www.w3.org/TR/xml/#charencoding>).
++    pub(crate) malformed_at: Rc<Cell<Option<usize>>>,
+ }
+ 
+ impl TendrilSink<UTF8> for NetworkSink {
+@@ -295,7 +327,11 @@
+         }
+     }
+ 
+-    fn error(&mut self, _desc: Cow<'static, str>) {}
++    fn error(&mut self, _desc: Cow<'static, str>) {
++        if self.malformed_at.get().is_none() {
++            self.malformed_at.set(Some(self.output.len()));
++        }
++    }
+ 
+     fn finish(self) -> Self::Output {
+         self.output
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/html.rs b/servo-script/dom/servoparser/html.rs
+--- a/servo-script/dom/servoparser/html.rs
++++ b/servo-script/dom/servoparser/html.rs
+@@ -61,6 +61,7 @@
+             script: Default::default(),
+             parsing_algorithm,
+             custom_element_reaction_stack,
++            xml_fatal_error: Cell::new(false),
+         };
+ 
+         let quirks_mode = match document.quirks_mode() {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/mod.rs b/servo-script/dom/servoparser/mod.rs
+--- a/servo-script/dom/servoparser/mod.rs
++++ b/servo-script/dom/servoparser/mod.rs
+@@ -619,13 +619,35 @@
+         self.network_input.push_back(chunk);
+     }
+ 
++    /// What of a freshly decoded chunk an XML document is made of: all of it, or only
++    /// what comes before the first bytes that are not valid in the document's encoding.
++    /// Those are a fatal error in XML: the document ends there. (HTML carries on with a
++    /// replacement character, which the decoder has already put in.)
++    fn up_to_malformed_xml(&self, chunk: StrTendril) -> StrTendril {
++        let malformed_at = self.network_decoder.borrow_mut().take_malformed_at();
++        let Tokenizer::Xml(ref tokenizer) = self.tokenizer else {
++            return chunk;
++        };
++        if tokenizer.input_was_malformed() {
++            return StrTendril::new();
++        }
++        match malformed_at {
++            Some(at) if at <= chunk.len() && chunk.is_char_boundary(at) => {
++                tokenizer.set_input_malformed();
++                chunk.subtendril(0, at as u32)
++            },
++            _ => chunk,
++        }
++    }
++
+     fn push_bytes_input_chunk(&self, chunk: &[u8]) {
+         // For byte input, we convert it to text using the network decoder.
+-        if let Some(decoded_chunk) = self
++        let decoded_chunk = self
+             .network_decoder
+             .borrow_mut()
+-            .push(chunk, &self.document)
+-        {
++            .push(chunk, &self.document);
++        if let Some(decoded_chunk) = decoded_chunk {
++            let decoded_chunk = self.up_to_malformed_xml(decoded_chunk);
+             self.push_tendril_input_chunk(decoded_chunk);
+         }
+ 
+@@ -670,6 +692,7 @@
+ 
+         if self.last_chunk_received.get() {
+             let chunk = self.network_decoder.borrow_mut().finish(&self.document);
++            let chunk = self.up_to_malformed_xml(chunk);
+             if !chunk.is_empty() {
+                 self.push_tendril_input_chunk(chunk);
+             }
+@@ -1842,8 +1865,15 @@
+     parsing_algorithm: ParsingAlgorithm,
+     #[conditional_malloc_size_of]
+     custom_element_reaction_stack: Rc<CustomElementReactionStack>,
++    /// An XML document turned out not to be well-formed. That is fatal
++    /// (<https://www.w3.org/TR/xml/#dt-fatal>): nothing after the error becomes part of
++    /// the document, and no script after it runs. Only the XML tokenizer looks at this.
++    xml_fatal_error: Cell<bool>,
+ }
+ 
++/// What xml5ever says when an end tag is not the open element's.
++const XML_MISMATCHED_END_TAG: &str = "Current node doesn't match tag";
++
+ impl Sink {
+     fn same_tree(&self, x: &Dom<Node>, y: &Dom<Node>) -> bool {
+         let x = x.downcast::<Element>().expect("Element node expected");
+@@ -1998,6 +2028,9 @@
+     #[expect(unsafe_code)]
+     #[cfg_attr(crown, expect(crown::unrooted_must_root))]
+     fn append_before_sibling(&self, sibling: &Dom<Node>, new_node: NodeOrText<Dom<Node>>) {
++        if self.xml_fatal_error.get() {
++            return;
++        }
+         // TODO: https://github.com/servo/servo/issues/42839
+         let mut cx = unsafe { temp_cx() };
+         let cx = &mut cx;
+@@ -2018,6 +2051,11 @@
+ 
+     fn parse_error(&self, msg: Cow<'static, str>) {
+         debug!("Parse error: {}", msg);
++        // xml5ever goes on after any error. Of the ones it reports, this one is
++        // certain to be a well-formedness error; the others are not all of them.
++        if msg == XML_MISMATCHED_END_TAG {
++            self.xml_fatal_error.set(true);
++        }
+     }
+ 
+     fn set_quirks_mode(&self, mode: QuirksMode) {
+@@ -2032,6 +2070,9 @@
+     #[expect(unsafe_code)]
+     #[cfg_attr(crown, expect(crown::unrooted_must_root))]
+     fn append(&self, parent: &Dom<Node>, child: NodeOrText<Dom<Node>>) {
++        if self.xml_fatal_error.get() {
++            return;
++        }
+         // TODO: https://github.com/servo/servo/issues/42839
+         let mut cx = unsafe { temp_cx() };
+         let cx = &mut cx;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/xml.rs b/servo-script/dom/servoparser/xml.rs
+--- a/servo-script/dom/servoparser/xml.rs
++++ b/servo-script/dom/servoparser/xml.rs
+@@ -25,6 +25,9 @@
+ pub(crate) struct Tokenizer {
+     #[ignore_malloc_size_of = "Defined in xml5ever"]
+     inner: XmlTokenizer<XmlTreeBuilder<Dom<Node>, Sink>>,
++    /// The document's bytes were not valid in its encoding: what came before them is
++    /// all there is of it.
++    input_malformed: Cell<bool>,
+ }
+ 
+ impl Tokenizer {
+@@ -36,18 +39,29 @@
+             script: Default::default(),
+             parsing_algorithm: ParsingAlgorithm::Normal,
+             custom_element_reaction_stack: document.custom_element_reaction_stack(),
++            xml_fatal_error: Cell::new(false),
+         };
+ 
+         let tb = XmlTreeBuilder::new(sink, Default::default());
+         let tok = XmlTokenizer::new(tb, Default::default());
+ 
+-        Tokenizer { inner: tok }
++        Tokenizer {
++            inner: tok,
++            input_malformed: Cell::new(false),
++        }
+     }
+ 
+     pub(crate) fn feed(&self, input: &BufferQueue) -> TokenizerResult<DomRoot<HTMLScriptElement>> {
+         loop {
++            // After a well-formedness error nothing more is read, and a script that
++            // came after it is not run.
++            if self.has_fatal_error() {
++                while input.pop_front().is_some() {}
++                return TokenizerResult::Done;
++            }
+             match self.inner.run(input) {
+                 TokenizerResult::Done => return TokenizerResult::Done,
++                TokenizerResult::Script(_) if self.has_fatal_error() => {},
+                 TokenizerResult::Script(handle) => {
+                     // Apparently the parser can sometimes create <script> elements without a namespace, resulting
+                     // in them not being HTMLScriptElements.
+@@ -66,6 +80,19 @@
+         self.inner.end()
+     }
+ 
++    pub(crate) fn input_was_malformed(&self) -> bool {
++        self.input_malformed.get()
++    }
++
++    pub(crate) fn set_input_malformed(&self) {
++        self.input_malformed.set(true);
++    }
++
++    /// Whether the document turned out not to be well-formed.
++    pub(crate) fn has_fatal_error(&self) -> bool {
++        self.inner.sink.sink.xml_fatal_error.get()
++    }
++
+     pub(crate) fn url(&self) -> &ServoUrl {
+         &self.inner.sink.sink.base_url
+     }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/mod.rs b/servo-script/dom/svg/mod.rs
+--- a/servo-script/dom/svg/mod.rs
++++ b/servo-script/dom/svg/mod.rs
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ pub(crate) mod svgaelement;
++pub(crate) mod svganimatedlength;
+ pub(crate) mod svgcircleelement;
+ pub(crate) mod svgdefselement;
+ pub(crate) mod svgelement;
+@@ -12,6 +13,7 @@
+ pub(crate) mod svggradientelement;
+ pub(crate) mod svggraphicselement;
+ pub(crate) mod svgimageelement;
++pub(crate) mod svglength;
+ pub(crate) mod svglineargradientelement;
+ pub(crate) mod svglineelement;
+ pub(crate) mod svgpathelement;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svganimatedlength.rs b/servo-script/dom/svg/svganimatedlength.rs
+--- a/servo-script/dom/svg/svganimatedlength.rs
++++ b/servo-script/dom/svg/svganimatedlength.rs
+@@ -0,0 +1,67 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use html5ever::LocalName;
++use js::context::JSContext;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::SVGAnimatedLengthBinding::SVGAnimatedLengthMethods;
++use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
++use crate::dom::element::Element;
++use crate::dom::node::NodeTraits;
++use crate::dom::svg::svglength::SVGLength;
++
++/// <https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedLength>
++///
++/// A length attribute of an SVG element as an object. Both of its values reflect the
++/// attribute: there are no animations of attributes that `animVal` could differ by.
++#[dom_struct]
++pub(crate) struct SVGAnimatedLength {
++    reflector_: Reflector,
++    element: Dom<Element>,
++    #[no_trace]
++    attribute: LocalName,
++    base_val: MutNullableDom<SVGLength>,
++    anim_val: MutNullableDom<SVGLength>,
++}
++
++impl SVGAnimatedLength {
++    fn new_inherited(element: &Element, attribute: LocalName) -> SVGAnimatedLength {
++        SVGAnimatedLength {
++            reflector_: Reflector::new(),
++            element: Dom::from_ref(element),
++            attribute,
++            base_val: Default::default(),
++            anim_val: Default::default(),
++        }
++    }
++
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        element: &Element,
++        attribute: LocalName,
++    ) -> DomRoot<SVGAnimatedLength> {
++        let document = element.owner_document();
++        reflect_dom_object(
++            cx,
++            Box::new(SVGAnimatedLength::new_inherited(element, attribute)),
++            document.window(),
++        )
++    }
++}
++
++impl SVGAnimatedLengthMethods<crate::DomTypeHolder> for SVGAnimatedLength {
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGAnimatedLength__baseVal>
++    fn BaseVal(&self, cx: &mut JSContext) -> DomRoot<SVGLength> {
++        self.base_val
++            .or_init(|| SVGLength::new(cx, &self.element, self.attribute.clone(), false))
++    }
++
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGAnimatedLength__animVal>
++    fn AnimVal(&self, cx: &mut JSContext) -> DomRoot<SVGLength> {
++        self.anim_val
++            .or_init(|| SVGLength::new(cx, &self.element, self.attribute.clone(), true))
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svglength.rs b/servo-script/dom/svg/svglength.rs
+--- a/servo-script/dom/svg/svglength.rs
++++ b/servo-script/dom/svg/svglength.rs
+@@ -0,0 +1,247 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use html5ever::LocalName;
++use js::context::JSContext;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::SVGLengthBinding::{
++    SVGLengthConstants, SVGLengthMethods,
++};
++use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
++use crate::dom::bindings::num::Finite;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::element::Element;
++use crate::dom::node::NodeTraits;
++
++/// <https://svgwg.org/svg2-draft/types.html#InterfaceSVGLength>
++///
++/// A length that reflects an attribute of an element: it is read from the attribute
++/// each time, and setting it sets the attribute.
++///
++/// Lengths in absolute units and in user units are converted to one another. One in
++/// `%`, `em` or `ex` depends on the viewport or the font, which are not known here:
++/// its `value` in user units, and conversions from and to these units, throw a
++/// `NotSupportedError`.
++#[dom_struct]
++pub(crate) struct SVGLength {
++    reflector_: Reflector,
++    element: Dom<Element>,
++    #[no_trace]
++    attribute: LocalName,
++    /// An `animVal`: it can be read but not set.
++    read_only: bool,
++}
++
++/// A number and its unit (one of [`SVGLengthConstants`]), as an attribute holds them.
++fn parse(text: &str) -> Option<(f32, u16)> {
++    let text = text.trim_matches(|c: char| c.is_ascii_whitespace());
++    let bytes = text.as_bytes();
++    let digits = |from: usize| bytes[from..].iter().take_while(|b| b.is_ascii_digit()).count();
++
++    // The number: a sign, digits with or without a fraction, an exponent.
++    let mut end = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
++    let whole = digits(end);
++    end += whole;
++    let mut fraction = 0;
++    if bytes.get(end) == Some(&b'.') {
++        fraction = digits(end + 1);
++        if fraction > 0 || whole > 0 {
++            end += 1 + fraction;
++        }
++    }
++    if whole + fraction == 0 {
++        return None;
++    }
++    // (An "e" starts an exponent only with digits after it: "1em" is one em.)
++    if matches!(bytes.get(end), Some(b'e' | b'E')) {
++        let sign = usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
++        let exponent = digits(end + 1 + sign);
++        if exponent > 0 {
++            end += 1 + sign + exponent;
++        }
++    }
++
++    let value: f32 = text[..end].parse().ok()?;
++    if !value.is_finite() {
++        return None;
++    }
++    let unit = match text[end..].to_ascii_lowercase().as_str() {
++        "" => SVGLengthConstants::SVG_LENGTHTYPE_NUMBER,
++        "%" => SVGLengthConstants::SVG_LENGTHTYPE_PERCENTAGE,
++        "em" => SVGLengthConstants::SVG_LENGTHTYPE_EMS,
++        "ex" => SVGLengthConstants::SVG_LENGTHTYPE_EXS,
++        "px" => SVGLengthConstants::SVG_LENGTHTYPE_PX,
++        "cm" => SVGLengthConstants::SVG_LENGTHTYPE_CM,
++        "mm" => SVGLengthConstants::SVG_LENGTHTYPE_MM,
++        "in" => SVGLengthConstants::SVG_LENGTHTYPE_IN,
++        "pt" => SVGLengthConstants::SVG_LENGTHTYPE_PT,
++        "pc" => SVGLengthConstants::SVG_LENGTHTYPE_PC,
++        _ => return None,
++    };
++    Some((value, unit))
++}
++
++fn unit_suffix(unit: u16) -> Option<&'static str> {
++    Some(match unit {
++        SVGLengthConstants::SVG_LENGTHTYPE_NUMBER => "",
++        SVGLengthConstants::SVG_LENGTHTYPE_PERCENTAGE => "%",
++        SVGLengthConstants::SVG_LENGTHTYPE_EMS => "em",
++        SVGLengthConstants::SVG_LENGTHTYPE_EXS => "ex",
++        SVGLengthConstants::SVG_LENGTHTYPE_PX => "px",
++        SVGLengthConstants::SVG_LENGTHTYPE_CM => "cm",
++        SVGLengthConstants::SVG_LENGTHTYPE_MM => "mm",
++        SVGLengthConstants::SVG_LENGTHTYPE_IN => "in",
++        SVGLengthConstants::SVG_LENGTHTYPE_PT => "pt",
++        SVGLengthConstants::SVG_LENGTHTYPE_PC => "pc",
++        _ => return None,
++    })
++}
++
++/// How many user units (CSS pixels) one of a unit is, for the units where that does
++/// not depend on anything else.
++fn user_units_per(unit: u16) -> Option<f32> {
++    Some(match unit {
++        SVGLengthConstants::SVG_LENGTHTYPE_NUMBER | SVGLengthConstants::SVG_LENGTHTYPE_PX => 1.0,
++        SVGLengthConstants::SVG_LENGTHTYPE_CM => 96.0 / 2.54,
++        SVGLengthConstants::SVG_LENGTHTYPE_MM => 96.0 / 25.4,
++        SVGLengthConstants::SVG_LENGTHTYPE_IN => 96.0,
++        SVGLengthConstants::SVG_LENGTHTYPE_PT => 96.0 / 72.0,
++        SVGLengthConstants::SVG_LENGTHTYPE_PC => 16.0,
++        _ => return None,
++    })
++}
++
++fn relative_unit_error() -> Error {
++    Error::NotSupported(Some(
++        "Lengths in %, em and ex cannot be converted to and from user units here".into(),
++    ))
++}
++
++impl SVGLength {
++    fn new_inherited(element: &Element, attribute: LocalName, read_only: bool) -> SVGLength {
++        SVGLength {
++            reflector_: Reflector::new(),
++            element: Dom::from_ref(element),
++            attribute,
++            read_only,
++        }
++    }
++
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        element: &Element,
++        attribute: LocalName,
++        read_only: bool,
++    ) -> DomRoot<SVGLength> {
++        let document = element.owner_document();
++        reflect_dom_object(
++            cx,
++            Box::new(SVGLength::new_inherited(element, attribute, read_only)),
++            document.window(),
++        )
++    }
++
++    /// The attribute's number and unit. An attribute that is missing or is not a length
++    /// counts as zero user units, the initial value of the lengths that are reflected.
++    fn get(&self) -> (f32, u16) {
++        self.element
++            .get_attribute_string_value(&self.attribute)
++            .and_then(|text| parse(&text))
++            .unwrap_or((0.0, SVGLengthConstants::SVG_LENGTHTYPE_NUMBER))
++    }
++
++    fn set(&self, cx: &mut JSContext, value: f32, unit: u16) -> ErrorResult {
++        if self.read_only {
++            return Err(Error::NoModificationAllowed(Some(
++                "An animated value cannot be set".into(),
++            )));
++        }
++        let Some(suffix) = unit_suffix(unit) else {
++            return Err(Error::NotSupported(Some("Not a unit of length".into())));
++        };
++        self.element.set_string_attribute(
++            cx,
++            &self.attribute,
++            DOMString::from(format!("{value}{suffix}")),
++        );
++        Ok(())
++    }
++}
++
++impl SVGLengthMethods<crate::DomTypeHolder> for SVGLength {
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGLength__unitType>
++    fn UnitType(&self) -> u16 {
++        self.get().1
++    }
++
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGLength__value>
++    fn GetValue(&self) -> Fallible<Finite<f32>> {
++        let (value, unit) = self.get();
++        let per_unit = user_units_per(unit).ok_or_else(relative_unit_error)?;
++        Ok(Finite::wrap(value * per_unit))
++    }
++
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGLength__value>
++    fn SetValue(&self, cx: &mut JSContext, value: Finite<f32>) -> ErrorResult {
++        // The length keeps its unit: the new value is expressed in it.
++        let unit = self.get().1;
++        let per_unit = user_units_per(unit).ok_or_else(relative_unit_error)?;
++        self.set(cx, *value / per_unit, unit)
++    }
++
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGLength__valueInSpecifiedUnits>
++    fn ValueInSpecifiedUnits(&self) -> Finite<f32> {
++        Finite::wrap(self.get().0)
++    }
++
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGLength__valueInSpecifiedUnits>
++    fn SetValueInSpecifiedUnits(&self, cx: &mut JSContext, value: Finite<f32>) -> ErrorResult {
++        let unit = self.get().1;
++        self.set(cx, *value, unit)
++    }
++
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGLength__valueAsString>
++    fn ValueAsString(&self) -> DOMString {
++        let (value, unit) = self.get();
++        DOMString::from(format!("{value}{}", unit_suffix(unit).unwrap_or("")))
++    }
++
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGLength__valueAsString>
++    fn SetValueAsString(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        let Some((value, unit)) = parse(&value.str()) else {
++            return Err(Error::Syntax(Some("Not a length".into())));
++        };
++        self.set(cx, value, unit)
++    }
++
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGLength__newValueSpecifiedUnits>
++    fn NewValueSpecifiedUnits(
++        &self,
++        cx: &mut JSContext,
++        unit_type: u16,
++        value_in_specified_units: Finite<f32>,
++    ) -> ErrorResult {
++        if unit_type == SVGLengthConstants::SVG_LENGTHTYPE_UNKNOWN {
++            return Err(Error::NotSupported(Some("Not a unit of length".into())));
++        }
++        self.set(cx, *value_in_specified_units, unit_type)
++    }
++
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGLength__convertToSpecifiedUnits>
++    fn ConvertToSpecifiedUnits(&self, cx: &mut JSContext, unit_type: u16) -> ErrorResult {
++        if unit_suffix(unit_type).is_none() {
++            return Err(Error::NotSupported(Some("Not a unit of length".into())));
++        }
++        let (value, unit) = self.get();
++        if unit == unit_type {
++            return Ok(());
++        }
++        let from = user_units_per(unit).ok_or_else(relative_unit_error)?;
++        let to = user_units_per(unit_type).ok_or_else(relative_unit_error)?;
++        self.set(cx, value * from / to, unit_type)
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgrectelement.rs b/servo-script/dom/svg/svgrectelement.rs
+--- a/servo-script/dom/svg/svgrectelement.rs
++++ b/servo-script/dom/svg/svgrectelement.rs
+@@ -6,9 +6,15 @@
+ use html5ever::{LocalName, Prefix};
+ use js::rust::HandleObject;
+ 
++use html5ever::local_name;
++use js::context::JSContext;
++
++use crate::dom::bindings::codegen::Bindings::SVGRectElementBinding::SVGRectElementMethods;
+ use crate::dom::bindings::inheritance::Castable;
+-use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
+ use crate::dom::document::Document;
++use crate::dom::element::Element;
++use crate::dom::svg::svganimatedlength::SVGAnimatedLength;
+ use crate::dom::node::Node;
+ use crate::dom::node::virtualmethods::VirtualMethods;
+ use crate::dom::svg::svggeometryelement::SVGGeometryElement;
+@@ -16,6 +22,12 @@
+ #[dom_struct]
+ pub(crate) struct SVGRectElement {
+     svggeometryelement: SVGGeometryElement,
++    x: MutNullableDom<SVGAnimatedLength>,
++    y: MutNullableDom<SVGAnimatedLength>,
++    width: MutNullableDom<SVGAnimatedLength>,
++    height: MutNullableDom<SVGAnimatedLength>,
++    rx: MutNullableDom<SVGAnimatedLength>,
++    ry: MutNullableDom<SVGAnimatedLength>,
+ }
+ 
+ impl SVGRectElement {
+@@ -26,6 +38,12 @@
+     ) -> SVGRectElement {
+         SVGRectElement {
+             svggeometryelement: SVGGeometryElement::new_inherited(local_name, prefix, document),
++            x: Default::default(),
++            y: Default::default(),
++            width: Default::default(),
++            height: Default::default(),
++            rx: Default::default(),
++            ry: Default::default(),
+         }
+     }
+ 
+@@ -50,3 +68,48 @@
+         Some(self.upcast::<SVGGeometryElement>() as &dyn VirtualMethods)
+     }
+ }
++
++/// The lengths of a `<rect>` as objects: each reflects the attribute of its name.
++impl SVGRectElementMethods<crate::DomTypeHolder> for SVGRectElement {
++    /// <https://svgwg.org/svg2-draft/shapes.html#__svg__SVGRectElement__x>
++    fn X(&self, cx: &mut JSContext) -> DomRoot<SVGAnimatedLength> {
++        let element = self.upcast::<Element>();
++        self.x
++            .or_init(|| SVGAnimatedLength::new(cx, element, local_name!("x")))
++    }
++
++    /// <https://svgwg.org/svg2-draft/shapes.html#__svg__SVGRectElement__y>
++    fn Y(&self, cx: &mut JSContext) -> DomRoot<SVGAnimatedLength> {
++        let element = self.upcast::<Element>();
++        self.y
++            .or_init(|| SVGAnimatedLength::new(cx, element, local_name!("y")))
++    }
++
++    /// <https://svgwg.org/svg2-draft/shapes.html#__svg__SVGRectElement__width>
++    fn Width(&self, cx: &mut JSContext) -> DomRoot<SVGAnimatedLength> {
++        let element = self.upcast::<Element>();
++        self.width
++            .or_init(|| SVGAnimatedLength::new(cx, element, local_name!("width")))
++    }
++
++    /// <https://svgwg.org/svg2-draft/shapes.html#__svg__SVGRectElement__height>
++    fn Height(&self, cx: &mut JSContext) -> DomRoot<SVGAnimatedLength> {
++        let element = self.upcast::<Element>();
++        self.height
++            .or_init(|| SVGAnimatedLength::new(cx, element, local_name!("height")))
++    }
++
++    /// <https://svgwg.org/svg2-draft/shapes.html#__svg__SVGRectElement__rx>
++    fn Rx(&self, cx: &mut JSContext) -> DomRoot<SVGAnimatedLength> {
++        let element = self.upcast::<Element>();
++        self.rx
++            .or_init(|| SVGAnimatedLength::new(cx, element, local_name!("rx")))
++    }
++
++    /// <https://svgwg.org/svg2-draft/shapes.html#__svg__SVGRectElement__ry>
++    fn Ry(&self, cx: &mut JSContext) -> DomRoot<SVGAnimatedLength> {
++        let element = self.upcast::<Element>();
++        self.ry
++            .or_init(|| SVGAnimatedLength::new(cx, element, local_name!("ry")))
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgtextcontentelement.rs b/servo-script/dom/svg/svgtextcontentelement.rs
+--- a/servo-script/dom/svg/svgtextcontentelement.rs
++++ b/servo-script/dom/svg/svgtextcontentelement.rs
+@@ -6,8 +6,11 @@
+ use html5ever::{LocalName, Prefix};
+ use stylo_dom::ElementState;
+ 
++use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
++use crate::dom::bindings::codegen::Bindings::SVGTextContentElementBinding::SVGTextContentElementMethods;
+ use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::document::Document;
++use crate::dom::node::Node;
+ use crate::dom::node::virtualmethods::VirtualMethods;
+ use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
+ 
+@@ -49,3 +52,16 @@
+         Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
+     }
+ }
++
++impl SVGTextContentElementMethods<crate::DomTypeHolder> for SVGTextContentElement {
++    /// <https://svgwg.org/svg2-draft/text.html#__svg__SVGTextContentElement__getNumberOfChars>
++    ///
++    /// The element's text, counted in UTF-16 code units. (The specification counts the
++    /// characters that are laid out: where white space collapses or part of the text is
++    /// not displayed that is fewer than this.)
++    fn GetNumberOfChars(&self) -> i32 {
++        self.upcast::<Node>()
++            .GetTextContent()
++            .map_or(0, |text| text.str().encode_utf16().count() as i32)
++    }
++}

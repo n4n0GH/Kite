@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/kite-core", "crates/kite", "crates/kweb"]
+# (Servo's crates as kweb patches them: dependencies, not parts of Kite.)
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.10.19"
@@ -21,3 +23,12 @@ url = "2"
 # expensive too. Kite's own crates stay quick to rebuild.
 [profile.dev.package."*"]
 opt-level = 3
+
+# kweb's own changes to Servo (crates/kweb/servo-patches). The four crates they touch
+# are taken from third_party/servo, which `crates/kweb/servo-patches/prepare.sh` makes
+# from the published crates and the patches; it is not in git.
+[patch.crates-io]
+servo-script = { path = "third_party/servo/servo-script" }
+servo-script-bindings = { path = "third_party/servo/servo-script-bindings" }
+stylo = { path = "third_party/servo/stylo" }
+stylo_atoms = { path = "third_party/servo/stylo_atoms" }

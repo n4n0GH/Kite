@@ -1,0 +1,59 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/media_features.rs b/stylo/servo/media_features.rs
+--- a/stylo/servo/media_features.rs
++++ b/stylo/servo/media_features.rs
+@@ -159,8 +159,29 @@
+     Ratio::new(size.width.0 as f32, size.height.0 as f32)
+ }
+ 
++/// <https://drafts.csswg.org/mediaqueries-4/#color>
++///
++/// Bits per colour component of the output device. Servo paints 8-bit sRGB.
++fn eval_color(_: &Context) -> i32 {
++    8
++}
++
++/// <https://drafts.csswg.org/mediaqueries-4/#color-index>
++///
++/// Entries in the device's colour lookup table: none, it is not an indexed device.
++fn eval_color_index(_: &Context) -> i32 {
++    0
++}
++
++/// <https://drafts.csswg.org/mediaqueries-4/#monochrome>
++///
++/// Bits per pixel of a monochrome device: none, it is a colour device.
++fn eval_monochrome(_: &Context) -> i32 {
++    0
++}
++
+ /// A list with all the media features that Servo supports.
+-pub static MEDIA_FEATURES: [QueryFeatureDescription; 15] = [
++pub static MEDIA_FEATURES: [QueryFeatureDescription; 18] = [
+     feature!(
+         atom!("width"),
+         AllowsRanges::Yes,
+@@ -246,6 +267,24 @@
+         FeatureFlags::empty(),
+     ),
+     feature!(
++        atom!("color"),
++        AllowsRanges::Yes,
++        Evaluator::Integer(eval_color),
++        FeatureFlags::empty(),
++    ),
++    feature!(
++        atom!("color-index"),
++        AllowsRanges::Yes,
++        Evaluator::Integer(eval_color_index),
++        FeatureFlags::empty(),
++    ),
++    feature!(
++        atom!("monochrome"),
++        AllowsRanges::Yes,
++        Evaluator::Integer(eval_monochrome),
++        FeatureFlags::empty(),
++    ),
++    feature!(
+         atom!("prefers-color-scheme"),
+         AllowsRanges::No,
+         keyword_evaluator!(eval_prefers_color_scheme, PrefersColorScheme),

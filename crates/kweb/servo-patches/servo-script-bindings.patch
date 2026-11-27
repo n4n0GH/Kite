@@ -1,0 +1,128 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/Bindings.conf b/servo-script-bindings/codegen/Bindings.conf
+--- a/servo-script-bindings/codegen/Bindings.conf
++++ b/servo-script-bindings/codegen/Bindings.conf
+@@ -989,7 +989,20 @@
+     'no_gc': ['CompareDocumentPosition'],
+ },
+ 
++'SVGAnimatedLength': {
++    'cx': ['BaseVal', 'AnimVal'],
++},
++
++'SVGLength': {
++    'cx': ['SetValue', 'SetValueInSpecifiedUnits', 'SetValueAsString', 'NewValueSpecifiedUnits', 'ConvertToSpecifiedUnits'],
++},
++
++'SVGRectElement': {
++    'cx': ['X', 'Y', 'Width', 'Height', 'Rx', 'Ry'],
++},
++
+ 'NodeIterator': {
++    'weakReferenceable': True,
+     'cx': ['NextNode', 'PreviousNode'],
+     'cx_no_gc': ['GetFilter'],
+ },
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLIFrameElement.webidl b/servo-script-bindings/webidls/HTMLIFrameElement.webidl
+--- a/servo-script-bindings/webidls/HTMLIFrameElement.webidl
++++ b/servo-script-bindings/webidls/HTMLIFrameElement.webidl
+@@ -19,7 +19,7 @@
+   [CEReactions] attribute DOMString loading;
+   readonly attribute Document? contentDocument;
+   readonly attribute WindowProxy? contentWindow;
+-  // Document? getSVGDocument();
++  Document? getSVGDocument();
+ 
+   // also has obsolete members
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLObjectElement.webidl b/servo-script-bindings/webidls/HTMLObjectElement.webidl
+--- a/servo-script-bindings/webidls/HTMLObjectElement.webidl
++++ b/servo-script-bindings/webidls/HTMLObjectElement.webidl
+@@ -7,8 +7,8 @@
+ interface HTMLObjectElement : HTMLElement {
+   [HTMLConstructor] constructor();
+ 
+-  // [CEReactions]
+-  //         attribute DOMString data;
++  [CEReactions]
++           attribute USVString data;
+   [CEReactions]
+            attribute DOMString type;
+   // [CEReactions]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedLength.webidl b/servo-script-bindings/webidls/SVGAnimatedLength.webidl
+--- a/servo-script-bindings/webidls/SVGAnimatedLength.webidl
++++ b/servo-script-bindings/webidls/SVGAnimatedLength.webidl
+@@ -0,0 +1,10 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedLength
++[Exposed=Window]
++interface SVGAnimatedLength {
++  [SameObject] readonly attribute SVGLength baseVal;
++  [SameObject] readonly attribute SVGLength animVal;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGLength.webidl b/servo-script-bindings/webidls/SVGLength.webidl
+--- a/servo-script-bindings/webidls/SVGLength.webidl
++++ b/servo-script-bindings/webidls/SVGLength.webidl
+@@ -0,0 +1,28 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGLength
++[Exposed=Window]
++interface SVGLength {
++  // Length Unit Types
++  const unsigned short SVG_LENGTHTYPE_UNKNOWN = 0;
++  const unsigned short SVG_LENGTHTYPE_NUMBER = 1;
++  const unsigned short SVG_LENGTHTYPE_PERCENTAGE = 2;
++  const unsigned short SVG_LENGTHTYPE_EMS = 3;
++  const unsigned short SVG_LENGTHTYPE_EXS = 4;
++  const unsigned short SVG_LENGTHTYPE_PX = 5;
++  const unsigned short SVG_LENGTHTYPE_CM = 6;
++  const unsigned short SVG_LENGTHTYPE_MM = 7;
++  const unsigned short SVG_LENGTHTYPE_IN = 8;
++  const unsigned short SVG_LENGTHTYPE_PT = 9;
++  const unsigned short SVG_LENGTHTYPE_PC = 10;
++
++  readonly attribute unsigned short unitType;
++  [Throws] attribute float value;
++  [SetterThrows] attribute float valueInSpecifiedUnits;
++  [SetterThrows] attribute DOMString valueAsString;
++
++  [Throws] undefined newValueSpecifiedUnits(unsigned short unitType, float valueInSpecifiedUnits);
++  [Throws] undefined convertToSpecifiedUnits(unsigned short unitType);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGRectElement.webidl b/servo-script-bindings/webidls/SVGRectElement.webidl
+--- a/servo-script-bindings/webidls/SVGRectElement.webidl
++++ b/servo-script-bindings/webidls/SVGRectElement.webidl
+@@ -5,10 +5,10 @@
+ // https://svgwg.org/svg2-draft/shapes.html#InterfaceSVGRectElement
+ [Exposed=Window]
+ interface SVGRectElement : SVGGeometryElement {
+-  //[SameObject] readonly attribute SVGAnimatedLength x;
+-  //[SameObject] readonly attribute SVGAnimatedLength y;
+-  //[SameObject] readonly attribute SVGAnimatedLength width;
+-  //[SameObject] readonly attribute SVGAnimatedLength height;
+-  //[SameObject] readonly attribute SVGAnimatedLength rx;
+-  //[SameObject] readonly attribute SVGAnimatedLength ry;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedLength rx;
++  [SameObject] readonly attribute SVGAnimatedLength ry;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGTextContentElement.webidl b/servo-script-bindings/webidls/SVGTextContentElement.webidl
+--- a/servo-script-bindings/webidls/SVGTextContentElement.webidl
++++ b/servo-script-bindings/webidls/SVGTextContentElement.webidl
+@@ -12,7 +12,7 @@
+   // [SameObject] readonly attribute SVGAnimatedLength textLength;
+   // [SameObject] readonly attribute SVGAnimatedEnumeration lengthAdjust;
+ 
+-  // long getNumberOfChars();
++  long getNumberOfChars();
+   // float getComputedTextLength();
+   // float getSubStringLength(unsigned long charnum, unsigned long nchars);
+   // DOMPoint getStartPositionOfChar(unsigned long charnum);

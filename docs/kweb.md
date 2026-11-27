@@ -35,6 +35,10 @@ What kweb takes from each:
 Nothing ties Kite to Servo beyond `crates/kweb/src/engine.rs`. A part of Servo that
 has to be replaced can be, behind the same interface.
 
+Where Servo itself is wrong or lacks something, kweb changes Servo: as patches against
+the published crates, in `crates/kweb/servo-patches` (its README lists each one). They
+are fixes Servo should have too, kept in a form that can be sent upstream.
+
 ## How it is put together
 
 ```
@@ -56,7 +60,8 @@ has to be replaced can be, behind the same interface.
 |---|---|
 | `crates/kweb/src/lib.rs` | kweb's interface: `Engine`, `View`, `Event`, `Frame`, `Config`. No Servo type appears in it except the key names of a key press. |
 | `crates/kweb/src/engine.rs` | The engine's thread. The only file that uses Servo. |
-| `crates/kweb/examples/shot.rs` | Renders an address to a PNG without Kite: `cargo run -p kweb --example shot -- <url> <file.png>` |
+| `crates/kweb/examples/shot.rs` | Renders an address to a PNG without Kite, and can run a script in the page and print what it gives: `cargo run -p kweb --example shot -- <url> <file.png> [width height [script [wait-ms]]]` |
+| `crates/kweb/servo-patches/` | kweb's changes to Servo's own crates, and the scripts that apply them |
 | `crates/kite/src/kwebview.rs` | kweb for C++: one engine for the process, views as handles, events as JSON, Qt's keys turned into the web's. Hooks up Kite's content blocker and the clipboard. |
 | `crates/kite/cpp/kwebview.h`, `.cpp` | `KwebView`, the Qt Quick item: shows the newest picture, sends pointer, wheel and keys. Its properties and methods carry `WebEngineView`'s names. |
 | `crates/kite/qml/KwebPage.qml` | A tab's page while kweb shows it: tells the tab what the page does, and answers "not yet" for what kweb lacks. |
@@ -104,6 +109,10 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - `window.open` and links with a target open a tab shown by kweb.
 - Zoom with Ctrl and plus or minus, and Kite's other shortcuts while the page has the
   keyboard.
+- The context menu: Kite's own page menu, on a link, a picture, selected text, a field
+  and the page. Opening a link in a new tab from it.
+- Drop-down lists (`<select>`), also with groups, options that are switched off, and
+  several choices: by mouse and by keyboard.
 - Visits are recorded in the history.
 - Switching a tab between the engines.
 
@@ -122,7 +131,8 @@ walk through `WebTab.qml`):
 
 | Kite uses | In kweb |
 |---|---|
-| Context menu, select lists, colour and file pickers, `alert`/`confirm`/`prompt` | Servo asks for them; kweb dismisses them (`show_embedder_control` in `engine.rs`). To be shown with Kite's own menus and dialogs. |
+| Colour and file pickers, `alert`/`confirm`/`prompt` | Servo asks for them; kweb dismisses them (`show_embedder_control` in `engine.rs`). To be shown with Kite's own dialogs, as the context menu and drop-down lists are. |
+| Context menu entries | Cut, copy, paste, select all, the link and picture addresses, opening in tabs and windows, searching for the selection work. Undo, saving a link or picture, copying a picture, Inspect Element, Block Element and what extensions and plugins add to the menu do not. Servo says that text is selected somewhere in the page, not whether the click was on it. |
 | Downloads, Save Page | Servo has neither. |
 | Find in page | Servo has none (asked for upstream in November 2026). |
 | Print, PDF | Servo has neither. Kite's PDF viewer is QtWebEngine's. |
@@ -161,12 +171,28 @@ script worlds would have to be argued for as an embedding feature, not as extens
 
 Until then a tab that needs an extension is a QtWebEngine tab.
 
+## Acid3
+
+[Acid3](http://acid3.acidtests.org/) scores 93 of 100 in kweb. Servo 0.8.0 as published
+scores 83; the ten points are kweb's patches to Servo. Four of the seven that are left
+test behaviour the standards have since changed, which no current browser passes
+(Chrome scores 97 and Firefox 96, by Wikipedia's count). The other three need `<object>` to load documents,
+which Servo's does not do at all. `crates/kweb/servo-patches/README.md` has each
+subtest, what was wrong and what is left.
+
+To run it without Kite, with the list of subtests that fail:
+
+```sh
+cargo run -p kweb --example shot -- http://acid3.acidtests.org/ acid3.png 1024 768 \
+    'document.getElementById("score").textContent + " | " + log' 8000
+```
+
 ## Stages
 
 1. **A page in a tab.** Done on this branch.
-2. **A browser's basics:** context menu, select lists, dialogs, sign-in and permission
-   prompts, file pickers, input methods, proxy and language settings, an engine per
-   profile for private windows. All of it is kweb's and Kite's own work on top of what
+2. **A browser's basics:** the context menu and drop-down lists (done), dialogs,
+   sign-in and permission prompts, file pickers, input methods, proxy and language
+   settings, an engine per profile for private windows. All of it is kweb's and Kite's own work on top of what
    Servo already reports.
 3. **Painting on the GPU:** a rendering context of kweb's own that shares a texture
    with Qt's scene graph, instead of the copy.
@@ -185,9 +211,13 @@ Stages 5 and 6 are measured in years of Servo's progress, not in Kite releases.
 kweb is a Cargo feature of the `kite` crate, on by default on this branch:
 
 ```sh
-cargo build                              # Kite with kweb
+crates/kweb/servo-patches/prepare.sh        # once, and after a patch changed: Servo's crates with kweb's patches
+cargo build                                 # Kite with kweb
 cargo build -p kite --no-default-features   # Kite as before, QtWebEngine alone
 ```
+
+The first step makes `third_party/servo` (not in git). Cargo needs it to be there for
+any build of this workspace, also one without kweb.
 
 - The first build compiles Servo: about 850 crates. SpiderMonkey comes as a prebuilt
   archive that its build script downloads. Needs clang, cmake, Python and gperf.
