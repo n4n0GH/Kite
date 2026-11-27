@@ -999,7 +999,14 @@ QQC2.ApplicationWindow {
 
     // (`tab`: a page asking with window.print(), else the current one.)
     function printTab(tab) { app.printTab(tab || currentTab) }
-    function savePdf() { pdfDialog.open() }
+    // A page's title as a file's name.
+    function saveName(tab) { return (tab.title || "").replace(/[\/\\:*?"<>|]/g, "_") || "page" }
+    function savePdf() {
+        const t = currentTab
+        if (!t) return
+        app.askSaveAs({window: bw, title: "Save Page as PDF", filters: ["PDF (*.pdf)"], folder: app.saveAsFolder(privateMode), name: saveName(t) + ".pdf",
+            answered: path => { app.rememberSaveAs(bw.privateMode, path); if (t && t.view) app.savePdf(t, path) }})
+    }
 
     // ---- extension toolbar -------------------------------------------------------
     function refreshToolbar() { toolbarActions = JSON.parse(Extensions.toolbar(currentTab ? currentTab.tabId : -1, privateMode)) }
@@ -1009,16 +1016,23 @@ QQC2.ApplicationWindow {
     }
 
     function openFile() { openDialog.open() }
-    // Save Page As (Ctrl+S). A page is saved as one, in a format to choose. What
+    // Save page (Ctrl+S): into the downloads folder, without a question unless downloads
+    // are always asked about. Save Page As (Ctrl+Shift+S, the menus; `ask`): where the
+    // dialog says. A page is saved as one, in the format last chosen in that dialog. What
     // else a tab can show (a PDF document, a picture, a video, text) is saved as
     // the file it is, under its own name: an .html file of it would be the same
     // file, misnamed. The tab says which it has: the PDF viewer and the pages the
     // engine makes around a picture or a video answer with what they show. One
     // that doesn't answer in time (a page that hangs) is taken for a page.
     property int _saveAsked: 0
-    function savePage() {
+    property bool _saveAsks: false
+    function saveFormatOf(i) {
+        return i === 2 ? WebEngineDownloadRequest.MimeHtmlSaveFormat : i === 1 ? WebEngineDownloadRequest.SingleHtmlSaveFormat : WebEngineDownloadRequest.CompleteHtmlSaveFormat
+    }
+    function savePage(ask) {
         const t = currentTab
         if (!t) return
+        _saveAsks = !!ask
         const n = ++_saveAsked
         saveAnswerTimer.restart()
         // (In a world of Kite's own: also where the page's scripts are off.)
@@ -1031,8 +1045,25 @@ QQC2.ApplicationWindow {
         saveAnswerTimer.stop()
         if (!t || t !== currentTab) return
         type = String(type || "")
-        if (MediaFile.isPage(type)) saveDialog.open()
-        else app.saveShownFile(t, type)
+        if (!MediaFile.isPage(type)) { app.saveShownFile(t, type, _saveAsks); return }
+        const format = app.saveAsFormat(privateMode)
+        const name = saveName(t) + (format === 2 ? ".mhtml" : ".html")
+        if (!_saveAsks && !app.setting("downloads.askWhereToSave")) {
+            const path = Browser.uniqueDownloadPath(app.setting("downloads.directory"), name)
+            toast("Saving to " + path, "document-save")
+            t.view.save(path, saveFormatOf(format))
+            return
+        }
+        app.askSaveAs({window: bw, title: "Save Page As", folder: app.saveAsFolder(privateMode), name: name, filter: format,
+            filters: ["Web page, complete (*.html)", "Web page, HTML only (*.html)", "Single file (*.mhtml)"],
+            answered: (path, picked) => {
+                // The name's ending decides between a single file and a page with its
+                // files: it is what the file will be taken for, and the desktop
+                // portal's dialog (the Flatpak's) doesn't say which kind was picked.
+                const kind = /\.mht(ml)?$/i.test(path) ? 2 : picked === 2 ? 0 : picked
+                app.rememberSaveAs(bw.privateMode, path, kind)
+                if (t && t.view) t.view.save(path, bw.saveFormatOf(kind))
+            }})
     }
     Timer { id: saveAnswerTimer; interval: 1000; onTriggered: bw.savePageOfType(bw._saveAsked, bw.currentTab, "") }
     function openFindBar() { findBar.open() }
@@ -1099,7 +1130,8 @@ QQC2.ApplicationWindow {
         case "viewSource": if (t && !t.showsSource) openTab("view-source:" + t.url, {background: false, afterCurrent: true}); break
         case "pageInfo": if (t) app.showPageInfo(t); break
         case "print": printTab(); break
-        case "savePage": savePage(); break
+        case "savePage": savePage(false); break
+        case "savePageAs": savePage(true); break
         case "openFile": openDialog.open(); break
         case "devTools": if (t) t.toggleDevTools(); break
         case "bookmarkPage": if (locationBar) locationBar.toggleBookmark(); break
@@ -1754,29 +1786,6 @@ QQC2.ApplicationWindow {
         id: openDialog
         title: "Open File"
         onAccepted: bw.openTab(selectedFile.toString(), {background: false})
-    }
-    FileDialog {
-        id: saveDialog
-        title: "Save Page As"
-        fileMode: FileDialog.SaveFile
-        nameFilters: ["Web page, complete (*.html)", "Web page, HTML only (*.html)", "Single file (*.mhtml)"]
-        currentFile: "file://" + app.setting("downloads.directory") + "/" + ((bw.currentTab ? bw.currentTab.title : "page").replace(/[\/\\:*?"<>|]/g, "_") || "page") + ".html"
-        onAccepted: {
-            const fmt = selectedNameFilter.index === 2 ? WebEngineDownloadRequest.MimeHtmlSaveFormat
-                      : selectedNameFilter.index === 1 ? WebEngineDownloadRequest.SingleHtmlSaveFormat : WebEngineDownloadRequest.CompleteHtmlSaveFormat
-            bw.currentTab.view.save(selectedFile.toString().replace("file://", ""), fmt)
-        }
-    }
-    FileDialog {
-        id: pdfDialog
-        title: "Save Page as PDF"
-        fileMode: FileDialog.SaveFile
-        nameFilters: ["PDF (*.pdf)"]
-        currentFile: "file://" + app.setting("downloads.directory") + "/" + ((bw.currentTab ? bw.currentTab.title : "page").replace(/[\/\\:*?"<>|]/g, "_") || "page") + ".pdf"
-        onAccepted: {
-            const path = selectedFile.toString().replace("file://", "")
-            bw.app.savePdf(bw.currentTab, path)
-        }
     }
 
     Component.onCompleted: {

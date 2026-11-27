@@ -29,7 +29,7 @@ QQC2.MenuBar {
         ProfileMenu {}
         SessionMenu { win: menuBar.win }
         QQC2.MenuItem { text: "&Open File…"; icon.name: "document-open"; onTriggered: menuBar.win.openFile() }
-        QQC2.MenuItem { text: "&Save Page As…"; icon.name: "document-save-as"; onTriggered: menuBar.win.savePage() }
+        QQC2.MenuItem { text: "&Save Page As…"; icon.name: "document-save-as"; onTriggered: menuBar.win.savePage(true) }
         QQC2.MenuItem { text: "&Print…"; icon.name: "document-print"; onTriggered: menuBar.win.printTab() }
         QQC2.MenuItem { text: "Save Page as P&DF…"; icon.name: "application-pdf"; onTriggered: menuBar.win.savePdf() }
         QQC2.MenuSeparator {}

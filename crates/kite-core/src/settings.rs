@@ -150,6 +150,10 @@ pub fn defaults() -> Map<String, Value> {
         // Downloads
         "downloads.directory": downloads,
         "downloads.askWhereToSave": false,
+        // Where Save Page As was last pointed ("": the downloads folder) and the kind of
+        // file picked there: "complete" | "html" | "mhtml". Save page (Ctrl+S) saves that kind.
+        "downloads.saveAsFolder": "",
+        "downloads.saveAsFormat": "complete",
         "downloads.notifications": true,       // "Download complete" (and Plasma's download jobs)
         "downloads.notificationTimeout": 0,    // seconds a notification stays; 0 = the desktop's default
         "downloads.external": false,           // hand downloads to another program (external.rs)

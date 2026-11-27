@@ -62,7 +62,7 @@ QQC2.Menu {
     QQC2.MenuItem { visible: !menu.linkUrl && !menu.selection && !menu.mediaUrl && !menu.editable; height: visible ? implicitHeight : 0; text: "Back"; icon.name: "go-previous"; enabled: menu.tab && menu.tab.view.canGoBack; onTriggered: menu.tab.view.goBack() }
     QQC2.MenuItem { visible: !menu.linkUrl && !menu.selection && !menu.mediaUrl && !menu.editable; height: visible ? implicitHeight : 0; text: "Forward"; icon.name: "go-next"; enabled: menu.tab && menu.tab.view.canGoForward; onTriggered: menu.tab.view.goForward() }
     QQC2.MenuItem { visible: !menu.linkUrl && !menu.selection && !menu.mediaUrl && !menu.editable; height: visible ? implicitHeight : 0; text: "Bookmark Page"; icon.name: "bookmark-new"; onTriggered: { Browser.addBookmark(menu.tab.url, menu.tab.title, ""); menu.tab.window.toast("Bookmarked", "bookmarks") } }
-    QQC2.MenuItem { visible: !menu.linkUrl && !menu.selection && !menu.mediaUrl && !menu.editable; height: visible ? implicitHeight : 0; text: "Save Page As…"; icon.name: "document-save-as"; onTriggered: menu.tab.window.savePage() }
+    QQC2.MenuItem { visible: !menu.linkUrl && !menu.selection && !menu.mediaUrl && !menu.editable; height: visible ? implicitHeight : 0; text: "Save Page As…"; icon.name: "document-save-as"; onTriggered: menu.tab.window.savePage(true) }
 
     // Links
     QQC2.MenuItem { id: openLinkInTab; visible: menu.linkOpenable; height: visible ? implicitHeight : 0; text: "Open " + menu.linkNoun + " in New Tab"; icon.name: "tab-new"; onTriggered: menu.tab.window.openTab(menu.linkUrl, {background: !menu.tab.app.setting("tabs.switchToNewTabFromLink"), index: menu.tab.window.linkTabIndex(menu.tab), openerTabId: menu.tab.tabId, fromLink: true, container: menu.tab.container}) }

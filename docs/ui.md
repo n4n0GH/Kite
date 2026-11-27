@@ -149,9 +149,9 @@ settings it may not change, and plugins it may not switch, aren't listed.
 | Master password | `MasterPasswordDialog.qml` |
 | Save, rename and manage sessions, name one for tabs sent to it | `SessionDialogs.qml` |
 | Customize Toolbar | `CustomizeToolbarDialog.qml` |
-| Where to save a download | `SaveDialog.qml` |
+| Where to save a page, a tab's file, a download or a medium of Page Info's list | `SaveDialog.qml`, one made for each question by `Main.askSaveAs` (asked again, a dialog proposes the last file picked where dialogs come from the desktop portal, as in the Flatpak) |
 | Print | `crates/kite/cpp/print.cpp` (Qt's own dialog) |
-| Rename a tab group, open and save files | `BrowserWindow.qml` |
+| Rename a tab group, open a file | `BrowserWindow.qml` |
 
 ## Settings pages
 

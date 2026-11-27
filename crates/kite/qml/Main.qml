@@ -259,6 +259,7 @@ QtObject {
         {id: "pageInfo", group: "Page", name: "View page info", keys: []},
         {id: "print", group: "Page", name: "Print", keys: ["Ctrl+P"]},
         {id: "savePage", group: "Page", name: "Save page", keys: ["Ctrl+S"]},
+        {id: "savePageAs", group: "Page", name: "Save page as…", keys: ["Ctrl+Shift+S"]},
         {id: "openFile", group: "Page", name: "Open file", keys: ["Ctrl+O"]},
         {id: "devTools", group: "Page", name: "Developer tools", keys: ["F12", "Ctrl+Shift+I"]},
         {id: "saveSession", group: "Windows", name: "Save current session", keys: []},
@@ -1322,19 +1323,30 @@ QtObject {
             // (It couldn't start: Kite downloads the file itself.)
             if (activeWindow) activeWindow.toast("The external download manager couldn't take it: " + handed.error + ". Downloading in Kite instead.", "dialog-warning", 10000)
         }
-        const asked = !!shown || Date.now() < askUntil
+        const inPrivate = _privateDownloads.includes(download)
+        const asked = shown ? shown.ask : Date.now() < askUntil
         if (!shown) askUntil = 0
-        const dir = setting("downloads.directory")
+        const ask = asked || !!setting("downloads.askWhereToSave")
+        // (A tab's file goes by Save Page As: asked about where that was last pointed.)
+        const dir = shown && ask ? saveAsFolder(inPrivate) : setting("downloads.directory")
         const name = shown ? MediaFile.documentName(url, shown.type, download.suggestedFileName, download.savePageFormat !== WebEngineDownloadRequest.UnknownSaveFormat)
                            : pendingDownloadNames[url] || download.suggestedFileName || download.downloadFileName
         if (!shown) delete pendingDownloadNames[url]
         const path = Browser.uniqueDownloadPath(dir, name)
         download.downloadDirectory = path.substring(0, path.lastIndexOf("/"))
         download.downloadFileName = path.substring(path.lastIndexOf("/") + 1)
-        if (asked || setting("downloads.askWhereToSave")) {
-            dialog(_saveComp).ask(download)
+        if (ask) {
+            askSaveAs({title: "Save File", folder: download.downloadDirectory, name: download.downloadFileName,
+                answered: p => {
+                    download.downloadDirectory = p.substring(0, p.lastIndexOf("/"))
+                    download.downloadFileName = p.substring(p.lastIndexOf("/") + 1)
+                    if (shown) rememberSaveAs(inPrivate, p)
+                    startDownload(download)
+                },
+                cancelled: () => download.cancel()})
             return
         }
+        if (shown && activeWindow) activeWindow.toast("Saving to " + path, "document-save")
         startDownload(download)
     }
 
@@ -1342,10 +1354,11 @@ QtObject {
     // a picture, text; BrowserWindow.savePage). Of those the engine saves the
     // file itself, whichever format is asked for. Asked without a path it comes
     // to onDownloadRequested with the name it would give the file, which is then
-    // put to the user as for "Save Link As". `type`: the document's.
+    // put to the user as for "Save Link As" (`ask`), or saved in the downloads
+    // folder. `type`: the document's.
     property var _shownFileSaves: []
-    function saveShownFile(tab, type) {
-        _shownFileSaves = _shownFileSaves.filter(s => s.view !== tab.view).concat([{view: tab.view, type: type, until: Date.now() + 60000}])
+    function saveShownFile(tab, type, ask) {
+        _shownFileSaves = _shownFileSaves.filter(s => s.view !== tab.view).concat([{view: tab.view, type: type, ask: !!ask, until: Date.now() + 60000}])
         tab.view.save("", WebEngineDownloadRequest.SingleHtmlSaveFormat)
     }
     function takeShownFileSave(view) {
@@ -1490,7 +1503,37 @@ QtObject {
     }
     property Component _parentPasswordComp: Component { ParentPasswordDialog {} }
     function askParent(text, attempt, done) { dialog(_parentPasswordComp).ask(text, attempt, done) }
-    property Component _saveComp: Component { SaveDialog { onAccepted2: d => app.startDownload(d) } }
+    // A "save as" question (SaveDialog.qml), made for the one time. `o`: {title, folder,
+    // name, filters, filter (the index of the one to start with), window,
+    // answered(path, filter), cancelled()}.
+    property Component _saveComp: Component { SaveDialog {} }
+    function askSaveAs(o) {
+        const d = _saveComp.createObject(app, {title: o.title, answered: o.answered, cancelled: o.cancelled || null})
+        const over = o.window || activeWindow
+        if (over) d.parentWindow = over
+        if (o.filters) d.nameFilters = o.filters
+        if (o.filter) d.selectedNameFilter.index = o.filter
+        d.currentFolder = fileUrl(o.folder)
+        d.selectedFile = fileUrl(o.folder + "/" + o.name)
+        d.open()
+    }
+    // Save Page As starts in the folder it was last pointed at, with the kind of file
+    // picked then: both kept in the settings. What a private window picks is kept for
+    // the session only.
+    readonly property var saveFormats: ["complete", "html", "mhtml"]
+    property var _privateSaveAs: ({})
+    function saveAsFolder(inPrivate) {
+        const last = (inPrivate && _privateSaveAs.folder) || setting("downloads.saveAsFolder")
+        return last && Browser.folderExists(fileUrl(last)) ? last : setting("downloads.directory")
+    }
+    function saveAsFormat(inPrivate) { return Math.max(0, saveFormats.indexOf((inPrivate && _privateSaveAs.format) || setting("downloads.saveAsFormat"))) }
+    function rememberSaveAs(inPrivate, path, format) {
+        const folder = path.substring(0, path.lastIndexOf("/"))
+        const kind = format === undefined ? undefined : saveFormats[format]
+        if (inPrivate) { _privateSaveAs = {folder: folder, format: kind || _privateSaveAs.format}; return }
+        if (folder !== setting("downloads.saveAsFolder")) Browser.setSetting("downloads.saveAsFolder", JSON.stringify(folder))
+        if (kind && kind !== setting("downloads.saveAsFormat")) Browser.setSetting("downloads.saveAsFormat", JSON.stringify(kind))
+    }
     function unlockPasswords(cb) { dialog(_masterPasswordComp).ask(cb || (() => {})) }
     property var optionsDialog: null
     property Component _optionsComp: Component { ExtensionOptionsDialog {} }

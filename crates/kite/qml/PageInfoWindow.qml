@@ -111,22 +111,15 @@ ManagerWindow {
         return out
     }
     function saveOne(m) {
-        saveFile.item = m
-        saveFile.currentFile = "file://" + app.setting("downloads.directory") + "/" + MediaFile.fileName(m.url, m.kind)
-        saveFile.open()
+        const tab = w.tab
+        app.askSaveAs({window: w, title: "Save Media", folder: app.setting("downloads.directory"), name: MediaFile.fileName(m.url, m.kind),
+            answered: path => { if (w.tab && w.tab === tab) w.app.saveMedia(tab.view.profile, [{url: m.url, path: path, unique: false}]) }})
     }
     function saveAll() {
         saveFolder.currentFolder = "file://" + app.setting("downloads.directory")
         saveFolder.open()
     }
     function localPath(u) { return decodeURIComponent(u.toString().replace(/^file:\/\//, "")) }
-    FileDialog {
-        id: saveFile
-        property var item: null
-        title: "Save Media"
-        fileMode: FileDialog.SaveFile
-        onAccepted: if (w.tab && item) w.app.saveMedia(w.tab.view.profile, [{url: item.url, path: w.localPath(selectedFile), unique: false}])
-    }
     // (Each under its own name there, or one like it if that's taken.)
     FolderDialog {
         id: saveFolder

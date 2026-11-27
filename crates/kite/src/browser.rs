@@ -963,7 +963,8 @@ fn notify_bookmarks(fx: Value) {
 fn may_change_setting(key: &str) -> bool {
     use kite_core::parental::Permission;
     const LOOKS: [&str; 6] = ["window.", "devtools.", "speeddial.", "toolbar.", "appearance.", "tabs."];
-    const OPEN: [&str; 8] = ["shortcuts", "extensions.unpinned", "general.crashReportNotice", "general.welcome", "adblock.customRules", "browsing.fileFolderPath", "web.spellcheck", "web.spellcheckLanguages"];
+    // (The last two: what Save Page As notes of where it was used.)
+    const OPEN: [&str; 10] = ["shortcuts", "extensions.unpinned", "general.crashReportNotice", "general.welcome", "adblock.customRules", "browsing.fileFolderPath", "web.spellcheck", "web.spellcheckLanguages", "downloads.saveAsFolder", "downloads.saveAsFormat"];
     let p = &app().parental;
     if let Some(rest) = key.strip_prefix("plugins.") {
         // ("plugins.<id>.<setting>": ids have no dots.)

@@ -39,6 +39,7 @@ fn belongs_here(key: &str, value: &Value) -> bool {
     key.starts_with("window.")
         || key.starts_with("startpage.")
         || key == "downloads.directory"
+        || key == "downloads.saveAsFolder"
         || key == "browsing.safeBrowsingKey"
         // Whether this profile has seen its welcome page.
         || key == "general.welcome"
