@@ -177,7 +177,8 @@ Until then a tab that needs an extension is a QtWebEngine tab.
 scores 83; the thirteen points are kweb's patches to Servo. The four that are left
 test behaviour the standards have since changed, which no current browser passes
 (Chrome scores 97 and Firefox 96, by Wikipedia's count). The picture the test draws
-is not the reference rendering yet. `crates/kweb/servo-patches/README.md` has each
+differs from the reference rendering in the score and two boxes (those four
+subtests) and in one line of text that needs `:visited`, which Servo does not have. `crates/kweb/servo-patches/README.md` has each
 subtest, what was wrong, how `<object>` got to load documents, and the limits of the
 fixes.
 

@@ -164,8 +164,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use std::default::Default;
  
  use dom_struct::dom_struct;
-@@ -13,20 +14,124 @@
+@@ -11,22 +12,149 @@
+ use pixels::RasterImage;
+ use script_bindings::cell::DomRefCell;
  use servo_arc::Arc;
++use servo_url::ServoUrl;
  use style::attr::{AttrValue, LengthOrPercentageOrAuto};
  
 +use html5ever::ns;
@@ -189,6 +192,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::html::htmlelement::HTMLElement;
  use crate::dom::html::htmlformelement::{FormControl, HTMLFormElement};
 +use crate::dom::html::htmliframeelement::HTMLIFrameElement;
++use crate::dom::html::htmlimageelement::HTMLImageElement;
 +use crate::dom::html::htmlslotelement::HTMLSlotElement;
  use crate::dom::node::virtualmethods::VirtualMethods;
 -use crate::dom::node::{Node, NodeTraits};
@@ -203,33 +207,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +/// What an `<object>` shows.
 +///
 +/// <https://html.spec.whatwg.org/multipage/#the-object-element> lets it show a picture,
-+/// a document or its own children (its fallback content). Of these it shows a document,
-+/// or else the fallback content: pictures are not loaded into it yet.
++/// a document or its own children (its fallback content), by what its `data` turns out
++/// to be.
 +#[derive(Clone, Copy, JSTraceable, MallocSizeOf, PartialEq)]
 +enum Content {
 +    /// The element's children.
 +    Fallback,
-+    /// A document is on its way. Nothing is shown.
++    /// The resource is on its way. Nothing is shown.
 +    Loading,
 +    /// A document, in a nested browsing context.
 +    Document,
++    /// A picture.
++    Image,
 +}
 +
-+/// An `<object>`'s own shadow tree, made when it first has a document to load.
++/// An `<object>`'s own shadow tree, made when it first has something to load.
 +///
-+/// The document is shown by an iframe in this tree, which brings all a nested browsing
++/// A document is shown by the iframe in this tree, which brings all a nested browsing
 +/// context needs. To pages the object stands for it: `contentDocument` and
 +/// `contentWindow` are the iframe's, the document's `frameElement` is the object, and
-+/// the object fires `load` and `error`. The fallback content is shown by assigning the
-+/// element's children to the slot, and hidden by leaving the slot empty.
++/// the object fires `load` and `error`. A picture is shown by the `<img>`, which fires
++/// its events at the element it is inside of (as the one of `<input type=image>` does).
++/// The fallback content is shown by assigning the element's children to the slot, and
++/// hidden by leaving the slot empty.
++///
++/// The iframe also does the fetching: what the resource is cannot be known before it
++/// has arrived, so it is loaded into the iframe, out of sight, and `frame_loaded` looks
++/// at what came.
 +#[derive(Clone, JSTraceable, MallocSizeOf)]
 +#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 +struct ShadowTree {
 +    root: Dom<ShadowRoot>,
 +    fallback: Dom<HTMLSlotElement>,
-+    /// In the tree while a document is shown or loading, out of it otherwise.
++    /// In the tree while a document is shown or the resource is loading.
 +    frame: Dom<HTMLIFrameElement>,
++    /// In the tree while a picture is shown.
++    image: Dom<HTMLImageElement>,
 +}
++
++/// The inner iframe while the resource loads, and while it shows a document. (An iframe
++/// has a border of its own; an object has none.)
++const FRAME_LOADING: &str = "border: none; display: none";
++const FRAME_SHOWN: &str = "border: none";
 +
 +impl UAShadowRoot<ShadowTree> for HTMLObjectElement {
 +    fn store_for_shadow_tree(&self, cx: &mut JSContext, shadow_root: DomRoot<ShadowRoot>) {
@@ -242,12 +261,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +        let frame = self.create_element_in_ua_shadowroot(cx, local_name!("iframe"));
 +        let frame = DomRoot::downcast::<HTMLIFrameElement>(frame).unwrap();
-+        // (An iframe has a border of its own; an object has none.)
-+        frame.upcast::<Element>().set_string_attribute(
-+            cx,
-+            &local_name!("style"),
-+            DOMString::from_static("border: none"),
-+        );
++
++        let image = self.create_element_in_ua_shadowroot(cx, local_name!("img"));
++        let image = DomRoot::downcast::<HTMLImageElement>(image).unwrap();
 +
 +        let _ = self
 +            .shadow_tree
@@ -256,6 +272,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                root: shadow_root.as_traced(),
 +                fallback: fallback.as_traced(),
 +                frame: frame.as_traced(),
++                image: image.as_traced(),
 +            });
 +    }
 +
@@ -264,26 +281,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +}
 +
-+/// Whether a resource of this type is shown as a document of its own.
-+fn is_document_type(mime_type: &str) -> bool {
-+    let essence = mime_type
++fn essence(mime_type: &str) -> String {
++    mime_type
 +        .split(';')
 +        .next()
 +        .unwrap_or("")
 +        .trim()
-+        .to_ascii_lowercase();
++        .to_ascii_lowercase()
++}
++
++/// Whether a resource of this type is shown as a document of its own.
++fn is_document_type(mime_type: &str) -> bool {
++    let essence = essence(mime_type);
 +    matches!(
 +        essence.as_str(),
 +        "text/html" | "application/xhtml+xml" | "image/svg+xml" | "text/xml" | "application/xml" | "text/plain"
 +    ) || essence.ends_with("+xml")
 +}
 +
-+/// Whether an address names, by its ending, something that is not a document: a picture,
-+/// sound, video or a plugin's file. Those are not fetched to find out.
-+fn names_something_else_than_a_document(path: &str) -> bool {
-+    const ENDINGS: [&str; 22] = [
-+        "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "apng", "tif", "tiff", "pdf",
-+        "swf", "mp4", "webm", "ogv", "mov", "mp3", "ogg", "wav", "flac", "class",
++/// Whether a resource of this type is shown as a picture. (An SVG file is a document.)
++fn is_image_type(mime_type: &str) -> bool {
++    essence(mime_type).starts_with("image/") && !is_document_type(mime_type)
++}
++
++/// Whether an address names a picture by its ending: a guess, for where the resource
++/// itself cannot be looked at.
++fn names_a_picture(path: &str) -> bool {
++    const ENDINGS: [&str; 11] = [
++        "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "apng", "tif", "tiff",
 +    ];
 +    path.rsplit_once('.')
 +        .is_some_and(|(_, ending)| ENDINGS.contains(&ending.to_ascii_lowercase().as_str()))
@@ -292,7 +317,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[dom_struct]
  pub(crate) struct HTMLObjectElement {
      htmlelement: HTMLElement,
-@@ -35,6 +140,8 @@
+@@ -35,6 +163,8 @@
      image: DomRefCell<Option<Arc<RasterImage>>>,
      form_owner: MutNullableDom<HTMLFormElement>,
      validity_state: MutNullableDom<ValidityState>,
@@ -301,7 +326,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HTMLObjectElement {
-@@ -48,6 +155,8 @@
+@@ -48,6 +178,8 @@
              image: DomRefCell::new(None),
              form_owner: Default::default(),
              validity_state: Default::default(),
@@ -310,7 +335,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -69,27 +178,195 @@
+@@ -69,27 +201,229 @@
      }
  }
  
@@ -318,74 +343,80 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -    fn process_data_url(&self);
 -}
 +impl HTMLObjectElement {
-+    /// The address of the document this element is to show, as far as its attributes
-+    /// tell: none without a `data` attribute, with a `type` that is not a document's,
-+    /// with an address of a kind that is not loaded into a frame, or with one that by
-+    /// its ending is a picture or the like.
++    /// The address of what this element is to show, as far as its attributes tell: none
++    /// without a `data` attribute, with a `type` that is neither a document's nor a
++    /// picture's, or with an address of a kind that is not loaded into a frame.
 +    ///
 +    /// <https://html.spec.whatwg.org/multipage/#the-object-element> fetches the resource
-+    /// and decides by what arrives. Here the nested browsing context does the fetching,
-+    /// so what can be told beforehand is told here, and `frame_loaded` looks at what
-+    /// arrived.
-+    fn document_address(&self) -> Option<String> {
++    /// and decides by what arrives; so does this, in `frame_loaded`. An address's ending
++    /// says nothing: a file named like a picture can be a page.
++    fn resource_address(&self) -> Option<ServoUrl> {
 +        let element = self.upcast::<Element>();
 +        let data = element.get_attribute_string_value(&local_name!("data"))?;
 +        if data.trim().is_empty() {
 +            return None;
 +        }
++        let supported = |type_: &str| is_document_type(type_) || is_image_type(type_);
 +        let type_ = element.get_attribute_string_value(&local_name!("type"));
-+        if type_.as_ref().is_some_and(|type_| !is_document_type(type_)) {
++        if type_.as_ref().is_some_and(|type_| !supported(type_)) {
 +            return None;
 +        }
 +        let url = self.owner_document().base_url().join(&data).ok()?;
 +        match url.scheme() {
-+            "http" | "https" | "file" | "blob" => {
-+                if type_.is_none() && names_something_else_than_a_document(url.path()) {
-+                    return None;
-+                }
-+            },
++            "http" | "https" | "file" | "blob" => {},
 +            // (data:<type>[;…],<content>)
 +            "data" => {
 +                let media_type = url.path().split(',').next().unwrap_or("");
-+                if type_.is_none() && !is_document_type(media_type) {
++                if type_.is_none() && !supported(media_type) {
 +                    return None;
 +                }
 +            },
 +            // (Nor a script: a javascript: address is not run from here.)
 +            _ => return None,
 +        }
-+        Some(url.into_string())
++        Some(url)
 +    }
- 
--impl ProcessDataURL for &HTMLObjectElement {
--    // Makes the local `data` member match the status of the `data` attribute and starts
--    /// prefetching the image. This method must be called after `data` is changed.
--    fn process_data_url(&self) {
-+    /// Makes what the element shows follow its attributes: starts loading the document
-+    /// they name, or shows the fallback content if they name none.
++
++    fn tree(
++        &self,
++        cx: &mut JSContext,
++    ) -> (
++        DomRoot<ShadowRoot>,
++        DomRoot<HTMLSlotElement>,
++        DomRoot<HTMLIFrameElement>,
++        DomRoot<HTMLImageElement>,
++    ) {
++        let tree = self.shadow_tree(cx);
++        (
++            DomRoot::from_ref(&*tree.root),
++            DomRoot::from_ref(&*tree.fallback),
++            DomRoot::from_ref(&*tree.frame),
++            DomRoot::from_ref(&*tree.image),
++        )
++    }
++
++    /// Makes what the element shows follow its attributes: starts loading what they
++    /// name, or shows the fallback content if they name nothing.
 +    fn update_content(&self, cx: &mut JSContext) {
-+        let Some(address) = self.document_address() else {
++        let Some(address) = self.resource_address() else {
 +            self.show_fallback(cx);
 +            return;
 +        };
 +
-+        let (root, fallback, frame) = {
-+            let tree = self.shadow_tree(cx);
-+            (
-+                DomRoot::from_ref(&*tree.root),
-+                DomRoot::from_ref(&*tree.fallback),
-+                DomRoot::from_ref(&*tree.frame),
-+            )
-+        };
++        let (root, fallback, frame, image) = self.tree(cx);
 +
-+        // No fallback content while a document is shown or on its way.
++        // No fallback content, and no picture of before, while the resource is on its way.
 +        fallback.Assign(cx, vec![]);
++        image.upcast::<Node>().remove_self(cx);
 +        self.content.set(Content::Loading);
 +
-+        self.size_frame(cx, &frame);
-+        frame
-+            .upcast::<Element>()
-+            .set_string_attribute(cx, &local_name!("src"), address.into());
++        let frame_element = frame.upcast::<Element>();
++        frame_element.set_string_attribute(
++            cx,
++            &local_name!("style"),
++            DOMString::from_static(FRAME_LOADING),
++        );
++        frame_element.set_string_attribute(cx, &local_name!("src"), address.into_string().into());
 +        if frame.upcast::<Node>().GetParentNode().is_none() {
 +            root.upcast::<Node>()
 +                .AppendChild(cx, frame.upcast::<Node>())
@@ -393,24 +424,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +
-+    /// Shows the element's children, and lets go of a document that was shown.
++    /// Shows the element's children, and lets go of a document or picture that was shown.
 +    fn show_fallback(&self, cx: &mut JSContext) {
 +        self.content.set(Content::Fallback);
 +
-+        // An element that never had a document to load has no tree of its own: its
++        // An element that never had anything to load has no tree of its own: its
 +        // children are shown as any element's are.
-+        let tree = self.shadow_tree.borrow().as_ref().map(|tree| {
-+            (
-+                DomRoot::from_ref(&*tree.fallback),
-+                DomRoot::from_ref(&*tree.frame),
-+            )
-+        });
-+        let Some((fallback, frame)) = tree else {
++        if self.shadow_tree.borrow().is_none() {
 +            return;
-+        };
-+
++        }
++        let (_, fallback, frame, image) = self.tree(cx);
+ 
+-impl ProcessDataURL for &HTMLObjectElement {
+-    // Makes the local `data` member match the status of the `data` attribute and starts
+-    /// prefetching the image. This method must be called after `data` is changed.
+-    fn process_data_url(&self) {
 +        // (Taking the iframe out of the tree destroys its browsing context.)
 +        frame.upcast::<Node>().remove_self(cx);
++        image.upcast::<Node>().remove_self(cx);
 +
 +        let mut children = vec![];
 +        for child in self.upcast::<Node>().children() {
@@ -423,25 +454,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        fallback.Assign(cx, children);
 +    }
 +
-+    /// The iframe that shows the document takes the size the element's attributes give.
++    /// The iframe or picture inside takes the size the element's attributes give.
 +    /// (A size the element has by a style sheet does not reach it.)
-+    fn size_frame(&self, cx: &mut JSContext, frame: &HTMLIFrameElement) {
++    fn size(&self, cx: &mut JSContext, inner: &Element) {
          let element = self.upcast::<Element>();
-+        let frame = frame.upcast::<Element>();
 +        for name in [local_name!("width"), local_name!("height")] {
 +            match element.get_attribute_string_value(&name) {
-+                // (As a dimension: that is the form layout reads an iframe's size in.)
-+                Some(value) => frame.set_attribute(cx, &name, AttrValue::from_dimension(value)),
++                // (As a dimension: that is the form layout reads these sizes in.)
++                Some(value) => inner.set_attribute(cx, &name, AttrValue::from_dimension(value)),
 +                None => {
-+                    frame.remove_attribute(cx, &ns!(), &name);
++                    inner.remove_attribute(cx, &ns!(), &name);
 +                },
 +            }
 +        }
 +    }
-+
-+    /// The iframe of the shadow tree, while it shows a document or loads one.
+ 
+-        // TODO: support other values
+-        if let (None, Some(_uri)) = (
+-            element.get_attribute_string_value(&local_name!("type")),
+-            element.get_attribute_string_value(&local_name!("data")),
+-        ) {
+-            // TODO(gw): Prefetch the image here.
++    /// The iframe of the shadow tree, while it shows a document or loads the resource.
 +    fn frame(&self) -> Option<DomRoot<HTMLIFrameElement>> {
-+        if self.content.get() == Content::Fallback {
++        if !matches!(self.content.get(), Content::Loading | Content::Document) {
 +            return None;
 +        }
 +        self.shadow_tree
@@ -450,46 +486,69 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .map(|tree| DomRoot::from_ref(&*tree.frame))
 +    }
 +
-+    /// The iframe that loads this element's document has finished: by
++    /// The iframe that loads this element's resource has finished: by
 +    /// `HTMLIFrameElement::run_iframe_load_event_steps`.
 +    ///
 +    /// The last steps of <https://html.spec.whatwg.org/multipage/#the-object-element>:
-+    /// a load that failed fires `error` and shows the fallback content; a resource that
-+    /// is not a document shows the fallback content; a document fires `load`.
++    /// a load that failed fires `error` and shows the fallback content; a document
++    /// stays and `load` is fired; a picture is handed to the `<img>`, which fires `load`
++    /// at this element once it has it; anything else shows the fallback content.
 +    pub(crate) fn frame_loaded(&self, cx: &mut JSContext) {
-+        let Some(frame) = self.frame() else {
++        let (Some(frame), Some(address)) = (self.frame(), self.resource_address()) else {
 +            return;
 +        };
 +
-+        // (A document of another origin cannot be looked at: it counts as loaded.)
-+        let mut failed = false;
-+        let mut is_document = true;
-+        if let Some(document) = frame.GetContentDocument() {
-+            // The empty document an iframe starts with is not the one asked for.
-+            if document.url().as_str() == "about:blank" &&
-+                self.document_address().as_deref() != Some("about:blank")
-+            {
-+                return;
-+            }
-+            failed = document.shows_load_error() ||
-+                document.status_code().is_some_and(|status| status >= 400);
-+            is_document = is_document_type(&document.ContentType().str());
-+        }
- 
--        // TODO: support other values
--        if let (None, Some(_uri)) = (
--            element.get_attribute_string_value(&local_name!("type")),
--            element.get_attribute_string_value(&local_name!("data")),
--        ) {
--            // TODO(gw): Prefetch the image here.
++        let (failed, is_document, is_image) = match frame.GetContentDocument() {
++            Some(document) => {
++                // The empty document an iframe starts with is not the one asked for.
++                if document.url().as_str() == "about:blank" && address.as_str() != "about:blank" {
++                    return;
++                }
++                let type_ = document.ContentType();
++                (
++                    document.shows_load_error() ||
++                        document.status_code().is_some_and(|status| status >= 400),
++                    is_document_type(&type_.str()),
++                    is_image_type(&type_.str()),
++                )
++            },
++            // A document of another origin cannot be looked at. It counts as loaded, and
++            // as a document unless the address has a picture's name.
++            None => {
++                let is_image = names_a_picture(address.path());
++                (false, !is_image, is_image)
++            },
++        };
++
 +        if failed {
 +            self.show_fallback(cx);
 +            self.upcast::<EventTarget>().fire_event(cx, atom!("error"));
-+        } else if !is_document {
-+            self.show_fallback(cx);
-+        } else {
++        } else if is_document {
 +            self.content.set(Content::Document);
++            self.size(cx, frame.upcast());
++            frame.upcast::<Element>().set_string_attribute(
++                cx,
++                &local_name!("style"),
++                DOMString::from_static(FRAME_SHOWN),
++            );
 +            self.upcast::<EventTarget>().fire_event(cx, atom!("load"));
++        } else if is_image {
++            let (root, _, _, image) = self.tree(cx);
++            self.content.set(Content::Image);
++            frame.upcast::<Node>().remove_self(cx);
++            self.size(cx, image.upcast());
++            image.upcast::<Element>().set_string_attribute(
++                cx,
++                &local_name!("src"),
++                address.into_string().into(),
++            );
++            if image.upcast::<Node>().GetParentNode().is_none() {
++                root.upcast::<Node>()
++                    .AppendChild(cx, image.upcast::<Node>())
++                    .unwrap();
++            }
++        } else {
++            self.show_fallback(cx);
          }
      }
  }
@@ -519,7 +578,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#dom-object-type
      make_getter!(Type, "type");
  
-@@ -189,9 +466,17 @@
+@@ -189,11 +523,26 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          match *attr.local_name() {
@@ -532,15 +591,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                // shows its fallback content whatever its type.)
 +                if self.upcast::<Element>().has_attribute(&local_name!("data")) {
 +                    self.update_content(cx);
-+                }
-+            },
-+            local_name!("width") | local_name!("height") => {
-+                if let Some(frame) = self.frame() {
-+                    self.size_frame(cx, &frame);
                  }
              },
++            local_name!("width") | local_name!("height") => match self.content.get() {
++                Content::Document => {
++                    if let Some(frame) = self.frame() {
++                        self.size(cx, frame.upcast());
++                    }
++                },
++                Content::Image => {
++                    let (_, _, _, image) = self.tree(cx);
++                    self.size(cx, image.upcast());
++                },
++                Content::Fallback | Content::Loading => {},
++            },
              local_name!("form") => {
-@@ -201,6 +486,15 @@
+                 self.form_attribute_mutated(cx, mutation);
+             },
+@@ -201,6 +550,15 @@
          }
      }
  

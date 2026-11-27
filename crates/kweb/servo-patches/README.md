@@ -36,34 +36,37 @@ which Servo 0.8.0 scores 83 on and kweb 96. The number is Acid3's subtest.
 | 75 | `SVGRectElement` had none of its lengths (`x`, `y`, `width`, `height`, `rx`, `ry`) | They are there, as `SVGAnimatedLength` with `SVGLength` values that reflect the attributes | `servo-script`: `dom/svg/svglength.rs`, `svganimatedlength.rs` (new), `svgrectelement.rs`; bindings: two new `.webidl` files and `SVGRectElement.webidl` |
 | 77 | `SVGTextContentElement.getNumberOfChars()` did not exist | Counts the element's text | `servo-script`: `dom/svg/svgtextcontentelement.rs`; bindings: `webidls/SVGTextContentElement.webidl` |
 | 80 | An end tag that did not match the open element was passed over in XML, and scripts after it ran | A fatal error: nothing after it is added to the document or run | `servo-script`: `dom/servoparser/mod.rs`, `xml.rs`, `html.rs` |
-| 69, 74, 79 | `<object>` never loaded anything: no nested page, no `load` event, no `contentDocument` | An `<object>` whose `data` names a document shows it, see below | `servo-script`: `dom/html/embedded_content/htmlobjectelement.rs`, `htmliframeelement.rs`, `dom/window/window.rs`, `dom/document/document.rs`, `dom/servoparser/mod.rs`; bindings: `webidls/HTMLObjectElement.webidl` |
+| 69, 74, 79, and 16's picture | `<object>` never loaded anything: no nested page, no picture, no `load` event, no `contentDocument` | An `<object>` shows the document or picture its `data` names, see below | `servo-script`: `dom/html/embedded_content/htmlobjectelement.rs`, `htmliframeelement.rs`, `dom/window/window.rs`, `dom/document/document.rs`, `dom/servoparser/mod.rs`; bindings: `webidls/HTMLObjectElement.webidl` |
 | 69 | An SVG file that was navigated to (in a tab, a frame, an `<object>`) became a page with a picture in it, without the file's elements | It is an XML document, as the standard has it | `servo-script`: `event_loop/script_thread.rs`, `dom/servoparser/mod.rs` |
 | 74 | `getSVGDocument()` did not exist on `<iframe>` and `<object>` | There on both | `servo-script`: `dom/html/embedded_content/htmliframeelement.rs`, `htmlobjectelement.rs`; bindings: `webidls/HTMLIFrameElement.webidl`, `HTMLObjectElement.webidl` |
 
-### How `<object>` shows a document
+### How `<object>` shows a document or a picture
 
 All that a nested page needs (a browsing context, a pipeline, its place in the
 constellation) Servo has for `<iframe>`, in about twenty files that know only that
 element. An `<object>` gets it by having an `<iframe>` of its own: in a shadow tree
 that belongs to the engine (as `<details>` and the form controls have one), made when
-the element first has a document to load.
+the element first has something to load. An `<img>` in the same tree shows a picture.
 
+- **What it is, is decided by what arrives**, as the standard has it, not by the
+  address: Acid3's `support-b.png` is an HTML page. The iframe does the fetching, out
+  of sight (`display: none`). When it has loaded, `frame_loaded` looks at the result:
+  a failed load or a status from 400 fires `error` and shows the fallback content; a
+  document (HTML, XML, SVG, plain text) stays in the iframe, which is then shown; a
+  picture is handed to the `<img>` and the iframe is dropped; anything else shows the
+  fallback content.
+- **What is not fetched at all:** an element without a `data` attribute, with a `type`
+  that is neither a document's nor a picture's, or with an address that is not `http`,
+  `https`, `file`, `blob` or `data` (never `javascript:`).
 - **To pages the object is the container.** `contentDocument`, `contentWindow` and
   `getSVGDocument()` are the inner iframe's. The nested page's `frameElement` is the
-  object. The object fires `load`, or `error`. The iframe cannot be found from the page:
-  the shadow tree is closed, and `shadowRoot` is null.
+  object. The object fires `load`, or `error`; for a picture the `<img>` fires them at
+  it, as the one inside `<input type=image>` does. Neither inner element can be found
+  from the page: the shadow tree is closed, and `shadowRoot` is null.
 - **Fallback content** (the element's children) is in a slot of that tree: assigned to
-  it when there is no document to show, left out of it while one is shown or loading.
-  An object that never had a document to load has no shadow tree at all and is what it
-  was before.
-- **What is loaded.** The standard fetches the resource and decides by what arrives.
-  Here the iframe does the fetching, so the element decides in two steps. Before:
-  only with a `data` attribute; not with a `type` that is not a document's; only
-  `http`, `https`, `file`, `blob` and `data` addresses (never `javascript:`); not what
-  by its ending is a picture, sound, video or a plugin's file. After the iframe has
-  loaded: a failed load or a status from 400 fires `error` and shows the fallback
-  content; something that is not a document (HTML, XML, SVG, plain text) shows the
-  fallback content.
+  it when there is nothing to show, left out of it while something is shown or
+  loading. An object that never had anything to load has no shadow tree at all and is
+  what it was before.
 
 Known limits of these fixes:
 
@@ -77,14 +80,14 @@ Known limits of these fixes:
   message in its place.
 - Of what xml5ever reports, only the mismatched end tag is taken as fatal. Its other
   messages are not all well-formedness errors.
-- **`<object>` shows documents only.** A picture as its `data` is not shown: the
-  fallback content is, as before. (Acid3's own picture needs that, in its subtest 16's
-  markup: the word "FAIL" it draws is this.)
-- **An `<object>`'s size** follows its `width` and `height` attributes, else it is 300
-  by 150. A size given by a style sheet does not reach the document inside, and the
-  element is an inline box around it rather than a box of that size itself.
-- **A document of another origin** in an `<object>` cannot be looked at after loading,
-  so it is taken as loaded whatever it is.
+- **A picture in an `<object>` is fetched twice**: once by the iframe that finds out
+  what it is, then by the `<img>`, which as a rule gets it from the cache.
+- **An `<object>`'s size** follows its `width` and `height` attributes; without them a
+  document is 300 by 150 and a picture its own size. A size given by a style sheet
+  does not reach what is inside, and the element is an inline box around it rather
+  than a box of that size itself (its `offsetHeight` is a line's).
+- **A resource of another origin** in an `<object>` cannot be looked at after loading.
+  It is taken as loaded, and as a document unless its address ends like a picture's.
 - **An SVG file as a document** is drawn by the same code as an `<svg>` element in a
   page. Its scripts run now, which they did not while it was a picture.
 
@@ -96,7 +99,15 @@ Known limits of these fixes:
 | 35 | An element without a parent matches `:first-child`: Selectors 4 says so | Not to be fixed |
 
 So 96 is the most a browser following today's standards can score; Chrome scores 97
-and Firefox 96 (by Wikipedia's Acid3 article, November 2026). The picture Acid3 draws
-is not the reference rendering in kweb: scoring is one half of the test, and the
-rendering half still fails (pictures in `<object>`, and more that has not been looked
-into).
+and Firefox 96 (by Wikipedia's Acid3 article, November 2026).
+
+### The picture
+
+Scoring is one half of Acid3; the other is that the page looks like its reference
+rendering. Against that rendering, drawn by kweb itself, this is what differs:
+
+| What | Why |
+|---|---|
+| "96/100", and the second and third box grey | The four subtests above |
+| "YOU SHOULD NOT SEE THIS AT ALL" in red, top left | It is a link the test has just visited, styled white with `:visited`. Servo matches `:visited` never: it keeps no record of visited links. To do it right the record is the browser's history, and what a page can read of a visited link's style has to be held back, or any page can ask which sites were visited. |
+| The underline of the link in the last line, by one pixel | Not looked into |
