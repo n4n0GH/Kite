@@ -92,6 +92,52 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      Some(BackgroundLayer {
          common,
          bounds,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/clip.rs b/servo-layout/display_list/clip.rs
+--- a/servo-layout/display_list/clip.rs
++++ b/servo-layout/display_list/clip.rs
+@@ -76,6 +76,42 @@
+         id
+     }
+ 
++    /// The corners of a `clip-path: polygon()`, in the coordinates the element is laid
++    /// out in. None for any other clip path.
++    pub(super) fn polygon_of_clip_path(
++        clip_path: &ClipPath,
++        box_fragment: &BoxFragmentWithStyle<'_>,
++        containing_block_origin: PhysicalPoint<Au>,
++    ) -> Option<Vec<LayoutPoint>> {
++        let ClipPath::Shape(shape, geometry_box) = clip_path else {
++            return None;
++        };
++        let BasicShape::Polygon(polygon) = &**shape else {
++            return None;
++        };
++        let fragment_builder = BuilderForBoxFragment::new(box_fragment, containing_block_origin);
++        let reference_box = match geometry_box {
++            ShapeGeometryBox::ShapeBox(ShapeBox::ContentBox) => *fragment_builder.content_rect(),
++            ShapeGeometryBox::ShapeBox(ShapeBox::PaddingBox) => *fragment_builder.padding_rect(),
++            ShapeGeometryBox::ShapeBox(ShapeBox::MarginBox) => *fragment_builder.margin_rect(),
++            _ => fragment_builder.border_rect,
++        };
++        let width = Length::new(reference_box.width());
++        let height = Length::new(reference_box.height());
++        Some(
++            polygon
++                .coordinates
++                .iter()
++                .map(|coordinate| {
++                    LayoutPoint::new(
++                        reference_box.min.x + coordinate.0.resolve(width).px(),
++                        reference_box.min.y + coordinate.1.resolve(height).px(),
++                    )
++                })
++                .collect(),
++        )
++    }
++
+     pub(super) fn add_for_clip_path(
+         &mut self,
+         clip_path: &ClipPath,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/mod.rs b/servo-layout/display_list/mod.rs
 --- a/servo-layout/display_list/mod.rs
 +++ b/servo-layout/display_list/mod.rs
@@ -354,6 +400,189 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      style: style.slow_clone_text_decoration_style(),
                      thickness: style.slow_clone_text_decoration_thickness(),
                  });
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/stacking_context.rs b/servo-layout/display_list/stacking_context.rs
+--- a/servo-layout/display_list/stacking_context.rs
++++ b/servo-layout/display_list/stacking_context.rs
+@@ -308,6 +308,134 @@
+         stacking_context_tree
+     }
+ 
++    /// <https://drafts.csswg.org/css-shapes-1/#funcdef-basic-shape-polygon> as a clip
++    /// path, for polygons that are convex: the triangles, arrows and trapezoids pages
++    /// cut out with it.
++    ///
++    /// The clips there are here are rectangles. A convex polygon is what is on the inner
++    /// side of every one of its sides, and the inner side of a side is a rectangle in a
++    /// coordinate space that is turned so that the side lies along its x axis. So each
++    /// side gets such a space with one clip in it.
++    ///
++    /// WebRender clips rightly by a clip in a space *around* what is clipped, not by one
++    /// in a space beside it. So the turned spaces are nested around the element: each is
++    /// followed by a space that turns back, in which coordinates mean what they meant
++    /// outside. The innermost of those is the space the element is then painted in.
++    ///
++    /// Returns the last clip and that innermost space; None, and clips nothing, for a
++    /// polygon that is not convex.
++    fn add_clips_for_convex_polygon(
++        &mut self,
++        points: &[LayoutPoint],
++        parent_scroll_node_id: ScrollTreeNodeId,
++        parent_clip_id: ClipId,
++    ) -> Option<(ClipId, ScrollTreeNodeId)> {
++        if points.len() < 3 {
++            return None;
++        }
++        let side = |index: usize| {
++            let from = points[index];
++            let to = points[(index + 1) % points.len()];
++            (from, to - from)
++        };
++        let cross = |a: LayoutVector2D, b: LayoutVector2D| a.x * b.y - a.y * b.x;
++
++        // Which way round the corners go, and whether every corner turns that way.
++        let area: f32 = (0..points.len())
++            .map(|index| {
++                let (from, along) = side(index);
++                from.x * (from.y + along.y) - (from.x + along.x) * from.y
++            })
++            .sum();
++        if area == 0.0 {
++            return None;
++        }
++        let convex = (0..points.len()).all(|index| {
++            let (_, along) = side(index);
++            let (_, next) = side((index + 1) % points.len());
++            cross(along, next) * area >= 0.0
++        });
++        if !convex {
++            return None;
++        }
++        // A point inside, to tell the inner side of each side by.
++        let count = points.len() as f32;
++        let inside = LayoutPoint::new(
++            points.iter().map(|point| point.x).sum::<f32>() / count,
++            points.iter().map(|point| point.y).sum::<f32>() / count,
++        );
++
++        // (Far more than any page is wide: the rectangle stands for a half plane.)
++        const FAR: f32 = 1.0e6;
++        let kind = wr::ReferenceFrameKind::Transform {
++            is_2d_scale_translation: false,
++            should_snap: false,
++            paired_with_perspective: false,
++        };
++        let origin_for_query = self
++            .paint_info
++            .scroll_tree
++            .reference_frame_offset(parent_scroll_node_id);
++
++        let mut clip_id = parent_clip_id;
++        let mut scroll_node_id = parent_scroll_node_id;
++        for index in 0..points.len() {
++            let (from, along) = side(index);
++            let length = along.length();
++            if length == 0.0 {
++                continue;
++            }
++
++            // The turn that lays the x axis along the side. (Checked rather than taken
++            // on trust, for which way round an angle turns.)
++            let angle = along.y.atan2(along.x);
++            let turned = |angle: f32| {
++                LayoutTransform::rotation(0.0, 0.0, 1.0, euclid::Angle::radians(angle))
++            };
++            let lies_along = |transform: &LayoutTransform| {
++                transform
++                    .transform_point2d(LayoutPoint::new(length, 0.0))
++                    .is_some_and(|end| (end.to_vector() - along).length() < length * 1.0e-3)
++            };
++            let turn = [turned(angle), turned(-angle)]
++                .into_iter()
++                .find(lies_along)?;
++            let turn_back = turn.inverse()?;
++
++            // The space around: its origin at the side's start, turned along the side.
++            let around = self.push_reference_frame(
++                from,
++                origin_for_query,
++                scroll_node_id,
++                wr::TransformStyle::Flat,
++                turn,
++                kind,
++            );
++            // In it the side runs along the x axis, and the polygon is on the side of it
++            // that the point inside is on.
++            let inside_here = turn_back.transform_point2d((inside - from).to_point())?;
++            let inner_side = if inside_here.y >= 0.0 {
++                LayoutRect::new(LayoutPoint::new(-FAR, 0.0), LayoutPoint::new(FAR, FAR))
++            } else {
++                LayoutRect::new(LayoutPoint::new(-FAR, -FAR), LayoutPoint::new(FAR, 0.0))
++            };
++            clip_id = self
++                .clip_store
++                .add(wr::BorderRadius::zero(), inner_side, around, clip_id);
++
++            // And the space inside it that undoes it.
++            scroll_node_id = self.push_reference_frame(
++                LayoutPoint::zero(),
++                origin_for_query,
++                around,
++                wr::TransformStyle::Flat,
++                LayoutTransform::translation(-from.x, -from.y, 0.0).then(&turn_back),
++                kind,
++            );
++        }
++        (scroll_node_id != parent_scroll_node_id).then_some((clip_id, scroll_node_id))
++    }
++
+     fn push_reference_frame(
+         &mut self,
+         origin: LayoutPoint,
+@@ -822,16 +950,36 @@
+             &containing_block.rect,
+         );
+ 
+-        let clip_id = stacking_context_tree
+-            .clip_store
+-            .add_for_clip_path(
+-                &style.get_svg().clip_path,
++        let polygon = StackingContextTreeClipStore::polygon_of_clip_path(
++            &style.get_svg().clip_path,
++            with_style,
++            containing_block.rect.origin,
++        );
++        let (clip_id, spatial_id) = match polygon {
++            // (A polygon is clipped by spaces of its own around the element, which is
++            // then painted in the innermost of them.)
++            Some(polygon) => match stacking_context_tree.add_clips_for_convex_polygon(
++                &polygon,
+                 spatial_id.unwrap_or(containing_block.scroll_node_id),
+                 clip_id.unwrap_or(containing_block.clip_id),
+-                with_style,
+-                containing_block.rect.origin,
+-            )
+-            .or(clip_id);
++            ) {
++                Some((polygon_clip_id, innermost)) => (Some(polygon_clip_id), Some(innermost)),
++                None => (clip_id, spatial_id),
++            },
++            None => (
++                stacking_context_tree
++                    .clip_store
++                    .add_for_clip_path(
++                        &style.get_svg().clip_path,
++                        spatial_id.unwrap_or(containing_block.scroll_node_id),
++                        clip_id.unwrap_or(containing_block.clip_id),
++                        with_style,
++                        containing_block.rect.origin,
++                    )
++                    .or(clip_id),
++                spatial_id,
++            ),
++        };
+ 
+         let containing_block = if clip_id.is_some() || spatial_id.is_some() {
+             if let Some(clip_id) = clip_id {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/layout_impl.rs b/servo-layout/layout_impl.rs
 --- a/servo-layout/layout_impl.rs
 +++ b/servo-layout/layout_impl.rs
