@@ -35,6 +35,12 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.10.19" date="2026-11-27">
+      <description>
+        <p>Ctrl+S saves the page straight into your downloads folder and tells you where it went. Ctrl+Shift+S opens Save Page As, which starts in the folder and with the kind of file you used last.</p>
+        <p>Fixed: in the Flatpak, a save dialog proposed the name of the file saved the time before instead of the current page's or file's name.</p>
+      </description>
+    </release>
     <release version="0.10.18" date="2026-11-27">
       <description>
         <p>The sliding of the sidebar and the docked developer tools can be switched off in Settings, under Appearance. It stays on unless you change it.</p>
