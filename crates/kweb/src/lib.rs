@@ -276,6 +276,22 @@ pub(crate) fn next_id() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Counts an address as visited: links to it are painted as visited links (`:visited`).
+/// The engine does this itself for every page it loads; this is for what the browser
+/// knows from elsewhere, its history. Can be called at any time, from any thread, also
+/// before the engine is started.
+///
+/// Pages cannot find out which links are visited: only the painting differs.
+pub fn add_visited(url: &str) {
+    script::add_visited_link(url)
+}
+
+/// Forgets every visited address, the engine's own of this session too: for when the
+/// browser's history is cleared.
+pub fn clear_visited() {
+    script::clear_visited_links()
+}
+
 /// The engine. Cloning gives another handle to the same engine.
 #[derive(Clone)]
 pub struct Engine {

@@ -113,16 +113,18 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   and the page. Opening a link in a new tab from it.
 - Drop-down lists (`<select>`), also with groups, options that are switched off, and
   several choices: by mouse and by keyboard.
+- Visited links look visited (`:visited`), by Kite's history: also for pages visited
+  in a QtWebEngine tab. Pages cannot find out which links are.
 - Visits are recorded in the history.
 - Switching a tab between the engines.
 
 Written but not checked yet: the hovered link's address and the pointer's shape are
 passed on to Kite; requests are asked of Kite's content blocker (not tried against a
-list that blocks something); copy and paste go through the desktop's clipboard.
+list that blocks something).
 
 Sites tried: example.org, Wikipedia, GitHub, DuckDuckGo's results and MDN render and
-can be read. Icons drawn with CSS masks come out as black squares (MDN, Wikipedia's
-sidebar). YouTube does not load at all ("client error (SendRequest)").
+can be read, with the icons they draw with CSS masks. YouTube does not load at all
+("client error (SendRequest)").
 
 ## What does not work yet
 
@@ -177,8 +179,8 @@ Until then a tab that needs an extension is a QtWebEngine tab.
 scores 83; the thirteen points are kweb's patches to Servo. The four that are left
 test behaviour the standards have since changed, which no current browser passes
 (Chrome scores 97 and Firefox 96, by Wikipedia's count). The picture the test draws
-differs from the reference rendering in the score and two boxes (those four
-subtests) and in one line of text that needs `:visited`, which Servo does not have. `crates/kweb/servo-patches/README.md` has each
+differs from the reference rendering only in the score and two boxes (those four
+subtests) and, by a pixel, in one underline. `crates/kweb/servo-patches/README.md` has each
 subtest, what was wrong, how `<object>` got to load documents, and the limits of the
 fixes.
 

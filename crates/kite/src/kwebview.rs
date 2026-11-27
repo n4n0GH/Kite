@@ -60,10 +60,40 @@ fn resource_type(destination: &str, main_frame: bool) -> &'static str {
     }
 }
 
+/// Hands kweb the addresses of Kite's history, which is what makes a link a visited one
+/// (`:visited`) in the pages kweb shows: when the engine starts, and anew whenever
+/// history was removed. Not a private Kite's: it has no history to show.
+pub(crate) fn sync_visited_links() {
+    kweb::clear_visited();
+    let a = app();
+    if a.private {
+        return;
+    }
+    if let Ok(urls) = kite_core::history::urls(&a.shared.db()) {
+        for url in urls {
+            kweb::add_visited(&url);
+        }
+    }
+}
+
+/// History was removed. (Nothing to do before the engine runs: it reads the history
+/// when it starts.)
+pub(crate) fn history_removed() {
+    if STARTED.get().is_some() {
+        sync_visited_links();
+    }
+}
+
+/// A page was visited (in a tab of either engine): links to it are visited ones now.
+pub(crate) fn add_visited_link(url: &str) {
+    kweb::add_visited(url)
+}
+
 fn engine() -> &'static kweb::Engine {
     static ENGINE: OnceLock<kweb::Engine> = OnceLock::new();
     ENGINE.get_or_init(|| {
         let a = app();
+        sync_visited_links();
         // Kite's own blocker, as for QtWebEngine's requests. (What extensions ask to be
         // blocked isn't followed here yet: they don't run in kweb's pages.)
         let filter: kweb::RequestFilter = Arc::new(|request: &kweb::Request| {

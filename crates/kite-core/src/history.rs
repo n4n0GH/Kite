@@ -223,6 +223,13 @@ pub fn complete(db: &Connection, text: &str, limit: usize) -> anyhow::Result<Vec
     Ok(ranked)
 }
 
+/// Every address in the history, for telling visited links from the others.
+pub fn urls(db: &Connection) -> anyhow::Result<Vec<String>> {
+    let mut statement = db.prepare("SELECT url FROM history")?;
+    let urls = statement.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+    Ok(urls)
+}
+
 pub fn delete_url(db: &Connection, url: &str) -> anyhow::Result<()> {
     db.execute("DELETE FROM history WHERE url = ?1", [url])?;
     Ok(())

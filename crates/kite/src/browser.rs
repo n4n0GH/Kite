@@ -907,6 +907,13 @@ pub mod qobject {
 #[derive(Default)]
 pub struct BrowserRust;
 
+/// History was removed: what kweb takes for visited links follows (kwebview.rs). To be
+/// called without the database held.
+pub(crate) fn history_removed() {
+    #[cfg(feature = "kweb")]
+    crate::kwebview::history_removed();
+}
+
 fn q(s: impl AsRef<str>) -> QString {
     QString::from(s.as_ref())
 }
@@ -1204,6 +1211,10 @@ impl qobject::Browser {
         }
         let (url, title) = (url.to_string(), title.to_string());
         let added = kite_core::history::add_visit(&a.shared.db(), &url, &title).ok().flatten();
+        #[cfg(feature = "kweb")]
+        if added.is_some() {
+            crate::kwebview::add_visited_link(&url);
+        }
         if let Some(id) = added {
             let entry = kite_core::history::get(&a.shared.db(), &url).ok().flatten();
             if let Some(e) = entry {
@@ -1238,6 +1249,7 @@ impl qobject::Browser {
                 let _ = kite_core::history::delete_id(&db, id);
             }
         }
+        history_removed();
         self.history_changed();
     }
     fn delete_history_range(self: Pin<&mut Self>, start: f64, end: f64) {
@@ -1245,6 +1257,7 @@ impl qobject::Browser {
             return;
         }
         let _ = kite_core::history::delete_range(&app().shared.db(), start as i64, end as i64);
+        history_removed();
         self.history_changed();
     }
     fn clear_history(self: Pin<&mut Self>) {
@@ -1252,6 +1265,7 @@ impl qobject::Browser {
             return;
         }
         let _ = kite_core::history::clear(&app().shared.db());
+        history_removed();
         let fx = app().runtime().browser_event("historyRemoved", &json!({"allHistory": true, "urls": []}));
         crate::extensions::apply_effects_async(fx);
         self.history_changed();
@@ -2775,6 +2789,8 @@ impl qobject::Browser {
         if v["history"].as_bool() == Some(true) && !keep_traces {
             let db = a.shared.db();
             let _ = if since > 0 { kite_core::history::delete_range(&db, since, i64::MAX).map(|_| ()) } else { kite_core::history::clear(&db) };
+            drop(db);
+            history_removed();
         }
         if v["cookies"].as_bool() == Some(true) {
             crate::ffi::delete_all_cookies();

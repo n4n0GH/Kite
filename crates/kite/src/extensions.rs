@@ -1004,6 +1004,8 @@ fn handle_ui_in_rust(method: &str, args: &Value) -> Option<Result<Value, String>
             if want("history") {
                 let db = a.shared.db();
                 let _ = kite_core::history::delete_range(&db, since, i64::MAX);
+                drop(db);
+                crate::browser::history_removed();
             }
             if want("cookies") {
                 crate::ffi::delete_all_cookies();

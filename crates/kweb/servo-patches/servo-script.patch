@@ -99,6 +99,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlareaelement.rs b/servo-script/dom/html/embedded_content/htmlareaelement.rs
+--- a/servo-script/dom/html/embedded_content/htmlareaelement.rs
++++ b/servo-script/dom/html/embedded_content/htmlareaelement.rs
+@@ -26,6 +26,7 @@
+ use crate::dom::document::Document;
+ use crate::dom::domtokenlist::DOMTokenList;
+ use crate::dom::element::attributes::storage::AttrRef;
++use crate::dom::html::links::visited;
+ use crate::dom::element::{AttributeMutation, Element, reflect_referrer_policy_attribute};
+ use crate::dom::event::Event;
+ use crate::dom::eventtarget::EventTarget;
+@@ -362,11 +363,14 @@
+         // > links must be created for the keywords of the rel attribute
+         // > as defined for those keywords in the link types section.
+         match *attr.local_name() {
+-            local_name!("href") => self.upcast::<Element>().set_state(
+-                cx.no_gc(),
+-                ElementState::UNVISITED,
+-                !mutation.is_removal(),
+-            ),
++            local_name!("href") => {
++                self.upcast::<Element>().set_state(
++                    cx.no_gc(),
++                    ElementState::UNVISITED,
++                    !mutation.is_removal(),
++                );
++                visited::update_link(self.upcast(), cx.no_gc());
++            },
+             local_name!("rel") | local_name!("rev") => {
+                 self.relations
+                     .set(LinkRelations::for_element(self.upcast()));
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmliframeelement.rs b/servo-script/dom/html/embedded_content/htmliframeelement.rs
 --- a/servo-script/dom/html/embedded_content/htmliframeelement.rs
 +++ b/servo-script/dom/html/embedded_content/htmliframeelement.rs
@@ -644,6 +675,153 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              local_name!("command") => self.set_type(
                  cx,
                  self.upcast::<Element>()
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/links/mod.rs b/servo-script/dom/html/links/mod.rs
+--- a/servo-script/dom/html/links/mod.rs
++++ b/servo-script/dom/html/links/mod.rs
+@@ -4,3 +4,4 @@
+ 
+ pub(crate) mod htmlhyperlinkelementutils;
+ pub(crate) mod relations;
++pub(crate) mod visited;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/links/visited.rs b/servo-script/dom/html/links/visited.rs
+--- a/servo-script/dom/html/links/visited.rs
++++ b/servo-script/dom/html/links/visited.rs
+@@ -0,0 +1,104 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! Which links are visited (`:visited`).
++//!
++//! A link is visited when the address it leads to is in the record kept here: every
++//! address a document was loaded from in this process, in a tab or a frame, and what
++//! the embedder adds of its own history ([`add_visited_link`]).
++//!
++//! Pages must not be able to tell which links are visited, or they could ask where the
++//! user has been. So a visited link only looks different: the style engine computes its
++//! `:visited` style beside the ordinary one (`ComputedValues::visited_style`, with
++//! nothing but colours in it), layout paints with those colours, and everything a
++//! script can ask (computed styles, `matches()`, `querySelector()`) answers as if no
++//! link had ever been visited.
++
++use std::collections::HashSet;
++use std::sync::{LazyLock, RwLock};
++
++use html5ever::local_name;
++use js::context::NoGC;
++use servo_url::ServoUrl;
++use style::invalidation::element::restyle_hints::RestyleHint;
++use stylo_dom::ElementState;
++
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::document::Document;
++use crate::dom::element::Element;
++use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
++use crate::dom::html::htmlareaelement::HTMLAreaElement;
++use crate::dom::iterators::ShadowIncluding;
++use crate::dom::node::{Node, NodeDamage, NodeTraits};
++
++static VISITED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(Default::default);
++
++/// Whether an address is one that visits are recorded of: pages, not the addresses that
++/// stand for no place (`about:blank`, `data:`, `javascript:`).
++fn is_recorded(url: &ServoUrl) -> bool {
++    matches!(url.scheme(), "http" | "https" | "file")
++}
++
++/// Records an address as visited. Returns whether it was not yet.
++pub(crate) fn record(url: &ServoUrl) -> bool {
++    is_recorded(url) && VISITED.write().unwrap().insert(url.as_str().to_owned())
++}
++
++/// Adds an address of the embedder's own history to the visited ones. Links to it in
++/// pages that are already shown change when their page is next styled anew for another
++/// reason; pages loaded from here on show them as visited from the start.
++pub fn add_visited_link(url: &str) {
++    if let Ok(url) = ServoUrl::parse(url) {
++        record(&url);
++    }
++}
++
++/// Forgets all visited addresses: the embedder's history was cleared, or is about to be
++/// handed over anew. As with [`add_visited_link`], pages that are shown catch up when
++/// they are next styled.
++pub fn clear_visited_links() {
++    VISITED.write().unwrap().clear();
++}
++
++fn is_visited(url: &ServoUrl) -> bool {
++    is_recorded(url) && VISITED.read().unwrap().contains(url.as_str())
++}
++
++/// Makes a link's state say whether it is visited: after its `href` has changed, and
++/// after an address was newly recorded.
++pub(crate) fn update_link(element: &Element, no_gc: &NoGC) {
++    let visited = element
++        .get_attribute_string_value(&local_name!("href"))
++        .and_then(|href| element.owner_document().base_url().join(&href).ok())
++        .is_some_and(|url| is_visited(&url));
++    if element.state().contains(ElementState::VISITED) != visited {
++        element.set_state(no_gc, ElementState::VISITED, visited);
++        // The style that scripts see stays what it was, so nothing finds a difference
++        // to paint anew for: the link and what is inside it are styled and painted
++        // again in any case.
++        let node = element.upcast::<Node>();
++        node.dirty(no_gc, NodeDamage::Other);
++        if node.is_connected() {
++            element
++                .owner_document()
++                .ensure_pending_restyle(element)
++                .hint
++                .insert(RestyleHint::restyle_subtree());
++        }
++    }
++}
++
++/// Updates all links of a document, after an address was newly recorded.
++pub(crate) fn update_links_of(document: &Document, no_gc: &NoGC) {
++    for node in document
++        .upcast::<Node>()
++        .traverse_preorder(ShadowIncluding::Yes)
++    {
++        if node.is::<HTMLAnchorElement>() || node.is::<HTMLAreaElement>() {
++            if let Some(element) = node.downcast::<Element>() {
++                update_link(element, no_gc);
++            }
++        }
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/textual/htmlanchorelement.rs b/servo-script/dom/html/textual/htmlanchorelement.rs
+--- a/servo-script/dom/html/textual/htmlanchorelement.rs
++++ b/servo-script/dom/html/textual/htmlanchorelement.rs
+@@ -26,6 +26,7 @@
+ use crate::dom::document::Document;
+ use crate::dom::domtokenlist::DOMTokenList;
+ use crate::dom::element::attributes::storage::AttrRef;
++use crate::dom::html::links::visited;
+ use crate::dom::element::{AttributeMutation, Element, reflect_referrer_policy_attribute};
+ use crate::dom::event::Event;
+ use crate::dom::eventtarget::EventTarget;
+@@ -119,11 +120,14 @@
+         // > links must be created for the keywords of the rel attribute
+         // > as defined for those keywords in the link types section.
+         match *attr.local_name() {
+-            local_name!("href") => self.upcast::<Element>().set_state(
+-                cx.no_gc(),
+-                ElementState::UNVISITED,
+-                !mutation.is_removal(),
+-            ),
++            local_name!("href") => {
++                self.upcast::<Element>().set_state(
++                    cx.no_gc(),
++                    ElementState::UNVISITED,
++                    !mutation.is_removal(),
++                );
++                visited::update_link(self.upcast(), cx.no_gc());
++            },
+             local_name!("rel") | local_name!("rev") => {
+                 self.relations
+                     .set(LinkRelations::for_element(self.upcast()));
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/nodeiterator.rs b/servo-script/dom/node/nodeiterator.rs
 --- a/servo-script/dom/node/nodeiterator.rs
 +++ b/servo-script/dom/node/nodeiterator.rs
@@ -1779,7 +1957,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/script_thread.rs b/servo-script/event_loop/script_thread.rs
 --- a/servo-script/event_loop/script_thread.rs
 +++ b/servo-script/event_loop/script_thread.rs
-@@ -3656,6 +3656,12 @@
+@@ -163,6 +163,7 @@
+     CommonScriptMsg, MainThreadScriptMsg, MixedMessage, ScriptEventLoopSender,
+     ScriptThreadReceivers, ScriptThreadSenders,
+ };
++use crate::dom::html::links::visited;
+ use crate::mime::{APPLICATION, CHARSET, MimeExt, TEXT, XML};
+ use crate::navigation::{InProgressLoad, NavigationListener};
+ use crate::realms::enter_auto_realm;
+@@ -3638,6 +3639,14 @@
+             Some(final_url.clone()),
+         );
+ 
++        // The address is visited from now on: links to it, in the pages this thread
++        // shows, are told so.
++        if visited::record(&final_url) {
++            for (_, document) in self.documents.borrow().iter() {
++                visited::update_links_of(&document, cx.no_gc());
++            }
++        }
++
+         let content_type: Option<Mime> = metadata
+             .content_type
+             .clone()
+@@ -3656,6 +3665,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -1792,3 +1993,57 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/layout_dom/servo_dangerous_style_element.rs b/servo-script/layout_dom/servo_dangerous_style_element.rs
+--- a/servo-script/layout_dom/servo_dangerous_style_element.rs
++++ b/servo-script/layout_dom/servo_dangerous_style_element.rs
+@@ -205,6 +205,12 @@
+         self.element.get_state_for_layout()
+     }
+ 
++    fn is_visited_link(&self) -> bool {
++        self.element
++            .get_state_for_layout()
++            .contains(ElementState::VISITED)
++    }
++
+     #[inline]
+     fn id(&self) -> Option<&Atom> {
+         // Script can't mutate the element while layout runs.
+@@ -785,12 +791,22 @@
+     fn match_non_ts_pseudo_class(
+         &self,
+         pseudo_class: &NonTSPseudoClass,
+-        _: &mut MatchingContext<Self::Impl>,
++        context: &mut MatchingContext<Self::Impl>,
+     ) -> bool {
+         match *pseudo_class {
+-            // https://github.com/servo/servo/issues/8718
+-            NonTSPseudoClass::Link | NonTSPseudoClass::AnyLink => self.is_link(),
+-            NonTSPseudoClass::Visited => false,
++            NonTSPseudoClass::AnyLink => self.is_link(),
++            // Whether a link counts as visited is the matching's to say, not the link's:
++            // ordinarily every link matches `:link` and none `:visited`, so that nothing
++            // a page can ask tells which links are visited. Only the pass that computes
++            // a link's visited style matches the other way round (see
++            // `style::style_resolver`), and `TElement::is_visited_link` then says whether
++            // that style is the one to paint with.
++            NonTSPseudoClass::Link => {
++                self.is_link() && context.visited_handling().matches_unvisited()
++            },
++            NonTSPseudoClass::Visited => {
++                self.is_link() && context.visited_handling().matches_visited()
++            },
+ 
+             NonTSPseudoClass::CustomState(ref state) => self.has_custom_state(&state.0),
+             NonTSPseudoClass::Lang(ref lang) => self.match_element_lang(None, lang),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/lib.rs b/servo-script/lib.rs
+--- a/servo-script/lib.rs
++++ b/servo-script/lib.rs
+@@ -49,6 +49,7 @@
+ mod window_named_properties;
+ mod xpath;
+ 
++pub use dom::html::links::visited::{add_visited_link, clear_visited_links};
+ pub use event_loop::script_thread::ScriptThread;
+ pub(crate) use script_bindings::DomTypes;
+ pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
