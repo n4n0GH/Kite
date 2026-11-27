@@ -13,7 +13,7 @@ pub struct KiteBuf {
 }
 
 impl KiteBuf {
-    fn from_vec(v: Vec<u8>) -> Self {
+    pub(crate) fn from_vec(v: Vec<u8>) -> Self {
         let mut v = std::mem::ManuallyDrop::new(v);
         KiteBuf { ptr: v.as_mut_ptr(), len: v.len(), cap: v.capacity() }
     }

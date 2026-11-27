@@ -1,0 +1,510 @@
+//! The engine's thread: the only place that touches Servo.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+use dpi::PhysicalSize;
+use euclid::{Point2D, Scale};
+use servo::{
+    ClipboardAction, ConsoleLogLevel, CreateNewWebViewRequest, Cursor, DeviceIntRect, DevicePoint,
+    EmbedderControl, EventLoopWaker, InputEvent, JSValue, KeyboardEvent, LoadStatus,
+    MouseButton, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
+    NavigationRequest, Opts, PixelFormat, PrefValue, Preferences, RenderingContext, Servo,
+    ServoBuilder, SoftwareRenderingContext, StorageType, Theme, WebResourceLoad,
+    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent,
+    WheelMode,
+};
+use url::Url;
+
+use crate::{Button, Clipboard, Cmd, Config, Edit, Event, Frame, Load, Request, Shared, View, ViewCmd};
+
+pub(crate) fn spawn(config: Config) -> Sender<Cmd> {
+    let (tx, rx) = channel();
+    let waker = tx.clone();
+    let for_views = tx.clone();
+    std::thread::Builder::new()
+        .name("kweb".into())
+        .spawn(move || run(config, rx, waker, for_views))
+        .expect("the kweb thread");
+    tx
+}
+
+#[derive(Clone)]
+struct Waker(Sender<Cmd>);
+
+impl EventLoopWaker for Waker {
+    fn clone_box(&self) -> Box<dyn EventLoopWaker> {
+        Box::new(self.clone())
+    }
+    fn wake(&self) {
+        let _ = self.0.send(Cmd::Wake);
+    }
+}
+
+/// What the engine keeps of one view.
+struct Page {
+    webview: WebView,
+    context: Rc<SoftwareRenderingContext>,
+    shared: Arc<Shared>,
+}
+
+struct Core {
+    config: Config,
+    /// For the views pages open by themselves.
+    tx: Sender<Cmd>,
+    pages: RefCell<HashMap<u64, Page>>,
+}
+
+fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
+    // Servo's network stack wants the process's TLS provider chosen before its first use.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    // With nothing to be kept, Servo still wants a folder of its own: without one, parts
+    // of its storage end up in whatever folder the program was started from.
+    let scratch = config.profile_dir.is_none().then(|| std::env::temp_dir().join(format!("kweb-{}", std::process::id())));
+    if let Some(dir) = &scratch {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let opts = Opts {
+        config_dir: config.profile_dir.clone().or_else(|| scratch.clone()),
+        temporary_storage: config.profile_dir.is_none(),
+        ..Default::default()
+    };
+    let mut preferences = Preferences::default();
+    // Parts of the web platform Servo has but keeps off until they are finished. Sites
+    // of today lean on them (pictures that load when scrolled to, say), so a browser is
+    // better off with them on; `Config::enable` adds to these.
+    preferences.dom_intersection_observer_enabled = true;
+    preferences.dom_adoptedstylesheet_enabled = true;
+    preferences.dom_indexeddb_enabled = true;
+    preferences.dom_fontface_enabled = true;
+    preferences.dom_web_animations_enabled = true;
+    preferences.dom_exec_command_enabled = true;
+    preferences.layout_css_columns_enabled = true;
+    preferences.layout_css_container_queries_enabled = true;
+    preferences.layout_css_font_variations_enabled = true;
+    if let Some(user_agent) = &config.user_agent {
+        preferences.user_agent = user_agent.clone();
+    }
+    let servo = ServoBuilder::default()
+        .opts(opts)
+        .preferences(preferences)
+        .event_loop_waker(Box::new(Waker(waker)))
+        .build();
+    for name in &config.enable {
+        servo.set_preference(name, PrefValue::Bool(true));
+    }
+
+    let core = Rc::new(Core { config, tx, pages: RefCell::new(HashMap::new()) });
+
+    while let Ok(first) = rx.recv() {
+        // Take all that has piled up before letting Servo work: a burst of pointer moves
+        // or wake-ups costs one turn, not one each.
+        let mut cmd = Some(first);
+        while let Some(c) = cmd {
+            match c {
+                Cmd::Wake => {},
+                Cmd::Shutdown(done) => {
+                    // The pages go first, then Servo, and only then what they painted on:
+                    // Servo still uses the surfaces while it winds down.
+                    let pages: Vec<Page> = core.pages.borrow_mut().drain().map(|(_, page)| page).collect();
+                    let surfaces: Vec<_> = pages.into_iter().map(|page| page.context).collect();
+                    servo.spin_event_loop();
+                    drop(servo);
+                    drop(surfaces);
+                    if let Some(dir) = &scratch {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                    let _ = done.send(());
+                    return;
+                },
+                Cmd::ClearData => {
+                    let sites = servo.site_data_manager();
+                    sites.clear_cookies(None);
+                    let all = StorageType::all();
+                    let names: Vec<String> = sites.site_data(all).iter().map(|s| s.name()).collect();
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    sites.clear_site_data(&names, all);
+                    servo.network_manager().clear_cache();
+                },
+                Cmd::NewView { id, shared, width, height, scale, url, dark } => {
+                    core.open(&servo, id, shared, width, height, scale, &url, dark)
+                },
+                Cmd::View(id, ViewCmd::Close) => {
+                    core.pages.borrow_mut().remove(&id);
+                },
+                Cmd::View(id, cmd) => {
+                    let page = core.pages.borrow().get(&id).map(|p| (p.webview.clone(), p.context.clone(), p.shared.clone()));
+                    if let Some((webview, context, shared)) = page {
+                        view_command(&webview, &context, &shared, cmd)
+                    }
+                },
+            }
+            cmd = rx.try_recv().ok();
+        }
+        servo.spin_event_loop();
+    }
+}
+
+impl Core {
+    #[allow(clippy::too_many_arguments)]
+    fn open(
+        self: &Rc<Self>,
+        servo: &Servo,
+        id: u64,
+        shared: Arc<Shared>,
+        width: u32,
+        height: u32,
+        scale: f32,
+        url: &str,
+        dark: Option<bool>,
+    ) {
+        let Some(context) = new_context(width, height) else {
+            shared.push(Event::Crashed("kweb could not make a surface to paint on".into()));
+            return;
+        };
+        let delegate = Rc::new(Delegate { core: self.clone(), shared: shared.clone(), context: context.clone(), wanted: Cell::new(true) });
+        let mut builder = WebViewBuilder::new(servo, context.clone())
+            .hidpi_scale_factor(Scale::new(scale))
+            .delegate(delegate)
+            .clipboard_delegate(Rc::new(ClipboardBridge(self.config.clipboard.clone())));
+        // Given to the builder: a load asked for right after the view is made can get lost.
+        match Url::parse(url) {
+            Ok(url) => builder = builder.url(url),
+            Err(error) => log::warn!("kweb: not an address: {url} ({error})"),
+        }
+        let webview = builder.build();
+        if let Some(dark) = dark {
+            webview.notify_theme_change(if dark { Theme::Dark } else { Theme::Light });
+        }
+        webview.set_focused(true);
+        self.pages.borrow_mut().insert(id, Page { webview, context, shared });
+    }
+}
+
+fn new_context(width: u32, height: u32) -> Option<Rc<SoftwareRenderingContext>> {
+    match SoftwareRenderingContext::new(PhysicalSize::new(width.max(1), height.max(1))) {
+        Ok(context) => {
+            let _ = context.make_current();
+            Some(Rc::new(context))
+        },
+        Err(error) => {
+            log::error!("kweb: no rendering context: {error:?}");
+            None
+        },
+    }
+}
+
+fn view_command(webview: &WebView, context: &Rc<SoftwareRenderingContext>, shared: &Arc<Shared>, cmd: ViewCmd) {
+    let at = |x: f32, y: f32| DevicePoint::new(x, y).into();
+    match cmd {
+        ViewCmd::Load(url) => match Url::parse(&url) {
+            Ok(url) => webview.load(url),
+            Err(error) => log::warn!("kweb: not an address: {url} ({error})"),
+        },
+        ViewCmd::Reload => webview.reload(),
+        ViewCmd::GoBack => {
+            if webview.can_go_back() {
+                webview.go_back(1);
+            }
+        },
+        ViewCmd::GoForward => {
+            if webview.can_go_forward() {
+                webview.go_forward(1);
+            }
+        },
+        ViewCmd::Resize(width, height, scale) => {
+            if webview.hidpi_scale_factor().get() != scale {
+                webview.set_hidpi_scale_factor(Scale::new(scale));
+            }
+            let _ = context.make_current();
+            webview.resize(PhysicalSize::new(width, height));
+        },
+        ViewCmd::MouseMove(x, y) => {
+            webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(at(x, y))));
+        },
+        ViewCmd::MouseButton(x, y, button, down) => {
+            let button = match button {
+                Button::Left => MouseButton::Primary,
+                Button::Middle => MouseButton::Auxiliary,
+                Button::Right => MouseButton::Secondary,
+                Button::Back => MouseButton::Back,
+                Button::Forward => MouseButton::Forward,
+            };
+            let action = if down { MouseButtonAction::Down } else { MouseButtonAction::Up };
+            webview.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(action, button, at(x, y))));
+        },
+        ViewCmd::MouseLeft => {
+            webview.notify_input_event(InputEvent::MouseLeftViewport(MouseLeftViewportEvent::default()));
+        },
+        ViewCmd::Wheel { x, y, dx, dy, lines } => {
+            let mode = if lines { WheelMode::DeltaLine } else { WheelMode::DeltaPixel };
+            let delta = WheelDelta { x: dx, y: dy, z: 0.0, mode };
+            webview.notify_input_event(InputEvent::Wheel(WheelEvent::new(delta, at(x, y))));
+        },
+        ViewCmd::Key(key) => {
+            let state = if key.down { servo::KeyState::Down } else { servo::KeyState::Up };
+            let event = KeyboardEvent::new_without_event(state, key.key, key.code, key.location, key.modifiers, key.repeat, false);
+            webview.notify_input_event(InputEvent::Keyboard(event));
+        },
+        ViewCmd::Edit(edit) => {
+            let action = match edit {
+                Edit::Copy => ClipboardAction::Copy,
+                Edit::Cut => ClipboardAction::Cut,
+                Edit::Paste => ClipboardAction::Paste,
+            };
+            webview.notify_input_event(InputEvent::EditingAction(action));
+        },
+        ViewCmd::Focus(focused) => webview.set_focused(focused),
+        ViewCmd::Visible(visible) => {
+            if visible {
+                webview.show()
+            } else {
+                webview.hide()
+            }
+        },
+        ViewCmd::Zoom(zoom) => webview.set_page_zoom(zoom),
+        ViewCmd::Dark(dark) => webview.notify_theme_change(if dark { Theme::Dark } else { Theme::Light }),
+        ViewCmd::Evaluate(id, script) => {
+            let shared = shared.clone();
+            webview.evaluate_javascript(script, move |result| {
+                let result = result.map(|value| json(&value)).map_err(|error| format!("{error:?}"));
+                shared.push(Event::Evaluated { id, result });
+            });
+        },
+        ViewCmd::ExitFullScreen => webview.exit_fullscreen(),
+        ViewCmd::Close => {},
+    }
+}
+
+fn json(value: &JSValue) -> String {
+    fn text(s: &str) -> String {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    }
+    match value {
+        JSValue::Undefined | JSValue::Null => "null".into(),
+        JSValue::Boolean(b) => b.to_string(),
+        JSValue::Number(n) if n.is_finite() => n.to_string(),
+        JSValue::Number(_) => "null".into(),
+        JSValue::String(s) | JSValue::Element(s) | JSValue::ShadowRoot(s) | JSValue::Frame(s) | JSValue::Window(s) => text(s),
+        JSValue::Array(items) => format!("[{}]", items.iter().map(json).collect::<Vec<_>>().join(",")),
+        JSValue::Object(fields) => {
+            let mut fields: Vec<_> = fields.iter().collect();
+            fields.sort_by(|a, b| a.0.cmp(b.0));
+            format!("{{{}}}", fields.iter().map(|(k, v)| format!("{}:{}", text(k), json(v))).collect::<Vec<_>>().join(","))
+        },
+    }
+}
+
+struct Delegate {
+    core: Rc<Core>,
+    shared: Arc<Shared>,
+    context: Rc<SoftwareRenderingContext>,
+    /// False once the page asked to be closed.
+    wanted: Cell<bool>,
+}
+
+impl WebViewDelegate for Delegate {
+    fn notify_new_frame_ready(&self, webview: WebView) {
+        let _ = self.context.make_current();
+        webview.paint();
+        let size = self.context.size2d().to_i32();
+        let Some(image) = self.context.read_to_image(DeviceIntRect::from_origin_and_size(Point2D::origin(), size)) else {
+            return;
+        };
+        let (width, height) = (image.width(), image.height());
+        *self.shared.frame.lock().unwrap() = Some(Frame { width, height, pixels: image.into_raw() });
+        self.shared.push(Event::Frame);
+    }
+
+    fn notify_url_changed(&self, _: WebView, url: Url) {
+        self.shared.push(Event::Url(url.into()));
+    }
+
+    fn notify_page_title_changed(&self, _: WebView, title: Option<String>) {
+        self.shared.push(Event::Title(title.unwrap_or_default()));
+    }
+
+    fn notify_status_text_changed(&self, _: WebView, status: Option<String>) {
+        self.shared.push(Event::HoveredLink(status));
+    }
+
+    fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
+        self.shared.push(Event::Load(match status {
+            LoadStatus::Started => Load::Started,
+            LoadStatus::HeadParsed => Load::Showing,
+            LoadStatus::Complete => Load::Finished,
+            LoadStatus::Stopped => Load::Stopped,
+        }));
+    }
+
+    fn notify_cursor_changed(&self, _: WebView, cursor: Cursor) {
+        self.shared.push(Event::Cursor(cursor_name(cursor)));
+    }
+
+    fn notify_history_changed(&self, _: WebView, entries: Vec<Url>, current: usize) {
+        self.shared.push(Event::History { can_go_back: current > 0, can_go_forward: current + 1 < entries.len() });
+    }
+
+    fn notify_favicon_changed(&self, webview: WebView) {
+        let Some(icon) = webview.favicon() else { return };
+        let pixels: Vec<u8> = match icon.format {
+            PixelFormat::RGBA8 => icon.data().to_vec(),
+            PixelFormat::BGRA8 => icon.data().chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect(),
+            PixelFormat::RGB8 => icon.data().chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+            PixelFormat::KA8 => icon.data().chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+            PixelFormat::K8 => icon.data().iter().flat_map(|&k| [k, k, k, 255]).collect(),
+        };
+        if pixels.len() != (icon.width as usize) * (icon.height as usize) * 4 {
+            return;
+        }
+        *self.shared.favicon.lock().unwrap() = Some(Frame { width: icon.width, height: icon.height, pixels });
+        self.shared.push(Event::Favicon);
+    }
+
+    fn notify_fullscreen_state_changed(&self, _: WebView, full_screen: bool) {
+        self.shared.push(Event::FullScreen(full_screen));
+    }
+
+    fn notify_crashed(&self, _: WebView, reason: String, _backtrace: Option<String>) {
+        self.shared.push(Event::Crashed(reason));
+    }
+
+    fn notify_closed(&self, _: WebView) {
+        if self.wanted.replace(false) {
+            self.shared.push(Event::CloseRequested);
+        }
+    }
+
+    fn request_navigation(&self, _: WebView, request: NavigationRequest) {
+        request.allow();
+    }
+
+    fn request_create_new(&self, parent: WebView, request: CreateNewWebViewRequest) {
+        let size = parent.rendering_context().size();
+        let Some(context) = new_context(size.width, size.height) else { return };
+        let shared = Shared::new();
+        let delegate = Rc::new(Delegate { core: self.core.clone(), shared: shared.clone(), context: context.clone(), wanted: Cell::new(true) });
+        let webview = request
+            .builder(context.clone())
+            .hidpi_scale_factor(parent.hidpi_scale_factor())
+            .delegate(delegate)
+            .clipboard_delegate(Rc::new(ClipboardBridge(self.core.config.clipboard.clone())))
+            .build();
+        let id = crate::next_id();
+        self.core.pages.borrow_mut().insert(id, Page { webview, context, shared: shared.clone() });
+        self.shared.push(Event::Opened(View { id, shared, tx: self.core.tx.clone() }));
+    }
+
+    fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {
+        let Some(filter) = &self.core.config.request_filter else { return };
+        let request = load.request();
+        let referrer = request.referrer_url.as_ref().map(|u| u.as_str().to_owned());
+        let block = filter(&Request {
+            url: request.url.as_str(),
+            method: request.method.as_str(),
+            referrer: referrer.as_deref(),
+            destination: request.destination.as_str(),
+            main_frame: request.is_for_main_frame,
+        });
+        if block {
+            let url = request.url.clone().into_url();
+            load.intercept(WebResourceResponse::new(url)).cancel();
+        }
+        // A load that is dropped goes on as asked.
+    }
+
+    fn show_embedder_control(&self, _: WebView, control: EmbedderControl) {
+        // Menus, pickers and dialogs are not shown yet. Dropping one answers it with its
+        // default (a dismissed dialog, no file, no choice), so a page is never left waiting.
+        log::debug!("kweb: a control was asked for and dismissed: {:?}", control.id());
+    }
+
+    fn show_console_message(&self, _: WebView, level: ConsoleLogLevel, message: String) {
+        let level = match level {
+            ConsoleLogLevel::Error => "error",
+            ConsoleLogLevel::Warn => "warning",
+            ConsoleLogLevel::Debug | ConsoleLogLevel::Trace => "debug",
+            _ => "info",
+        };
+        self.shared.push(Event::Console { level, message });
+    }
+}
+
+struct ClipboardBridge(Option<Arc<dyn Clipboard>>);
+
+impl servo::ClipboardDelegate for ClipboardBridge {
+    fn clear(&self, _: WebView) {
+        if let Some(clipboard) = &self.0 {
+            clipboard.set_text("")
+        }
+    }
+    fn get_text(&self, _: WebView, request: servo::StringRequest) {
+        match self.0.as_ref().and_then(|c| c.text()) {
+            Some(text) => request.success(text),
+            None => request.failure("nothing to paste".into()),
+        }
+    }
+    fn set_text(&self, _: WebView, text: String) {
+        if let Some(clipboard) = &self.0 {
+            clipboard.set_text(&text)
+        }
+    }
+}
+
+fn cursor_name(cursor: Cursor) -> &'static str {
+    match cursor {
+        Cursor::None => "none",
+        Cursor::Default => "default",
+        Cursor::Pointer => "pointer",
+        Cursor::ContextMenu => "context-menu",
+        Cursor::Help => "help",
+        Cursor::Progress => "progress",
+        Cursor::Wait => "wait",
+        Cursor::Cell => "cell",
+        Cursor::Crosshair => "crosshair",
+        Cursor::Text => "text",
+        Cursor::VerticalText => "vertical-text",
+        Cursor::Alias => "alias",
+        Cursor::Copy => "copy",
+        Cursor::Move => "move",
+        Cursor::NoDrop => "no-drop",
+        Cursor::NotAllowed => "not-allowed",
+        Cursor::Grab => "grab",
+        Cursor::Grabbing => "grabbing",
+        Cursor::EResize => "e-resize",
+        Cursor::NResize => "n-resize",
+        Cursor::NeResize => "ne-resize",
+        Cursor::NwResize => "nw-resize",
+        Cursor::SResize => "s-resize",
+        Cursor::SeResize => "se-resize",
+        Cursor::SwResize => "sw-resize",
+        Cursor::WResize => "w-resize",
+        Cursor::EwResize => "ew-resize",
+        Cursor::NsResize => "ns-resize",
+        Cursor::NeswResize => "nesw-resize",
+        Cursor::NwseResize => "nwse-resize",
+        Cursor::ColResize => "col-resize",
+        Cursor::RowResize => "row-resize",
+        Cursor::AllScroll => "all-scroll",
+        Cursor::ZoomIn => "zoom-in",
+        Cursor::ZoomOut => "zoom-out",
+    }
+}

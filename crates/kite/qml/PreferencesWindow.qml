@@ -1001,6 +1001,8 @@ ManagerWindow {
             Check { Kirigami.FormData.label: "Printing:"; text: "Print backgrounds"; key: "web.printBackgrounds" }
             Check { Kirigami.FormData.label: "PDF documents:"; text: "Show in the tab"; key: "web.pdfViewer" }
             Hint { text: "Off: PDF documents are downloaded instead." }
+            Check { Kirigami.FormData.label: "Engine:"; text: "Show web pages with kweb (experimental)"; key: "engine.kweb"; visible: Browser.kwebAvailable() }
+            Hint { visible: Browser.kwebAvailable(); text: "kweb is Kite's own engine, built on Servo. Many sites don't work in it yet, and extensions, content scripts, downloads, find and printing don't either. Applies to tabs opened from now on; a single tab is switched with “Switch this tab's engine” in the command palette or the “kweb” mark in the address bar. Private windows and container tabs always use QtWebEngine." }
             // (Its lists and rules are on the Content Blocking page, listed while this is on.)
             Check { Kirigami.FormData.label: "Content blocking:"; text: "Block ads and trackers"; key: "adblock.enabled" }
             UserAgentField {

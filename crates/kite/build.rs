@@ -22,6 +22,11 @@ fn main() {
         out
     };
     qml.extend(plugin_files.iter().filter(|f| f.ends_with(".qml")).cloned());
+    // kweb's page view (cpp/kwebview.h) is only there when Kite is built with kweb.
+    let kweb = std::env::var_os("CARGO_FEATURE_KWEB").is_some();
+    if !kweb {
+        qml.retain(|f| !f.ends_with("/KwebPage.qml"));
+    }
     qml.sort();
     for f in &qml {
         println!("cargo::rerun-if-changed={f}");
@@ -63,6 +68,12 @@ fn main() {
                 cc.include(dir);
             }
         })
+    };
+    let builder = if kweb {
+        // (The header has the QML type KwebView, for moc.)
+        builder.cpp_file("cpp/kwebview.h").cpp_file("cpp/kwebview.cpp")
+    } else {
+        builder
     };
     builder
         .qrc_resources(icons)

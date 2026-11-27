@@ -152,6 +152,9 @@ pub fn defaults() -> Map<String, Value> {
         "downloads.askWhereToSave": false,
         // Where Save Page As was last pointed ("": the downloads folder) and the kind of
         // file picked there: "complete" | "html" | "mhtml". Save page (Ctrl+S) saves that kind.
+        // Show web pages with kweb, Kite's own engine (experimental), instead of
+        // QtWebEngine. A tab can be switched either way by hand.
+        "engine.kweb": false,
         "downloads.saveAsFolder": "",
         "downloads.saveAsFormat": "complete",
         "downloads.notifications": true,       // "Download complete" (and Plasma's download jobs)

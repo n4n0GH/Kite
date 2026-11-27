@@ -296,6 +296,18 @@ QQC2.TextField {
             font: Kirigami.Theme.smallFont
             TapHandler { onTapped: field.tab.resetZoom() }
         }
+        QQC2.Label {
+            // The page is shown by Kite's own engine instead of QtWebEngine. A click switches back.
+            visible: !!field.tab && field.tab.shownByKweb
+            text: "kweb"
+            font: Kirigami.Theme.smallFont
+            color: Kirigami.Theme.positiveTextColor
+            TapHandler { onTapped: field.tab.switchEngine() }
+            HoverHandler { id: kwebHover }
+            QQC2.ToolTip.text: "Shown by kweb, Kite's own engine (experimental). Click to show this tab with QtWebEngine."
+            QQC2.ToolTip.visible: kwebHover.hovered
+            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+        }
         // Site Settings of this site (adds them if it has none yet).
         QQC2.ToolButton {
             Layout.preferredHeight: trailing.height; Layout.preferredWidth: trailing.height

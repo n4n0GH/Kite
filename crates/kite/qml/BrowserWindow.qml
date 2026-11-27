@@ -802,6 +802,8 @@ QQC2.ApplicationWindow {
         Extensions.browserEvent("tabCreated", JSON.stringify({tab: t.extInfo()}))
         // (adoptedView: or it crashes at the pointer's next move once its opener is closed.)
         if (opts.request) { t.openedByPage = true; opts.request.openIn(t.view); Browser.adoptedView(t.view.objectName) }
+        // (A page kweb shows opened it: the tab takes the view kweb made for it.)
+        else if (opts.kwebAdopt) { t.openedByPage = true; t.wantsKweb = true; t.showWithKweb("", opts.kwebAdopt) }
         else if (opts.lazy) t.pendingUrl = url
         else if (url) t.load(url)
         if (!opts.background || tabModel.count === 1 || (paneTab[pane] === id && pane === activePane)) setCurrentIndex(idx)
@@ -1130,6 +1132,7 @@ QQC2.ApplicationWindow {
         case "viewSource": if (t && !t.showsSource) openTab("view-source:" + t.url, {background: false, afterCurrent: true}); break
         case "pageInfo": if (t) app.showPageInfo(t); break
         case "print": printTab(); break
+        case "switchEngine": if (t) t.switchEngine(); break
         case "savePage": savePage(false); break
         case "savePageAs": savePage(true); break
         case "openFile": openDialog.open(); break

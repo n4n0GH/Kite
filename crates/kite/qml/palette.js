@@ -39,6 +39,7 @@ const TOGGLES = [
     {page: "browsing", text: "Spatial navigation (arrow keys between links)", key: "web.spatialNavigation"},
     {page: "browsing", text: "Print backgrounds", key: "web.printBackgrounds"},
     {page: "browsing", prefix: "PDF documents", text: "Show in the tab", key: "web.pdfViewer"},
+    {page: "browsing", prefix: "Engine", text: "Show web pages with kweb (experimental)", key: "engine.kweb"},
     {page: "browsing", text: "Check spelling while typing", key: "web.spellcheck"},
     {page: "tabs", text: "Unload tabs that haven't been shown for a while", key: "tabs.unloadInactive"},
     {page: "tabs", text: "Keep pinned tabs loaded", key: "tabs.unloadKeepPinned"},
@@ -131,7 +132,7 @@ const ACTION_ICONS = {
     saveSession: "document-save", manageSessions: "configure", tabSearch: "search", commandPalette: "search", newWindow: "window-new", newPrivateWindow: "view-private", fullScreen: "view-fullscreen", quit: "application-exit",
     focusAddress: "go-jump-locationbar", searchWeb: "search", back: "go-previous", forward: "go-next", home: "go-home", reload: "view-refresh",
     reloadBypass: "view-refresh", find: "edit-find", findNext: "go-down-search", findPrevious: "go-up-search", zoomIn: "zoom-in", zoomOut: "zoom-out",
-    zoomReset: "zoom-original", viewSource: "text-html", pageInfo: "documentinfo", print: "document-print", savePage: "document-save", savePageAs: "document-save-as", openFile: "document-open", devTools: "utilities-terminal",
+    zoomReset: "zoom-original", viewSource: "text-html", pageInfo: "documentinfo", print: "document-print", switchEngine: "preferences-system-windows-effect-flipswitch", savePage: "document-save", savePageAs: "document-save-as", openFile: "document-open", devTools: "utilities-terminal",
     bookmarkPage: "bookmark-new", bookmarkAllTabs: "bookmarks", bookmarksSidebar: "view-sidetree",
     historySidebar: "view-sidetree", bookmarksLibrary: "bookmarks-organize", historyLibrary: "document-open-recent", downloads: "download", addons: "kite-extension", settings: "settings-configure",
 }

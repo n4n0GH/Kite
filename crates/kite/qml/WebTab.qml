@@ -21,7 +21,9 @@ Item {
     property int tabIndex: 0
     property var window
     property var app
-    property alias view: web
+    // The page as its engine shows it: QtWebEngine's view, or kweb's while that shows
+    // the tab (see "kweb" below). Both answer to the same names.
+    readonly property var view: kwebLoader.item || web
     property string pendingUrl: ""
     // A web page load held until app.networkReady.
     property string heldUrl: ""
@@ -34,10 +36,10 @@ Item {
     readonly property bool pointerInside: pointerWatch.hovered
     // (Reader view: the page the article is from, for everything but the view
     // itself: the address bar, bookmarks, the saved session, extensions.)
-    property string url: heldUrl !== "" ? heldUrl : pendingUrl !== "" ? pendingUrl : sourceOf(web.url.toString())
+    property string url: heldUrl !== "" ? heldUrl : pendingUrl !== "" ? pendingUrl : sourceOf(view.url.toString())
     // Tabs that haven't loaded yet (restored ones load when first activated)
     // show the title and icon they had before.
-    property string title: web.title !== "" ? web.title : ((pendingUrl !== "" || heldUrl !== "") && _restoredTitle !== "" ? _restoredTitle : (url === "" || url === "about:blank" ? "New Tab" : url))
+    property string title: view.title !== "" ? view.title : ((pendingUrl !== "" || heldUrl !== "") && _restoredTitle !== "" ? _restoredTitle : (url === "" || url === "about:blank" ? "New Tab" : url))
     property string _restoredTitle: ""
     property string _restoredIcon: ""
     function restoreLook(savedTitle, savedUrl) {
@@ -45,8 +47,8 @@ Item {
         _restoredIcon = Browser.cachedFavicon(savedUrl || "")
         if (_restoredIcon !== "") window.setTabProperty(tabId, "icon", _restoredIcon)
     }
-    property bool loading: web.loading
-    property string status: web.loading ? "loading" : "complete"
+    property bool loading: view.loading
+    property string status: view.loading ? "loading" : "complete"
     property var lastAccessed: Date.now()
     property string lastHost: ""
     property bool crashed: false
@@ -272,7 +274,40 @@ Item {
         heldUrl = ""
         crashed = false
         certError = null
+        if (wantsKweb && kwebAllowed && /^https?:/i.test(u)) { showWithKweb(u); return }
+        leaveKweb()
         web.url = u
+    }
+
+    // ---- kweb ----
+    // Kite's own web engine (crates/kweb, on Servo), beside QtWebEngine. A tab is shown
+    // by one of them at a time: by kweb if the tab is to be ("engine.kweb", or switched
+    // by hand) and the address is a web page's. Kite's own pages, extensions' pages and
+    // files stay with QtWebEngine, as do private windows and container tabs (kweb keeps
+    // one set of cookies) and a child's profile (Browser.kwebAvailable).
+    //
+    // While kweb shows the tab, QtWebEngine's view is there but empty and hidden. Each
+    // engine has its own history: Back doesn't cross from one into the other.
+    readonly property bool kwebAllowed: Browser.kwebAvailable() && !window.privateMode && container === ""
+    property bool wantsKweb: kwebAllowed && !!app.setting("engine.kweb")
+    readonly property bool shownByKweb: kwebLoader.item !== null
+    function showWithKweb(u, adopt) {
+        if (web.url.toString() !== "" && web.url.toString() !== "about:blank") web.url = "about:blank"
+        if (kwebLoader.item) kwebLoader.item.url = u
+        else if (adopt) kwebLoader.setSource("KwebPage.qml", {wt: wt, adopt: adopt})
+        else kwebLoader.setSource("KwebPage.qml", {wt: wt, url: u})
+    }
+    function leaveKweb() { if (kwebLoader.item) kwebLoader.setSource("") }
+    // The other engine for this tab, from now on, with the page it shows.
+    function switchEngine() {
+        if (!kwebAllowed) {
+            window.toast(!Browser.kwebAvailable() ? "kweb isn't available in this profile." : "Private windows and container tabs are shown by QtWebEngine.", "dialog-information")
+            return
+        }
+        const u = url
+        wantsKweb = !wantsKweb
+        if (/^https?:/i.test(u)) load(u)
+        window.toast("This tab's pages are now shown by " + (wantsKweb ? "kweb" : "QtWebEngine") + ".", "dialog-information")
     }
 
     // ---- addresses for other programs ----
@@ -402,6 +437,7 @@ Item {
     // Why the tab must stay loaded ("" when it can be unloaded).
     function keepLoadedReason() {
         if (visible || inPip) return "shown"
+        if (shownByKweb) return "shown by kweb"
         if (pendingUrl !== "" || heldUrl !== "" || discarded) return "not loaded"
         if (web.recentlyAudible && !web.audioMuted) return "playing sound"
         if (wakeLockHeld) return "keeping the screen on"
@@ -446,7 +482,7 @@ Item {
         // the input method in line with the loaded page.
         // (Typing in the console while the page reloads.)
         if (devToolsFocused) return
-        if (web.activeFocus) { focusPage(); return }
+        if (view.activeFocus) { focusPage(); return }
         if (url === "" || url === app.newTabUrl() || app.isStartPage(url)) return
         const f = window.activeFocusItem
         if (f && (f.cursorPosition !== undefined || f.editable === true)) return
@@ -461,7 +497,7 @@ Item {
     // switches the input method off for the page (as a click or Tab would).
     function focusPage() {
         pageFocusAsked = true
-        web.forceActiveFocus()
+        view.forceActiveFocus()
         pageFocusAsked = false
         syncInputMethod()
     }
@@ -497,7 +533,7 @@ Item {
     function applySiteSettings() {
         const s = JSON.parse(Browser.siteSettings(lastHost))
         siteDarkMode = s.dark_mode || 0
-        web.zoomFactor = s.zoom > 0 ? s.zoom / 100 : app.setting("appearance.defaultZoom") / 100
+        view.zoomFactor = s.zoom > 0 ? s.zoom / 100 : app.setting("appearance.defaultZoom") / 100
     }
     Connections {
         target: wt.app
@@ -506,14 +542,14 @@ Item {
 
     function zoomStep(dir) {
         const steps = [0.3, 0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0]
-        let i = steps.findIndex(s => s >= web.zoomFactor - 0.001)
+        let i = steps.findIndex(s => s >= view.zoomFactor - 0.001)
         if (i < 0) i = steps.length - 1
         setZoom(steps[Math.max(0, Math.min(steps.length - 1, i + dir))])
     }
     // Back to the default zoom (Settings → Appearance), which is no site's own.
     function resetZoom() { setZoom(app.setting("appearance.defaultZoom") / 100) }
     function setZoom(z) {
-        web.zoomFactor = z
+        view.zoomFactor = z
         // (Private windows don't store it: it stays with this tab and page.)
         const host = window.privateMode ? "" : Browser.hostOf(url)
         if (host) {
@@ -527,7 +563,7 @@ Item {
     }
 
     function saveState() {
-        return Object.assign({url: url, title: title, pinned: pinned, zoom: web.zoomFactor, history: [], history_index: 0, container: container, pane: pane, group: window.groupOf(tabId)}, window.treeState(tabId))
+        return Object.assign({url: url, title: title, pinned: pinned, zoom: view.zoomFactor, history: [], history_index: 0, container: container, pane: pane, group: window.groupOf(tabId)}, window.treeState(tabId))
     }
 
     function extInfo() {
@@ -783,10 +819,18 @@ Item {
                 }
             }
 
+            // The page while kweb shows the tab (KwebPage.qml; showWithKweb fills it).
+            // By its file's name: the type is only there in a Kite built with kweb.
+            Loader {
+                id: kwebLoader
+                anchors.fill: parent
+            }
+
             WebEngineView {
                 // A local file may not read other local files (Chrome's default; Qt's is on).
                 settings.localContentCanAccessFileUrls: false
                 id: web
+                visible: !wt.shownByKweb
                 // (bootstrap.cpp: mouse gestures, on tabs' pages only.)
                 readonly property bool kiteTabPage: true
                 objectName: "kite-web-" + wt.tabId
@@ -1229,7 +1273,7 @@ Item {
                         icon.name: "tab-close-other"
                         text: "This tab has crashed"
                         explanation: "The page's process stopped unexpectedly."
-                        helpfulAction: Kirigami.Action { text: "Reload"; icon.name: "view-refresh"; onTriggered: { wt.crashed = false; web.reload() } }
+                        helpfulAction: Kirigami.Action { text: "Reload"; icon.name: "view-refresh"; onTriggered: { wt.crashed = false; wt.view.reload() } }
                     }
                 }
             }

@@ -11,7 +11,8 @@ serde_json.workspace = true
 libc = "0.2"
 anyhow.workspace = true
 url.workspace = true
-rusqlite = { version = "0.41", features = ["bundled"] }
+# 0.38 is the version Servo (under kweb) uses; only one SQLite may be linked into Kite.
+rusqlite = { version = "0.38", features = ["bundled"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 ureq = { version = "3", features = ["json", "socks-proxy"] }
 rustls-native-certs = "0.8"

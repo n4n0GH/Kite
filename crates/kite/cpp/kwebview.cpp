@@ -1,0 +1,451 @@
+// A page shown by kweb as a Qt Quick item: see kwebview.h.
+#include "kwebview.h"
+
+#include <QBuffer>
+#include <QClipboard>
+#include <QCoreApplication>
+#include <QCursor>
+#include <QGuiApplication>
+#include <QJSEngine>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMutex>
+#include <QQmlEngine>
+#include <QQuickWindow>
+#include <QSGSimpleTextureNode>
+#include <QSGTexture>
+#include <cstdlib>
+#include <cstring>
+
+extern "C" {
+struct KiteBuf { unsigned char *ptr; size_t len; size_t cap; };
+void kite_buf_free(KiteBuf b);
+int kweb_available();
+void kweb_shutdown();
+KwebHandle *kweb_view_new(const char *url, quint32 width, quint32 height, float scale, int dark, void (*notify)(void *), void *ctx);
+KwebHandle *kweb_view_adopt(quint64 token, void (*notify)(void *), void *ctx);
+void kweb_view_refuse(quint64 token);
+void kweb_view_free(KwebHandle *view);
+KiteBuf kweb_view_events(KwebHandle *view);
+KiteBuf kweb_view_frame(KwebHandle *view, quint32 *width, quint32 *height);
+KiteBuf kweb_view_favicon(KwebHandle *view, quint32 *width, quint32 *height);
+void kweb_view_load(KwebHandle *view, const char *url);
+void kweb_view_do(KwebHandle *view, int what);
+void kweb_view_resize(KwebHandle *view, quint32 width, quint32 height, float scale);
+void kweb_view_set(KwebHandle *view, int what, int on);
+void kweb_view_zoom(KwebHandle *view, float zoom);
+quint64 kweb_view_evaluate(KwebHandle *view, const char *script);
+void kweb_view_mouse_move(KwebHandle *view, float x, float y);
+void kweb_view_mouse_left(KwebHandle *view);
+void kweb_view_mouse_button(KwebHandle *view, float x, float y, int button, int down);
+void kweb_view_wheel(KwebHandle *view, float x, float y, double dx, double dy);
+void kweb_view_key(KwebHandle *view, int down, int qtKey, const char *text, quint32 scanCode, quint32 qtModifiers, int repeat);
+}
+
+// ---- the clipboard, for the engine's thread ----
+// Qt's clipboard belongs to the user interface's thread, and on Wayland can only be read
+// while one of Kite's windows has the keyboard. So what it holds is kept here whenever
+// it changes, for the engine to read; what the engine puts there is handed over.
+namespace {
+QMutex g_clipboardLock;
+QByteArray g_clipboardText;
+bool g_clipboardWatched = false;
+
+void watchClipboard()
+{
+    if (g_clipboardWatched) return;
+    g_clipboardWatched = true;
+    auto *clipboard = QGuiApplication::clipboard();
+    const auto keep = [clipboard] {
+        const QByteArray text = clipboard->text().toUtf8();
+        QMutexLocker lock(&g_clipboardLock);
+        g_clipboardText = text;
+    };
+    QObject::connect(clipboard, &QClipboard::dataChanged, qApp, keep);
+    keep();
+    QObject::connect(qApp, &QCoreApplication::aboutToQuit, qApp, [] { kweb_shutdown(); });
+}
+
+void notifyView(void *ctx)
+{
+    // (From the engine's thread. A view that is gone by then never gets it: queued calls
+    // to a deleted object are dropped, and the engine stops calling when the view is freed.)
+    QMetaObject::invokeMethod(static_cast<KwebView *>(ctx), "pump", Qt::QueuedConnection);
+}
+
+Qt::CursorShape cursorShape(const QString &name)
+{
+    static const QHash<QString, Qt::CursorShape> shapes = {
+        {QStringLiteral("none"), Qt::BlankCursor}, {QStringLiteral("default"), Qt::ArrowCursor},
+        {QStringLiteral("pointer"), Qt::PointingHandCursor}, {QStringLiteral("context-menu"), Qt::ArrowCursor},
+        {QStringLiteral("help"), Qt::WhatsThisCursor}, {QStringLiteral("progress"), Qt::BusyCursor},
+        {QStringLiteral("wait"), Qt::WaitCursor}, {QStringLiteral("cell"), Qt::CrossCursor},
+        {QStringLiteral("crosshair"), Qt::CrossCursor}, {QStringLiteral("text"), Qt::IBeamCursor},
+        {QStringLiteral("vertical-text"), Qt::IBeamCursor}, {QStringLiteral("alias"), Qt::DragLinkCursor},
+        {QStringLiteral("copy"), Qt::DragCopyCursor}, {QStringLiteral("move"), Qt::SizeAllCursor},
+        {QStringLiteral("no-drop"), Qt::ForbiddenCursor}, {QStringLiteral("not-allowed"), Qt::ForbiddenCursor},
+        {QStringLiteral("grab"), Qt::OpenHandCursor}, {QStringLiteral("grabbing"), Qt::ClosedHandCursor},
+        {QStringLiteral("e-resize"), Qt::SizeHorCursor}, {QStringLiteral("w-resize"), Qt::SizeHorCursor},
+        {QStringLiteral("ew-resize"), Qt::SizeHorCursor}, {QStringLiteral("col-resize"), Qt::SplitHCursor},
+        {QStringLiteral("n-resize"), Qt::SizeVerCursor}, {QStringLiteral("s-resize"), Qt::SizeVerCursor},
+        {QStringLiteral("ns-resize"), Qt::SizeVerCursor}, {QStringLiteral("row-resize"), Qt::SplitVCursor},
+        {QStringLiteral("ne-resize"), Qt::SizeBDiagCursor}, {QStringLiteral("sw-resize"), Qt::SizeBDiagCursor},
+        {QStringLiteral("nesw-resize"), Qt::SizeBDiagCursor}, {QStringLiteral("nw-resize"), Qt::SizeFDiagCursor},
+        {QStringLiteral("se-resize"), Qt::SizeFDiagCursor}, {QStringLiteral("nwse-resize"), Qt::SizeFDiagCursor},
+        {QStringLiteral("all-scroll"), Qt::SizeAllCursor}, {QStringLiteral("zoom-in"), Qt::ArrowCursor},
+        {QStringLiteral("zoom-out"), Qt::ArrowCursor},
+    };
+    return shapes.value(name, Qt::ArrowCursor);
+}
+
+void freeBuf(void *info)
+{
+    auto *buf = static_cast<KiteBuf *>(info);
+    kite_buf_free(*buf);
+    delete buf;
+}
+
+// A picture from the engine, without copying it: the image owns the engine's bytes.
+QImage imageOf(KiteBuf buf, quint32 width, quint32 height, QImage::Format format)
+{
+    if (!width || !height || buf.len < size_t(width) * height * 4) {
+        kite_buf_free(buf);
+        return {};
+    }
+    return QImage(buf.ptr, int(width), int(height), int(width) * 4, format, freeBuf, new KiteBuf(buf));
+}
+}
+
+extern "C" char *kite_cpp_kweb_clipboard_text()
+{
+    QMutexLocker lock(&g_clipboardLock);
+    return g_clipboardText.isNull() ? nullptr : strdup(g_clipboardText.constData());
+}
+
+extern "C" void kite_cpp_kweb_set_clipboard_text(const char *text, size_t len)
+{
+    const QString s = QString::fromUtf8(text, qsizetype(len));
+    {
+        QMutexLocker lock(&g_clipboardLock);
+        g_clipboardText = s.toUtf8();
+    }
+    QMetaObject::invokeMethod(qApp, [s] { QGuiApplication::clipboard()->setText(s); }, Qt::QueuedConnection);
+}
+
+KwebView::KwebView(QQuickItem *parent) : QQuickItem(parent)
+{
+    setFlag(ItemHasContents);
+    setFlag(ItemIsFocusScope, false);
+    setAcceptedMouseButtons(Qt::AllButtons);
+    setAcceptHoverEvents(true);
+    setActiveFocusOnTab(true);
+    // A picture of another size than the item (while the engine catches up with a
+    // resize) is shown as it is, from the top left, and cut at the item's edge.
+    setClip(true);
+}
+
+KwebView::~KwebView()
+{
+    if (m_view) kweb_view_free(m_view);
+}
+
+bool KwebView::available() { return kweb_available() != 0; }
+
+qreal KwebView::scale() const { return window() ? window()->effectiveDevicePixelRatio() : 1.0; }
+
+void KwebView::componentComplete()
+{
+    QQuickItem::componentComplete();
+    start();
+}
+
+void KwebView::start()
+{
+    if (m_view || !isComponentComplete() || !available()) return;
+    // (Not before it has a size: the engine lays the page out for the view's width.)
+    if (width() < 1 || height() < 1) return;
+    if (m_adopt.isEmpty() && m_url.isEmpty()) return;
+    watchClipboard();
+    const qreal s = scale();
+    if (!m_adopt.isEmpty()) {
+        m_view = kweb_view_adopt(m_adopt.toULongLong(), notifyView, this);
+        if (m_view) kweb_view_resize(m_view, quint32(qMax(1.0, width() * s)), quint32(qMax(1.0, height() * s)), float(s));
+    } else {
+        m_view = kweb_view_new(m_url.toString(QUrl::FullyEncoded).toUtf8().constData(), quint32(qMax(1.0, width() * s)), quint32(qMax(1.0, height() * s)), float(s), m_dark, notifyView, this);
+    }
+    if (!m_view) return;
+    if (!qFuzzyCompare(m_zoom, 1.0)) kweb_view_zoom(m_view, float(m_zoom));
+    kweb_view_set(m_view, 1, isVisible());
+    kweb_view_set(m_view, 0, hasActiveFocus());
+}
+
+void KwebView::setUrl(const QUrl &url)
+{
+    if (!m_view) {
+        if (m_url != url) {
+            m_url = url;
+            Q_EMIT urlChanged();
+        }
+        start();
+        return;
+    }
+    kweb_view_load(m_view, url.toString(QUrl::FullyEncoded).toUtf8().constData());
+}
+
+void KwebView::setZoomFactor(qreal zoom)
+{
+    zoom = qBound(0.25, zoom, 5.0);
+    if (qFuzzyCompare(zoom, m_zoom)) return;
+    m_zoom = zoom;
+    if (m_view) kweb_view_zoom(m_view, float(zoom));
+    Q_EMIT zoomFactorChanged();
+}
+
+void KwebView::setDark(bool dark)
+{
+    if (dark == m_dark) return;
+    m_dark = dark;
+    if (m_view) kweb_view_set(m_view, 2, dark);
+    Q_EMIT darkChanged();
+}
+
+void KwebView::goBack() { if (m_view) kweb_view_do(m_view, 1); }
+void KwebView::goForward() { if (m_view) kweb_view_do(m_view, 2); }
+void KwebView::reload() { if (m_view) kweb_view_do(m_view, 0); }
+void KwebView::exitFullScreen() { if (m_view) kweb_view_do(m_view, 3); }
+void KwebView::copy() { if (m_view) kweb_view_do(m_view, 4); }
+void KwebView::cut() { if (m_view) kweb_view_do(m_view, 5); }
+void KwebView::paste() { if (m_view) kweb_view_do(m_view, 6); }
+void KwebView::refuse(const QString &token) { kweb_view_refuse(token.toULongLong()); }
+
+void KwebView::runJavaScript(const QString &code, const QJSValue &a, const QJSValue &b)
+{
+    if (!m_view) return;
+    const quint64 id = kweb_view_evaluate(m_view, code.toUtf8().constData());
+    const QJSValue callback = b.isCallable() ? b : a;
+    if (callback.isCallable()) m_callbacks.insert(id, callback);
+}
+
+void KwebView::resizeView()
+{
+    if (!m_view) { start(); return; }
+    const qreal s = scale();
+    kweb_view_resize(m_view, quint32(qMax(1.0, width() * s)), quint32(qMax(1.0, height() * s)), float(s));
+}
+
+void KwebView::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry)
+{
+    QQuickItem::geometryChange(newGeometry, oldGeometry);
+    if (newGeometry.size() != oldGeometry.size()) resizeView();
+}
+
+void KwebView::itemChange(ItemChange change, const ItemChangeData &value)
+{
+    QQuickItem::itemChange(change, value);
+    switch (change) {
+    case ItemVisibleHasChanged:
+        if (m_view) kweb_view_set(m_view, 1, value.boolValue);
+        else if (value.boolValue) start();
+        break;
+    case ItemSceneChange:
+    case ItemDevicePixelRatioHasChanged:
+        // (After the change has settled: the new window isn't the item's yet.)
+        QMetaObject::invokeMethod(this, [this] { resizeView(); }, Qt::QueuedConnection);
+        break;
+    default:
+        break;
+    }
+}
+
+void KwebView::pump()
+{
+    if (!m_view) return;
+    KiteBuf buf = kweb_view_events(m_view);
+    const QJsonArray events = QJsonDocument::fromJson(QByteArray::fromRawData(reinterpret_cast<const char *>(buf.ptr), qsizetype(buf.len))).array();
+    kite_buf_free(buf);
+    bool frame = false;
+    for (const QJsonValue &value : events) {
+        const QJsonObject e = value.toObject();
+        const QString t = e.value(QLatin1String("t")).toString();
+        if (t == QLatin1String("frame")) {
+            frame = true;
+        } else if (t == QLatin1String("url")) {
+            const QUrl url(e.value(QLatin1String("url")).toString());
+            if (url != m_url) { m_url = url; Q_EMIT urlChanged(); }
+        } else if (t == QLatin1String("title")) {
+            const QString title = e.value(QLatin1String("title")).toString();
+            if (title != m_title) { m_title = title; Q_EMIT titleChanged(); }
+        } else if (t == QLatin1String("load")) {
+            const QString state = e.value(QLatin1String("state")).toString();
+            const bool started = state == QLatin1String("started");
+            const bool showing = state == QLatin1String("showing");
+            const bool loading = started || showing;
+            const int progress = started ? 10 : showing ? 60 : 100;
+            if (progress != m_progress) { m_progress = progress; Q_EMIT loadProgressChanged(); }
+            if (started && m_crashed) { m_crashed = false; Q_EMIT crashedChanged(); }
+            if (loading != m_loading) {
+                m_loading = loading;
+                Q_EMIT loadingChanged();
+                if (loading) Q_EMIT loadStarted(m_url);
+                else Q_EMIT loadFinished(m_url);
+            }
+        } else if (t == QLatin1String("hover")) {
+            Q_EMIT linkHovered(QUrl(e.value(QLatin1String("url")).toString()));
+        } else if (t == QLatin1String("cursor")) {
+            setCursor(cursorShape(e.value(QLatin1String("name")).toString()));
+        } else if (t == QLatin1String("history")) {
+            const bool back = e.value(QLatin1String("back")).toBool();
+            const bool forward = e.value(QLatin1String("forward")).toBool();
+            if (back != m_canGoBack) { m_canGoBack = back; Q_EMIT canGoBackChanged(); }
+            if (forward != m_canGoForward) { m_canGoForward = forward; Q_EMIT canGoForwardChanged(); }
+        } else if (t == QLatin1String("favicon")) {
+            quint32 w = 0, h = 0;
+            // (In two steps: the call must have filled in the size before it is read.)
+            const KiteBuf pixels = kweb_view_favicon(m_view, &w, &h);
+            const QImage icon = imageOf(pixels, w, h, QImage::Format_RGBA8888);
+            if (!icon.isNull()) {
+                QByteArray png;
+                QBuffer out(&png);
+                out.open(QIODevice::WriteOnly);
+                (icon.width() > 64 ? icon.scaled(64, 64, Qt::KeepAspectRatio, Qt::SmoothTransformation) : icon).save(&out, "PNG");
+                m_icon = QUrl(QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64()));
+                Q_EMIT iconChanged();
+            }
+        } else if (t == QLatin1String("fullscreen")) {
+            Q_EMIT fullScreenRequested(e.value(QLatin1String("on")).toBool());
+        } else if (t == QLatin1String("console")) {
+            Q_EMIT consoleMessage(e.value(QLatin1String("level")).toString(), e.value(QLatin1String("message")).toString());
+        } else if (t == QLatin1String("opened")) {
+            const QString token = e.value(QLatin1String("token")).toString();
+            if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::newViewRequested))) Q_EMIT newViewRequested(token);
+            else refuse(token);
+        } else if (t == QLatin1String("close")) {
+            Q_EMIT windowCloseRequested();
+        } else if (t == QLatin1String("evaluated")) {
+            QJSValue callback = m_callbacks.take(e.value(QLatin1String("id")).toString().toULongLong());
+            if (!callback.isCallable()) continue;
+            QJSEngine *js = qjsEngine(this);
+            QJSValue result;
+            if (js && e.contains(QLatin1String("value"))) {
+                // (A JSON value of any kind: in a list, as the parser wants a list or an object.)
+                const QJsonArray wrapped = QJsonDocument::fromJson("[" + e.value(QLatin1String("value")).toString().toUtf8() + "]").array();
+                if (!wrapped.isEmpty()) result = js->toScriptValue(wrapped.at(0).toVariant());
+            }
+            callback.call({result});
+        } else if (t == QLatin1String("crashed")) {
+            qWarning("kweb: a page's content failed: %s", qPrintable(e.value(QLatin1String("reason")).toString()));
+            if (!m_crashed) { m_crashed = true; Q_EMIT crashedChanged(); }
+            if (m_loading) { m_loading = false; Q_EMIT loadingChanged(); }
+        }
+    }
+    if (frame) {
+        quint32 w = 0, h = 0;
+        // (The page paints every pixel: what the alpha bytes hold doesn't matter.)
+        const KiteBuf pixels = kweb_view_frame(m_view, &w, &h);
+        const QImage image = imageOf(pixels, w, h, QImage::Format_RGBX8888);
+        if (!image.isNull()) {
+            m_frame = image;
+            m_frameNew = true;
+            update();
+        }
+    }
+}
+
+QSGNode *KwebView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
+{
+    auto *node = static_cast<QSGSimpleTextureNode *>(old);
+    if (m_frame.isNull() || !window()) {
+        delete node;
+        return nullptr;
+    }
+    if (!node) {
+        node = new QSGSimpleTextureNode;
+        node->setOwnsTexture(true);
+        node->setFiltering(QSGTexture::Linear);
+        m_frameNew = true;
+    }
+    if (m_frameNew) {
+        m_frameNew = false;
+        node->setTexture(window()->createTextureFromImage(m_frame, QQuickWindow::TextureIsOpaque));
+    }
+    const qreal s = scale();
+    node->setRect(0, 0, m_frame.width() / s, m_frame.height() / s);
+    return node;
+}
+
+void KwebView::button(QMouseEvent *event, bool down)
+{
+    if (!m_view) return;
+    const QPointF p = event->position() * scale();
+    kweb_view_mouse_button(m_view, float(p.x()), float(p.y()), int(event->button()), down);
+    event->accept();
+}
+
+void KwebView::mousePressEvent(QMouseEvent *event)
+{
+    forceActiveFocus(Qt::MouseFocusReason);
+    button(event, true);
+}
+
+void KwebView::mouseReleaseEvent(QMouseEvent *event) { button(event, false); }
+
+// (Qt sends the second press of a double click as this instead of a press. The page
+// counts clicks itself.)
+void KwebView::mouseDoubleClickEvent(QMouseEvent *event) { button(event, true); }
+
+void KwebView::mouseMoveEvent(QMouseEvent *event)
+{
+    if (!m_view) return;
+    const QPointF p = event->position() * scale();
+    kweb_view_mouse_move(m_view, float(p.x()), float(p.y()));
+}
+
+void KwebView::hoverMoveEvent(QHoverEvent *event)
+{
+    if (!m_view) return;
+    const QPointF p = event->position() * scale();
+    kweb_view_mouse_move(m_view, float(p.x()), float(p.y()));
+}
+
+void KwebView::hoverLeaveEvent(QHoverEvent *)
+{
+    if (m_view) kweb_view_mouse_left(m_view);
+}
+
+void KwebView::wheelEvent(QWheelEvent *event)
+{
+    if (!m_view) return;
+    // Ctrl and the wheel is the window's (zooming).
+    if (event->modifiers() & Qt::ControlModifier) { event->ignore(); return; }
+    const QPointF p = event->position() * scale();
+    // A touchpad says how far in pixels. A wheel says how far it turned, in eighths of
+    // a degree: one notch (120) is three lines of text, as elsewhere on the desktop.
+    QPointF d = event->pixelDelta();
+    if (d.isNull()) d = QPointF(event->angleDelta()) / 120.0 * 3 * 19;
+    if (event->modifiers() & Qt::ShiftModifier && qFuzzyIsNull(d.x())) d = QPointF(d.y(), 0);
+    kweb_view_wheel(m_view, float(p.x()), float(p.y()), d.x() * scale(), d.y() * scale());
+    event->accept();
+}
+
+void KwebView::key(QKeyEvent *event, bool down)
+{
+    if (!m_view) { event->ignore(); return; }
+    kweb_view_key(m_view, down, event->key(), event->text().toUtf8().constData(), event->nativeScanCode(), quint32(event->modifiers()), event->isAutoRepeat());
+    event->accept();
+}
+
+void KwebView::keyPressEvent(QKeyEvent *event) { key(event, true); }
+void KwebView::keyReleaseEvent(QKeyEvent *event) { key(event, false); }
+
+void KwebView::focusInEvent(QFocusEvent *event)
+{
+    QQuickItem::focusInEvent(event);
+    if (m_view) kweb_view_set(m_view, 0, 1);
+}
+
+void KwebView::focusOutEvent(QFocusEvent *event)
+{
+    QQuickItem::focusOutEvent(event);
+    if (m_view) kweb_view_set(m_view, 0, 0);
+}

@@ -1,0 +1,372 @@
+//! kweb — Kite's web engine.
+//!
+//! kweb is built on Servo: Servo parses, styles, lays out, runs scripts and paints; kweb
+//! is what a browser needs around that, shaped so the browser never sees Servo's types.
+//! What Servo cannot do yet (see `docs/kweb.md`) is to be added here or upstream, and a
+//! part of Servo that has to be replaced can be, behind this interface.
+//!
+//! The engine lives on a thread of its own ("kweb"). An [`Engine`] and its [`View`]s are
+//! handles that can be used from any thread: a call sends a command and returns at once.
+//! What comes back are [`Event`]s, queued on the view; the view's notify function says
+//! that there are some (from the engine's thread, so it should only schedule the pick-up).
+//!
+//! ```no_run
+//! let engine = kweb::Engine::start(kweb::Config::default());
+//! let view = engine.new_view(1024, 768, 1.0, "https://example.org/", None);
+//! view.set_notify(Some(Box::new(|| { /* wake the user interface */ })));
+//! // on the user interface's thread, when woken:
+//! for event in view.take_events() {
+//!     if let kweb::Event::Frame = event {
+//!         let _picture = view.take_frame();
+//!     }
+//! }
+//! ```
+
+mod engine;
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+
+/// The keys of a key press, after the UI Events specification.
+pub mod keys {
+    pub use servo::{Code, Key, KeyState, Location, Modifiers, NamedKey};
+}
+
+/// What to ask of a request before it is sent; `true` blocks it.
+pub type RequestFilter = Arc<dyn Fn(&Request) -> bool + Send + Sync>;
+
+/// A request a page is about to make.
+pub struct Request<'a> {
+    pub url: &'a str,
+    pub method: &'a str,
+    /// The page the request comes from, if known.
+    pub referrer: Option<&'a str>,
+    /// What is asked for: "document", "script", "image", "style", "font", … ("" if unknown).
+    pub destination: &'a str,
+    pub main_frame: bool,
+}
+
+/// The desktop's clipboard, as far as pages and their fields use it. Called on the
+/// engine's thread.
+pub trait Clipboard: Send + Sync {
+    fn text(&self) -> Option<String>;
+    fn set_text(&self, text: &str);
+}
+
+/// How the engine is set up. There is one engine in a process.
+#[derive(Default, Clone)]
+pub struct Config {
+    /// Where cookies, storage and the cache are kept. None: nothing outlives the engine.
+    pub profile_dir: Option<PathBuf>,
+    /// The User-Agent header; None for the engine's own.
+    pub user_agent: Option<String>,
+    /// Asked for every request, on the engine's thread.
+    pub request_filter: Option<RequestFilter>,
+    /// Without one, copying and pasting stay inside the engine.
+    pub clipboard: Option<Arc<dyn Clipboard>>,
+    /// Engine features that are off unless asked for, by their names in Servo's
+    /// preferences (such as "dom_indexeddb_enabled").
+    pub enable: Vec<String>,
+}
+
+/// A rendered picture of a view: `width` × `height` pixels, four bytes each (red, green,
+/// blue, alpha), rows from the top.
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// How far a page has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Load {
+    Started,
+    /// The page's head is read; the page starts to show.
+    Showing,
+    Finished,
+    Stopped,
+}
+
+/// What a view reports.
+pub enum Event {
+    /// A new picture is ready: [`View::take_frame`].
+    Frame,
+    Url(String),
+    Title(String),
+    Load(Load),
+    /// The link under the pointer, or None when it left one.
+    HoveredLink(Option<String>),
+    /// The pointer's shape, by its CSS name ("default", "pointer", "text", …).
+    Cursor(&'static str),
+    History { can_go_back: bool, can_go_forward: bool },
+    /// The page's icon changed: [`View::take_favicon`].
+    Favicon,
+    /// The page asked to be shown full screen, or to leave it.
+    FullScreen(bool),
+    /// A line a page wrote to its console.
+    Console { level: &'static str, message: String },
+    /// A page opened another one (`window.open`, a link with a target). The view is
+    /// already loading; dropping it closes it.
+    Opened(View),
+    /// The page asked for its view to be closed.
+    CloseRequested,
+    /// The answer to [`View::evaluate`]: the value as JSON, or what went wrong.
+    Evaluated { id: u64, result: Result<String, String> },
+    /// The page's content process failed.
+    Crashed(String),
+}
+
+/// A pointer button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Middle,
+    Right,
+    Back,
+    Forward,
+}
+
+/// A key press or release.
+#[derive(Clone, Debug)]
+pub struct KeyInput {
+    pub down: bool,
+    pub key: keys::Key,
+    pub code: keys::Code,
+    pub location: keys::Location,
+    pub modifiers: keys::Modifiers,
+    pub repeat: bool,
+}
+
+/// An editing command for the focused field or the selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edit {
+    Copy,
+    Cut,
+    Paste,
+}
+
+pub(crate) struct Shared {
+    pub events: Mutex<VecDeque<Event>>,
+    pub frame: Mutex<Option<Frame>>,
+    pub favicon: Mutex<Option<Frame>>,
+    pub notify: Mutex<Option<Box<dyn Fn() + Send>>>,
+}
+
+impl Shared {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            events: Mutex::new(VecDeque::new()),
+            frame: Mutex::new(None),
+            favicon: Mutex::new(None),
+            notify: Mutex::new(None),
+        })
+    }
+
+    pub fn push(&self, event: Event) {
+        self.events.lock().unwrap().push_back(event);
+        self.notify();
+    }
+
+    pub fn notify(&self) {
+        if let Some(notify) = self.notify.lock().unwrap().as_ref() {
+            notify()
+        }
+    }
+}
+
+pub(crate) enum Cmd {
+    /// Servo has work to do.
+    Wake,
+    NewView { id: u64, shared: Arc<Shared>, width: u32, height: u32, scale: f32, url: String, dark: Option<bool> },
+    View(u64, ViewCmd),
+    ClearData,
+    Shutdown(Sender<()>),
+}
+
+pub(crate) enum ViewCmd {
+    Load(String),
+    Reload,
+    GoBack,
+    GoForward,
+    Resize(u32, u32, f32),
+    MouseMove(f32, f32),
+    MouseButton(f32, f32, Button, bool),
+    MouseLeft,
+    Wheel { x: f32, y: f32, dx: f64, dy: f64, lines: bool },
+    Key(KeyInput),
+    Edit(Edit),
+    Focus(bool),
+    Visible(bool),
+    Zoom(f32),
+    Dark(bool),
+    Evaluate(u64, String),
+    ExitFullScreen,
+    Close,
+}
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn next_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The engine. Cloning gives another handle to the same engine.
+#[derive(Clone)]
+pub struct Engine {
+    tx: Sender<Cmd>,
+}
+
+impl Engine {
+    /// Starts the engine on its own thread. Only one may run in a process.
+    pub fn start(config: Config) -> Engine {
+        Engine { tx: engine::spawn(config) }
+    }
+
+    /// Opens a view of `width` × `height` device pixels showing `url`. `scale` is how many
+    /// device pixels make one of the page's; `dark` what `prefers-color-scheme` says.
+    pub fn new_view(&self, width: u32, height: u32, scale: f32, url: &str, dark: Option<bool>) -> View {
+        let id = next_id();
+        let shared = Shared::new();
+        let _ = self.tx.send(Cmd::NewView {
+            id,
+            shared: shared.clone(),
+            width: width.max(1),
+            height: height.max(1),
+            scale,
+            url: url.to_owned(),
+            dark,
+        });
+        View { id, shared, tx: self.tx.clone() }
+    }
+
+    /// Forgets cookies, storage and the cache of all sites.
+    pub fn clear_data(&self) {
+        let _ = self.tx.send(Cmd::ClearData);
+    }
+
+    /// Stops the engine and waits until it has wound down (a few seconds at most): a
+    /// process that ends while the engine still runs ends in a crash. Views that are
+    /// still open stop answering.
+    pub fn shutdown(&self) {
+        let (done, wait) = std::sync::mpsc::channel();
+        if self.tx.send(Cmd::Shutdown(done)).is_ok() {
+            let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
+        }
+    }
+}
+
+/// One page view: a tab. Dropping it closes the page.
+pub struct View {
+    id: u64,
+    shared: Arc<Shared>,
+    tx: Sender<Cmd>,
+}
+
+impl View {
+    fn send(&self, cmd: ViewCmd) {
+        let _ = self.tx.send(Cmd::View(self.id, cmd));
+    }
+
+    /// The function called whenever there are events to take. It runs on the engine's
+    /// thread and must not block; once this returns, an earlier function is not called again.
+    pub fn set_notify(&self, notify: Option<Box<dyn Fn() + Send>>) {
+        let pending = {
+            let mut slot = self.shared.notify.lock().unwrap();
+            *slot = notify;
+            slot.is_some() && !self.shared.events.lock().unwrap().is_empty()
+        };
+        if pending {
+            self.shared.notify()
+        }
+    }
+
+    /// What happened since the last call, oldest first.
+    pub fn take_events(&self) -> Vec<Event> {
+        self.shared.events.lock().unwrap().drain(..).collect()
+    }
+
+    /// The newest picture, if there is one that was not taken yet.
+    pub fn take_frame(&self) -> Option<Frame> {
+        self.shared.frame.lock().unwrap().take()
+    }
+
+    /// The page's icon, after [`Event::Favicon`].
+    pub fn take_favicon(&self) -> Option<Frame> {
+        self.shared.favicon.lock().unwrap().take()
+    }
+
+    pub fn load(&self, url: &str) {
+        self.send(ViewCmd::Load(url.to_owned()))
+    }
+    pub fn reload(&self) {
+        self.send(ViewCmd::Reload)
+    }
+    pub fn go_back(&self) {
+        self.send(ViewCmd::GoBack)
+    }
+    pub fn go_forward(&self) {
+        self.send(ViewCmd::GoForward)
+    }
+    /// The view's size in device pixels, and how many of them make one of the page's.
+    pub fn resize(&self, width: u32, height: u32, scale: f32) {
+        self.send(ViewCmd::Resize(width.max(1), height.max(1), scale))
+    }
+    /// Pointer positions are in device pixels from the view's top left corner.
+    pub fn mouse_move(&self, x: f32, y: f32) {
+        self.send(ViewCmd::MouseMove(x, y))
+    }
+    pub fn mouse_button(&self, x: f32, y: f32, button: Button, down: bool) {
+        self.send(ViewCmd::MouseButton(x, y, button, down))
+    }
+    /// The pointer left the view.
+    pub fn mouse_left(&self) {
+        self.send(ViewCmd::MouseLeft)
+    }
+    /// A turn of the wheel at a place: in pixels, or in lines if `lines`. Positive `dy`
+    /// moves the page down (shows what is above).
+    pub fn wheel(&self, x: f32, y: f32, dx: f64, dy: f64, lines: bool) {
+        self.send(ViewCmd::Wheel { x, y, dx, dy, lines })
+    }
+    pub fn key(&self, input: KeyInput) {
+        self.send(ViewCmd::Key(input))
+    }
+    pub fn edit(&self, edit: Edit) {
+        self.send(ViewCmd::Edit(edit))
+    }
+    /// Whether the view has the keyboard.
+    pub fn set_focused(&self, focused: bool) {
+        self.send(ViewCmd::Focus(focused))
+    }
+    /// A view that is not visible is not painted.
+    pub fn set_visible(&self, visible: bool) {
+        self.send(ViewCmd::Visible(visible))
+    }
+    /// 1.0 is the page's own size.
+    pub fn set_zoom(&self, zoom: f32) {
+        self.send(ViewCmd::Zoom(zoom))
+    }
+    /// What the page is told the user prefers: a dark or a light look.
+    pub fn set_dark(&self, dark: bool) {
+        self.send(ViewCmd::Dark(dark))
+    }
+    /// Runs a script in the page. The answer comes as [`Event::Evaluated`] with the
+    /// returned id.
+    pub fn evaluate(&self, script: &str) -> u64 {
+        let id = next_id();
+        self.send(ViewCmd::Evaluate(id, script.to_owned()));
+        id
+    }
+    pub fn exit_full_screen(&self) {
+        self.send(ViewCmd::ExitFullScreen)
+    }
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        *self.shared.notify.lock().unwrap() = None;
+        self.send(ViewCmd::Close);
+    }
+}

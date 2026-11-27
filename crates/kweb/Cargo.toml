@@ -1,0 +1,20 @@
+[package]
+name = "kweb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "kweb — Kite's web engine, built on Servo"
+
+[dependencies]
+# Without default features: no multiprocess, developer tools server or clipboard yet.
+# "bundled" carries Servo's resource files inside the binary.
+servo = { version = "0.8.0", default-features = false, features = ["bundled", "js_jit"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
+url.workspace = true
+dpi = "0.1"
+euclid = "0.22"
+log = "0.4"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+env_logger = "0.11"

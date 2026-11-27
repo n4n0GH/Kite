@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kite-core", "crates/kite"]
+members = ["crates/kite-core", "crates/kite", "crates/kweb"]
 
 [workspace.package]
 version = "0.10.19"

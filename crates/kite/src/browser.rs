@@ -42,6 +42,9 @@ pub mod qobject {
         #[cxx_name = "webEnginePath"]
         fn web_engine_path(self: &Browser) -> QString;
         #[qinvokable]
+        #[cxx_name = "kwebAvailable"]
+        fn kweb_available(self: &Browser) -> bool;
+        #[qinvokable]
         #[cxx_name = "profileName"]
         fn profile_name(self: &Browser) -> QString;
         #[qinvokable]
@@ -1116,6 +1119,11 @@ impl qobject::Browser {
     }
     fn web_engine_path(&self) -> QString {
         q(app().shared.profile.webengine_dir().to_string_lossy())
+    }
+    /// Whether pages can be shown with kweb here: a Kite built with it, and not a child's
+    /// profile (what keeps a child from a site only watches QtWebEngine's requests).
+    fn kweb_available(&self) -> bool {
+        cfg!(feature = "kweb") && !app().parental.is_child()
     }
     fn profile_name(&self) -> QString {
         q(&app().shared.profile.name)

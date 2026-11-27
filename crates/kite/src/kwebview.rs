@@ -1,0 +1,464 @@
+//! kweb, Kite's own web engine (`crates/kweb`), as cpp/kwebview.cpp sees it: a C ABI
+//! over one engine and its views. The engine starts with the first view.
+//!
+//! A view's events come as a JSON list (`kweb_view_events`); its pictures as plain
+//! bytes. The engine calls a view's `notify` from its own thread, so the C++ side only
+//! schedules the pick-up there.
+
+use crate::ffi::KiteBuf;
+use crate::state::app;
+use kweb::keys::{Code, Key, Location, Modifiers, NamedKey};
+use serde_json::json;
+use std::collections::HashMap;
+use std::ffi::{c_char, c_int, c_void, CStr};
+use std::sync::{Arc, Mutex, OnceLock};
+
+extern "C" {
+    /// The clipboard's text as the user interface last saw it (malloc'd, or null).
+    fn kite_cpp_kweb_clipboard_text() -> *mut c_char;
+    /// Puts text on the clipboard, from any thread.
+    fn kite_cpp_kweb_set_clipboard_text(text: *const c_char, len: usize);
+}
+
+struct DesktopClipboard;
+
+impl kweb::Clipboard for DesktopClipboard {
+    fn text(&self) -> Option<String> {
+        unsafe {
+            let p = kite_cpp_kweb_clipboard_text();
+            if p.is_null() {
+                return None;
+            }
+            let text = CStr::from_ptr(p).to_string_lossy().into_owned();
+            libc::free(p.cast());
+            Some(text)
+        }
+    }
+    fn set_text(&self, text: &str) {
+        unsafe { kite_cpp_kweb_set_clipboard_text(text.as_ptr().cast(), text.len()) }
+    }
+}
+
+/// What kind of thing a request is for, in the names the blocker knows (the ones
+/// glue.cpp gives QtWebEngine's requests).
+fn resource_type(destination: &str, main_frame: bool) -> &'static str {
+    match destination {
+        "document" if main_frame => "mainFrame",
+        "document" | "iframe" | "frame" => "subFrame",
+        "script" => "script",
+        "style" | "xslt" => "stylesheet",
+        "image" => "image",
+        "font" => "fontResource",
+        "audio" | "video" | "track" => "media",
+        "object" | "embed" => "object",
+        "worker" => "worker",
+        "sharedworker" => "sharedWorker",
+        "serviceworker" => "serviceWorker",
+        "report" => "cspReport",
+        "" => "xhr",
+        _ => "other",
+    }
+}
+
+fn engine() -> &'static kweb::Engine {
+    static ENGINE: OnceLock<kweb::Engine> = OnceLock::new();
+    ENGINE.get_or_init(|| {
+        let a = app();
+        // Kite's own blocker, as for QtWebEngine's requests. (What extensions ask to be
+        // blocked isn't followed here yet: they don't run in kweb's pages.)
+        let filter: kweb::RequestFilter = Arc::new(|request: &kweb::Request| {
+            let kind = resource_type(request.destination, request.main_frame);
+            matches!(app().adblock.check(request.url, request.referrer.unwrap_or(""), kind), kite_core::adblock::Verdict::Block)
+        });
+        kweb::Engine::start(kweb::Config {
+            profile_dir: Some(a.shared.profile.root.join("kweb")),
+            user_agent: None,
+            request_filter: Some(filter),
+            clipboard: Some(Arc::new(DesktopClipboard)),
+            enable: Vec::new(),
+        })
+    })
+}
+
+/// Whether pages may be shown with kweb here. Not in a child's profile: what keeps a
+/// child from a site is in QtWebEngine's path only.
+#[no_mangle]
+pub extern "C" fn kweb_available() -> c_int {
+    (!app().parental.is_child()) as c_int
+}
+
+/// Winds the engine down before Kite ends (a process that ends under it crashes).
+#[no_mangle]
+pub extern "C" fn kweb_shutdown() {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    if STARTED.get().is_some() {
+        ONCE.get_or_init(|| engine().shutdown());
+    }
+}
+
+static STARTED: OnceLock<()> = OnceLock::new();
+
+/// What C++ holds of a view.
+pub struct KwebHandle {
+    view: kweb::View,
+}
+
+/// Views pages opened by themselves, until the user interface takes or refuses them.
+fn opened() -> &'static Mutex<HashMap<u64, kweb::View>> {
+    static OPENED: OnceLock<Mutex<HashMap<u64, kweb::View>>> = OnceLock::new();
+    OPENED.get_or_init(Default::default)
+}
+
+struct Notify(extern "C" fn(*mut c_void), *mut c_void);
+// The pointer is only handed back to the function it came with.
+unsafe impl Send for Notify {}
+
+fn watch(view: &kweb::View, notify: extern "C" fn(*mut c_void), ctx: *mut c_void) {
+    let n = Notify(notify, ctx);
+    view.set_notify(Some(Box::new(move || {
+        let Notify(f, ctx) = &n;
+        f(*ctx)
+    })));
+}
+
+unsafe fn text<'a>(p: *const c_char) -> &'a str {
+    if p.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(p).to_str().unwrap_or("")
+    }
+}
+
+/// A new view. `notify(ctx)` is called on the engine's thread whenever there are events;
+/// after `kweb_view_free` it is not called again.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_new(url: *const c_char, width: u32, height: u32, scale: f32, dark: c_int, notify: extern "C" fn(*mut c_void), ctx: *mut c_void) -> *mut KwebHandle {
+    let view = engine().new_view(width, height, scale, text(url), Some(dark != 0));
+    let _ = STARTED.set(());
+    watch(&view, notify, ctx);
+    Box::into_raw(Box::new(KwebHandle { view }))
+}
+
+/// Takes a view a page opened (the token of its "opened" event). Null if it's gone.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_adopt(token: u64, notify: extern "C" fn(*mut c_void), ctx: *mut c_void) -> *mut KwebHandle {
+    let Some(view) = opened().lock().unwrap().remove(&token) else { return std::ptr::null_mut() };
+    watch(&view, notify, ctx);
+    Box::into_raw(Box::new(KwebHandle { view }))
+}
+
+/// Closes a view a page opened without showing it.
+#[no_mangle]
+pub extern "C" fn kweb_view_refuse(token: u64) {
+    opened().lock().unwrap().remove(&token);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_free(h: *mut KwebHandle) {
+    if !h.is_null() {
+        let h = Box::from_raw(h);
+        h.view.set_notify(None);
+    }
+}
+
+/// What happened since the last call: a JSON list of `{"t": kind, ...}`.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
+    let h = &*h;
+    let mut out = Vec::new();
+    for event in h.view.take_events() {
+        out.push(match event {
+            kweb::Event::Frame => json!({"t": "frame"}),
+            kweb::Event::Url(url) => json!({"t": "url", "url": url}),
+            kweb::Event::Title(title) => json!({"t": "title", "title": title}),
+            kweb::Event::Load(load) => json!({"t": "load", "state": match load {
+                kweb::Load::Started => "started",
+                kweb::Load::Showing => "showing",
+                kweb::Load::Finished => "finished",
+                kweb::Load::Stopped => "stopped",
+            }}),
+            kweb::Event::HoveredLink(url) => json!({"t": "hover", "url": url.unwrap_or_default()}),
+            kweb::Event::Cursor(name) => json!({"t": "cursor", "name": name}),
+            kweb::Event::History { can_go_back, can_go_forward } => json!({"t": "history", "back": can_go_back, "forward": can_go_forward}),
+            kweb::Event::Favicon => json!({"t": "favicon"}),
+            kweb::Event::FullScreen(on) => json!({"t": "fullscreen", "on": on}),
+            kweb::Event::Console { level, message } => json!({"t": "console", "level": level, "message": message}),
+            kweb::Event::Opened(view) => {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                opened().lock().unwrap().insert(token, view);
+                json!({"t": "opened", "token": token.to_string()})
+            }
+            kweb::Event::CloseRequested => json!({"t": "close"}),
+            kweb::Event::Evaluated { id, result } => match result {
+                Ok(value) => json!({"t": "evaluated", "id": id.to_string(), "value": value}),
+                Err(error) => json!({"t": "evaluated", "id": id.to_string(), "error": error}),
+            },
+            kweb::Event::Crashed(reason) => json!({"t": "crashed", "reason": reason}),
+        });
+    }
+    KiteBuf::from_vec(serde_json::to_vec(&out).unwrap_or_default())
+}
+
+unsafe fn picture(frame: Option<kweb::Frame>, width: *mut u32, height: *mut u32) -> KiteBuf {
+    match frame {
+        Some(frame) => {
+            *width = frame.width;
+            *height = frame.height;
+            KiteBuf::from_vec(frame.pixels)
+        }
+        None => {
+            *width = 0;
+            *height = 0;
+            KiteBuf::from_vec(Vec::new())
+        }
+    }
+}
+
+/// The newest picture: `width` × `height` pixels of four bytes (red, green, blue, alpha).
+/// Empty when there's none that wasn't taken. To be freed with `kite_buf_free`.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_frame(h: *mut KwebHandle, width: *mut u32, height: *mut u32) -> KiteBuf {
+    picture((*h).view.take_frame(), width, height)
+}
+
+/// The page's icon, as `kweb_view_frame`.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_favicon(h: *mut KwebHandle, width: *mut u32, height: *mut u32) -> KiteBuf {
+    picture((*h).view.take_favicon(), width, height)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_load(h: *mut KwebHandle, url: *const c_char) {
+    (*h).view.load(text(url))
+}
+
+/// 0 reload, 1 back, 2 forward, 3 leave full screen, 4 copy, 5 cut, 6 paste.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_do(h: *mut KwebHandle, what: c_int) {
+    let view = &(*h).view;
+    match what {
+        0 => view.reload(),
+        1 => view.go_back(),
+        2 => view.go_forward(),
+        3 => view.exit_full_screen(),
+        4 => view.edit(kweb::Edit::Copy),
+        5 => view.edit(kweb::Edit::Cut),
+        6 => view.edit(kweb::Edit::Paste),
+        _ => {}
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_resize(h: *mut KwebHandle, width: u32, height: u32, scale: f32) {
+    (*h).view.resize(width, height, scale)
+}
+
+/// 0 focused, 1 visible, 2 dark.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_set(h: *mut KwebHandle, what: c_int, on: c_int) {
+    let view = &(*h).view;
+    match what {
+        0 => view.set_focused(on != 0),
+        1 => view.set_visible(on != 0),
+        2 => view.set_dark(on != 0),
+        _ => {}
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_zoom(h: *mut KwebHandle, zoom: f32) {
+    (*h).view.set_zoom(zoom)
+}
+
+/// Runs a script in the page; the answer is the "evaluated" event with the returned id.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_evaluate(h: *mut KwebHandle, script: *const c_char) -> u64 {
+    (*h).view.evaluate(text(script))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_mouse_move(h: *mut KwebHandle, x: f32, y: f32) {
+    (*h).view.mouse_move(x, y)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_mouse_left(h: *mut KwebHandle) {
+    (*h).view.mouse_left()
+}
+
+/// `button`: Qt's (1 left, 2 right, 4 middle, 8 back, 16 forward).
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_mouse_button(h: *mut KwebHandle, x: f32, y: f32, button: c_int, down: c_int) {
+    let button = match button {
+        1 => kweb::Button::Left,
+        2 => kweb::Button::Right,
+        4 => kweb::Button::Middle,
+        8 => kweb::Button::Back,
+        16 => kweb::Button::Forward,
+        _ => return,
+    };
+    (*h).view.mouse_button(x, y, button, down != 0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_wheel(h: *mut KwebHandle, x: f32, y: f32, dx: f64, dy: f64) {
+    (*h).view.wheel(x, y, dx, dy, false)
+}
+
+/// A key as Qt has it: its `key()`, `text()`, `nativeScanCode()` and `modifiers()`.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_key(h: *mut KwebHandle, down: c_int, qt_key: c_int, key_text: *const c_char, scan_code: u32, qt_modifiers: u32, repeat: c_int) {
+    let keypad = qt_modifiers & 0x2000_0000 != 0;
+    let code = code_of(scan_code);
+    (*h).view.key(kweb::KeyInput {
+        down: down != 0,
+        key: key_of(qt_key as u32, text(key_text)),
+        code,
+        location: location_of(code, keypad),
+        modifiers: modifiers_of(qt_modifiers),
+        repeat: repeat != 0,
+    })
+}
+
+fn modifiers_of(qt: u32) -> Modifiers {
+    let mut m = Modifiers::empty();
+    if qt & 0x0200_0000 != 0 {
+        m |= Modifiers::SHIFT
+    }
+    if qt & 0x0400_0000 != 0 {
+        m |= Modifiers::CONTROL
+    }
+    if qt & 0x0800_0000 != 0 {
+        m |= Modifiers::ALT
+    }
+    if qt & 0x1000_0000 != 0 {
+        m |= Modifiers::META
+    }
+    m
+}
+
+fn location_of(code: Code, keypad: bool) -> Location {
+    match code {
+        Code::ShiftLeft | Code::ControlLeft | Code::AltLeft | Code::MetaLeft => Location::Left,
+        Code::ShiftRight | Code::ControlRight | Code::AltRight | Code::MetaRight => Location::Right,
+        _ if keypad => Location::Numpad,
+        _ => Location::Standard,
+    }
+}
+
+/// Qt's key to the DOM's: a named key, or the text it types.
+fn key_of(qt: u32, text: &str) -> Key {
+    use NamedKey as N;
+    let named = match qt {
+        0x0100_0000 => N::Escape,
+        0x0100_0001 | 0x0100_0002 => N::Tab,
+        0x0100_0003 => N::Backspace,
+        0x0100_0004 | 0x0100_0005 => N::Enter,
+        0x0100_0006 => N::Insert,
+        0x0100_0007 => N::Delete,
+        0x0100_0008 => N::Pause,
+        0x0100_0009 => N::PrintScreen,
+        0x0100_000b => N::Clear,
+        0x0100_0010 => N::Home,
+        0x0100_0011 => N::End,
+        0x0100_0012 => N::ArrowLeft,
+        0x0100_0013 => N::ArrowUp,
+        0x0100_0014 => N::ArrowRight,
+        0x0100_0015 => N::ArrowDown,
+        0x0100_0016 => N::PageUp,
+        0x0100_0017 => N::PageDown,
+        0x0100_0020 => N::Shift,
+        0x0100_0021 => N::Control,
+        0x0100_0022 | 0x0100_0053 | 0x0100_0054 => N::Meta,
+        0x0100_0023 => N::Alt,
+        0x0100_1103 => N::AltGraph,
+        0x0100_0024 => N::CapsLock,
+        0x0100_0025 => N::NumLock,
+        0x0100_0026 => N::ScrollLock,
+        0x0100_0030 => N::F1,
+        0x0100_0031 => N::F2,
+        0x0100_0032 => N::F3,
+        0x0100_0033 => N::F4,
+        0x0100_0034 => N::F5,
+        0x0100_0035 => N::F6,
+        0x0100_0036 => N::F7,
+        0x0100_0037 => N::F8,
+        0x0100_0038 => N::F9,
+        0x0100_0039 => N::F10,
+        0x0100_003a => N::F11,
+        0x0100_003b => N::F12,
+        0x0100_0055 => N::ContextMenu,
+        _ => {
+            // What it types; with Ctrl held Qt gives a control character, so the key's own
+            // letter then (Qt's key values of the printable keys are their characters).
+            let typed = text.chars().next().filter(|c| !c.is_control());
+            return match typed {
+                Some(_) => Key::Character(text.to_owned()),
+                None => match char::from_u32(qt).filter(|c| qt < 0x0100_0000 && !c.is_control()) {
+                    Some(c) => Key::Character(c.to_lowercase().collect()),
+                    None => Key::Named(N::Unidentified),
+                },
+            };
+        }
+    };
+    Key::Named(named)
+}
+
+/// The physical key, from the scan code X11 and Wayland report (the kernel's plus 8).
+fn code_of(scan: u32) -> Code {
+    const KEYS: &[(u32, Code)] = &[
+        (1, Code::Escape), (2, Code::Digit1), (3, Code::Digit2), (4, Code::Digit3), (5, Code::Digit4), (6, Code::Digit5),
+        (7, Code::Digit6), (8, Code::Digit7), (9, Code::Digit8), (10, Code::Digit9), (11, Code::Digit0), (12, Code::Minus),
+        (13, Code::Equal), (14, Code::Backspace), (15, Code::Tab), (16, Code::KeyQ), (17, Code::KeyW), (18, Code::KeyE),
+        (19, Code::KeyR), (20, Code::KeyT), (21, Code::KeyY), (22, Code::KeyU), (23, Code::KeyI), (24, Code::KeyO),
+        (25, Code::KeyP), (26, Code::BracketLeft), (27, Code::BracketRight), (28, Code::Enter), (29, Code::ControlLeft),
+        (30, Code::KeyA), (31, Code::KeyS), (32, Code::KeyD), (33, Code::KeyF), (34, Code::KeyG), (35, Code::KeyH),
+        (36, Code::KeyJ), (37, Code::KeyK), (38, Code::KeyL), (39, Code::Semicolon), (40, Code::Quote), (41, Code::Backquote),
+        (42, Code::ShiftLeft), (43, Code::Backslash), (44, Code::KeyZ), (45, Code::KeyX), (46, Code::KeyC), (47, Code::KeyV),
+        (48, Code::KeyB), (49, Code::KeyN), (50, Code::KeyM), (51, Code::Comma), (52, Code::Period), (53, Code::Slash),
+        (54, Code::ShiftRight), (55, Code::NumpadMultiply), (56, Code::AltLeft), (57, Code::Space), (58, Code::CapsLock),
+        (59, Code::F1), (60, Code::F2), (61, Code::F3), (62, Code::F4), (63, Code::F5), (64, Code::F6), (65, Code::F7),
+        (66, Code::F8), (67, Code::F9), (68, Code::F10), (69, Code::NumLock), (70, Code::ScrollLock), (71, Code::Numpad7),
+        (72, Code::Numpad8), (73, Code::Numpad9), (74, Code::NumpadSubtract), (75, Code::Numpad4), (76, Code::Numpad5),
+        (77, Code::Numpad6), (78, Code::NumpadAdd), (79, Code::Numpad1), (80, Code::Numpad2), (81, Code::Numpad3),
+        (82, Code::Numpad0), (83, Code::NumpadDecimal), (86, Code::IntlBackslash), (87, Code::F11), (88, Code::F12),
+        (96, Code::NumpadEnter), (97, Code::ControlRight), (98, Code::NumpadDivide), (99, Code::PrintScreen),
+        (100, Code::AltRight), (102, Code::Home), (103, Code::ArrowUp), (104, Code::PageUp), (105, Code::ArrowLeft),
+        (106, Code::ArrowRight), (107, Code::End), (108, Code::ArrowDown), (109, Code::PageDown), (110, Code::Insert),
+        (111, Code::Delete), (119, Code::Pause), (125, Code::MetaLeft), (126, Code::MetaRight), (127, Code::ContextMenu),
+    ];
+    let kernel = scan.wrapping_sub(8);
+    KEYS.iter().find(|(k, _)| *k == kernel).map_or(Code::Unidentified, |(_, code)| *code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_from_qt() {
+        assert_eq!(key_of(0x0100_0004, "\r"), Key::Named(NamedKey::Enter));
+        assert_eq!(key_of(0x41, "a"), Key::Character("a".into()));
+        assert_eq!(key_of(0x41, "A"), Key::Character("A".into()));
+        // Ctrl+A: Qt's text is the control character.
+        assert_eq!(key_of(0x41, "\u{1}"), Key::Character("a".into()));
+        assert_eq!(key_of(0xe4, "ä"), Key::Character("ä".into()));
+        assert_eq!(key_of(0x0100_0012, ""), Key::Named(NamedKey::ArrowLeft));
+        assert_eq!(code_of(38), Code::KeyA);
+        assert_eq!(code_of(36), Code::Enter);
+        assert_eq!(code_of(0), Code::Unidentified);
+        assert_eq!(location_of(Code::ShiftRight, false), Location::Right);
+        assert_eq!(location_of(Code::Numpad1, true), Location::Numpad);
+        assert_eq!(modifiers_of(0x0600_0000), Modifiers::SHIFT | Modifiers::CONTROL);
+    }
+
+    #[test]
+    fn request_kinds_for_the_blocker() {
+        assert_eq!(resource_type("document", true), "mainFrame");
+        assert_eq!(resource_type("document", false), "subFrame");
+        assert_eq!(resource_type("iframe", false), "subFrame");
+        assert_eq!(resource_type("style", false), "stylesheet");
+        assert_eq!(resource_type("", false), "xhr");
+    }
+}

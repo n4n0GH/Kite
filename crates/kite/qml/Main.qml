@@ -258,7 +258,7 @@ QtObject {
         // (No keys of its own: Firefox's, Ctrl+I, is italics wherever a page has text to write.)
         {id: "pageInfo", group: "Page", name: "View page info", keys: []},
         {id: "print", group: "Page", name: "Print", keys: ["Ctrl+P"]},
-        {id: "savePage", group: "Page", name: "Save page", keys: ["Ctrl+S"]},
+        {id: "switchEngine", group: "Page", name: "Switch this tab's engine (kweb / QtWebEngine)", keys: []}, {id: "savePage", group: "Page", name: "Save page", keys: ["Ctrl+S"]},
         {id: "savePageAs", group: "Page", name: "Save page as…", keys: ["Ctrl+Shift+S"]},
         {id: "openFile", group: "Page", name: "Open file", keys: ["Ctrl+O"]},
         {id: "devTools", group: "Page", name: "Developer tools", keys: ["F12", "Ctrl+Shift+I"]},
