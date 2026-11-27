@@ -583,6 +583,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let containing_block = if clip_id.is_some() || spatial_id.is_some() {
              if let Some(clip_id) = clip_id {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/mod.rs b/servo-layout/flow/inline/mod.rs
+--- a/servo-layout/flow/inline/mod.rs
++++ b/servo-layout/flow/inline/mod.rs
+@@ -2595,8 +2595,13 @@
+         parent_container: Option<&InlineContainerState>,
+         default_font: Option<FontRef>,
+     ) -> Self {
++        // A font of size zero has no extent. The font libraries do not give that: asked
++        // for a font of no size they hand out one of about a pixel, whose ascent and
++        // descent then shift a line that is meant to have neither (`font: 0/0`, used to
++        // keep fonts out of a layout) by a fraction of a pixel.
+         let font_metrics = default_font
+             .as_ref()
++            .filter(|_| !style.get_font().font_size.computed_size().is_zero())
+             .map(|font| font.metrics().clone())
+             .unwrap_or_else(FontMetrics::empty);
+         let mut baseline_offset = Au::zero();
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/layout_impl.rs b/servo-layout/layout_impl.rs
 --- a/servo-layout/layout_impl.rs
 +++ b/servo-layout/layout_impl.rs

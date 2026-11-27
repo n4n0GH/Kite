@@ -32,6 +32,7 @@ looked like: icons drawn with CSS masks, visited links, and shapes cut out with
 |---|---|---|
 | `mask-image` was not there: an element with a colour and a picture as its mask, which is how sites draw icons, was a block of that colour | The mask properties are switched on, and the case of a plain colour with pictures as mask is painted, see below | `servo-layout`: `display_list/mod.rs`, `background.rs`; the switch is set by kweb (`crates/kweb/src/engine.rs`) |
 | `clip-path: polygon()` clipped nothing: a pointer made of a turned square with half of it cut away (Wikipedia's popovers) showed the whole square | Convex polygons clip, see below | `servo-layout`: `display_list/stacking_context.rs`, `clip.rs` |
+| A line in a font of size zero (`font: 0/0`, used to keep fonts out of a layout) was a third of a pixel off: the font libraries hand out a font of about a pixel when asked for one of no size, and its ascent and descent moved the line | A font of size zero has no extent | `servo-layout`: `flow/inline/mod.rs` (`InlineContainerState::new`) |
 | `:visited` never matched, and nothing recorded what was visited | Visited links are painted with their `:visited` colours, without pages being able to tell, see below | `servo-script`: `dom/html/links/visited.rs` (new), `layout_dom/servo_dangerous_style_element.rs`, `event_loop/script_thread.rs`, the `a` and `area` elements, `lib.rs`; `servo-layout`: `layout_impl.rs`, `display_list/mod.rs`, `paint_traversal.rs` |
 
 And by Acid3's subtests:
@@ -196,5 +197,26 @@ which is why it is a switch.
 ### The picture
 
 Scoring is one half of Acid3; the other is that the page looks like its reference
-rendering. Against that rendering, drawn by kweb itself, one thing differs: the
-underline of the link in the last line, by one pixel. Not looked into.
+rendering. With the older rules on, kweb's picture of the test and its picture of the
+reference page are the same but for two pixels on the page's left edge, which differ
+by a shade of dark blue that is not to be seen (34 and 46 of 255 in one channel).
+
+### What the older rules cost
+
+Measured with the rules off and on (three runs each, the middle one given; a debug
+build with optimised dependencies, 22 000 elements in the page):
+
+| | Off | On | |
+|---|---|---|---|
+| `createElement('div')`, 300 000 times | 191 ms | 199 ms | 25 ns more a call |
+| `createElement` with a long name, 300 000 times | 292 ms | 315 ms | 77 ns more a call |
+| `setAttributeNS`, 200 000 times | 130 ms | 147 ms | 85 ns more a call |
+| `createDocumentType`, 100 000 times | 72 ms | 74 ms | 25 ns more a call |
+| `querySelectorAll` with four `:nth-child` kinds, 50 times | 259 ms | 303 ms | 17 % more |
+| `matches(':first-child')`, 200 000 times | 93 ms | 97 ms | 22 ns more a call |
+| Building the page, laying it out, restyling it 20 times | | | no difference beyond what runs differ by |
+
+The names are checked twice with the rules on (the XML check, then today's), and each
+match of a child-position selector looks for the element's parent once more. Neither
+shows outside a loop made to show it: Wikipedia, GitHub, MDN and DuckDuckGo render
+the same pixels with the rules on and off, in the same time.

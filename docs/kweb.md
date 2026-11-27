@@ -181,8 +181,8 @@ last four are subtests that check what the standards have since changed, which n
 browser following today's standards passes (Chrome scores 97 and Firefox 96, by
 Wikipedia's count): kweb passes them by following the older rules in those four
 places, which is a setting (`engine.kwebAcid3Rules`, Settings → Browsing, on unless
-switched off; without it kweb scores 96). The picture the test draws differs from the
-reference rendering by one pixel in one underline.
+switched off; without it kweb scores 96). The picture the test draws is the reference
+rendering's, but for two pixels of a shade that is not to be seen.
 `crates/kweb/servo-patches/README.md` has each subtest, what was wrong, the four
 older rules, and the limits of the fixes.
 
