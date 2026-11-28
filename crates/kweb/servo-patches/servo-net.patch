@@ -1,0 +1,14 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/connector.rs b/servo-net/connector.rs
+--- a/servo-net/connector.rs
++++ b/servo-net/connector.rs
+@@ -668,6 +668,10 @@
+ 
+     Client::builder(TokioExecutor {})
+         .http1_title_case_headers(true)
++        // The headers of one response may be this long. The default, 16 KB, is less
++        // than sites send: YouTube's pages come with about 20 KB of them, and a response
++        // over the limit is refused as a whole ("client error (SendRequest)").
++        .http2_max_header_list_size(256 * 1024)
+         // This is necessary to allow hyper to perform various background tasks for HTTP/2.
+         .timer(TokioTimer::new())
+         // This is necessary for hyper to reap unused idle keep-alive connections.

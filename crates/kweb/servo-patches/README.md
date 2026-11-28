@@ -2,7 +2,9 @@
 
 kweb is built on Servo's published crates. Where Servo itself has to change, the change
 lives here as a patch against the published crate, one `.patch` file for each crate.
-Every one of these is a fix Servo should have too: they are written to be sent upstream.
+Most of these are fixes Servo should have too, written to be sent upstream. The script
+worlds are the exception: they are what an embedder needs and Servo has no interface
+for, done the short way (see "Script worlds" below).
 
 Cargo takes the patched crates from `third_party/servo` (see `[patch.crates-io]` in the
 workspace's `Cargo.toml`). That folder is not in git:
@@ -34,6 +36,13 @@ looked like: icons drawn with CSS masks, visited links, and shapes cut out with
 | `clip-path: polygon()` clipped nothing: a pointer made of a turned square with half of it cut away (Wikipedia's popovers) showed the whole square | Convex polygons clip, see below | `servo-layout`: `display_list/stacking_context.rs`, `clip.rs` |
 | A line in a font of size zero (`font: 0/0`, used to keep fonts out of a layout) was a third of a pixel off: the font libraries hand out a font of about a pixel when asked for one of no size, and its ascent and descent moved the line | A font of size zero has no extent | `servo-layout`: `flow/inline/mod.rs` (`InlineContainerState::new`) |
 | `:visited` never matched, and nothing recorded what was visited | Visited links are painted with their `:visited` colours, without pages being able to tell, see below | `servo-script`: `dom/html/links/visited.rs` (new), `layout_dom/servo_dangerous_style_element.rs`, `event_loop/script_thread.rs`, the `a` and `area` elements, `lib.rs`; `servo-layout`: `layout_impl.rs`, `display_list/mod.rs`, `paint_traversal.rs` |
+
+And two that have nothing to do with how a page looks:
+
+| What was wrong | The fix | Where |
+|---|---|---|
+| A response with more than 16 KB of HTTP headers over HTTP/2 was refused whole ("client error (SendRequest)"); YouTube's pages come with 20 KB | The HTTP/2 client takes up to 256 KB | `servo-net`: `connector.rs` |
+| An embedder could run a script in a page only as the page, at one moment, and had no way to hear from it that the page could not use too | Script worlds, see below | `servo-script`: `dom/worlds.rs`, and where it is called from: `dom/html/document_structure/htmlheadelement.rs`, `dom/document/document.rs`, `event_loop/script_thread.rs`, `dom/globalscope/globalscope.rs`, `dom/window/window.rs`, `runtime/script_runtime.rs`; `servo-script-bindings`: `interface.rs` |
 
 And by Acid3's subtests:
 
@@ -161,6 +170,55 @@ Known limits of these fixes:
   It is taken as loaded, and as a document unless its address ends like a picture's.
 - **An SVG file as a document** is drawn by the same code as an `<svg>` element in a
   page. Its scripts run now, which they did not while it was a picture.
+
+### Script worlds
+
+For a browser's own scripts in pages (kweb's `UserScript`, `View::evaluate_in`,
+`Event::Message`): extensions' content scripts, plugins, the content blocker,
+developer tools.
+
+- **A world** is a second global object for one window, made when first used
+  (`create_world_object` in the bindings' `interface.rs`): a plain global with the
+  standard objects of its own and nothing of the DOM, in the window's compartment and
+  with its principals, so the two hand each other objects as they are. Its window and
+  its number are in two of its reserved slots. The window keeps its worlds alive
+  (`Window::world_objects`).
+- **Wherever Servo asks which global it is in** (`GlobalScope::from_current_realm`,
+  `from_object`, the incumbent global, promise jobs, callbacks), a world answers with
+  its window: the two places that turn a global object into a `GlobalScope`
+  (`global_scope_from_global` and `_static`) look for a world first. That is the whole
+  of what makes promises, timers, events, observers and `fetch` work from a world.
+- **The page's names**: a script run when the world is made puts a proxy in the
+  world's prototype chain that looks names up on the window, with the window as the
+  receiver (the DOM's getters refuse any other), and calls the window's functions on
+  the window when they are called on the world or on nothing (`globalThis.setTimeout`).
+  An assignment to a name the window has goes to the window, any other makes a name of
+  the world's.
+- **The channel**: `__kwebPost(level, text)` is a native function of each world, and
+  the world's `console` is made of it. What it is given goes out as a console message
+  that begins with a mark made anew in each run and shown to no script
+  (`world_message_prefix`), so an embedder can tell it from anything a page writes.
+  With it come the world's number, the document's address and whether it is the top one.
+- **When scripts run** (`run_world_scripts`): at the start, as a task that runs once
+  the document has its root and head, before any script of the document's (noted per
+  address: a frame begins as `about:blank` and its document arrives in the same
+  window); before `DOMContentLoaded` is fired; and after it. The list is one for the
+  process (`set_world_scripts`), read each time.
+- **Running code later**: the embedder's "evaluate" takes a first line
+  `//kweb:<world>:<a|t>[:<world>]`: the world to run in, whether in the frames of the
+  same script thread too, and optionally a world whose `__kwebFormat(value, error)`
+  is given the outcome and answers in its place (for a developer console: the page's
+  value, described by code the page has no part in).
+- **Making code from strings** (`eval`) in a world is not held to the page's Content
+  Security Policy.
+
+Limits. A world keeps names apart and is not a security boundary: there is one
+JavaScript object for each DOM object, shared by the page and every world, so a page
+that replaced a DOM method receives what a world's script passes to it. Chromium and
+Firefox give each world its own wrapper for every object; that is the real fix and a
+large one. An error thrown at the top of a world's script is reported on the page's
+console. Frames from another site live in another script thread and are not reached by
+"evaluate" (user scripts do run in them).
 
 ## The four older rules
 

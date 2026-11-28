@@ -41,6 +41,7 @@ const TOGGLES = [
     {page: "browsing", prefix: "PDF documents", text: "Show in the tab", key: "web.pdfViewer"},
     {page: "browsing", prefix: "Engine", text: "Show web pages with kweb (experimental)", key: "engine.kweb"},
     {page: "browsing", prefix: "Engine", text: "In kweb, follow the older rules that the Acid3 test checks", key: "engine.kwebAcid3Rules"},
+    {page: "browsing", prefix: "Engine", text: "In kweb, let extensions run their scripts in pages", key: "engine.kwebExtensions"},
     {page: "browsing", text: "Check spelling while typing", key: "web.spellcheck"},
     {page: "tabs", text: "Unload tabs that haven't been shown for a while", key: "tabs.unloadInactive"},
     {page: "tabs", text: "Keep pinned tabs loaded", key: "tabs.unloadKeepPinned"},

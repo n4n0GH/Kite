@@ -106,9 +106,33 @@ fn engine() -> &'static kweb::Engine {
             request_filter: Some(filter),
             clipboard: Some(Arc::new(DesktopClipboard)),
             acid3_rules: a.shared.settings().get_bool("engine.kwebAcid3Rules"),
+            schemes: vec![("moz-extension".to_owned(), Arc::new(extension_file))],
             enable: Vec::new(),
         })
     })
+}
+
+/// An extension's file for a page kweb shows: what a content script put into the page
+/// by its address (a style sheet, a picture, a font). By the rules QtWebEngine's pages
+/// are served by (`ffi::serve`): a page gets what the extension's manifest lets its
+/// site load, and nothing else. Who asks is the origin kweb names, "null" when it has
+/// none, which is never taken for Kite itself (an empty one would be).
+///
+/// Not the extension's API (`__kite__/`): an extension's page in a frame of a kweb page
+/// would have no line to the runtime, so it isn't served one.
+fn extension_file(request: &kweb::SchemeRequest) -> Option<kweb::SchemeAnswer> {
+    if request.method != "GET" || request.initiator.is_empty() || request.url.contains("/__kite__/") {
+        return None;
+    }
+    let (status, mime, body) = crate::ffi::serve(request.url, request.initiator, false);
+    if status != 200 {
+        return None;
+    }
+    let mut headers = vec![("cache-control".to_owned(), "no-cache".to_owned())];
+    if crate::ffi::readable_cross_origin(request.url, request.initiator) {
+        headers.push(("access-control-allow-origin".to_owned(), "*".to_owned()));
+    }
+    Some(kweb::SchemeAnswer { mime, body, headers })
 }
 
 /// Whether pages may be shown with kweb here. Not in a child's profile: what keeps a
@@ -214,6 +238,12 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
             kweb::Event::Favicon => json!({"t": "favicon"}),
             kweb::Event::FullScreen(on) => json!({"t": "fullscreen", "on": on}),
             kweb::Event::Console { level, message } => json!({"t": "console", "level": level, "message": message}),
+            kweb::Event::Request { url, method, kind, main_frame, blocked } => {
+                json!({"t": "request", "url": url, "method": method, "kind": kind, "main": main_frame, "blocked": blocked})
+            }
+            kweb::Event::Message { world, top, url, level, text } => {
+                json!({"t": "message", "world": world, "top": top, "url": url, "level": level, "text": text})
+            }
             kweb::Event::Opened(view) => {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
                 let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -333,10 +363,52 @@ pub unsafe extern "C" fn kweb_view_answer_select(h: *mut KwebHandle, id: u64, op
     (*h).view.answer_select(id, chosen)
 }
 
-/// Runs a script in the page; the answer is the "evaluated" event with the returned id.
+/// Runs a script in one of the page's worlds (0: the page's own), with `frames` in the
+/// page's frames as well; the answer is the "evaluated" event with the returned id.
 #[no_mangle]
-pub unsafe extern "C" fn kweb_view_evaluate(h: *mut KwebHandle, script: *const c_char) -> u64 {
-    (*h).view.evaluate(text(script))
+pub unsafe extern "C" fn kweb_view_evaluate(h: *mut KwebHandle, script: *const c_char, world: u32, frames: c_int) -> u64 {
+    (*h).view.evaluate_in(world, frames != 0, text(script))
+}
+
+/// Runs a script in the page's own world; what it evaluates to, or the error, goes
+/// through `__kwebFormat` of the world `format`, whose answer is the answer.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_evaluate_formatted(h: *mut KwebHandle, script: *const c_char, format: u32) -> u64 {
+    (*h).view.evaluate_formatted(format, text(script))
+}
+
+/// The scripts kweb runs in pages, as JSON lists of what Kite gives QtWebEngine's
+/// profiles (`name`, `sourceCode`, `worldId`, `runsOnSubFrames`, `injectionPoint`: 0 at
+/// the document's start, 1 when it is read, else after). Two lists, set apart and run
+/// one after the other: `site` false, the scripts for every page (extensions', plugins',
+/// Kite's own); true, those made for single sites as they are gone to (the content
+/// blocker's), which change far more often and are small.
+pub(crate) fn set_user_scripts(list: &str, site: bool) {
+    static LISTS: Mutex<(Vec<serde_json::Value>, Vec<serde_json::Value>)> = Mutex::new((Vec::new(), Vec::new()));
+    let Ok(serde_json::Value::Array(list)) = serde_json::from_str(list) else { return };
+    let mut lists = LISTS.lock().unwrap();
+    if site {
+        lists.1 = list;
+    } else {
+        lists.0 = list;
+    }
+    let scripts = lists
+        .0
+        .iter()
+        .chain(lists.1.iter())
+        .map(|s| kweb::UserScript {
+            name: s["name"].as_str().unwrap_or("").to_owned(),
+            source: s["sourceCode"].as_str().unwrap_or("").to_owned(),
+            world: s["worldId"].as_u64().unwrap_or(0) as u32,
+            all_frames: s["runsOnSubFrames"].as_bool().unwrap_or(false),
+            when: match s["injectionPoint"].as_u64() {
+                Some(0) => kweb::When::Start,
+                Some(1) => kweb::When::End,
+                _ => kweb::When::Idle,
+            },
+        })
+        .collect();
+    kweb::set_user_scripts(scripts);
 }
 
 #[no_mangle]

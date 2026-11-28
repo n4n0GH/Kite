@@ -424,7 +424,8 @@
   function holdWholeSoon() {
     if (!hideSelector || wholeWaiting) return;
     wholeWaiting = true;
-    setTimeout(() => requestIdleCallback(holdWhole, { timeout: 1000 }), Math.max(0, wholeNext - performance.now()));
+    // (kweb's pages have no requestIdleCallback: there it is simply run.)
+    setTimeout(() => (typeof requestIdleCallback === 'function' ? requestIdleCallback(holdWhole, { timeout: 1000 }) : holdWhole()), Math.max(0, wholeNext - performance.now()));
   }
 
   let timer = 0;

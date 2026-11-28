@@ -250,7 +250,7 @@ private:
         if (!wanted || int(m->button()) != wanted || m->buttons() != m->button()) return false;
         if (m->modifiers() & Qt::ShiftModifier) return false;
         if (popupOpen(win)) return false;
-        QQuickItem *view = viewAt(win, m->scenePosition());
+        QQuickItem *view = viewAt(win, m->scenePosition(), true);
         if (!view || !view->property("kiteTabPage").toBool()) return false;
         m_held = true;
         m_gesturing = false;
@@ -311,27 +311,33 @@ private:
     bool m_rescaling = false;
     // Is a page (WebEngineView) the topmost item under this point?
     static bool overWebView(QQuickWindow *win, QPointF scenePos) { return viewAt(win, scenePos); }
-    static QQuickItem *viewAt(QQuickWindow *win, QPointF scenePos)
+    // (`pagesOfKweb`: also a page shown by kweb, Kite's own engine: for mouse gestures.
+    // What makes up for something of QtWebEngine's asks without.)
+    static QQuickItem *viewAt(QQuickWindow *win, QPointF scenePos, bool pagesOfKweb = false)
     {
         QQuickItem *it = win->contentItem()->parentItem() ? win->contentItem()->parentItem() : win->contentItem();
         while (it) {
-            if (it->inherits("QQuickWebEngineView")) return it;
+            if (it->inherits("QQuickWebEngineView") || (pagesOfKweb && it->inherits("KwebView"))) return it;
             it = childUnder(it, scenePos);
         }
         return nullptr;
     }
-    // Popups' layer covers the window while anything shows in it, even a tooltip
-    // elsewhere: where it has nothing, what is below it counts.
+    // What is below counts where an item has nothing: the popups' layer, which covers
+    // the window while anything shows in it (even a tooltip elsewhere), and an item
+    // that neither draws nor takes the mouse, as the part a plugin lays over a tab's
+    // page (Reader View's, which made a page under it no page to the gestures).
     static QQuickItem *childUnder(QQuickItem *item, QPointF scenePos)
     {
-        const QPointF p = item->mapFromScene(scenePos);
-        QQuickItem *child = item->childAt(p.x(), p.y());
-        if (!child || !child->inherits("QQuickOverlay")) return child;
-        const QPointF inLayer = child->mapFromScene(scenePos);
-        if (child->childAt(inLayer.x(), inLayer.y())) return child;
-        const QList<QQuickItem *> kids = item->childItems();
+        QList<QQuickItem *> kids = item->childItems();
+        std::stable_sort(kids.begin(), kids.end(), [](QQuickItem *a, QQuickItem *b) { return a->z() < b->z(); });
         for (auto k = kids.crbegin(); k != kids.crend(); ++k) {
-            if (*k != child && (*k)->isVisible() && (*k)->contains((*k)->mapFromScene(scenePos))) return *k;
+            QQuickItem *child = *k;
+            const QPointF p = child->mapFromScene(scenePos);
+            if (!child->isVisible() || !child->contains(p)) continue;
+            const bool passes = child->inherits("QQuickOverlay")
+                || (!(child->flags() & QQuickItem::ItemHasContents) && child->acceptedMouseButtons() == Qt::NoButton);
+            if (passes && !child->childAt(p.x(), p.y())) continue;
+            return child;
         }
         return nullptr;
     }

@@ -240,7 +240,7 @@ fn stands_alone(url: &str) -> bool {
 /// Whether other origins may read this response: only an extension's
 /// web_accessible_resources (Firefox semantics). Everything else, `kite:`
 /// pages included, stays opaque to them.
-fn readable_cross_origin(url: &str, initiator: &str) -> bool {
+pub(crate) fn readable_cross_origin(url: &str, initiator: &str) -> bool {
     let Ok(u) = url::Url::parse(url) else { return false };
     if u.scheme() != "moz-extension" {
         return false;
@@ -274,7 +274,7 @@ fn web_accessible(ext: &kite_core::webext::registry::Extension, path: &str, init
         || ext.manifest.web_accessible_for.iter().any(|(sites, files)| files.iter().any(listed) && kite_core::webext::matchpattern::MatchSet::parse(sites.iter().map(String::as_str)).matches(&site))
 }
 
-fn serve(url: &str, initiator: &str, in_private: bool) -> (i32, String, Vec<u8>) {
+pub(crate) fn serve(url: &str, initiator: &str, in_private: bool) -> (i32, String, Vec<u8>) {
     if url.starts_with(kite_core::standin::SCHEME) {
         return match STAND_INS.get(url) {
             Some((mime, body)) => (200, mime, body),

@@ -70,9 +70,18 @@ public:
     Q_INVOKABLE void cut();
     Q_INVOKABLE void paste();
     Q_INVOKABLE void exitFullScreen();
-    // As WebEngineView's: (code), (code, callback), (code, world, callback). kweb has
-    // one world, the page's own, so the world is not followed.
+    // As WebEngineView's: (code), (code, callback), (code, world, callback). World 0 is
+    // the page's own; any other is a world apart, of this page (see kweb::UserScript).
     Q_INVOKABLE void runJavaScript(const QString &code, const QJSValue &a = QJSValue(), const QJSValue &b = QJSValue());
+    // The same in the page and in its frames (those of the page's own site). The
+    // callback gets the page's answer; the frames' are dropped.
+    Q_INVOKABLE void runInFrames(const QString &code, int world = 0, const QJSValue &callback = QJSValue());
+    // For developer tools: runs the code in the page's own world, as it stands (so a
+    // page's policy against eval doesn't matter and its top-level names are in reach),
+    // and gives what it evaluates to, or the error it ends with ({message, file, line,
+    // column, stack}), to the function `__kwebFormat(value, error)` of another world.
+    // The callback gets what that returns.
+    Q_INVOKABLE void runFormatted(const QString &code, int formatWorld, const QJSValue &callback = QJSValue());
     // What became of a context menu (contextMenuRequested): "cut", "copy", "paste" or
     // "selectAll" for kweb to do, anything else when it was closed or Kite did the entry.
     Q_INVOKABLE void answerContextMenu(const QString &id, const QString &action);
@@ -112,6 +121,15 @@ Q_SIGNALS:
     void controlClosed(const QString &id);
     void fullScreenRequested(bool on);
     void consoleMessage(const QString &level, const QString &message);
+    // The page asked the network for something. `kind`: what for ("document", "script",
+    // "image", "style", "font", "empty" for fetch and XHR, …); `main`: the page itself;
+    // `blocked`: the content blocker refused it. (kweb says no more of a request: not
+    // how it ended.)
+    void requestStarted(const QString &url, const QString &method, const QString &kind, bool main, bool blocked);
+    // A script in one of the page's worlds (not world 0) wrote to its console, or said
+    // something with __kwebPost(level, text). The page can neither see nor forge these.
+    // `top`: from the page itself, not a frame; `url`: the document it ran in.
+    void worldMessage(int world, bool top, const QString &url, const QString &level, const QString &text);
 
 protected:
     void componentComplete() override;

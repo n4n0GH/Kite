@@ -1,0 +1,1056 @@
+// The developer tools' side of a page kweb shows (qml/KwebDevTools.qml).
+//
+// Put into world 2 of the document when the tools are opened, and into each document
+// the tab shows after that; never while they are closed. The world is the tools' own
+// (its names and its JavaScript built-ins are not the page's), the DOM is the page's.
+// The tools call the functions of `__kdt` with runJavaScript and get JSON text back;
+// what happens by itself (an element picked, the DOM changed, a promise settled) is
+// said with __kwebPost("kite-devtools", JSON), which the page can neither see nor write.
+//
+// Nothing here is added to the page's DOM: the box drawn around a node is the tools'
+// own, over the page. What the page can notice is the listeners of the element picker
+// while it is on, and the DOM observer's.
+//
+// A world keeps names apart, it is no wall (docs/kweb.md): nothing secret is kept here.
+(function (g) {
+  'use strict';
+  const has = Object.prototype.hasOwnProperty;
+  if (has.call(g, '__kdt')) return 'present';
+  const post = g.__kwebPost;
+  const win = window, doc = document;
+  const ots = Object.prototype.toString;
+  const attempt = (f, otherwise) => { try { return f(); } catch (e) { return otherwise; } };
+  const say = m => { try { post('kite-devtools', JSON.stringify(m)); } catch (e) {} };
+  const clip = (s, n) => s.length > n ? s.slice(0, n) + '…' : s;
+  // Which document this is: a new one has a new world, and so a new token.
+  const token = Math.random().toString(36).slice(2) + Date.now().toString(36);
+
+  // ---- values: what the console shows ----
+  // A value that can be opened is kept here under a number, with the object its
+  // getters are to be called on (a prototype is opened for the object it belongs to).
+  const objs = new Map();
+  let nextObj = 1;
+  function hold(v, receiver) {
+    const id = nextObj++;
+    objs.set(id, {v: v, r: arguments.length > 1 ? receiver : v});
+    // (Not without end: the oldest go first.)
+    if (objs.size > 20000) {
+      let n = 5000;
+      for (const k of objs.keys()) { objs.delete(k); if (--n <= 0) break; }
+    }
+    return id;
+  }
+  const tag = v => attempt(() => ots.call(v).slice(8, -1), 'Object');
+  const isNode = v => attempt(() => typeof v.nodeType === 'number' && typeof v.nodeName === 'string' && 'ownerDocument' in v, false);
+  function className(v) {
+    return attempt(() => {
+      const p = Object.getPrototypeOf(v);
+      const d = p && Object.getOwnPropertyDescriptor(p, 'constructor');
+      const c = d && d.value;
+      return (c && typeof c.name === 'string' && c.name) || tag(v);
+    }, 'Object');
+  }
+  function fnText(f) {
+    const s = attempt(() => Function.prototype.toString.call(f), '');
+    const name = attempt(() => typeof f.name === 'string' ? f.name : '', '');
+    if (/^class\b/.test(s)) return 'class ' + name;
+    if (!s || s.indexOf('[native code]') >= 0) return 'ƒ ' + name + '()';
+    let head = s.split('{')[0].split('=>')[0].trim().replace(/^(async\s+)?function\s*\*?\s*/, '$1');
+    if (!/\)$/.test(head) && !/^\(/.test(head) && head.indexOf('(') < 0) head = '(' + head + ')';
+    return 'ƒ ' + clip(head, 100);
+  }
+  function nodeLabel(n) {
+    return attempt(() => {
+      const t = n.nodeType;
+      if (t === 1) {
+        let s = '<' + n.localName;
+        const a = n.attributes;
+        for (let i = 0; i < a.length && i < 6; i++) s += ' ' + a[i].name + '="' + clip(a[i].value, 40) + '"';
+        return s + '>';
+      }
+      if (t === 3) return '#text ' + JSON.stringify(clip(n.nodeValue, 60));
+      if (t === 8) return '<!--' + clip(n.nodeValue, 60) + '-->';
+      if (t === 10) return '<!DOCTYPE ' + n.name + '>';
+      if (t === 11) return n.host ? '#shadow-root' : '#document-fragment';
+      return n.nodeName;
+    }, 'Node');
+  }
+  // A node as the breadcrumbs and the box over the page name it: div#id.class
+  function nodeName(n) {
+    return attempt(() => {
+      if (n.nodeType !== 1) return n.nodeType === 11 && n.host ? '#shadow-root' : n.nodeName;
+      let s = n.localName;
+      if (n.id) s += '#' + n.id;
+      const c = typeof n.className === 'string' ? n.className.trim() : '';
+      if (c) s += '.' + c.split(/\s+/).slice(0, 3).join('.');
+      return clip(s, 60);
+    }, 'node');
+  }
+  // In a word, for inside another value's description.
+  function brief(v) {
+    const t = typeof v;
+    if (v === null) return 'null';
+    if (t === 'undefined' || t === 'boolean') return String(v);
+    if (t === 'number') return Object.is(v, -0) ? '-0' : String(v);
+    if (t === 'bigint') return String(v) + 'n';
+    if (t === 'string') return JSON.stringify(clip(v, 40));
+    if (t === 'symbol') return attempt(() => Symbol.prototype.toString.call(v), 'Symbol()');
+    if (t === 'function') return 'ƒ';
+    return attempt(() => {
+      if (isNode(v)) return nodeName(v);
+      if (Array.isArray(v)) return 'Array(' + v.length + ')';
+      const k = tag(v);
+      if (k === 'Date') return attempt(() => Date.prototype.toISOString.call(v), 'Invalid Date');
+      if (k === 'RegExp') return described(v, k);
+      const c = className(v);
+      return c === 'Object' ? '{…}' : c;
+    }, '{…}');
+  }
+  function errorText(v) {
+    return attempt(() => {
+      const head = String(v.name || 'Error') + (v.message ? ': ' + v.message : '');
+      const stack = typeof v.stack === 'string' ? v.stack.trim() : '';
+      return stack ? head + '\n' + stack.split('\n').map(l => '    ' + l).join('\n') : head;
+    }, 'Error');
+  }
+  // (Lists of the DOM read as lists.)
+  const LISTS = /^(NodeList|HTMLCollection|Arguments|DOMTokenList|NamedNodeMap|FileList|DOMRectList|StyleSheetList|CSSRuleList|RadioNodeList|HTMLOptionsCollection|HTMLFormControlsCollection)$/;
+  // A value with what is in it, as far as a line goes.
+  function described(v, k) {
+    if (k === 'Date') return attempt(() => Date.prototype.toString.call(v), 'Invalid Date');
+    if (k === 'RegExp') return attempt(() => RegExp.prototype.toString.call(v), '/(?:)/');
+    if (Array.isArray(v) || (ArrayBuffer.isView(v) && k !== 'DataView')) {
+      const n = v.length, parts = [];
+      for (let i = 0; i < n && i < 8; i++) parts.push(has.call(v, i) || !Array.isArray(v) ? brief(attempt(() => v[i], undefined)) : 'empty');
+      if (n > 8) parts.push('…');
+      return (Array.isArray(v) ? '' : k) + '(' + n + ') [' + parts.join(', ') + ']';
+    }
+    if (k === 'Map' || k === 'Set') {
+      const parts = [];
+      let n = 0;
+      if (k === 'Map') Map.prototype.forEach.call(v, (val, key) => { if (n++ < 5) parts.push(brief(key) + ' => ' + brief(val)); });
+      else Set.prototype.forEach.call(v, val => { if (n++ < 5) parts.push(brief(val)); });
+      if (n > 5) parts.push('…');
+      return k + '(' + n + ') {' + parts.join(', ') + '}';
+    }
+    if (k === 'Number' || k === 'String' || k === 'Boolean') return k + ' {' + brief(v.valueOf()) + '}';
+    if (LISTS.test(k) && typeof v.length === 'number') {
+      const n = v.length, parts = [];
+      for (let i = 0; i < n && i < 8; i++) parts.push(brief(attempt(() => v[i], undefined)));
+      if (n > 8) parts.push('…');
+      return k + '(' + n + ') [' + parts.join(', ') + ']';
+    }
+    const c = className(v);
+    const keys = Object.keys(v), parts = [];
+    for (let i = 0; i < keys.length && i < 5; i++) {
+      const d = Object.getOwnPropertyDescriptor(v, keys[i]);
+      parts.push(keys[i] + ': ' + (d && 'value' in d ? brief(d.value) : '(…)'));
+    }
+    if (keys.length > 5) parts.push('…');
+    return (c === 'Object' ? '' : c + ' ') + '{' + parts.join(', ') + '}';
+  }
+  // A value for the tools: {t: its kind, s: its text, id: the number to open it by,
+  // nid: the node's number in the element tree, n: how long}.
+  const MAX_TEXT = 4000;
+  function desc(v, receiver) {
+    const t = typeof v;
+    if (v === undefined) return {t: 'undefined', s: 'undefined'};
+    if (v === null) return {t: 'null', s: 'null'};
+    if (t === 'boolean') return {t: t, s: String(v)};
+    if (t === 'number') return {t: t, s: Object.is(v, -0) ? '-0' : String(v)};
+    if (t === 'bigint') return {t: t, s: String(v) + 'n'};
+    if (t === 'string') return {t: t, s: clip(v, MAX_TEXT), n: v.length};
+    if (t === 'symbol') return {t: t, s: attempt(() => Symbol.prototype.toString.call(v), 'Symbol()')};
+    const id = arguments.length > 1 ? hold(v, receiver) : hold(v);
+    if (t === 'function') return {t: t, s: fnText(v), id: id};
+    try {
+      if (isNode(v)) return {t: 'node', s: nodeLabel(v), id: id, nid: nodeId(v)};
+      const k = tag(v);
+      if (k === 'Error' || k === 'DOMException') return {t: 'error', s: errorText(v), id: id};
+      return {t: Array.isArray(v) ? 'array' : 'object', s: clip(described(v, k), MAX_TEXT), id: id};
+    } catch (e) {
+      return {t: 'object', s: 'Object', id: id};
+    }
+  }
+  // Getters of a node that are not asked until someone wants them: they write out
+  // a whole tree.
+  const SLOW = {innerHTML: 1, outerHTML: 1, innerText: 1, outerText: 1, textContent: 1};
+  // What is in a kept value: {rows: [{k: name, v: value, g: a getter not called yet,
+  // d: not enumerable, x: not a property (an entry, the prototype), y: a symbol}],
+  // more: how many were left out}.
+  function props(id) {
+    const o = objs.get(id);
+    if (!o) return null;
+    const v = o.v, r = o.r, rows = [];
+    let more = 0;
+    const k = tag(v);
+    try {
+      if (k === 'Map') {
+        let n = 0;
+        Map.prototype.forEach.call(v, (val, key) => { if (n++ < 500) rows.push({k: brief(key) + ' =>', v: desc(val), x: 1}); });
+        more += Math.max(0, n - 500);
+      } else if (k === 'Set') {
+        let n = 0;
+        Set.prototype.forEach.call(v, val => { if (n < 500) rows.push({k: String(n), v: desc(val), x: 1}); n++; });
+        more += Math.max(0, n - 500);
+      }
+    } catch (e) {}
+    const seen = new Set();
+    const names = attempt(() => Object.getOwnPropertyNames(v), []);
+    const symbols = attempt(() => Object.getOwnPropertySymbols(v), []);
+    const LIMIT = 1000;
+    const own = (key, sym) => {
+      const d = attempt(() => Object.getOwnPropertyDescriptor(v, key), null);
+      if (!d) return;
+      const row = {k: sym ? attempt(() => Symbol.prototype.toString.call(key), 'Symbol()') : key};
+      if (sym) row.y = 1;
+      if (!d.enumerable) row.d = 1;
+      if ('value' in d) row.v = desc(d.value);
+      else if (d.get) row.g = 1;
+      else row.v = desc(undefined);
+      rows.push(row);
+    };
+    for (let i = 0; i < names.length; i++) {
+      if (i >= LIMIT) { more += names.length - LIMIT; break; }
+      seen.add(names[i]);
+      own(names[i], false);
+    }
+    for (const s of symbols) own(s, true);
+    // A node's properties are getters up its prototypes: shown with the node, as
+    // they are what one opens a node for.
+    if (v === r && isNode(v)) {
+      const got = [];
+      // (Up to, and without, the prototype of all objects: the page's, not this world's.)
+      const up = o => attempt(() => Object.getPrototypeOf(o), null);
+      for (let p = up(v); p && up(p); p = up(p)) {
+        for (const name of attempt(() => Object.getOwnPropertyNames(p), [])) {
+          if (seen.has(name)) continue;
+          const d = attempt(() => Object.getOwnPropertyDescriptor(p, name), null);
+          if (!d || !d.get) continue;
+          seen.add(name);
+          if (SLOW[name]) { got.push({k: name, g: 1, p: hold(p, r)}); continue; }
+          try { got.push({k: name, v: desc(d.get.call(r))}); } catch (e) {}
+        }
+      }
+      got.sort((a, b) => a.k < b.k ? -1 : a.k > b.k ? 1 : 0);
+      for (const row of got) rows.push(row);
+    }
+    const proto = attempt(() => Object.getPrototypeOf(v), null);
+    if (proto) {
+      const d = attempt(() => Object.getOwnPropertyDescriptor(proto, 'constructor'), null);
+      const name = d && d.value && typeof d.value.name === 'string' && d.value.name ? d.value.name : 'Object';
+      rows.push({k: '[[Prototype]]', x: 1, d: 1, v: {t: 'object', s: name, id: hold(proto, r)}});
+    }
+    return {rows: rows, more: more};
+  }
+  // Calls a getter that was listed and not called.
+  function getter(id, key, symbol) {
+    const o = objs.get(id);
+    if (!o) return null;
+    try {
+      let k = key;
+      if (symbol) k = Object.getOwnPropertySymbols(o.v).find(s => Symbol.prototype.toString.call(s) === key);
+      const d = Object.getOwnPropertyDescriptor(o.v, k);
+      return desc(d.get.call(o.r));
+    } catch (e) {
+      return {t: 'error', s: attempt(() => String(e), 'Error')};
+    }
+  }
+  // The console's evaluations end here (KwebView.runFormatted): the page's own world
+  // ran the code, this describes what came of it.
+  function format(value, error) {
+    try {
+      if (error) {
+        return JSON.stringify({err: {message: String(error.message || 'Error'), stack: String(error.stack || ''),
+                                     file: String(error.file || ''), line: error.line | 0, column: error.column | 0}});
+      }
+      const d = desc(value);
+      // A promise says later what became of it.
+      if (d.id && tag(value) === 'Promise') {
+        d.promise = d.id;
+        d.s = 'Promise {<pending>}';
+        attempt(() => Promise.prototype.then.call(value,
+          v => say({ev: 'settled', id: d.id, how: 'fulfilled', v: desc(v)}),
+          e => say({ev: 'settled', id: d.id, how: 'rejected', v: desc(e)})));
+      }
+      return JSON.stringify({ok: d});
+    } catch (e) {
+      return JSON.stringify({err: {message: 'The value could not be shown: ' + attempt(() => String(e), '')}});
+    }
+  }
+
+  // ---- nodes: the element tree ----
+  // Each node the tools have seen has a number. (Weakly: a node that left the page
+  // and that nothing else holds can go.)
+  const nodeIds = new WeakMap(), nodeRefs = new Map();
+  const weak = typeof WeakRef === 'function';
+  let nextNode = 1;
+  function nodeId(n) {
+    let id = nodeIds.get(n);
+    if (!id) {
+      id = nextNode++;
+      nodeIds.set(n, id);
+      nodeRefs.set(id, weak ? new WeakRef(n) : n);
+    }
+    return id;
+  }
+  function nodeOf(id) {
+    const r = nodeRefs.get(id);
+    return r ? (weak ? r.deref() || null : r) : null;
+  }
+  // What the tree shows under a node: a shadow root, a frame's document and a
+  // template's content first, then the children but for text that is only space.
+  function kidsOf(n) {
+    const out = [];
+    if (n.nodeType === 1) {
+      const sr = attempt(() => n.shadowRoot, null);
+      if (sr) out.push(sr);
+      const name = n.localName;
+      if (name === 'iframe' || name === 'frame' || name === 'object' || name === 'embed') {
+        const d = attempt(() => n.contentDocument, null);
+        if (d) out.push(d);
+      } else if (name === 'template') {
+        const c = attempt(() => n.content, null);
+        if (c) out.push(c);
+      }
+    }
+    for (let c = n.firstChild; c; c = c.nextSibling) if (c.nodeType !== 3 || /\S/.test(c.nodeValue)) out.push(c);
+    return out;
+  }
+  const oneLine = s => s.replace(/\s+/g, ' ').trim();
+  function attrsOf(el, limit) {
+    const out = [], a = el.attributes;
+    for (let i = 0; a && i < a.length; i++) out.push([a[i].name, clip(a[i].value, limit)]);
+    return out;
+  }
+  // A row of the tree: {id, t: the node's type, n: its name, a: attributes, v: text,
+  // c: how many rows are under it, inl: its text when that is all it holds}.
+  function describe(n) {
+    const t = n.nodeType, d = {id: nodeId(n), t: t};
+    if (t === 1) {
+      d.n = n.localName;
+      d.a = attrsOf(n, 200);
+      const kids = kidsOf(n);
+      if (kids.length === 1 && kids[0].nodeType === 3 && kids[0].nodeValue.length <= 200) d.inl = oneLine(kids[0].nodeValue);
+      else d.c = kids.length;
+    } else if (t === 3 || t === 8) {
+      d.v = clip(oneLine(n.nodeValue), 600);
+    } else if (t === 9) {
+      d.n = '#document';
+      d.v = attempt(() => n.URL, '');
+      d.c = kidsOf(n).length;
+    } else if (t === 10) {
+      d.v = '<!DOCTYPE ' + n.name + '>';
+    } else if (t === 11) {
+      d.n = n.host ? '#shadow-root (' + attempt(() => n.mode, 'open') + ')' : '#document-fragment';
+      d.c = kidsOf(n).length;
+    } else {
+      d.n = n.nodeName;
+    }
+    return d;
+  }
+  function root() {
+    return {token: token, root: describe(doc)};
+  }
+  function children(id) {
+    const n = nodeOf(id);
+    if (!n) return null;
+    const kids = kidsOf(n);
+    // (Changes inside a shadow tree or a frame's document are not seen from the
+    // document: they are watched once they are shown.)
+    for (const k of kids) if (k.nodeType === 11 || k.nodeType === 9) watch(k);
+    return kids.map(describe);
+  }
+  // What a node is in: its parent, the host of its shadow tree, the frame of its document.
+  function above(n) {
+    if (n.parentNode) return n.parentNode;
+    if (n.nodeType === 11 && n.host) return n.host;
+    if (n.nodeType === 9) return attempt(() => n.defaultView && n.defaultView.frameElement, null);
+    return null;
+  }
+  // The way from the document down to a node, as numbers: to open the tree along it.
+  function pathTo(id) {
+    const out = [];
+    for (let n = nodeOf(id); n; n = above(n)) out.unshift(nodeId(n));
+    return out.length && nodeOf(out[0]) === doc ? out : null;
+  }
+  // The element at a place of the page (CSS pixels of the window), into shadow trees
+  // and the frames that can be looked into.
+  function nodeAt(x, y) {
+    let d = doc, el = attempt(() => d.elementFromPoint(x, y), null);
+    for (let i = 0; el && i < 50; i++) {
+      const sr = attempt(() => el.shadowRoot, null);
+      const inner = sr && attempt(() => sr.elementFromPoint(x, y), null);
+      if (inner && inner !== el && inner.getRootNode() === sr) { el = inner; continue; }
+      const fd = (el.localName === 'iframe' || el.localName === 'frame') && attempt(() => el.contentDocument, null);
+      if (fd) {
+        const at = inside(el);
+        const within = attempt(() => fd.elementFromPoint(x - at[0], y - at[1]), null);
+        if (within) { x -= at[0]; y -= at[1]; d = fd; el = within; continue; }
+      }
+      break;
+    }
+    return el ? nodeId(el) : 0;
+  }
+  // "Inspect Element" of the page's menu: the element at the click is noted at once
+  // (WebTab.inspectElement), before the tools open and make the page narrower, and
+  // asked for by the tools when they are there.
+  let markedNode = 0;
+  function mark(x, y) { markedNode = nodeAt(x, y); return markedNode; }
+  function marked() { const id = markedNode; markedNode = 0; return id; }
+  // Where a frame's document begins, in its parent's window.
+  function inside(frame) {
+    const r = frame.getBoundingClientRect();
+    const cs = attempt(() => frame.ownerDocument.defaultView.getComputedStyle(frame), null);
+    const px = p => cs ? parseFloat(cs.getPropertyValue(p)) || 0 : 0;
+    return [r.left + frame.clientLeft + px('padding-left'), r.top + frame.clientTop + px('padding-top')];
+  }
+  // Where a document's window begins in the page's.
+  function offsetOf(d) {
+    let x = 0, y = 0;
+    for (let i = 0; d && d !== doc && i < 20; i++) {
+      const f = attempt(() => d.defaultView.frameElement, null);
+      if (!f) break;
+      const at = inside(f);
+      x += at[0]; y += at[1];
+      d = f.ownerDocument;
+    }
+    return [x, y];
+  }
+  const sides = (cs, before, after) => ['top', 'right', 'bottom', 'left'].map(s => parseFloat(cs.getPropertyValue(before + s + after)) || 0);
+  // A node's box in the page's window (CSS pixels), with its margins, borders and
+  // padding: for the tools to draw over the page, and for the box model.
+  function boxOf(n) {
+    return attempt(() => {
+      let el = n;
+      if (n.nodeType === 9) el = n.documentElement;
+      else if (n.nodeType === 11) el = n.host || null;
+      if (!el) return null;
+      let r;
+      if (el.nodeType === 1) r = el.getBoundingClientRect();
+      else if (el.nodeType === 3) {
+        const range = el.ownerDocument.createRange();
+        range.selectNodeContents(el);
+        r = range.getBoundingClientRect();
+      } else return null;
+      const at = offsetOf(el.ownerDocument);
+      const b = {x: r.left + at[0], y: r.top + at[1], w: r.width, h: r.height, name: nodeName(el)};
+      if (el.nodeType === 1) {
+        const cs = el.ownerDocument.defaultView.getComputedStyle(el);
+        b.m = sides(cs, 'margin-', '');
+        b.b = sides(cs, 'border-', '-width');
+        b.p = sides(cs, 'padding-', '');
+      }
+      return b;
+    }, null);
+  }
+
+  // ---- styles ----
+  // Splits at a separator that is not inside brackets or quotes.
+  function splitTop(s, sep) {
+    const out = [];
+    let depth = 0, quote = '', cur = '';
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (c === '\\') { cur += c + (s[++i] || ''); continue; }
+      if (quote) { cur += c; if (c === quote) quote = ''; continue; }
+      if (c === '"' || c === "'") { quote = c; cur += c; continue; }
+      if (c === '(' || c === '[') depth++;
+      else if (c === ')' || c === ']') depth--;
+      if (c === sep && depth <= 0) { out.push(cur); cur = ''; } else cur += c;
+    }
+    out.push(cur);
+    return out.map(x => x.trim()).filter(x => x !== '');
+  }
+  // How specific a selector is, near enough to order rules by (the lists inside
+  // :is() and :not() are counted as written, :where() as nothing).
+  function specificity(sel) {
+    let a = 0, b = 0, c = 0;
+    let s = sel.replace(/\\./g, 'x').replace(/"[^"]*"|'[^']*'/g, '');
+    s = s.replace(/:where\((?:[^()]|\([^()]*\))*\)/g, ' ');
+    s = s.replace(/:(?:is|not|has|matches)\(/g, ' (');
+    s = s.replace(/\[[^\]]*\]/g, () => { b++; return ' '; });
+    s = s.replace(/#[^\s.#:\[\]()>+~,*]+/g, () => { a++; return ' '; });
+    s = s.replace(/\.[^\s.#:\[\]()>+~,*]+/g, () => { b++; return ' '; });
+    s = s.replace(/::[\w-]+(?:\([^)]*\))?/g, () => { c++; return ' '; });
+    s = s.replace(/:[\w-]+(?:\([^)]*\))?/g, () => { b++; return ' '; });
+    s = s.replace(/[^\s()>+~,*]+/g, () => { c++; return ' '; });
+    return a * 1000000 + b * 1000 + c;
+  }
+  function declsOf(style) {
+    const out = [];
+    if (!style) return out;
+    const text = attempt(() => style.cssText, '') || '';
+    for (const part of splitTop(text, ';')) {
+      const i = part.indexOf(':');
+      if (i < 1) continue;
+      let value = part.slice(i + 1).trim(), important = false;
+      const m = value.match(/\s*!\s*important\s*$/i);
+      if (m) { important = true; value = value.slice(0, m.index); }
+      out.push({n: part.slice(0, i).trim(), v: value, i: important});
+    }
+    if (!out.length) {
+      for (let i = 0; i < style.length; i++) {
+        const name = style[i] || style.item(i);
+        out.push({n: name, v: style.getPropertyValue(name), i: style.getPropertyPriority(name) === 'important'});
+      }
+    }
+    return out;
+  }
+  // The style rules of the latest element asked about, by number: to change them.
+  let rules = new Map(), nextRule = 1;
+  // The rules of the page's style sheets that apply to an element, the strongest
+  // first. Not among them: the browser's own style sheet, rules for ::before and the
+  // like, and the sheets of other sites that may not be read (their addresses are
+  // given as `blocked`).
+  function matched(el) {
+    const d = el.ownerDocument, view = d.defaultView, found = [], blocked = [];
+    let order = 0;
+    const media = text => !text || attempt(() => view.matchMedia(text).matches, true);
+    const walk = (list, sheet, within) => {
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i];
+        order++;
+        if (typeof r.selectorText === 'string' && r.style) {
+          let best = null;
+          for (const part of splitTop(r.selectorText, ',')) {
+            if (!attempt(() => el.matches(part), false)) continue;
+            const sp = specificity(part);
+            if (!best || sp > best.sp) best = {part: part, sp: sp};
+          }
+          if (best) found.push({r: r, hit: best.part, sp: best.sp, order: order, sheet: sheet, within: within});
+        } else if (r.styleSheet) {
+          // @import
+          const inner = attempt(() => r.styleSheet.cssRules, null);
+          if (inner && media(attempt(() => r.media.mediaText, ''))) walk(inner, r.styleSheet, within);
+        } else if (r.cssRules) {
+          const cond = attempt(() => r.conditionText, undefined);
+          const name = attempt(() => r.cssText.match(/^@[\w-]+/)[0], '@');
+          if (r.media) {
+            if (media(r.media.mediaText)) walk(r.cssRules, sheet, within.concat(['@media ' + r.media.mediaText]));
+          } else if (name === '@supports') {
+            if (attempt(() => view.CSS.supports(cond), true)) walk(r.cssRules, sheet, within.concat(['@supports ' + cond]));
+          } else if (name === '@layer' || name === '@container' || name === '@scope') {
+            walk(r.cssRules, sheet, within.concat([attempt(() => r.cssText.split('{')[0].trim(), name)]));
+          }
+        }
+      }
+    };
+    const scope = attempt(() => el.getRootNode(), d);
+    const lists = [];
+    const from = scope && scope.nodeType === 11 && scope.host ? scope : d;
+    for (const s of attempt(() => Array.from(from.styleSheets), [])) lists.push(s);
+    for (const s of attempt(() => Array.from(from.adoptedStyleSheets || []), [])) lists.push(s);
+    for (const sheet of lists) {
+      if (sheet.disabled || !media(attempt(() => sheet.media.mediaText, ''))) continue;
+      let list = null;
+      try { list = sheet.cssRules; } catch (e) { blocked.push(sheet.href || '(a style sheet)'); continue; }
+      if (list) walk(list, sheet, []);
+    }
+    found.sort((x, y) => y.sp - x.sp || y.order - x.order);
+    rules = new Map();
+    return {
+      blocked: blocked,
+      rules: found.map(f => {
+        const id = nextRule++;
+        rules.set(id, f.r);
+        const href = attempt(() => f.sheet.href, '') || '';
+        return {rid: id, sel: clip(f.r.selectorText, 400), hit: f.hit, within: f.within, href: href,
+                src: href ? href.split(/[?#]/)[0].split('/').pop() || href : attempt(() => f.sheet.ownerNode ? '<style>' : 'made by script', '<style>'),
+                decls: declsOf(f.r.style)};
+      }),
+    };
+  }
+  // All there is to say of a node for the side of the tree: where it is, its
+  // attributes, its box, the element's own style and the rules that apply. A
+  // declaration that loses to a stronger one of the same property is marked `o`.
+  function detail(id) {
+    const n = nodeOf(id);
+    if (!n) return null;
+    const out = {id: id, t: n.nodeType, path: []};
+    for (let p = n; p && p !== doc; p = above(p)) out.path.unshift({id: nodeId(p), s: nodeName(p)});
+    if (n.nodeType !== 1) return out;
+    out.attrs = attrsOf(n, 20000);
+    out.box = boxOf(n);
+    const view = n.ownerDocument.defaultView;
+    const cs = attempt(() => view.getComputedStyle(n), null);
+    if (cs) {
+      out.lay = {};
+      for (const p of ['display', 'position', 'box-sizing', 'float', 'z-index', 'overflow']) out.lay[p] = attempt(() => cs.getPropertyValue(p), '');
+    }
+    out.inline = declsOf(attempt(() => n.style, null));
+    const m = attempt(() => matched(n), {rules: [], blocked: []});
+    out.rules = m.rules;
+    out.blocked = m.blocked;
+    const all = out.inline.concat.apply(out.inline, out.rules.map(r => r.decls));
+    const winner = new Map();
+    for (const d of all) {
+      const w = winner.get(d.n);
+      if (!w || (d.i && !w.i)) winner.set(d.n, d);
+    }
+    for (const d of all) if (winner.get(d.n) !== d) d.o = 1;
+    return out;
+  }
+  function computed(id) {
+    const n = nodeOf(id);
+    if (!n || n.nodeType !== 1) return null;
+    const cs = n.ownerDocument.defaultView.getComputedStyle(n), out = [];
+    for (let i = 0; i < cs.length; i++) {
+      const name = cs[i] || cs.item(i);
+      out.push([name, cs.getPropertyValue(name)]);
+    }
+    out.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+    return out;
+  }
+  // Changes a declaration: of the rule with this number, or (0) of the element's own
+  // style. Without a value it is taken out.
+  function setDecl(rid, id, name, value, important) {
+    const target = rid ? rules.get(rid) : nodeOf(id);
+    if (!target || !target.style) return {ok: false, why: 'The rule is no longer there.'};
+    try {
+      if (value === null || value === '') target.style.removeProperty(name);
+      else {
+        target.style.setProperty(name, value, important ? 'important' : '');
+        // (A value the engine doesn't take leaves things as they were.)
+        if (target.style.getPropertyValue(name) === '') return {ok: false, why: 'Not a value ' + name + ' takes.'};
+      }
+      return {ok: true};
+    } catch (e) {
+      return {ok: false, why: String(e)};
+    }
+  }
+
+  // ---- changing nodes ----
+  function done(f) {
+    try { f(); return {ok: true}; } catch (e) { return {ok: false, why: attempt(() => String(e), 'It failed.')}; }
+  }
+  function setAttr(id, name, value) {
+    const n = nodeOf(id);
+    return n ? done(() => value === null ? n.removeAttribute(name) : n.setAttribute(name, value)) : null;
+  }
+  // The opening tag as written out, for editing, and what was made of it put back:
+  // the attributes become those of the text. (The element's name stays.)
+  function tagText(id) {
+    const n = nodeOf(id);
+    if (!n) return null;
+    if (n.nodeType !== 1) return {text: n.nodeValue || ''};
+    let s = '<' + n.localName;
+    for (const a of Array.from(n.attributes)) s += ' ' + a.name + (a.value === '' ? '' : '="' + a.value.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '"');
+    return {text: s + '>'};
+  }
+  function setTag(id, text) {
+    const n = nodeOf(id);
+    if (!n) return null;
+    if (n.nodeType !== 1) return done(() => { n.nodeValue = text; });
+    return done(() => {
+      const m = text.trim().match(/^<?\s*[^\s>\/]*([\s\S]*?)\/?>?$/);
+      // (Read by an inert document: nothing in the text runs or loads.)
+      const parsed = new DOMParser().parseFromString('<div ' + (m ? m[1] : '') + '></div>', 'text/html').body.firstChild;
+      if (!parsed) throw new Error('The attributes could not be read.');
+      const want = new Map(Array.from(parsed.attributes).map(a => [a.name, a.value]));
+      for (const a of Array.from(n.attributes)) if (!want.has(a.name)) n.removeAttribute(a.name);
+      for (const [name, value] of want) if (n.getAttribute(name) !== value) n.setAttribute(name, value);
+    });
+  }
+  // The text an element shows on its own row (it holds nothing else), or a text
+  // node's or a comment's own.
+  function onlyText(n) {
+    if (n.nodeType !== 1) return n;
+    const kids = kidsOf(n);
+    return kids.length === 1 && kids[0].nodeType === 3 ? kids[0] : null;
+  }
+  function textOf(id) {
+    const n = nodeOf(id), t = n && onlyText(n);
+    return t ? {text: t.nodeValue || ''} : n && n.nodeType === 1 && !kidsOf(n).length ? {text: ''} : null;
+  }
+  function setTextOf(id, value) {
+    const n = nodeOf(id);
+    if (!n) return null;
+    const t = onlyText(n);
+    if (t) return done(() => { t.nodeValue = value; });
+    return kidsOf(n).length ? {ok: false, why: 'The element holds more than text.'} : done(() => { n.textContent = value; });
+  }
+  function outer(id) {
+    const n = nodeOf(id);
+    if (!n) return null;
+    return {text: attempt(() => n.nodeType === 1 ? n.outerHTML : n.nodeType === 9 ? new XMLSerializer().serializeToString(n) : n.nodeValue || '', '')};
+  }
+  function setOuter(id, html) {
+    const n = nodeOf(id);
+    return n && n.nodeType === 1 ? done(() => { n.outerHTML = html; }) : null;
+  }
+  function remove(id) {
+    const n = nodeOf(id);
+    return n && n.parentNode ? done(() => n.parentNode.removeChild(n)) : null;
+  }
+  function scrollTo(id) {
+    let n = nodeOf(id);
+    if (n && n.nodeType !== 1) n = n.parentElement;
+    return n ? done(() => n.scrollIntoView({block: 'center', inline: 'nearest'})) : null;
+  }
+  // A selector that finds the element: its id where it has one of its own, else
+  // the way down from the nearest thing that has.
+  function selector(id) {
+    let n = nodeOf(id);
+    if (!n || n.nodeType !== 1) return null;
+    const esc = s => attempt(() => win.CSS.escape(s), s);
+    const parts = [];
+    for (; n && n.nodeType === 1; n = n.parentElement) {
+      if (n.id && attempt(() => n.getRootNode().querySelectorAll('#' + esc(n.id)).length === 1, false)) { parts.unshift('#' + esc(n.id)); break; }
+      let part = n.localName;
+      const p = n.parentElement;
+      if (p) {
+        const same = Array.from(p.children).filter(c => c.localName === n.localName);
+        if (same.length > 1) part += ':nth-of-type(' + (same.indexOf(n) + 1) + ')';
+      }
+      parts.unshift(part);
+    }
+    return {text: parts.join(' > ')};
+  }
+  // Puts the node where the console's code can reach it: a name on the page's
+  // window, which the page can see too. Only when asked for.
+  let stored = 0;
+  function store(id) {
+    const n = nodeOf(id);
+    if (!n) return null;
+    let name;
+    do { name = 'temp' + (++stored); } while (name in win);
+    win[name] = n;
+    return {name: name};
+  }
+  function nodeValueOf(id) {
+    const n = nodeOf(id);
+    return n ? desc(n) : null;
+  }
+  // The nodes a search finds, in the page's order: by selector, and by what their
+  // names, attributes and text hold.
+  function find(query) {
+    const hits = new Set();
+    const q = String(query).trim();
+    if (!q) return [];
+    attempt(() => doc.querySelectorAll(q).forEach(n => { if (hits.size < 300) hits.add(n); }));
+    const lower = q.toLowerCase();
+    attempt(() => {
+      // (Elements, text and comments.)
+      const walker = doc.createTreeWalker(doc, 1 | 4 | 128);
+      for (let n = walker.nextNode(); n && hits.size < 300; n = walker.nextNode()) {
+        if (n.nodeType === 1) {
+          let found = n.localName.indexOf(lower) >= 0;
+          for (let i = 0; !found && i < n.attributes.length; i++) found = (n.attributes[i].name + '="' + n.attributes[i].value + '"').toLowerCase().indexOf(lower) >= 0;
+          if (found) hits.add(n);
+        } else if (/\S/.test(n.nodeValue) && n.nodeValue.toLowerCase().indexOf(lower) >= 0) {
+          hits.add(n);
+        }
+      }
+    });
+    const list = Array.from(hits);
+    list.sort((a, b) => a === b ? 0 : (a.compareDocumentPosition(b) & 4 ? -1 : 1));
+    return list.map(nodeId);
+  }
+
+  // ---- the element picker ----
+  // While it is on, the pointer over the page says which element is under it and a
+  // click chooses it; the page gets neither the click nor what leads up to it.
+  let picking = false, hovered = null;
+  const pickWindows = [];
+  function windows(w, out) {
+    out.push(w);
+    const n = attempt(() => w.frames.length, 0);
+    for (let i = 0; i < n; i++) {
+      const f = attempt(() => w.frames[i], null);
+      if (f && attempt(() => !!f.document, false)) windows(f, out);
+    }
+    return out;
+  }
+  const targetOf = e => {
+    const path = attempt(() => e.composedPath(), null);
+    let t = path && path.length ? path[0] : e.target;
+    if (t && t.nodeType === 3) t = t.parentNode;
+    return t && t.nodeType === 1 ? t : null;
+  };
+  const swallow = e => { e.preventDefault(); e.stopImmediatePropagation(); };
+  const onMove = e => {
+    const t = targetOf(e);
+    if (!t || t === hovered) return;
+    hovered = t;
+    say({ev: 'hover', box: boxOf(t)});
+  };
+  const onScroll = () => { if (hovered) say({ev: 'hover', box: boxOf(hovered)}); };
+  const onClick = e => {
+    swallow(e);
+    const t = targetOf(e);
+    pick(false);
+    say({ev: 'picked', id: t ? nodeId(t) : 0});
+  };
+  const onKey = e => {
+    if (e.key !== 'Escape') return;
+    swallow(e);
+    pick(false);
+    say({ev: 'picked', id: 0});
+  };
+  const SWALLOWED = ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'dblclick', 'auxclick', 'contextmenu'];
+  function pick(on) {
+    on = !!on;
+    if (on === picking) return picking;
+    picking = on;
+    hovered = null;
+    const list = on ? windows(win, []) : pickWindows.splice(0);
+    for (const w of list) attempt(() => {
+      const f = on ? w.addEventListener : w.removeEventListener;
+      f.call(w, 'mousemove', onMove, true);
+      f.call(w, 'click', onClick, true);
+      f.call(w, 'keydown', onKey, true);
+      f.call(w, 'scroll', onScroll, true);
+      for (const type of SWALLOWED) f.call(w, type, swallow, true);
+    });
+    if (on) for (const w of list) pickWindows.push(w);
+    return picking;
+  }
+
+  // ---- changes to the DOM, for the tree ----
+  // Only of nodes the tools have seen (those have numbers), gathered for a moment and
+  // said in one go: {kids: nodes whose children changed, rows: those nodes, and the
+  // ones whose attributes or text changed, as the tree shows them now}.
+  let observer = null, pending = null, flushTimer = 0;
+  const watched = [];
+  const WATCH = {subtree: true, childList: true, attributes: true, characterData: true};
+  function flush() {
+    flushTimer = 0;
+    const p = pending;
+    pending = null;
+    if (!p) return;
+    const rows = [];
+    for (const id of p.rows) {
+      const n = nodeOf(id);
+      if (n) rows.push(describe(n));
+    }
+    say({ev: 'dom', kids: Array.from(p.kids), rows: rows});
+  }
+  function noted(records) {
+    for (const r of records) {
+      const id = nodeIds.get(r.target);
+      const parent = r.target.parentNode && nodeIds.get(r.target.parentNode);
+      if (!id && !(r.type === 'characterData' && parent)) continue;
+      if (!pending) pending = {kids: new Set(), rows: new Set()};
+      if (r.type === 'childList') pending.kids.add(id);
+      if (id) pending.rows.add(id);
+      // (A text that changed can be what its element shows on its own row.)
+      if (r.type === 'characterData' && parent) pending.rows.add(parent);
+    }
+    if (pending && !flushTimer) flushTimer = win.setTimeout(flush, 150);
+  }
+  function watch(node) {
+    if (!observer || watched.indexOf(node) >= 0) return;
+    watched.push(node);
+    attempt(() => observer.observe(node, WATCH));
+  }
+  function observe(on) {
+    if (!on) {
+      if (observer) observer.disconnect();
+      observer = null;
+      pending = null;
+      watched.length = 0;
+      return false;
+    }
+    if (!observer) {
+      observer = new MutationObserver(noted);
+      watch(doc);
+    }
+    return true;
+  }
+
+  // ---- storage ----
+  const areaOf = name => name === 'local' ? win.localStorage : win.sessionStorage;
+  function entries(s) {
+    const out = [];
+    for (let i = 0; i < s.length; i++) {
+      const k = s.key(i);
+      out.push([k, s.getItem(k)]);
+    }
+    return out;
+  }
+  // What the page's scripts can see of what the site keeps: both storages and the
+  // cookies that are not kept from scripts (HttpOnly ones are, here as for the page).
+  function storage() {
+    const out = {origin: attempt(() => win.location.origin, ''), errors: {}};
+    for (const name of ['local', 'session']) {
+      try { out[name] = entries(areaOf(name)); } catch (e) { out[name] = []; out.errors[name] = String(e); }
+    }
+    try {
+      out.cookies = doc.cookie.split(/;\s*/).filter(c => c !== '').map(c => {
+        const i = c.indexOf('=');
+        return i < 0 ? ['', c] : [c.slice(0, i), c.slice(i + 1)];
+      });
+    } catch (e) { out.cookies = []; out.errors.cookies = String(e); }
+    return out;
+  }
+  // A cookie is taken away by letting it run out, under each path and domain it can
+  // have been set with: the page isn't told which it was.
+  function dropCookie(name) {
+    const host = win.location.hostname, path = win.location.pathname;
+    const paths = ['/'], domains = ['', host];
+    for (let i = path.indexOf('/', 1); i > 0; i = path.indexOf('/', i + 1)) { paths.push(path.slice(0, i)); paths.push(path.slice(0, i + 1)); }
+    paths.push(path);
+    const labels = host.split('.');
+    for (let i = 0; i < labels.length - 1; i++) domains.push('.' + labels.slice(i).join('.'));
+    for (const p of paths) for (const d of domains) doc.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=' + p + (d ? '; domain=' + d : '');
+  }
+  function storageSet(area, key, value, was) {
+    return done(() => {
+      const renamed = typeof was === 'string' && was !== key;
+      if (area === 'cookies') {
+        if (renamed) dropCookie(was);
+        doc.cookie = key + '=' + value + '; path=/';
+      } else {
+        if (renamed) areaOf(area).removeItem(was);
+        areaOf(area).setItem(key, value);
+      }
+    });
+  }
+  function storageRemove(area, key) {
+    return done(() => area === 'cookies' ? dropCookie(key) : areaOf(area).removeItem(key));
+  }
+  function storageClear(area) {
+    return done(() => {
+      if (area !== 'cookies') { areaOf(area).clear(); return; }
+      for (const c of storage().cookies) dropCookie(c[0]);
+    });
+  }
+
+  // ---- the network, as the page's own timings have it ----
+  function perf() {
+    const p = win.performance, out = {res: [], nav: null, now: attempt(() => p.now(), 0)};
+    const entry = e => ({
+      u: e.name, it: e.initiatorType || '', s: e.startTime, d: e.duration,
+      ts: e.transferSize, es: e.encodedBodySize, ds: e.decodedBodySize,
+      st: e.responseStatus || 0, proto: e.nextHopProtocol || '',
+      dns: (e.domainLookupEnd - e.domainLookupStart) || 0,
+      con: (e.connectEnd - e.connectStart) || 0,
+      tls: e.secureConnectionStart ? (e.connectEnd - e.secureConnectionStart) || 0 : 0,
+      req: e.requestStart || 0, rs: e.responseStart || 0, re: e.responseEnd || 0,
+    });
+    attempt(() => { for (const e of p.getEntriesByType('resource')) out.res.push(entry(e)); });
+    attempt(() => {
+      const n = p.getEntriesByType('navigation')[0];
+      if (n) {
+        out.nav = entry(n);
+        out.nav.u = doc.URL;
+        out.nav.dcl = n.domContentLoadedEventEnd || 0;
+        out.nav.load = n.loadEventEnd || 0;
+      }
+    });
+    return out;
+  }
+
+  // ---- sources ----
+  function sources() {
+    const out = [{k: 'doc', i: 0, s: doc.URL}];
+    attempt(() => {
+      const scripts = doc.scripts;
+      let inline = 0;
+      for (let i = 0; i < scripts.length; i++) {
+        const s = scripts[i];
+        out.push({k: 'script', i: i, s: s.src || 'script in the page #' + (++inline), inl: !s.src});
+      }
+    });
+    attempt(() => {
+      const sheets = doc.styleSheets;
+      let inline = 0;
+      for (let i = 0; i < sheets.length; i++) {
+        const s = sheets[i];
+        out.push({k: 'sheet', i: i, s: s.href || 'style in the page #' + (++inline), inl: !s.href});
+      }
+    });
+    return out;
+  }
+  // The text of one of them. The page's own is at hand; a file is fetched again, as
+  // the page could (from the cache where it is there), and said when it has come:
+  // {ev: "source", req, text or error}.
+  const MAX_SOURCE = 1500000;
+  function sourceText(kind, i, req) {
+    return attempt(() => {
+      if (kind === 'doc') {
+        const dt = doc.doctype ? '<!DOCTYPE ' + doc.doctype.name + '>\n' : '';
+        return {text: clip(dt + doc.documentElement.outerHTML, MAX_SOURCE)};
+      }
+      let url = '';
+      if (kind === 'script') {
+        const s = doc.scripts[i];
+        if (!s.src) return {text: clip(s.text, MAX_SOURCE)};
+        url = s.src;
+      } else {
+        const s = doc.styleSheets[i];
+        if (!s.href) return {text: clip(s.ownerNode ? s.ownerNode.textContent : '', MAX_SOURCE)};
+        url = s.href;
+      }
+      win.fetch(url, {cache: 'force-cache', credentials: 'same-origin'}).then(r => r.text()).then(
+        text => say({ev: 'source', req: req, text: clip(text, MAX_SOURCE)}),
+        e => {
+          // (Another site's style sheet that may be read as rules, if not as a file.)
+          const text = kind === 'sheet' ? attempt(() => Array.from(doc.styleSheets[i].cssRules).map(r => r.cssText).join('\n'), '') : '';
+          if (text) say({ev: 'source', req: req, text: clip(text, MAX_SOURCE)});
+          else say({ev: 'source', req: req, error: 'The page may not read this file (it is another site\'s, which does not share it): ' + attempt(() => String(e), '')});
+        });
+      return {wait: true};
+    }, {error: 'It is no longer there.'});
+  }
+
+  // ---- what the tools call ----
+  const text = v => v === undefined ? 'null' : JSON.stringify(v);
+  const api = {
+    hello: () => text({token: token, url: doc.URL}),
+    props: id => text(props(id)),
+    getter: (id, key, symbol) => text(getter(id, key, symbol)),
+    release: () => { objs.clear(); return 'true'; },
+    root: () => text(root()),
+    children: id => text(children(id)),
+    pathTo: id => text(pathTo(id)),
+    mark: (x, y) => text(mark(x, y)),
+    marked: () => text(marked()),
+    box: id => { const n = nodeOf(id); return text(n ? boxOf(n) : null); },
+    detail: id => text(detail(id)),
+    computed: id => text(computed(id)),
+    setDecl: (rid, id, name, value, important) => text(setDecl(rid, id, name, value, important)),
+    setAttr: (id, name, value) => text(setAttr(id, name, value)),
+    tagText: id => text(tagText(id)),
+    setTag: (id, t) => text(setTag(id, t)),
+    textOf: id => text(textOf(id)),
+    setTextOf: (id, value) => text(setTextOf(id, value)),
+    outer: id => text(outer(id)),
+    setOuter: (id, html) => text(setOuter(id, html)),
+    remove: id => text(remove(id)),
+    scrollTo: id => text(scrollTo(id)),
+    selector: id => text(selector(id)),
+    store: id => text(store(id)),
+    nodeValue: id => text(nodeValueOf(id)),
+    find: q => text(find(q)),
+    pick: on => text(pick(on)),
+    observe: on => text(observe(on)),
+    storage: () => text(storage()),
+    storageSet: (area, key, value, was) => text(storageSet(area, key, value, was)),
+    storageRemove: (area, key) => text(storageRemove(area, key)),
+    storageClear: area => text(storageClear(area)),
+    perf: () => text(perf()),
+    sources: () => text(sources()),
+    sourceText: (kind, i, req) => text(sourceText(kind, i, req)),
+    // The tools are closed: nothing stays behind.
+    bye: () => {
+      pick(false);
+      observe(false);
+      objs.clear();
+      delete g.__kdt;
+      delete g.__kwebFormat;
+      return 'true';
+    },
+  };
+  // (A function of the tools that throws answers with why, not with nothing.)
+  for (const name of Object.keys(api)) {
+    const f = api[name];
+    api[name] = function () {
+      try { return f.apply(null, arguments); } catch (e) { return JSON.stringify({failed: attempt(() => String(e), 'failed')}); }
+    };
+  }
+  Object.defineProperty(g, '__kdt', {value: api, configurable: true});
+  Object.defineProperty(g, '__kwebFormat', {value: format, configurable: true, writable: true});
+  return 'ready';
+})(globalThis);

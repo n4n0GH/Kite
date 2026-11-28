@@ -117,14 +117,31 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   in a QtWebEngine tab. Pages cannot find out which links are.
 - Visits are recorded in the history.
 - Switching a tab between the engines.
+- Kite's scripts in pages, in worlds of their own (see "Script worlds" below):
+  - plugins' page scripts: Vim keys (scrolling, hints), Reader View (the article is
+    taken from the kweb page and shown by QtWebEngine; leaving it is the kweb page
+    again), mouse gestures, and the plugins' entries in the context menu;
+  - extensions' content scripts, in the page and its frames, at the three moments a
+    manifest can name: the extension API in them (`runtime.sendMessage`, `storage`,
+    `runtime.onMessage` with `tabs.sendMessage` from the background page),
+    `tabs.executeScript`, `tabs.get`, the extension's own files loaded into a page
+    (`runtime.getURL`), and the extensions' context menu entries;
+  - the content blocker's hiding of things in a page, for the rules of a site.
+- YouTube's pages load (video does not play: see below).
+
+- The content blocker refuses requests, by the user's own rules as by the lists
+  (`kwebt/block.py`: the same requests are left out as in a QtWebEngine tab).
+- Developer tools of Kite's own (see "Developer tools" below).
 
 Written but not checked yet: the hovered link's address and the pointer's shape are
-passed on to Kite; requests are asked of Kite's content blocker (not tried against a
-list that blocks something).
+passed on to Kite.
 
 Sites tried: example.org, Wikipedia, GitHub, DuckDuckGo's results and MDN render and
-can be read, with the icons they draw with CSS masks. YouTube does not load at all
-("client error (SendRequest)").
+can be read, with the icons they draw with CSS masks. YouTube's start page loads and
+shows its consent notice. (It did not load at all at first, "client error
+(SendRequest)": its pages come with 20 KB of HTTP headers, and the HTTP/2 client in
+Servo's network crate refuses a response with more than 16 KB of them. kweb's patch
+raises that to 256 KB.)
 
 ## What does not work yet
 
@@ -134,7 +151,7 @@ walk through `WebTab.qml`):
 | Kite uses | In kweb |
 |---|---|
 | Colour and file pickers, `alert`/`confirm`/`prompt` | Servo asks for them; kweb dismisses them (`show_embedder_control` in `engine.rs`). To be shown with Kite's own dialogs, as the context menu and drop-down lists are. |
-| Context menu entries | Cut, copy, paste, select all, the link and picture addresses, opening in tabs and windows, searching for the selection work. Undo, saving a link or picture, copying a picture, Inspect Element, Block Element and what extensions and plugins add to the menu do not. Servo says that text is selected somewhere in the page, not whether the click was on it. |
+| Context menu entries | Cut, copy, paste, select all, the link and picture addresses, opening in tabs and windows, searching for the selection work. Undo, saving a link or picture, copying a picture and Block Element do not. Servo says that text is selected somewhere in the page, not whether the click was on it. |
 | Downloads, Save Page | Servo has neither. |
 | Find in page | Servo has none (asked for upstream in November 2026). |
 | Print, PDF | Servo has neither. Kite's PDF viewer is QtWebEngine's. |
@@ -142,36 +159,127 @@ walk through `WebTab.qml`):
 | HTTP sign-in, permission prompts, notifications, protocol handlers | Servo asks; kweb doesn't pass it on yet. |
 | Sound and video | Not built in: this machine has no GStreamer development files. With them, Servo plays what GStreamer can. No Media Source Extensions, so no YouTube-style players. |
 | Private windows, containers | One set of cookies and storage per engine. Needs an engine (or a Servo) per profile. |
-| Developer tools | Servo speaks Firefox's remote protocol; not switched on. Kite's are Chromium's, shown in a `WebEngineView`. |
+| Chromium's developer tools, a debugger | A kweb tab has tools of Kite's own instead (below), without a script debugger or profiler. Servo also speaks Firefox's remote protocol; that is not switched on. |
 | Stop, load progress | Servo cannot stop a load and reports stages, not a fraction. |
 | Dark pages (`prefers-color-scheme`) | Left off: told "dark", Servo turns default text light on a white page. |
 | Input methods, dead keys | Not passed on. |
 | Unloading tabs, picture-in-picture, tabs moving between windows | Not done. |
 | Proxy settings, DNS over HTTPS, User-Agent and language settings | Not passed on. Servo has HTTP proxies only. |
-| Passwords, form fill, reader view, Vim keys, the element picker | All are scripts Kite puts into pages. See below. |
+| Passwords, form fill, wake lock, MIDI, the element picker | They talk to Kite through QtWebEngine's web channel, which a kweb page doesn't have. See below. |
 | GPU painting | kweb paints on the CPU and copies each picture to the window. |
 | A sandbox | Servo's is unmaintained. Pages run inside Kite's own process. |
 
-### Extensions, plugins and Kite's own page scripts
+### Script worlds: extensions, plugins and Kite's own page scripts
 
-These are the hard part, and nothing of them works in kweb today. Kite's WebExtensions
-and plugins are Kite's own code on top of five things QtWebEngine gives it:
+Kite's WebExtensions and plugins are Kite's own code on top of five things
+QtWebEngine gives it. Servo 0.8 has two of them; kweb's patches to Servo's script
+crate add the others (`dom/worlds.rs` there, described in
+`crates/kweb/servo-patches/README.md`).
 
-| Needed | For | Servo 0.8 |
+| Needed | For | In kweb |
 |---|---|---|
-| Scripts put into every page at a chosen moment (before the page's own, when ready, when idle), in all frames | content scripts, the blocker's cosmetic rules, forms, Vim keys | Scripts can be added, but with one moment only (when the head is set up), and changes need a reload |
-| Separate script worlds: one for Kite, one per extension, apart from the page | content scripts must not see the page's variables, nor the page theirs | None. Every script runs as the page. |
-| A channel from those scripts to Kite that the page cannot use | every extension API call; passwords | None. Console messages are the only way out, and the page can write them too. |
-| Addresses of Kite's own (`moz-extension:`, `kite:`) | extension pages, background pages, Kite's pages | There: `ProtocolRegistry`. Not used by kweb yet. |
-| Seeing, blocking, redirecting and changing every request | `webRequest`, `declarativeNetRequest`, the blocker | Seeing and blocking: there, and wired to the blocker. Redirecting and changing headers: no. |
+| Scripts put into every page at a chosen moment (before the page's own, when read, after), in all frames | content scripts, the blocker's cosmetic rules, Vim keys | `kweb::set_user_scripts`: a list for all views, changed at any time, each script with its moment, its world and whether frames get it. Which pages a script is for is read from its user script header (`@match`, `@include`, `@exclude`), as Chromium does. |
+| Separate script worlds: one for Kite, one per extension, apart from the page | content scripts must not see the page's variables, nor the page theirs | A world is a second global object for a document, with the JavaScript built-ins of its own and the page's DOM. **It keeps names apart; it is not a wall** (below). |
+| A channel from those scripts to Kite that the page cannot use | every extension API call; plugins' messages | A world's `console` and `__kwebPost(level, text)` are the world's own and reach Kite as `Event::Message` with the world's number, not through the page's console. Kite answers by running code in the world (`View::evaluate_in`). |
+| Addresses of Kite's own (`moz-extension:`, `kite:`) | extension pages, background pages, Kite's pages, an extension's files in a page | `Config::schemes`, through Servo's `ProtocolRegistry`: Kite answers for `moz-extension:` with an extension's files, by the rules QtWebEngine's pages are served by (`extension_file` in `kwebview.rs`). Extension pages and Kite's pages are QtWebEngine's. |
+| Seeing, blocking, redirecting and changing every request | `webRequest`, `declarativeNetRequest`, the blocker | Seeing and blocking: there, and wired to the blocker. Extensions are not asked, and nothing is redirected or changed. |
 
-The custom addresses and the rest of request handling are kweb's work and can be done.
-Script worlds and the channel are not: they sit inside Servo's script engine. The ways
-there are to bring them to Servo upstream, or to carry a patched Servo. The Servo
-project closed its WebExtensions request as "not planned" in November 2026, so the
-script worlds would have to be argued for as an embedding feature, not as extensions.
+**How a world looks to its scripts** follows Firefox's content scripts: `window`,
+`self`, `document` are the page's; `globalThis`, and `this` at the top of a script,
+are the world's. A name that isn't the world's own is looked up on the page's window.
+So `window.x = 1` in a world is seen by the page (in Chromium and Firefox it is not);
+a `var`, `let`, `function` or `globalThis.x` at the top of a script is not.
 
-Until then a tab that needs an extension is a QtWebEngine tab.
+**What a world does not protect against.** A page has one object for each thing in
+its document, and a world's script handles those same objects. A page that replaced
+`addEventListener` or `fetch` is handed whatever a world's script passes to it,
+including the script's functions, and can work its way into the world from there.
+QtWebEngine's worlds (and Firefox's) give each world its own view of every object;
+kweb's do not. Nothing happens by accident: a page's own names and a world's do not
+meet, and a page that replaces `console`, `JSON` or `Promise` changes nothing for a
+world. But a page written to attack Kite's scripts in kweb could read what a content
+script holds, which for an extension means calling its API as that content script.
+That is why extensions in kweb pages have a switch of their own,
+"In kweb, let extensions run their scripts in pages" (`engine.kwebExtensions`, on by
+default as kweb itself is opt-in), and why passwords and form fill are not brought to
+kweb through a world.
+
+**In Kite** (`Main.installKwebScripts`, `KwebPage.qml`):
+
+- World 1 is Kite's and the plugins', 10 to 255 one per extension, as with QtWebEngine.
+- An extension's content script reaches the runtime through its world's channel
+  (`content_transport.js` uses `__kwebPost` where there is one); `KwebPage` hands the
+  call to `Extensions.call` with the address of the document it came from, as kweb
+  reports it, and sends answers and messages back into the world, in the page and
+  its frames. Extension pages (background, popup, options, sidebar) stay QtWebEngine's.
+- Plugins' messages (`kitePluginSend`) arrive the same way. `WebTab.runInFrames` and
+  `runInMainFrame` run in world 1 of the kweb page.
+- The blocker's scripts for a site are made as the site is gone to. kweb doesn't ask
+  before following a link, so on the first page of a site reached by a link they may
+  come late: what hides things is then run in the loaded page; scriptlets (which
+  must come before the page's own scripts) work from the site's next page on.
+
+**Not there in a kweb page:**
+
+- Passwords, form fill, wake lock and MIDI (the web channel's), pointer lock.
+- An extension's own pages inside a page (a frame such as a password manager's inline
+  menu): they would have no line to the runtime, so `moz-extension:` serves files
+  only (style sheets, pictures, fonts that the manifest lets the site load). Unlike
+  QtWebEngine's, these loads are held to the page's Content Security Policy.
+- Unblocking text selection on pages that prevent it (`web.unblockSelection`): its
+  script needs `document.caretRangeFromPoint`, which Servo lacks.
+- `webRequest` and `declarativeNetRequest` for the page's requests.
+- `tabs.executeScript` with `allFrames`, as with QtWebEngine: the page only.
+- Frames from another site are not reached by code Kite runs later (`runInFrames`);
+  user scripts do run in them.
+- Vim keys' hints for links inside frames. Picture-in-picture (no video).
+- The blocker's element picker.
+
+## Developer tools
+
+A tab kweb shows has developer tools of Kite's own, in the place Chromium's have for
+QtWebEngine's pages: F12, Ctrl+Shift+I, the menu, and "Inspect Element" in the page's
+menu; docked at the right or the bottom, or in a window (`qml/KwebDevTools.qml` and
+the `KwebDev….qml` files beside it; `WebTab.qml` shows them instead of Chromium's
+while kweb shows the tab).
+
+| | |
+|---|---|
+| Console | The page's console lines (the latest 200 from before the tools were opened too), by level, with a filter. A line to evaluate code in the page: Enter runs, Shift+Enter is a new line, Up and Down go through what was run. What comes back can be opened: objects, arrays, maps, prototypes, getters, DOM nodes. A promise says what became of it. |
+| Elements | The DOM as a tree that follows the page, with shadow trees and the documents of frames of the page's own site. For the chosen node: the style rules that apply (switch off, change, add), the computed style, the box. The pointer on a row shows the node's box in the page; the picker chooses a node by a click in the page. A row's tag, text or whole markup can be rewritten, a node deleted, found by selector or text. |
+| Network | The page's requests as they start: address, method, what for, blocked or not, and how long where the page's own timings say. Filter by address and kind. |
+| Storage | localStorage, sessionStorage and the cookies scripts can see: change, add, remove. |
+| Sources | The page's markup as it is now, its scripts and style sheets, as text. |
+
+How they work: a script (`src/js/kweb_devtools.js`) is put into world 2 of the
+document when the tools open, and into each document after; never while they are
+closed, and closing them takes it out. The tools call its functions with
+`runJavaScript` and hear from it through `worldMessage`. The console's code runs in
+the page's own world as it stands (`runFormatted`: a page's policy against `eval`
+doesn't matter, and its top-level `let` and `const` are in reach); the script
+describes the outcome. Nothing is added to the page's DOM: the box around a node is
+drawn by Kite over the page's picture. What a page can notice is the picker's
+listeners while it is on, and the DOM observer. While the tools are closed, the only
+cost is the last 200 console lines of the page, kept as text (`KwebPage.consoleLines`).
+
+Checked with the drivers in `target/kite-test/kwebt/dev` (`run.py d1` … `d18`).
+
+Limits, most of them the engine's:
+
+- The network list knows that a request started, not how it ended: no status, headers,
+  sizes or content. Servo's timings often lack a duration. That a blocked request is
+  marked as such was not checked.
+- The page's console lines are text: an object a page logs can't be opened, and a line
+  doesn't say where it was written.
+- Style rules are found by asking the page's style sheets: not the engine's own sheet,
+  not what is inherited, not rules for `::before` and the like, no line numbers, and
+  another site's sheet only where the page may read it.
+- Cookies: only those scripts can see, by name and value.
+- Frames of other sites and closed shadow trees are out of reach.
+- The console has no `$0`, no completion and no top-level `await`.
+- No script debugger, no profiler, no memory tools.
+- Closing the tools forgets what they showed.
+- Not tried: a dark theme, Wayland, split view, pages much larger than 1700 elements.
 
 ## Acid3
 
@@ -203,14 +311,17 @@ KWEB_ACID3_RULES=1 cargo run -p kweb --example shot -- http://acid3.acidtests.or
 3. **Painting on the GPU:** a rendering context of kweb's own that shares a texture
    with Qt's scene graph, instead of the copy.
 4. **Kite's addresses and requests:** `kite:` and `moz-extension:` through Servo's
-   protocol registry; redirects and header changes.
-5. **Script worlds and the channel**, in Servo. Then content scripts, the extension
-   API, plugins' page scripts, passwords and forms.
+   protocol registry; redirects and header changes; extensions' say on requests.
+5. **Script worlds and the channel**, in Servo: done as a patch, with worlds that keep
+   names apart. Content scripts, the extension API in them and plugins' page scripts
+   work. Left: worlds that are a wall (a view of each object per world, as Chromium
+   and Firefox have), and with them passwords and forms.
 6. **What Servo lacks outright:** downloads, find, printing, a sandbox, Media Source
    Extensions. Upstream or in kweb, one by one.
 7. **Replacing QtWebEngine** when a day's browsing no longer needs the switch back.
 
-Stages 5 and 6 are measured in years of Servo's progress, not in Kite releases.
+Stage 6, and the wall of stage 5, are measured in years of Servo's progress, not in
+Kite releases.
 
 ## Building
 

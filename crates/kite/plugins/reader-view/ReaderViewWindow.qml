@@ -28,7 +28,8 @@ Item {
 
     function toggle(tab) {
         if (tab.isReader) {
-            if (tab.view.canGoBack) tab.view.goBack()
+            // (A page kweb showed is with kweb again: the two engines don't share a history.)
+            if (tab.view.canGoBack && !tab.wantsKweb) tab.view.goBack()
             else tab.load(tab.url)
             return
         }
@@ -40,7 +41,8 @@ Item {
             const t = Kirigami.Theme
             const page = json ? Browser.readerOpen(source, json, t.backgroundColor.toString(), t.textColor.toString(), t.linkColor.toString()) : ""
             if (page === "") root.win.toast("Kite found no article on this page", "dialog-information")
-            else tab.view.url = page
+            // (Through the tab: a page kweb shows is handed to QtWebEngine for Kite's own pages.)
+            else tab.load(page)
         })
     }
 

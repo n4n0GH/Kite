@@ -157,13 +157,21 @@ Item {
     // without a callback.)
     // Returns how many frames were asked; `each` also hears which answer is the top frame's.
     function runInFrames(code, each) {
+        // (kweb answers for the page itself; its frames run the code unheard.)
+        if (shownByKweb) {
+            view.runInFrames(code, 1, r => { if (each) each(view.mainFrame, r, true) })
+            return 1
+        }
         // (A tab not loaded has no page to run it in.)
         if (!web.mainFrame || unloaded) return 0
         const frames = [web.mainFrame].concat(allFrames(web.mainFrame, []))
         frames.forEach((frame, at) => frame.runJavaScript(code, 1, r => { if (each) each(frame, r, at === 0) }))
         return frames.length
     }
-    function runInMainFrame(code) { if (web.mainFrame) web.mainFrame.runJavaScript(code, 1, () => {}) }
+    function runInMainFrame(code) {
+        if (shownByKweb) view.runJavaScript(code, 1, () => {})
+        else if (web.mainFrame) web.mainFrame.runJavaScript(code, 1, () => {})
+    }
     function frameDown(frame, name, arg) {
         const call = "globalThis.__kiteFrameDown && __kiteFrameDown(" + JSON.stringify(name) + ", " + JSON.stringify(arg) + ", " + JSON.stringify(originOf(frame.url.toString())) + ")"
         // (Qt's frames don't run it without a callback.)
@@ -292,6 +300,9 @@ Item {
     property bool wantsKweb: kwebAllowed && !!app.setting("engine.kweb")
     readonly property bool shownByKweb: kwebLoader.item !== null
     function showWithKweb(u, adopt) {
+        // The content blocker's scripts for the site, there before its page is (as
+        // onNavigationRequested does for QtWebEngine's pages).
+        if (u) app.prepareAdblock(app.profileFor(false, ""), u, false)
         if (web.url.toString() !== "" && web.url.toString() !== "about:blank") web.url = "about:blank"
         if (kwebLoader.item) kwebLoader.item.url = u
         else if (adopt) kwebLoader.setSource("KwebPage.qml", {wt: wt, adopt: adopt})
@@ -696,8 +707,17 @@ Item {
     }
     // The element the context menu was opened on. (Developer tools first: until
     // they're attached to the page, there's nothing to select it in.)
-    function inspectElement() {
-        if (shownByKweb) { view.notYet("show developer tools"); return }
+    // (`x`, `y`: where that was, in the view. Chromium's tools know it themselves. A
+    // page kweb shows has Kite's own tools, KwebDevTools.qml: their script notes the
+    // element there before they open and make the page narrower, and they ask it after.)
+    function inspectElement(x, y) {
+        if (shownByKweb) {
+            const zoom = view.zoomFactor || 1
+            if (x !== undefined) view.runJavaScript(Browser.kwebDevToolsScript() + "\n;__kdt.mark(" + (x / zoom) + "," + (y / zoom) + ")", 2)
+            showDevTools()
+            if (x !== undefined) devTools.item.view.inspectMarked()
+            return
+        }
         showDevTools()
         web.triggerWebAction(WebEngineView.InspectElement)
     }
@@ -1625,6 +1645,8 @@ Item {
         }
     }
 
+    // (For KwebPage, whose pages reach the extensions through the same bridge.)
+    readonly property alias extBridge: bridge
     WebChannel { id: channel; registeredObjects: [bridge.channel] }
     ExtBridge {
         id: bridge
@@ -1713,16 +1735,19 @@ Item {
         onLoaded: item.settle()
         sourceComponent: Item {
             id: tools
-            readonly property alias view: toolsView
+            // Chromium's tools, or Kite's own while kweb shows the tab (kwebTools below).
+            readonly property var view: kwebTools.item || toolsView
             anchors.fill: parent
             // Where the tab says, which can't be a binding: the loader sets the parent too.
             function settle() { parent = wt.devToolsPlace === "window" ? toolsWindow.contentItem : devToolsHolder }
             // (While they slide out, and should they be asked back in meanwhile.)
-            function detach() { toolsView.inspectedView = null }
-            function attach() { toolsView.inspectedView = web }
+            property bool attached: true
+            function detach() { attached = false }
+            function attach() { attached = true }
             function present() {
                 if (wt.devToolsPlace === "window") { toolsWindow.show(); toolsWindow.raise(); toolsWindow.requestActivate() }
-                toolsView.forceActiveFocus()
+                if (kwebTools.item) kwebTools.item.takeFocus()
+                else toolsView.forceActiveFocus()
             }
             Window {
                 id: toolsWindow
@@ -1782,8 +1807,10 @@ Item {
                     id: toolsView
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    // (Chromium's tools have nothing to say of a page kweb shows.)
+                    visible: !wt.shownByKweb
                     profile: web.profile
-                    inspectedView: web
+                    inspectedView: tools.attached && !wt.shownByKweb ? web : null
                     backgroundColor: Kirigami.Theme.backgroundColor
                     // Split view: clicking into a tab's tools makes its pane the active one.
                     onActiveFocusChanged: {
@@ -1799,6 +1826,21 @@ Item {
                         color: Kirigami.Theme.backgroundColor
                         visible: toolsView.loadProgress === 0
                     }
+                }
+                // The tools of a page kweb shows: Kite's own (KwebDevTools.qml), in the
+                // place of Chromium's for as long as kweb shows the tab. By the file's
+                // name: the type is only there in a Kite built with kweb.
+                Loader {
+                    id: kwebTools
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: item !== null
+                    function fit() {
+                        if (wt.shownByKweb && !item) setSource("KwebDevTools.qml", {wt: wt})
+                        else if (!wt.shownByKweb && item) setSource("")
+                    }
+                    Component.onCompleted: fit()
+                    Connections { target: wt; function onShownByKwebChanged() { kwebTools.fit() } }
                 }
             }
         }

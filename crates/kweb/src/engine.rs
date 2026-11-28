@@ -103,9 +103,16 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // itself never sets. kweb's patch to Servo's layout paints them.
     stylo_static_prefs::set_pref!("layout.css.masking.enabled", true);
 
+    let mut protocols = servo::protocol_handler::ProtocolRegistry::default();
+    for (scheme, handler) in &config.schemes {
+        if let Err(error) = protocols.register(scheme, OwnScheme(handler.clone())) {
+            log::warn!("kweb: the scheme {scheme} could not be registered: {error:?}");
+        }
+    }
     let servo = ServoBuilder::default()
         .opts(opts)
         .preferences(preferences)
+        .protocol_registry(protocols)
         .event_loop_waker(Box::new(Waker(waker)))
         .build();
     for name in &config.enable {
@@ -454,15 +461,23 @@ impl WebViewDelegate for Delegate {
     }
 
     fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {
-        let Some(filter) = &self.core.config.request_filter else { return };
         let request = load.request();
         let referrer = request.referrer_url.as_ref().map(|u| u.as_str().to_owned());
-        let block = filter(&Request {
-            url: request.url.as_str(),
-            method: request.method.as_str(),
-            referrer: referrer.as_deref(),
-            destination: request.destination.as_str(),
+        let block = self.core.config.request_filter.as_ref().is_some_and(|filter| {
+            filter(&Request {
+                url: request.url.as_str(),
+                method: request.method.as_str(),
+                referrer: referrer.as_deref(),
+                destination: request.destination.as_str(),
+                main_frame: request.is_for_main_frame,
+            })
+        });
+        self.shared.push(Event::Request {
+            url: request.url.as_str().to_owned(),
+            method: request.method.as_str().to_owned(),
+            kind: request.destination.as_str().to_owned(),
             main_frame: request.is_for_main_frame,
+            blocked: block,
         });
         if block {
             let url = request.url.clone().into_url();
@@ -541,6 +556,20 @@ impl WebViewDelegate for Delegate {
     }
 
     fn show_console_message(&self, _: WebView, level: ConsoleLogLevel, message: String) {
+        // What a script world says comes this way too, marked by the engine.
+        if let Some(message) = message.strip_prefix(script::world_message_prefix()) {
+            if let Ok(serde_json::Value::Object(m)) = serde_json::from_str(message) {
+                let text = |key: &str| m.get(key).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+                self.shared.push(Event::Message {
+                    world: m.get("world").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                    top: m.get("top").and_then(|v| v.as_bool()).unwrap_or(false),
+                    url: text("url"),
+                    level: text("level"),
+                    text: text("text"),
+                });
+            }
+            return;
+        }
         let level = match level {
             ConsoleLogLevel::Error => "error",
             ConsoleLogLevel::Warn => "warning",
@@ -609,5 +638,58 @@ fn cursor_name(cursor: Cursor) -> &'static str {
         Cursor::AllScroll => "all-scroll",
         Cursor::ZoomIn => "zoom-in",
         Cursor::ZoomOut => "zoom-out",
+    }
+}
+
+/// A scheme of the browser's own ([`Config::schemes`]) as Servo's network code asks it.
+struct OwnScheme(crate::SchemeHandler);
+
+impl servo::protocol_handler::ProtocolHandler for OwnScheme {
+    fn load<'a>(
+        &'a self,
+        request: &'a mut servo::protocol_handler::Request,
+        _: &mut servo::protocol_handler::DoneChannel,
+        _: &servo::protocol_handler::FetchContext,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = servo::protocol_handler::Response> + Send + 'a>> {
+        use servo::protocol_handler::{HttpStatus, NetworkError, Response, ResourceFetchTiming, ResponseBody};
+        let url = request.current_url();
+        // Who asks, as the engine knows it: never what a page says of itself.
+        let initiator = match &request.origin {
+            // (An origin that has no name gives "null" itself.)
+            net_traits::request::Origin::Origin(origin) => origin.ascii_serialization().into_owned(),
+            _ => "null".to_owned(),
+        };
+        let answer = (self.0)(&crate::SchemeRequest {
+            url: url.as_str(),
+            method: request.method.as_str(),
+            initiator: &initiator,
+            destination: request.destination.as_str(),
+        });
+        let response = match answer {
+            Some(answer) => {
+                let mut response = Response::new(url, ResourceFetchTiming::new(request.timing_type()));
+                *response.body.lock() = ResponseBody::Done(answer.body);
+                let headers = std::iter::once(("content-type".to_owned(), answer.mime)).chain(answer.headers);
+                for (name, value) in headers {
+                    if let (Ok(name), Ok(value)) =
+                        (http::HeaderName::from_bytes(name.as_bytes()), http::HeaderValue::from_str(&value))
+                    {
+                        response.headers.insert(name, value);
+                    }
+                }
+                response.status = HttpStatus::default();
+                response
+            },
+            None => Response::network_error(NetworkError::ResourceLoadError("Not there, or not for this page".into())),
+        };
+        Box::pin(std::future::ready(response))
+    }
+
+    fn is_fetchable(&self) -> bool {
+        true
+    }
+
+    fn is_secure(&self) -> bool {
+        true
     }
 }

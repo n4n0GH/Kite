@@ -18,6 +18,9 @@ KwebView {
     // (`dark` is left alone: told that the user prefers a dark look, Servo turns the
     // text of a page that sets no colours light and leaves its background white.)
 
+    // (A tab's page, for the mouse gestures' input filter: bootstrap.cpp.)
+    readonly property bool kiteTabPage: true
+
     // ---- what a WebEngineView has and kweb doesn't yet ----
     readonly property bool recentlyAudible: false
     property bool audioMuted: false
@@ -25,6 +28,16 @@ KwebView {
     readonly property var profile: wt.app.profileFor(false, "")
     readonly property var history: ({backItems: null, forwardItems: null})
     function notYet(what) { wt.window.toast("kweb can't " + what + " yet. Switch this tab to QtWebEngine for it (Ctrl+Shift+P, “engine”).", "dialog-information") }
+    // The page as a frame of QtWebEngine's reads, for what asks the page's frames
+    // (WebTab.runInFrames, ExtCall.documentOf). `url` is the document kweb has loaded,
+    // not one it is on its way to.
+    readonly property QtObject mainFrame: QtObject {
+        readonly property url url: page.url
+        readonly property bool isValid: true
+        readonly property var children: []
+        readonly property size size: Qt.size(page.width, page.height)
+        function runJavaScript(code, a, b) { page.runJavaScript(code, a, b) }
+    }
     function findText(text) { if (text) notYet("find text in a page") }
     function save() { notYet("save pages") }
     function printToPdf() { notYet("print") }
@@ -208,6 +221,20 @@ KwebView {
             wt.applySiteSettings()
         }
         wt.sendUpdate({url: u})
+        // (A load starts at the address before it; the icon known for this one, until
+        // the page names its own.)
+        if (loading) wt.window.setTabProperty(wt.tabId, "icon", Browser.cachedFavicon(u))
+        applyBlocker(u)
+    }
+    // The content blocker's scripts for the site. A page a link led to is on its way by
+    // now (kweb doesn't ask before it goes somewhere), so scripts made only now may
+    // have missed its start: what hides things is run in it late (it does nothing a
+    // second time), while what must come before the page's own scripts only works from
+    // the site's next page on. Asked again when the page has loaded: right after Kite
+    // starts the blocker's lists may not have been read yet.
+    function applyBlocker(u) {
+        for (const s of wt.app.prepareAdblock(wt.app.profileFor(false, ""), u, false))
+            if (s.worldId !== 0) page.runInFrames(s.sourceCode, s.worldId)
     }
     onTitleChanged: {
         wt.sendUpdate({title: title})
@@ -215,6 +242,7 @@ KwebView {
     }
     onIconChanged: wt.window.setTabProperty(wt.tabId, "icon", icon.toString())
     onLoadStarted: u => {
+        wt.navEvent("onBeforeNavigate", {url: u.toString(), parentFrameId: -1})
         wt.loadsStarted++
         wt.crashed = false
         wt.readerAvailable = false
@@ -222,13 +250,17 @@ KwebView {
         wt.sendUpdate({status: "loading", url: u.toString()})
     }
     onLoadFinished: u => {
+        wt.navEvent("onCommitted", {url: u.toString(), transitionType: "link", transitionQualifiers: []})
+        wt.navEvent("onDOMContentLoaded", {url: u.toString()})
+        wt.navEvent("onCompleted", {url: u.toString()})
+        applyBlocker(u.toString())
         Browser.recordVisit(u.toString(), title, false)
         wt.sendUpdate({status: "complete"})
         wt.focusPageAfterLoad()
         wt.window.pageLoaded(wt)
     }
     onLinkHovered: hoveredUrl => wt.hoveredLink = hoveredUrl.toString()
-    onCrashedChanged: if (crashed) wt.crashed = true
+    onCrashedChanged: if (crashed) { wt.crashed = true; dropContexts() }
     // What a page opens is a tab shown by kweb too. One nobody looks at opens its
     // tab in the background, as with QtWebEngine.
     onNewViewRequested: token => wt.window.openTab("", {kwebAdopt: token, background: !wt.shownInPane, index: wt.window.linkTabIndex(wt), openerTabId: wt.tabId, fromLink: true})
@@ -238,7 +270,88 @@ KwebView {
         if (on) wt.window.enterContentFullScreen(wt)
         else wt.window.exitContentFullScreen(true)
     }
+    // ---- Kite's scripts, plugins' and extensions' in the page (Main.installKwebScripts) ----
+    // They run in worlds of their own (world 1: Kite's and the plugins', as in
+    // QtWebEngine; 10 and up: one per extension). What a world writes to its console
+    // comes here and nowhere else: the page can't read it, and can't write such a line.
+    // So a message is taken at its word about the world it is from, which is what the
+    // secrets in these messages are for in QtWebEngine, where the console is shared.
+    //
+    // The worlds keep names apart; they are not the wall QtWebEngine's are (docs/kweb.md).
+    // The content scripts' contexts here: the world each runs in (answers are sent
+    // there), and what it takes to sign it off when the page goes without a word.
+    property var _extWorlds: ({})
+    // A page says when it goes (pagehide), a view that is closed or whose page crashed
+    // does not: its contexts are signed off for it, or the runtime would go on waiting
+    // for answers from them.
+    function dropContexts() {
+        const gone = _extWorlds
+        _extWorlds = ({})
+        // (A tab that is closing signs off all of its view's contexts itself.)
+        if (!wt || !wt.extBridge || !wt.window) return
+        for (const ctx in gone) Extensions.call(wt.extBridge.viewKey, wt.tabId, wt.window.windowId, gone[ctx].url, gone[ctx].token, ctx, "_.unregister", "[]", 0)
+    }
+    Component.onDestruction: dropContexts()
+    onWorldMessage: (world, top, url, level, text) => {
+        // The developer tools' script (world 2), which the tools hear themselves (KwebDevTools.qml).
+        if (world === 2) return
+        // An extension's content script calling the extension API (content_transport.js).
+        if (level === "kite-ext") {
+            if (world < 10 || !wt.app.setting("engine.kwebExtensions")) return
+            let call = null
+            try { call = JSON.parse(text) } catch (e) {}
+            if (!call || typeof call.ctx !== "string" || typeof call.method !== "string") return
+            if (call.method === "_.unregister") delete _extWorlds[call.ctx]
+            else _extWorlds[call.ctx] = {world: world, token: String(call.token), url: url}
+            Extensions.call(wt.extBridge.viewKey, wt.tabId, wt.window.windowId, url, String(call.token), call.ctx, call.method,
+                            JSON.stringify(call.args === undefined ? [] : call.args), call.id | 0)
+            return
+        }
+        // A plugin's page script, known by the secret it was given (Main.pluginScripts).
+        if (world === 1 && text.startsWith("kiteplugin")) {
+            const plugin = Browser.pluginOfSecret(text)
+            if (plugin !== "") {
+                let said = null
+                try { said = JSON.parse(text.substring(text.indexOf(":") + 1)) } catch (e) {}
+                if (said) wt.window.pluginMessage(wt, {plugin: plugin, m: said.m})
+                return
+            }
+        }
+        if (world === 1 && text.startsWith(wt.app.frameSecret)) {
+            // The content blocker asking which generic rules apply (js/adblock_content.js).
+            const said = text.substring(wt.app.frameSecret.length)
+            if (said.startsWith("ab:")) wt.adblockFound(said.substring(3))
+            // (Kite's other frame messages have nobody to hear them in a kweb page yet.)
+            return
+        }
+        const log = world >= 10 ? wt.app.extensionConsole : wt.app.pageConsole
+        const line = "[tab " + wt.tabId + ", world " + world + "] " + text
+        if (level === "error") console.error(log, line)
+        else if (level === "warn") console.warn(log, line)
+        else console.info(log, line)
+    }
+    // What the extensions' runtime has for the content scripts here: answers to their
+    // calls, and messages. Handed to the world it is for, in the page and its frames.
+    Connections {
+        target: wt.extBridge.channel
+        function onDeliver(json) {
+            let d = null
+            try { d = JSON.parse(json) } catch (e) { return }
+            const worlds = []
+            const ctxs = d.kind === "reply" ? [d.ctx] : d.kind === "deliver" ? (d.ctxs || []) : []
+            for (const c of ctxs) if (c in page._extWorlds && !worlds.includes(page._extWorlds[c].world)) worlds.push(page._extWorlds[c].world)
+            for (const world of worlds) page.runInFrames("globalThis.__kiteDown && __kiteDown(" + JSON.stringify(json) + ")", world)
+        }
+    }
+
+    // The latest lines of this page's console, for the developer tools to begin with
+    // (KwebDevConsole.qml): what a page said before they were opened is often what they
+    // are opened for. Of the page shown only, and no more than these.
+    property var consoleLines: []
+    onRequestStarted: (url, method, kind, main, blocked) => { if (main) consoleLines = [] }
     onConsoleMessage: (level, message) => {
+        consoleLines.push({level: level, text: message})
+        if (consoleLines.length > 200) consoleLines.shift()
         const log = wt.app.pageConsole
         if (level === "error") console.error(log, message)
         else if (level === "warning") console.warn(log, message)

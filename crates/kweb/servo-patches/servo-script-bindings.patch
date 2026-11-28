@@ -22,6 +22,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/interface.rs b/servo-script-bindings/interface.rs
+--- a/servo-script-bindings/interface.rs
++++ b/servo-script-bindings/interface.rs
+@@ -195,6 +195,55 @@
+     unsafe { JS_FireOnNewGlobalObject(cx, rval.handle()) };
+ }
+ 
++/// kweb: where a script world's global keeps its window, and its number.
++pub const WORLD_WINDOW_SLOT: u32 = 0;
++pub const WORLD_ID_SLOT: u32 = 1;
++
++/// kweb: makes the global of a script world for a window: a plain global (the standard
++/// objects of its own, nothing of the DOM) in the window's compartment and with its
++/// principals, so the two can hand each other objects as they are.
++pub fn create_world_object(
++    cx: &mut js::context::JSContext,
++    window: HandleObject,
++    world: u32,
++    mut rval: MutableHandleObject,
++) {
++    let mut options = RealmOptions::default();
++    options.creationOptions_.sharedMemoryAndAtomics_ = false;
++    select_compartment(cx, &mut options);
++    let principals =
++        unsafe { js::jsapi::GetRealmPrincipals(js::jsapi::GetObjectRealmOrNull(window.get())) };
++    rval.set(unsafe {
++        JS_NewGlobalObject(
++            cx,
++            &js::rust::SIMPLE_GLOBAL_CLASS,
++            principals,
++            OnNewGlobalHookOption::DontFireOnNewGlobalHook,
++            &*options,
++        )
++    });
++    assert!(!rval.is_null());
++    let window = js::jsval::ObjectValue(window.get());
++    let world = js::jsval::Int32Value(world as i32);
++    unsafe {
++        JS_SetReservedSlot(rval.get(), WORLD_WINDOW_SLOT, &window);
++        JS_SetReservedSlot(rval.get(), WORLD_ID_SLOT, &world);
++    }
++}
++
++/// kweb: the window a global is a script world of, if it is one.
++///
++/// # Safety
++/// `global` must be a global object.
++pub unsafe fn window_of_world(global: *mut JSObject) -> Option<*mut JSObject> {
++    if !ptr::eq(unsafe { get_object_class(global) }, &js::rust::SIMPLE_GLOBAL_CLASS) {
++        return None;
++    }
++    let mut window = js::jsval::UndefinedValue();
++    unsafe { js::glue::JS_GetReservedSlot(global, WORLD_WINDOW_SLOT, &mut window) };
++    window.is_object().then(|| window.to_object())
++}
++
+ /// Choose the compartment to create a new global object in.
+ fn select_compartment(cx: &mut js::context::JSContext, options: &mut RealmOptions) {
+     type Data = *mut Compartment;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLIFrameElement.webidl b/servo-script-bindings/webidls/HTMLIFrameElement.webidl
 --- a/servo-script-bindings/webidls/HTMLIFrameElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLIFrameElement.webidl

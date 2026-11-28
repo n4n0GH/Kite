@@ -1,0 +1,322 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+import org.kde.kite
+
+// Developer tools for a tab's page while kweb shows it (KwebPage.qml): a console, the
+// element tree with styles, the network's requests, storage and sources. QtWebEngine's
+// pages have Chromium's tools; these are Kite's own, shown in the same place (WebTab.qml,
+// "developer tools") and written in QML.
+//
+// What they know of the page they ask it: a script of theirs (src/js/kweb_devtools.js)
+// is put into world 2 of the document when they open, and into each document after.
+// Its functions are called with runJavaScript and answer in JSON; what happens by itself
+// comes as a message from that world (KwebView.worldMessage), which the page can neither
+// read nor write. The console's code runs in the page's own world (runFormatted) and
+// the outcome is described by that script. While the tools are closed nothing of this
+// is in the page, and closing them takes it out again.
+//
+// Nothing is added to the page's DOM: the box around a node is drawn here, over the page.
+FocusScope {
+    id: tools
+
+    // The WebTab.
+    required property var wt
+    // The page (a KwebPage), while kweb shows the tab.
+    readonly property var page: wt.shownByKweb ? wt.view : null
+    readonly property int world: 2
+    readonly property string script: Browser.kwebDevToolsScript()
+    // The document the tools look at: counts up when the tab shows another. (A new
+    // document has a new world, and the script in it a new token.)
+    property int generation: 0
+    property string docToken: ""
+    // What the script says by itself: {ev: "picked" | "hover" | "dom" | "settled" | "source", …}.
+    signal said(var m)
+    // The tab loads another page (a request for the page itself went out).
+    signal navigating(string url)
+
+    readonly property string mono: "monospace"
+    // Colours for code, from the theme: they follow a light or a dark one.
+    readonly property color tagColor: Kirigami.Theme.visitedLinkColor
+    readonly property color nameColor: Kirigami.Theme.neutralTextColor
+    readonly property color stringColor: Kirigami.Theme.positiveTextColor
+    readonly property color numberColor: Kirigami.Theme.linkColor
+    readonly property color dimColor: Kirigami.Theme.disabledTextColor
+    readonly property color errorColor: Kirigami.Theme.negativeTextColor
+    function valueColor(kind) {
+        switch (kind) {
+        case "string": return stringColor
+        case "number": case "bigint": case "boolean": return numberColor
+        case "undefined": case "null": return dimColor
+        case "node": return tagColor
+        case "error": return errorColor
+        case "symbol": return nameColor
+        default: return Kirigami.Theme.textColor
+        }
+    }
+
+    // Split view: clicking into a tab's tools makes its pane the active one.
+    onActiveFocusChanged: if (activeFocus && wt.window.split) wt.window.activatePane(wt.pane)
+
+    // ---- asking the page ----
+    // Calls a function of the tools' script: `then` gets what it answers, or null when
+    // it has no answer (the node is gone, the page was replaced meanwhile). In a
+    // document the script isn't in yet, it is put there first.
+    function call(method, args, then) {
+        const p = page
+        if (!p) { if (then) then(null); return }
+        let list = ""
+        for (let i = 0; i < args.length; i++) list += (i ? "," : "") + JSON.stringify(args[i] === undefined ? null : args[i])
+        const code = "Object.prototype.hasOwnProperty.call(globalThis,'__kdt')?__kdt." + method + "(" + list + "):'__kdt_missing'"
+        const answer = r => {
+            let v = null
+            if (typeof r === "string" && r !== "__kdt_missing") { try { v = JSON.parse(r) } catch (e) {} }
+            if (v && v.failed !== undefined) { console.warn("kweb developer tools:", method, "failed:", v.failed); v = null }
+            if (then) then(v)
+        }
+        p.runJavaScript(code, world, r => {
+            if (r !== "__kdt_missing") { answer(r); return }
+            p.runJavaScript(script, world, () => {
+                Qt.callLater(tools.sync)
+                p.runJavaScript(code, world, answer)
+            })
+        })
+    }
+    // Finds out whether the document is still the one the tools know.
+    function sync() {
+        call("hello", [], r => {
+            if (!r || r.token === docToken) return
+            docToken = r.token
+            generation++
+        })
+    }
+    // Evaluates code in the page's own world, for the console: `then` gets {ok: the
+    // value described} or {err: {message, stack, …}}, or null when nothing came back.
+    function evaluate(code, then) {
+        const p = page
+        if (!p) { then(null); return }
+        // (The describing function must be there first.)
+        call("hello", [], () => p.runFormatted(code, world, r => {
+            let v = null
+            if (typeof r === "string") { try { v = JSON.parse(r) } catch (e) {} }
+            then(v)
+        }))
+    }
+
+    Connections {
+        target: tools.page
+        ignoreUnknownSignals: true
+        function onWorldMessage(world, top, url, level, text) {
+            if (world !== tools.world || level !== "kite-devtools" || !top) return
+            let m = null
+            try { m = JSON.parse(text) } catch (e) { return }
+            if (!m || typeof m.ev !== "string") return
+            if (m.ev === "hover") tools.showBox(m.box)
+            else if (m.ev === "picked") tools.picked(m.id)
+            tools.said(m)
+        }
+        function onRequestStarted(url, method, kind, main, blocked) { if (main) tools.navigating(url) }
+        function onLoadFinished(u) { tools.sync() }
+        // (The page is there to be looked at before all of it has loaded.)
+        function onLoadProgressChanged() { if (tools.page && tools.page.loadProgress >= 60) tools.sync() }
+    }
+    Component.onCompleted: sync()
+    // (Another document: what was being chosen in the last one is over.)
+    onGenerationChanged: { picking = false; hideBox() }
+    Component.onDestruction: {
+        hideBox()
+        // Nothing of the tools stays in the page.
+        if (page) page.runJavaScript("Object.prototype.hasOwnProperty.call(globalThis,'__kdt')&&__kdt.bye()", world)
+    }
+
+    // ---- the box around a node, over the page ----
+    // Drawn by the tools on top of the page's picture: the page has no part in it.
+    property var overlay: null
+    property int boxAsked: 0
+    function showBox(box) {
+        const p = page
+        if (!box || !p) { hideBox(); return }
+        if (!overlay) overlay = overlayComponent.createObject(p)
+        overlay.box = box
+    }
+    function hideBox() {
+        boxAsked = 0
+        if (overlay) { overlay.destroy(); overlay = null }
+    }
+    function highlight(node) {
+        if (picking) return
+        boxAsked = node
+        call("box", [node], b => { if (boxAsked === node) showBox(b) })
+    }
+    function unhighlight(node) { if (!picking && (node === undefined || boxAsked === node)) hideBox() }
+    // What lies between a rectangle and the one inside it by `inset`: four strips.
+    component Ring: Item {
+        id: ring
+        property var inset: [0, 0, 0, 0]
+        property color color
+        Rectangle { color: ring.color; width: ring.width; height: Math.min(ring.height, ring.inset[0]) }
+        Rectangle { color: ring.color; y: ring.height - height; width: ring.width; height: Math.min(ring.height, ring.inset[2]) }
+        Rectangle { color: ring.color; y: ring.inset[0]; width: Math.min(ring.width, ring.inset[3]); height: Math.max(0, ring.height - ring.inset[0] - ring.inset[2]) }
+        Rectangle { color: ring.color; x: ring.width - width; y: ring.inset[0]; width: Math.min(ring.width, ring.inset[1]); height: Math.max(0, ring.height - ring.inset[0] - ring.inset[2]) }
+    }
+    Component {
+        id: overlayComponent
+        Item {
+            id: over
+            // {x, y, w, h: the border box in the page's CSS pixels; m, b, p: margins,
+            // borders and padding as [top, right, bottom, left]; name}
+            property var box: null
+            readonly property real zoom: parent && parent.zoomFactor ? parent.zoomFactor : 1
+            readonly property var m: box && box.m ? box.m.map(v => Math.max(0, v)) : [0, 0, 0, 0]
+            readonly property var b: box && box.b ? box.b : [0, 0, 0, 0]
+            readonly property var p: box && box.p ? box.p : [0, 0, 0, 0]
+            anchors.fill: parent
+            clip: true
+            z: 100
+            visible: box !== null
+            Item {
+                id: scaled
+                // (The page's CSS pixels: zoomed as the page is.)
+                scale: over.zoom
+                transformOrigin: Item.TopLeft
+                Ring {
+                    x: over.box ? over.box.x - over.m[3] : 0
+                    y: over.box ? over.box.y - over.m[0] : 0
+                    width: over.box ? over.box.w + over.m[1] + over.m[3] : 0
+                    height: over.box ? over.box.h + over.m[0] + over.m[2] : 0
+                    inset: over.m
+                    color: Qt.rgba(0.97, 0.6, 0.2, 0.45)
+                }
+                Ring {
+                    id: borderBox
+                    x: over.box ? over.box.x : 0
+                    y: over.box ? over.box.y : 0
+                    width: over.box ? over.box.w : 0
+                    height: over.box ? over.box.h : 0
+                    inset: over.b
+                    color: Qt.rgba(0.98, 0.85, 0.3, 0.55)
+                }
+                Ring {
+                    x: borderBox.x + over.b[3]
+                    y: borderBox.y + over.b[0]
+                    width: Math.max(0, borderBox.width - over.b[1] - over.b[3])
+                    height: Math.max(0, borderBox.height - over.b[0] - over.b[2])
+                    inset: over.p
+                    color: Qt.rgba(0.45, 0.75, 0.4, 0.45)
+                }
+                Rectangle {
+                    x: borderBox.x + over.b[3] + over.p[3]
+                    y: borderBox.y + over.b[0] + over.p[0]
+                    width: Math.max(0, borderBox.width - over.b[1] - over.b[3] - over.p[1] - over.p[3])
+                    height: Math.max(0, borderBox.height - over.b[0] - over.b[2] - over.p[0] - over.p[2])
+                    color: Qt.rgba(0.3, 0.6, 0.95, 0.4)
+                }
+            }
+            // Which node it is and how large: above it, or below, or inside at its top.
+            Rectangle {
+                id: tip
+                readonly property real boxTop: over.box ? (over.box.y - over.m[0]) * over.zoom : 0
+                readonly property real boxBottom: over.box ? (over.box.y + over.box.h + over.m[2]) * over.zoom : 0
+                visible: over.box !== null
+                x: Math.max(2, Math.min(over.width - width - 2, over.box ? over.box.x * over.zoom : 0))
+                y: boxTop - height - 4 >= 0 ? boxTop - height - 4 : boxBottom + height + 4 <= over.height ? boxBottom + 4 : Math.max(2, Math.min(over.height - height - 2, boxTop + 4))
+                width: tipText.implicitWidth + Kirigami.Units.smallSpacing * 2
+                height: tipText.implicitHeight + Kirigami.Units.smallSpacing
+                radius: 3
+                color: Kirigami.Theme.backgroundColor
+                border.color: Qt.alpha(Kirigami.Theme.textColor, 0.3)
+                Text {
+                    id: tipText
+                    anchors.centerIn: parent
+                    font.family: tools.mono
+                    font.pointSize: Kirigami.Theme.smallFont.pointSize
+                    color: Kirigami.Theme.textColor
+                    textFormat: Text.PlainText
+                    text: over.box ? over.box.name + "  " + tools.px(over.box.w) + " × " + tools.px(over.box.h) : ""
+                }
+            }
+        }
+    }
+    // A length as the box model shows it: whole where it is, else to two places.
+    function px(v) { return String(Math.round(v * 100) / 100) }
+
+    // ---- choosing an element in the page ----
+    property bool picking: false
+    function setPicking(on) {
+        if (on === picking) return
+        picking = on
+        if (!on) hideBox()
+        call("pick", [on], r => { if (on && r !== true) picking = false })
+        // (The pointer is on its way to the page, and Escape there ends it.)
+        if (on) wt.focusPage()
+    }
+    function picked(node) {
+        picking = false
+        hideBox()
+        if (node > 0) reveal(node)
+    }
+    // Shows a node in the element tree.
+    function reveal(node) {
+        bar.currentIndex = 1
+        elements.reveal(node)
+    }
+    // "Inspect Element" of the page's menu: the element that was clicked, which the
+    // tab had the script note before the tools came (WebTab.inspectElement).
+    function inspectMarked() {
+        bar.currentIndex = 1
+        call("marked", [], node => { if (node > 0) elements.reveal(node) })
+    }
+    // A node shown as a value in the console.
+    function logNode(node) {
+        bar.currentIndex = 0
+        call("nodeValue", [node], d => { if (d) con.addValue(d) })
+    }
+    // The keyboard, when the tools are shown or asked for again.
+    function takeFocus() {
+        forceActiveFocus()
+        stack.children[bar.currentIndex].takeFocus()
+    }
+
+    Rectangle { anchors.fill: parent; color: Kirigami.Theme.backgroundColor }
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 0
+            QQC2.ToolButton {
+                icon.name: "edit-select"
+                text: "Choose an element in the page"
+                display: QQC2.AbstractButton.IconOnly
+                down: tools.picking
+                onClicked: tools.setPicking(!tools.picking)
+                QQC2.ToolTip.text: text
+                QQC2.ToolTip.visible: hovered
+                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            QQC2.TabBar {
+                id: bar
+                Layout.fillWidth: true
+                QQC2.TabButton { text: "Console"; width: implicitWidth }
+                QQC2.TabButton { text: "Elements"; width: implicitWidth }
+                QQC2.TabButton { text: "Network"; width: implicitWidth }
+                QQC2.TabButton { text: "Storage"; width: implicitWidth }
+                QQC2.TabButton { text: "Sources"; width: implicitWidth }
+            }
+        }
+        Kirigami.Separator { Layout.fillWidth: true }
+        StackLayout {
+            id: stack
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            currentIndex: bar.currentIndex
+            onCurrentIndexChanged: if (tools.activeFocus) Qt.callLater(tools.takeFocus)
+            KwebDevConsole { id: con; dev: tools; shown: bar.currentIndex === 0 }
+            KwebDevElements { id: elements; dev: tools; shown: bar.currentIndex === 1 }
+            KwebDevNetwork { id: network; dev: tools; shown: bar.currentIndex === 2 }
+            KwebDevStorage { id: storage; dev: tools; shown: bar.currentIndex === 3 }
+            KwebDevSources { id: sources; dev: tools; shown: bar.currentIndex === 4 }
+        }
+    }
+}

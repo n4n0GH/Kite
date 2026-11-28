@@ -158,6 +158,10 @@ pub fn defaults() -> Map<String, Value> {
         // kweb follows the older rules that the Acid3 test checks, in the four places
         // where today's standards say otherwise (crates/kweb: Config::acid3_rules).
         "engine.kwebAcid3Rules": true,
+        // Extensions' content scripts in the pages kweb shows. A choice of its own: kweb
+        // keeps such scripts in a world apart from the page, but not behind a wall as
+        // QtWebEngine does (docs/kweb.md).
+        "engine.kwebExtensions": true,
         "downloads.saveAsFolder": "",
         "downloads.saveAsFormat": "complete",
         "downloads.notifications": true,       // "Download complete" (and Plasma's download jobs)

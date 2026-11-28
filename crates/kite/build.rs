@@ -22,10 +22,11 @@ fn main() {
         out
     };
     qml.extend(plugin_files.iter().filter(|f| f.ends_with(".qml")).cloned());
-    // kweb's page view (cpp/kwebview.h) is only there when Kite is built with kweb.
+    // kweb's page view (cpp/kwebview.h) is only there when Kite is built with kweb,
+    // and with it what is made for its pages alone: their developer tools (KwebDev….qml).
     let kweb = std::env::var_os("CARGO_FEATURE_KWEB").is_some();
     if !kweb {
-        qml.retain(|f| !f.ends_with("/KwebPage.qml"));
+        qml.retain(|f| !f.ends_with("/KwebPage.qml") && !f.contains("/KwebDev"));
     }
     qml.sort();
     for f in &qml {

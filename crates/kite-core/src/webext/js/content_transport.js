@@ -21,8 +21,12 @@
   const rawFetch = globalThis.fetch.bind(globalThis);
   // The top frame's origin tells Kite which tab this frame is in.
   const topOrigin = inFrame && location.ancestorOrigins && location.ancestorOrigins.length ? location.ancestorOrigins[location.ancestorOrigins.length - 1] : '';
+  // A page shown by kweb (Kite's own engine) has neither: there a script's world has a
+  // line to Kite of its own, `__kwebPost`, which the page can neither call nor listen
+  // to, and Kite answers by calling `__kiteDown` in this world (KwebPage.qml).
+  const kwebPost = typeof globalThis.__kwebPost === 'function' ? globalThis.__kwebPost : null;
   const post = (path, body, keepalive) => rawFetch(rpcBase + path, { method: 'POST', cache: 'no-store', credentials: 'omit', keepalive: !!keepalive, body: JSON.stringify(Object.assign({ token: cfg.token, ctx }, body)) });
-  const send = inFrame
+  const send = kwebPost ? (method, args, id) => { kwebPost('kite-ext', JSON.stringify({ token: cfg.token, ctx, method, args, id })); } : inFrame
     ? (method, args, id) => post('rpc', { method, args, callId: id, top: topOrigin }).catch((e) => {
       // The POST only delivers the call; its result comes through the poll.
       // A failed POST usually means the frame is being torn down (e.g. an ad
@@ -69,7 +73,11 @@
   Object.defineProperty(globalThis, '__kiteAPI', { value: api });
   Object.defineProperty(globalThis, 'browser', { value: api.browser, writable: true, configurable: true });
   Object.defineProperty(globalThis, 'chrome', { value: api.chrome, writable: true, configurable: true });
-  if (inFrame) {
+  if (kwebPost) {
+    Object.defineProperty(globalThis, '__kiteDown', { value: (json) => { let d; try { d = JSON.parse(json); } catch (x) { return; } onDown(d); } });
+    send('_.register', [{ kind: 'content', url: location.href, frameId }], 0);
+    addEventListener('pagehide', () => send('_.unregister', [], 0));
+  } else if (inFrame) {
     // Start polling before registering so nothing is missed.
     pollLoop();
     send('_.register', [{ kind: 'content', url: location.href, frameId }], 0);

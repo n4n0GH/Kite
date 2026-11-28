@@ -45,6 +45,9 @@ pub mod qobject {
         #[cxx_name = "kwebAvailable"]
         fn kweb_available(self: &Browser) -> bool;
         #[qinvokable]
+        #[cxx_name = "setKwebScripts"]
+        fn set_kweb_scripts(self: &Browser, list: &QString, site: bool);
+        #[qinvokable]
         #[cxx_name = "profileName"]
         fn profile_name(self: &Browser) -> QString;
         #[qinvokable]
@@ -416,6 +419,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "elementPickerScript"]
         fn element_picker_script(self: &Browser) -> QString;
+        /// What the developer tools of a page kweb shows put into it while they are
+        /// open (js/kweb_devtools.js, qml/KwebDevTools.qml). Empty in a Kite without kweb.
+        #[qinvokable]
+        #[cxx_name = "kwebDevToolsScript"]
+        fn kweb_dev_tools_script(self: &Browser) -> QString;
         /// The page script applying a plan (js/adblock_content.js).
         #[qinvokable]
         #[cxx_name = "adblockContentScript"]
@@ -1131,6 +1139,15 @@ impl qobject::Browser {
     /// profile (what keeps a child from a site only watches QtWebEngine's requests).
     fn kweb_available(&self) -> bool {
         cfg!(feature = "kweb") && !app().parental.is_child()
+    }
+    /// The scripts kweb runs in the pages it loads from now on: a JSON list of what Kite
+    /// gives QtWebEngine's profiles ({name, sourceCode, worldId, runsOnSubFrames,
+    /// injectionPoint}). `site`: the list of those made for single sites (the content
+    /// blocker's), kept apart from the rest. See Main.installKwebScripts.
+    #[allow(unused_variables)]
+    fn set_kweb_scripts(&self, list: &QString, site: bool) {
+        #[cfg(feature = "kweb")]
+        crate::kwebview::set_user_scripts(&list.to_string(), site);
     }
     fn profile_name(&self) -> QString {
         q(&app().shared.profile.name)
@@ -2746,6 +2763,9 @@ impl qobject::Browser {
     }
     fn element_picker_script(&self) -> QString {
         q(include_str!("js/element_picker.js"))
+    }
+    fn kweb_dev_tools_script(&self) -> QString {
+        q(if cfg!(feature = "kweb") { include_str!("js/kweb_devtools.js") } else { "" })
     }
     fn adblock_content_script(&self) -> QString {
         q(include_str!("js/adblock_content.js"))

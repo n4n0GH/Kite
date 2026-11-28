@@ -50,8 +50,9 @@ QQC2.Menu {
         info = {contexts: contexts, pageUrl: tab.url, frameUrl: tab.url, linkUrl: linkUrl || undefined, linkText: request.linkText || undefined,
                 srcUrl: mediaUrl || undefined, selectionText: selection || undefined, editable: editable,
                 mediaType: mediaType === ContextMenuRequest.MediaTypeImage ? "image" : mediaType === ContextMenuRequest.MediaTypeVideo ? "video" : mediaType === ContextMenuRequest.MediaTypeAudio ? "audio" : undefined}
-        // (Extensions and plugins don't run in a page kweb shows.)
-        extItems = tab.isExtensionPage || tab.shownByKweb ? [] : tab.window.pluginContextItems(Object.assign({linkIsImage: linkIsImage}, info)).concat(JSON.parse(Extensions.menus(JSON.stringify(Object.assign({incognito: tab.window.privateMode}, info)))))
+        // (In a page kweb shows: the plugins' entries, and the extensions' if they run there.)
+        const extensionsHere = !tab.shownByKweb || !!tab.app.setting("engine.kwebExtensions")
+        extItems = tab.isExtensionPage ? [] : tab.window.pluginContextItems(Object.assign({linkIsImage: linkIsImage}, info)).concat(extensionsHere ? JSON.parse(Extensions.menus(JSON.stringify(Object.assign({incognito: tab.window.privateMode}, info)))) : [])
         popup()
     }
 
@@ -195,5 +196,5 @@ QQC2.Menu {
         height: visible ? implicitHeight : 0
         onTriggered: menu.tab.blockElement(menu.req.position.x, menu.req.position.y)
     }
-    QQC2.MenuItem { text: "Inspect Element"; icon.name: "utilities-terminal"; onTriggered: menu.tab.inspectElement() }
+    QQC2.MenuItem { text: "Inspect Element"; icon.name: "utilities-terminal"; onTriggered: menu.tab.inspectElement(menu.req.position.x, menu.req.position.y) }
 }

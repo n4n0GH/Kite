@@ -35,7 +35,8 @@ void kweb_view_do(KwebHandle *view, int what);
 void kweb_view_resize(KwebHandle *view, quint32 width, quint32 height, float scale);
 void kweb_view_set(KwebHandle *view, int what, int on);
 void kweb_view_zoom(KwebHandle *view, float zoom);
-quint64 kweb_view_evaluate(KwebHandle *view, const char *script);
+quint64 kweb_view_evaluate(KwebHandle *view, const char *script, quint32 world, int frames);
+quint64 kweb_view_evaluate_formatted(KwebHandle *view, const char *script, quint32 format);
 void kweb_view_answer_menu(KwebHandle *view, quint64 id, int action);
 void kweb_view_answer_select(KwebHandle *view, quint64 id, const quint32 *options, size_t count, int keep);
 void kweb_view_mouse_move(KwebHandle *view, float x, float y);
@@ -245,8 +246,23 @@ void KwebView::answerSelect(const QString &id, const QVariant &options)
 void KwebView::runJavaScript(const QString &code, const QJSValue &a, const QJSValue &b)
 {
     if (!m_view) return;
-    const quint64 id = kweb_view_evaluate(m_view, code.toUtf8().constData());
+    const quint32 world = a.isNumber() ? quint32(qMax(0, a.toInt())) : 0;
+    const quint64 id = kweb_view_evaluate(m_view, code.toUtf8().constData(), world, 0);
     const QJSValue callback = b.isCallable() ? b : a;
+    if (callback.isCallable()) m_callbacks.insert(id, callback);
+}
+
+void KwebView::runFormatted(const QString &code, int formatWorld, const QJSValue &callback)
+{
+    if (!m_view) return;
+    const quint64 id = kweb_view_evaluate_formatted(m_view, code.toUtf8().constData(), quint32(qMax(1, formatWorld)));
+    if (callback.isCallable()) m_callbacks.insert(id, callback);
+}
+
+void KwebView::runInFrames(const QString &code, int world, const QJSValue &callback)
+{
+    if (!m_view) return;
+    const quint64 id = kweb_view_evaluate(m_view, code.toUtf8().constData(), quint32(qMax(0, world)), 1);
     if (callback.isCallable()) m_callbacks.insert(id, callback);
 }
 
@@ -310,6 +326,8 @@ void KwebView::pump()
             if (loading != m_loading) {
                 m_loading = loading;
                 Q_EMIT loadingChanged();
+                // (The page before's icon is not this one's: it says so if it has one.)
+                if (loading) m_icon = QUrl();
                 if (loading) Q_EMIT loadStarted(m_url);
                 else Q_EMIT loadFinished(m_url);
             }
@@ -339,6 +357,14 @@ void KwebView::pump()
             Q_EMIT fullScreenRequested(e.value(QLatin1String("on")).toBool());
         } else if (t == QLatin1String("console")) {
             Q_EMIT consoleMessage(e.value(QLatin1String("level")).toString(), e.value(QLatin1String("message")).toString());
+        } else if (t == QLatin1String("request")) {
+            Q_EMIT requestStarted(e.value(QLatin1String("url")).toString(), e.value(QLatin1String("method")).toString(),
+                                  e.value(QLatin1String("kind")).toString(), e.value(QLatin1String("main")).toBool(),
+                                  e.value(QLatin1String("blocked")).toBool());
+        } else if (t == QLatin1String("message")) {
+            Q_EMIT worldMessage(e.value(QLatin1String("world")).toInt(), e.value(QLatin1String("top")).toBool(),
+                                e.value(QLatin1String("url")).toString(), e.value(QLatin1String("level")).toString(),
+                                e.value(QLatin1String("text")).toString());
         } else if (t == QLatin1String("opened")) {
             const QString token = e.value(QLatin1String("token")).toString();
             if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::newViewRequested))) Q_EMIT newViewRequested(token);

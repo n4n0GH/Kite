@@ -115,7 +115,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#playing-the-media-resource>
      /// Active media elements that are kept alive while playing or eligible for autoplay.
      active_media_elements: DomRefCell<FxHashSet<Dom<HTMLMediaElement>>>,
-@@ -4366,6 +4374,8 @@
+@@ -2832,7 +2840,11 @@
+                 let document = document.root();
+                 update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
+                 // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
++                // kweb: the embedder's scripts for a parsed document, then those for after
++                // the event (dom/worlds.rs).
++                crate::dom::worlds::run_world_scripts(cx, &document, 1);
+                 document.upcast::<EventTarget>().fire_bubbling_event(cx, atom!("DOMContentLoaded"));
++                crate::dom::worlds::run_world_scripts(cx, &document, 2);
+                 // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
+                 // the current high resolution time given the Document's relevant global object.
+                 update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
+@@ -4366,6 +4378,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -124,7 +136,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4807,6 +4817,25 @@
+@@ -4807,6 +4821,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -150,7 +162,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -6045,7 +6074,9 @@
+@@ -6045,7 +6078,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -231,6 +243,49 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/globalscope/globalscope.rs b/servo-script/dom/globalscope/globalscope.rs
+--- a/servo-script/dom/globalscope/globalscope.rs
++++ b/servo-script/dom/globalscope/globalscope.rs
+@@ -3233,6 +3233,8 @@
+ ) -> DomRoot<GlobalScope> {
+     unsafe {
+         assert!(!global.is_null());
++        // kweb: a script world's global stands for its window (dom/worlds.rs).
++        let global = script_bindings::interface::window_of_world(global).unwrap_or(global);
+         let clasp = get_object_class(global);
+         assert_ne!(
+             ((*clasp).flags & (JSCLASS_IS_DOMJSCLASS | JSCLASS_IS_GLOBAL)),
+@@ -3246,6 +3248,8 @@
+ #[expect(unsafe_code)]
+ unsafe fn global_scope_from_global_static(global: *mut JSObject) -> DomRoot<GlobalScope> {
+     assert!(!global.is_null());
++    // kweb: a script world's global stands for its window (dom/worlds.rs).
++    let global = unsafe { script_bindings::interface::window_of_world(global) }.unwrap_or(global);
+     let clasp = unsafe { get_object_class(global) };
+ 
+     unsafe {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/document_structure/htmlheadelement.rs b/servo-script/dom/html/document_structure/htmlheadelement.rs
+--- a/servo-script/dom/html/document_structure/htmlheadelement.rs
++++ b/servo-script/dom/html/document_structure/htmlheadelement.rs
+@@ -12,7 +12,7 @@
+ use crate::dom::document::Document;
+ use crate::dom::html::htmlelement::HTMLElement;
+ use crate::dom::node::virtualmethods::VirtualMethods;
+-use crate::dom::node::{BindContext, Node};
++use crate::dom::node::{BindContext, Node, NodeTraits};
+ use crate::dom::userscripts::load_script;
+ 
+ #[dom_struct]
+@@ -59,5 +59,9 @@
+             s.bind_to_tree(cx, context);
+         }
+         load_script(self);
++        // kweb: the embedder's scripts for this document (dom/worlds.rs).
++        if context.tree_connected {
++            crate::dom::worlds::document_started(&self.owner_document());
++        }
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlareaelement.rs b/servo-script/dom/html/embedded_content/htmlareaelement.rs
 --- a/servo-script/dom/html/embedded_content/htmlareaelement.rs
 +++ b/servo-script/dom/html/embedded_content/htmlareaelement.rs
@@ -954,6 +1009,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              local_name!("rel") | local_name!("rev") => {
                  self.relations
                      .set(LinkRelations::for_element(self.upcast()));
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/mod.rs b/servo-script/dom/mod.rs
+--- a/servo-script/dom/mod.rs
++++ b/servo-script/dom/mod.rs
+@@ -335,6 +335,7 @@
+ pub(crate) mod url;
+ pub(crate) use self::url::*;
+ pub(crate) mod userscripts;
++pub(crate) mod worlds;
+ pub(crate) mod values;
+ pub(crate) mod visualviewport;
+ pub(crate) mod wakelock;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/nodeiterator.rs b/servo-script/dom/node/nodeiterator.rs
 --- a/servo-script/dom/node/nodeiterator.rs
 +++ b/servo-script/dom/node/nodeiterator.rs
@@ -2069,7 +2135,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/window.rs b/servo-script/dom/window/window.rs
 --- a/servo-script/dom/window/window.rs
 +++ b/servo-script/dom/window/window.rs
-@@ -1692,7 +1692,15 @@
+@@ -453,6 +453,16 @@
+     #[conditional_malloc_size_of]
+     user_scripts: Rc<Vec<UserScript>>,
+ 
++    /// kweb: the script worlds made for this window (dom/worlds.rs), their numbers and,
++    /// at the same places, their globals.
++    world_ids: DomRefCell<Vec<u32>>,
++    #[ignore_malloc_size_of = "mozjs"]
++    #[allow(clippy::vec_box)]
++    world_objects: DomRefCell<Vec<Box<js::jsapi::Heap<*mut JSObject>>>>,
++    /// kweb: the document (a number made of its address) the embedder's earliest scripts
++    /// were queued for in this window; 0: none yet.
++    world_scripts_started: Cell<u64>,
++
+     /// Window's GL context from application
+     #[no_trace]
+     player_context: WindowGLContext,
+@@ -863,6 +873,23 @@
+         &self.paint_api
+     }
+ 
++    /// kweb: the numbers of this window's script worlds.
++    pub(crate) fn world_ids(&self) -> &DomRefCell<Vec<u32>> {
++        &self.world_ids
++    }
++
++    /// kweb: the globals of this window's script worlds.
++    #[allow(clippy::vec_box)]
++    pub(crate) fn world_objects(&self) -> &DomRefCell<Vec<Box<js::jsapi::Heap<*mut JSObject>>>> {
++        &self.world_objects
++    }
++
++    /// kweb: notes that the earliest scripts are queued for this document; whether they
++    /// were before.
++    pub(crate) fn start_world_scripts(&self, document: u64) -> bool {
++        self.world_scripts_started.replace(document) == document
++    }
++
+     pub(crate) fn userscripts(&self) -> &[UserScript] {
+         &self.user_scripts
+     }
+@@ -1692,7 +1719,15 @@
              return None;
          }
          // Step 7.
@@ -2086,6 +2193,331 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
+@@ -4224,6 +4259,9 @@
+             exists_mut_observer: Cell::new(false),
+             paint_api,
+             user_scripts,
++            world_ids: Default::default(),
++            world_objects: Default::default(),
++            world_scripts_started: Cell::new(0),
+             player_context,
+             throttled: Cell::new(false),
+             layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worlds.rs b/servo-script/dom/worlds.rs
+--- a/servo-script/dom/worlds.rs
++++ b/servo-script/dom/worlds.rs
+@@ -0,0 +1,311 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! kweb: script worlds.
++//!
++//! A world is a second JavaScript global for one window: scripts the embedder runs in
++//! it (a browser's own helpers, an extension's content scripts) keep their names to
++//! themselves, while the DOM they see is the page's own. World 0 is the page.
++//!
++//! This separates names, not trust. The objects are the page's (one reflector per DOM
++//! object), so a page that replaced `addEventListener`, say, is handed whatever a
++//! world's script passes to it, and can work its way into the world from there. Nothing
++//! a page must never see belongs in a world.
++//!
++//! How a world looks to its scripts follows Firefox's content scripts: `window`,
++//! `self`, `document` and the rest are the page's; `globalThis` and `this` at the top
++//! are the world's own; a name that is not the world's is looked up on the page's
++//! window.
++
++use std::ptr::{self, NonNull};
++use std::sync::{Arc, OnceLock, RwLock};
++
++use embedder_traits::{ConsoleLogLevel, EmbedderMsg, JavaScriptEvaluationError};
++use js::context::JSContext;
++use js::conversions::jsstr_to_string;
++use js::jsapi::{
++    CallArgs, GetNonCCWObjectGlobal, Heap, JSContext as RawJSContext, JSObject,
++};
++use js::glue::JS_GetReservedSlot;
++use js::jsval::{JSVal, ObjectValue, UndefinedValue};
++use js::realm::AutoRealm;
++use js::rust::MutableHandleValue;
++use js::rust::wrappers2::{JS_DefineFunction, JS_DefineProperty};
++use script_bindings::interface::{WORLD_ID_SLOT, create_world_object};
++use script_bindings::reflector::DomObject;
++
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::document::Document;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::window::Window;
++use crate::realms::enter_auto_realm;
++
++/// A script the embedder wants run in the documents it applies to.
++pub struct WorldScript {
++    /// What the script is called where a script's file name would be shown.
++    pub name: String,
++    pub source: String,
++    /// 0: the page's own world.
++    pub world: u32,
++    /// Also in the documents of frames.
++    pub all_frames: bool,
++    /// 0: before any of the document's own scripts, 1: when the document is parsed
++    /// (before DOMContentLoaded), 2: after DOMContentLoaded.
++    pub when: u8,
++    /// Whether it applies to a document with this address.
++    pub applies: Arc<dyn Fn(&str) -> bool + Send + Sync>,
++}
++
++static SCRIPTS: RwLock<Option<Arc<Vec<WorldScript>>>> = RwLock::new(None);
++
++/// Replaces the scripts run in documents made from now on.
++pub fn set_world_scripts(scripts: Vec<WorldScript>) {
++    if let Ok(mut current) = SCRIPTS.write() {
++        *current = Some(Arc::new(scripts));
++    }
++}
++
++/// What a world tells the embedder arrives as a console message that begins with this
++/// (and goes on as JSON: world, top, url, level, text). It is made anew for each run and
++/// no script is ever shown it, so a page cannot write such a message itself.
++pub fn world_message_prefix() -> &'static str {
++    static PREFIX: OnceLock<String> = OnceLock::new();
++    PREFIX.get_or_init(|| format!("kweb-world-{}:", uuid::Uuid::new_v4().simple()))
++}
++
++/// Run in a new world before anything else: the lookup of the page's names, and a
++/// console of the world's own (the page's could have been replaced by the page).
++const BOOTSTRAP: &str = r#"(function (g) {
++  'use strict';
++  const win = g.__kwebWindow, post = g.__kwebPost;
++  delete g.__kwebWindow;
++  const R = Reflect, bound = new WeakMap(), own = Object.prototype.hasOwnProperty;
++  // A function of the window's that is not a constructor is called on the window when
++  // it is called on the world (`globalThis.setTimeout(...)`) or on nothing.
++  const onWindow = fn => {
++    let w = bound.get(fn);
++    if (!w) {
++      w = function (...a) { return R.apply(fn, this === g || this == null ? win : this, a); };
++      bound.set(fn, w);
++    }
++    return w;
++  };
++  Object.setPrototypeOf(g, new Proxy(Object.create(null), {
++    get(t, k, r) {
++      const v = R.get(win, k, win);
++      return typeof v === 'function' && r === g && !own.call(v, 'prototype') ? onWindow(v) : v;
++    },
++    has(t, k) { return R.has(win, k); },
++    set(t, k, v, r) {
++      if (R.has(win, k)) return R.set(win, k, v, win);
++      return R.defineProperty(r, k, { value: v, writable: true, enumerable: true, configurable: true });
++    },
++  }));
++  const text = a => {
++    try {
++      return a.map(x => typeof x === 'string' ? x
++        : x && typeof x === 'object' && typeof x.message === 'string' && 'stack' in x ? x.message + '\n' + x.stack
++        : x && typeof x === 'object' ? JSON.stringify(x) : String(x)).join(' ');
++    } catch (e) { return '(unprintable)'; }
++  };
++  const con = {};
++  for (const l of ['debug', 'log', 'info', 'warn', 'error', 'trace']) con[l] = (...a) => { post(l, text(a)); };
++  for (const l of ['group', 'groupCollapsed', 'groupEnd', 'time', 'timeEnd', 'timeLog', 'table', 'dir', 'dirxml', 'assert', 'count', 'countReset', 'clear'])
++    con[l] = () => {};
++  Object.defineProperty(g, 'console', { value: con, writable: true, configurable: true });
++})(globalThis);"#;
++
++/// `__kwebPost(level, text)` in a world: a message for the embedder.
++#[expect(unsafe_code)]
++unsafe extern "C" fn post(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) -> bool {
++    let args = unsafe { CallArgs::from_vp(vp, argc) };
++    // (Before the answer is set: the two share a place.)
++    let callee = args.callee();
++    args.rval().set(UndefinedValue());
++    let Some(cx) = NonNull::new(cx) else {
++        return true;
++    };
++    let cx = unsafe { JSContext::from_ptr(cx) };
++    if argc < 2 || !args.get(0).is_string() || !args.get(1).is_string() {
++        return true;
++    }
++    let (Some(level), Some(text)) = (
++        NonNull::new(args.get(0).to_string()),
++        NonNull::new(args.get(1).to_string()),
++    ) else {
++        return true;
++    };
++    let (level, text) = unsafe { (jsstr_to_string(&cx, level), jsstr_to_string(&cx, text)) };
++    let mut world = UndefinedValue();
++    unsafe { JS_GetReservedSlot(GetNonCCWObjectGlobal(callee), WORLD_ID_SLOT, &mut world) };
++    if !world.is_int32() {
++        return true;
++    }
++    // (A world's global stands for its window: see `global_scope_from_global`.)
++    let global = unsafe { GlobalScope::from_object(callee) };
++    let Some(window) = global.downcast::<Window>() else {
++        return true;
++    };
++    let message = serde_json::json!({
++        "world": world.to_int32(),
++        "top": window.is_top_level(),
++        "url": window.get_url().as_str(),
++        "level": level,
++        "text": text,
++    });
++    global.send_to_embedder(EmbedderMsg::ShowConsoleApiMessage(
++        global.webview_id(),
++        ConsoleLogLevel::Debug,
++        format!("{}{}", world_message_prefix(), message),
++    ));
++    true
++}
++
++/// The global of a window's world, made when first asked for.
++#[expect(unsafe_code)]
++fn world_object(cx: &mut JSContext, window: &Window, world: u32) -> *mut JSObject {
++    if let Some(at) = window.world_ids().borrow().iter().position(|id| *id == world) {
++        return window.world_objects().borrow()[at].get();
++    }
++    rooted!(&in(cx) let mut object = ptr::null_mut::<JSObject>());
++    let window_object = window.reflector().get_jsobject();
++    create_world_object(cx, window_object, world, object.handle_mut());
++    window.world_ids().borrow_mut().push(world);
++    window.world_objects().borrow_mut().push(Heap::boxed(object.get()));
++
++    rooted!(&in(cx) let window_value = ObjectValue(window_object.get()));
++    let mut realm = AutoRealm::new_from_handle(cx, object.handle());
++    unsafe {
++        JS_DefineFunction(&mut realm, object.handle(), c"__kwebPost".as_ptr(), Some(post), 2, 0);
++        JS_DefineProperty(&mut realm, object.handle(), c"__kwebWindow".as_ptr(), window_value.handle(), 0);
++    }
++    let _ = window.as_global_scope().evaluate_js_on_global(
++        &mut realm.current_realm(),
++        BOOTSTRAP.into(),
++        "kweb:world",
++        None,
++        None,
++    );
++    object.get()
++}
++
++/// Runs a script in one of a window's worlds.
++pub(crate) fn run_in_world(
++    cx: &mut JSContext,
++    window: &Window,
++    world: u32,
++    code: &str,
++    name: &str,
++    rval: Option<MutableHandleValue>,
++) -> Result<(), JavaScriptEvaluationError> {
++    let global = window.as_global_scope();
++    if world == 0 {
++        let mut realm = enter_auto_realm(cx, global);
++        return global.evaluate_js_on_global(&mut realm.current_realm(), code.into(), name, None, rval);
++    }
++    rooted!(&in(cx) let object = world_object(cx, window, world));
++    let mut realm = AutoRealm::new_from_handle(cx, object.handle());
++    global.evaluate_js_on_global(&mut realm.current_realm(), code.into(), name, None, rval)
++}
++
++/// Runs the embedder's scripts that are due in this document at this moment.
++pub(crate) fn run_world_scripts(cx: &mut JSContext, document: &Document, when: u8) {
++    let Some(scripts) = SCRIPTS.read().ok().and_then(|scripts| scripts.clone()) else {
++        return;
++    };
++    if scripts.is_empty() || !document.has_browsing_context() || !document.is_fully_active() {
++        return;
++    }
++    let url = document.url();
++    if !matches!(url.scheme(), "http" | "https" | "file") {
++        return;
++    }
++    let window = document.window();
++    let top = window.is_top_level();
++    for script in scripts.iter() {
++        if script.when == when && (top || script.all_frames) && (script.applies)(url.as_str()) {
++            let _ = run_in_world(cx, window, script.world, &script.source, &script.name, None);
++        }
++    }
++}
++
++/// The document has its root and head: the earliest scripts run as soon as that is safe,
++/// before any script of the document's own.
++pub(crate) fn document_started(document: &Document) {
++    let window = document.window();
++    // (A frame begins as about:blank, and what it is to show is read into the same
++    // window after: started is said of an address.)
++    let mut hasher = std::collections::hash_map::DefaultHasher::new();
++    std::hash::Hash::hash(document.url().as_str(), &mut hasher);
++    if window.start_world_scripts(std::hash::Hasher::finish(&hasher) | 1) {
++        return;
++    }
++    let document = crate::dom::bindings::root::DomRoot::from_ref(document);
++    document.clone().add_delayed_task(task!(WorldScriptsAtStart: |cx, document: crate::dom::bindings::root::DomRoot<Document>| {
++        run_world_scripts(cx, &document, 0);
++    }));
++}
++
++/// Hands what a script evaluated to (or the error it ended with) to `__kwebFormat(value,
++/// error)` of another world, whose answer takes its place: for developer tools, which
++/// evaluate in the page and describe the outcome with code the page has no part in.
++#[expect(unsafe_code)]
++pub(crate) fn format_in_world(
++    cx: &mut JSContext,
++    window: &Window,
++    world: u32,
++    value: js::rust::HandleValue,
++    error: Option<&JavaScriptEvaluationError>,
++    rval: MutableHandleValue,
++) -> Result<(), JavaScriptEvaluationError> {
++    let error = match error {
++        None => "undefined".to_owned(),
++        Some(JavaScriptEvaluationError::EvaluationFailure(Some(info))) => serde_json::json!({
++            "message": info.message, "file": info.filename, "line": info.line_number,
++            "column": info.column, "stack": info.stack,
++        })
++        .to_string(),
++        Some(JavaScriptEvaluationError::CompilationFailure) => {
++            serde_json::json!({"message": "SyntaxError: the script could not be compiled"}).to_string()
++        },
++        Some(other) => serde_json::json!({"message": format!("{other:?}")}).to_string(),
++    };
++    rooted!(&in(cx) let object = world_object(cx, window, world));
++    let mut realm = AutoRealm::new_from_handle(cx, object.handle());
++    unsafe {
++        JS_DefineProperty(&mut realm, object.handle(), c"__kwebValue".as_ptr(), value, 0);
++    }
++    window.as_global_scope().evaluate_js_on_global(
++        &mut realm.current_realm(),
++        format!("(function (v) {{ delete globalThis.__kwebValue; return __kwebFormat(v, {error}); }})(globalThis.__kwebValue)").into(),
++        "kweb:format",
++        None,
++        Some(rval),
++    )
++}
++
++/// What the embedder's "evaluate" is aimed at. A script that begins with the line
++/// `//kweb:<world>:<a or t>` runs in that world, and with `a` in the documents of the
++/// frames as well (their results are dropped). A third part, `:<world>`, names the
++/// world whose `__kwebFormat` is given the outcome (see `format_in_world`).
++pub(crate) fn evaluation_target(script: &str) -> (u32, bool, Option<u32>, &str) {
++    let plain = (0, false, None, script);
++    let Some(rest) = script.strip_prefix("//kweb:") else {
++        return plain;
++    };
++    let Some((head, code)) = rest.split_once('\n') else {
++        return plain;
++    };
++    let Some((world, frames)) = head.split_once(':') else {
++        return plain;
++    };
++    let (frames, format) = match frames.split_once(':') {
++        Some((frames, format)) => (frames, format.parse().ok()),
++        None => (frames, None),
++    };
++    match world.parse() {
++        Ok(world) => (world, frames == "a", format, code),
++        Err(_) => plain,
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/script_thread.rs b/servo-script/event_loop/script_thread.rs
 --- a/servo-script/event_loop/script_thread.rs
 +++ b/servo-script/event_loop/script_thread.rs
@@ -2125,6 +2557,67 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
+@@ -4616,18 +4631,53 @@
+             return;
+         };
+ 
+-        let global_scope = window.as_global_scope();
+-        let mut realm = enter_auto_realm(cx, global_scope);
+-        let cx = &mut realm.current_realm();
++        // kweb: the script may name a world and ask for the frames as well (dom/worlds.rs).
++        let (world, all_frames, format, script) = crate::dom::worlds::evaluation_target(&script);
++        if all_frames {
++            let frames: Vec<DomRoot<Window>> = self
++                .documents
++                .borrow()
++                .iter()
++                .filter(|(id, document)| {
++                    *id != pipeline_id && document.window().webview_id() == webview_id
++                })
++                .map(|(_, document)| DomRoot::from_ref(document.window()))
++                .collect();
++            for frame in frames {
++                let _ = crate::dom::worlds::run_in_world(cx, &frame, world, script, "", None);
++            }
++        }
+ 
++        let global_scope = window.as_global_scope();
+         rooted!(&in(cx) let mut return_value = UndefinedValue());
+-        if let Err(err) = global_scope.evaluate_js_on_global(
++        let evaluated = crate::dom::worlds::run_in_world(
+             cx,
+-            script.into(),
++            &window,
++            world,
++            script,
+             "",
+-            None, // No known `introductionType` for JS code from embedder
+             Some(return_value.handle_mut()),
+-        ) {
++        );
++        // kweb: the outcome as another world describes it (dom/worlds.rs).
++        let evaluated = match format {
++            Some(format) => {
++                rooted!(&in(cx) let mut formatted = UndefinedValue());
++                let done = crate::dom::worlds::format_in_world(
++                    cx,
++                    &window,
++                    format,
++                    return_value.handle(),
++                    evaluated.as_ref().err(),
++                    formatted.handle_mut(),
++                );
++                return_value.set(formatted.get());
++                done
++            },
++            None => evaluated,
++        };
++        let mut realm = enter_auto_realm(cx, global_scope);
++        let cx = &mut realm.current_realm();
++        if let Err(err) = evaluated {
+             _ = self.senders.pipeline_to_constellation_sender.send((
+                 webview_id,
+                 pipeline_id,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/layout_dom/servo_dangerous_style_element.rs b/servo-script/layout_dom/servo_dangerous_style_element.rs
 --- a/servo-script/layout_dom/servo_dangerous_style_element.rs
 +++ b/servo-script/layout_dom/servo_dangerous_style_element.rs
@@ -2188,12 +2681,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/lib.rs b/servo-script/lib.rs
 --- a/servo-script/lib.rs
 +++ b/servo-script/lib.rs
-@@ -49,6 +49,8 @@
+@@ -49,6 +49,9 @@
  mod window_named_properties;
  mod xpath;
  
 +pub use dom::bindings::domname::set_acid3_rules;
 +pub use dom::html::links::visited::{add_visited_link, clear_visited_links};
++pub use dom::worlds::{WorldScript, set_world_scripts, world_message_prefix};
  pub use event_loop::script_thread::ScriptThread;
  pub(crate) use script_bindings::DomTypes;
  pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/runtime/script_runtime.rs b/servo-script/runtime/script_runtime.rs
+--- a/servo-script/runtime/script_runtime.rs
++++ b/servo-script/runtime/script_runtime.rs
+@@ -377,6 +377,12 @@
+     wrap_panic(&mut || {
+         // SpiderMonkey provides null pointer when executing webassembly.
+         let mut realm = CurrentRealm::assert(cx);
++        // kweb: a script world (dom/worlds.rs) is the embedder's, not the page's: what the
++        // page's policy says of making code from strings is not for it.
++        if unsafe { script_bindings::interface::window_of_world(realm.global().get()) }.is_some() {
++            allowed = true;
++            return;
++        }
+         let global = GlobalScope::from_current_realm(&mut realm);
+         let csp_list = global.get_csp_list();
+ 

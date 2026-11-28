@@ -26,6 +26,33 @@ fn main() {
         acid3_rules: std::env::var_os("KWEB_ACID3_RULES").is_some(),
         ..Default::default()
     });
+    // (KWEB_SCRIPTS: user scripts, as `world:when:frames:file` joined by `;`, `when` one
+    // of start, end, idle and `frames` one of all, top. KWEB_WORLD: the world the script
+    // arguments are evaluated in, with an `a` after the number in the frames as well.)
+    if let Ok(list) = std::env::var("KWEB_SCRIPTS") {
+        let scripts = list
+            .split(';')
+            .filter_map(|entry| {
+                let mut parts = entry.splitn(4, ':');
+                let (world, when, frames, file) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+                Some(kweb::UserScript {
+                    name: file.to_owned(),
+                    source: std::fs::read_to_string(file).expect("a readable script"),
+                    world: world.parse().ok()?,
+                    all_frames: frames == "all",
+                    when: match when {
+                        "start" => kweb::When::Start,
+                        "end" => kweb::When::End,
+                        _ => kweb::When::Idle,
+                    },
+                })
+            })
+            .collect();
+        kweb::set_user_scripts(scripts);
+    }
+    let world = std::env::var("KWEB_WORLD").unwrap_or_default();
+    let all_frames = world.ends_with('a');
+    let world: u32 = world.trim_end_matches('a').parse().unwrap_or(0);
     let view = engine.new_view(width, height, 1.0, &url, None);
     let (tx, rx) = channel();
     view.set_notify(Some(Box::new(move || {
@@ -60,6 +87,9 @@ fn main() {
                 },
                 kweb::Event::History { can_go_back, can_go_forward } => println!("{at:>6} ms  history  back {can_go_back}, forward {can_go_forward}"),
                 kweb::Event::Console { level, message } => println!("{at:>6} ms  console  {level}: {message}"),
+                kweb::Event::Message { world, top, url, level, text } => {
+                    println!("{at:>6} ms  world {world} ({}, {url})  {level}: {text}", if top { "top" } else { "frame" })
+                },
                 kweb::Event::Crashed(reason) => println!("{at:>6} ms  crashed  {reason}"),
                 kweb::Event::Favicon => println!("{at:>6} ms  favicon"),
                 kweb::Event::Evaluated { id, .. } if Some(id) == first_id => {},
@@ -78,7 +108,11 @@ fn main() {
         if settled && !asked {
             asked = true;
             if let Some(script) = &script {
-                view.evaluate(script);
+                // (KWEB_FORMAT: the world whose __kwebFormat describes the outcome.)
+                match std::env::var("KWEB_FORMAT").ok().and_then(|w| w.parse().ok()) {
+                    Some(format) => view.evaluate_formatted(format, script),
+                    None => view.evaluate_in(world, all_frames, script),
+                };
             }
         }
         if (settled && answered) || started.elapsed() > wait + Duration::from_secs(40) {

@@ -23,6 +23,7 @@
 //! ```
 
 mod engine;
+mod userscripts;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -72,6 +73,10 @@ pub struct Config {
     /// With it Acid3 scores 100; without, 96, which is what following today's standards
     /// comes to.
     pub acid3_rules: bool,
+    /// Addresses of the browser's own: a scheme (`moz-extension`, say) and what answers
+    /// for it, for anything a page loads from there or goes to. Not answered: the load
+    /// fails.
+    pub schemes: Vec<(String, SchemeHandler)>,
     /// Without one, copying and pasting stay inside the engine.
     pub clipboard: Option<Arc<dyn Clipboard>>,
     /// Engine features that are off unless asked for, by their names in Servo's
@@ -127,6 +132,14 @@ pub enum Event {
     Opened(View),
     /// The page asked for its view to be closed.
     CloseRequested,
+    /// The page asked for something from the network (also what the request filter then
+    /// refused: `blocked`). `kind`: what it is for ("document", "script", "image", …).
+    Request { url: String, method: String, kind: String, main_frame: bool, blocked: bool },
+    /// A script in one of the page's worlds wrote to its console (a world's console is
+    /// its own: the page neither sees these lines nor can write one). This is how a
+    /// browser's scripts talk to it. `top`: from the page itself, not from a frame in
+    /// it; `url`: the address of the document the script ran in.
+    Message { world: u32, top: bool, url: String, level: String, text: String },
     /// The answer to [`View::evaluate`]: the value as JSON, or what went wrong.
     Evaluated { id: u64, result: Result<String, String> },
     /// The page's content process failed.
@@ -299,6 +312,87 @@ pub fn clear_visited() {
     script::clear_visited_links()
 }
 
+/// Something asked of an address of the browser's own ([`Config::schemes`]).
+pub struct SchemeRequest<'a> {
+    pub url: &'a str,
+    pub method: &'a str,
+    /// The origin of the document asking (`https://example.org`), or `null` where
+    /// there is none to name: a page gone to, a document without an origin.
+    pub initiator: &'a str,
+    /// What it is for: "document", "script", "image", …
+    pub destination: &'a str,
+}
+
+/// The answer to a [`SchemeRequest`].
+pub struct SchemeAnswer {
+    pub mime: String,
+    pub body: Vec<u8>,
+    /// More headers of the response, as name and value.
+    pub headers: Vec<(String, String)>,
+}
+
+/// Answers for a scheme of the browser's own. Called on a thread of the engine's.
+pub type SchemeHandler = Arc<dyn Fn(&SchemeRequest) -> Option<SchemeAnswer> + Send + Sync>;
+
+/// A script of the browser's, run in the pages it applies to.
+///
+/// Which pages: the script says so itself in a user script header at its top
+/// (`// ==UserScript==`, with `@match`, `@include` and `@exclude` lines); without one it
+/// applies to every page.
+pub struct UserScript {
+    /// Shown where a script's file name would be.
+    pub name: String,
+    pub source: String,
+    /// The world it runs in: 0 is the page's own, any other number a world apart, made
+    /// for each document when first used. Scripts of one world share their names with
+    /// each other and with nothing else. A world sees the page's document as the page
+    /// does; `window` and `self` in it are the page's, `globalThis` is the world's own.
+    ///
+    /// A world keeps names apart, it is not a wall: a page that sets out to can reach
+    /// into one (the document's objects are shared). Don't put into a world what a page
+    /// must never get hold of.
+    pub world: u32,
+    /// Also in the frames of a page.
+    pub all_frames: bool,
+    pub when: When,
+}
+
+/// When in a document's life a [`UserScript`] runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum When {
+    /// Once the document has its root element, before any script of its own.
+    Start,
+    /// When the document is read to its end, before `DOMContentLoaded`.
+    End,
+    /// After `DOMContentLoaded`.
+    Idle,
+}
+
+/// Sets the scripts run in pages, in place of those set before. Documents loaded from
+/// now on get them; open ones keep what they have. Can be called at any time, from any
+/// thread, also before the engine is started.
+pub fn set_user_scripts(scripts: Vec<UserScript>) {
+    let scripts = scripts
+        .into_iter()
+        .map(|s| {
+            let applies = userscripts::Applies::of(&s.source);
+            script::WorldScript {
+                name: s.name,
+                source: s.source,
+                world: s.world,
+                all_frames: s.all_frames,
+                when: match s.when {
+                    When::Start => 0,
+                    When::End => 1,
+                    When::Idle => 2,
+                },
+                applies: Arc::new(move |address| applies.to(address)),
+            }
+        })
+        .collect();
+    script::set_world_scripts(scripts);
+}
+
 /// The engine. Cloning gives another handle to the same engine.
 #[derive(Clone)]
 pub struct Engine {
@@ -443,6 +537,24 @@ impl View {
     pub fn evaluate(&self, script: &str) -> u64 {
         let id = next_id();
         self.send(ViewCmd::Evaluate(id, script.to_owned()));
+        id
+    }
+    /// Runs a script in one of the page's worlds (see [`UserScript::world`]), and with
+    /// `all_frames` in the frames' documents too (those of the page's own site: a frame
+    /// from elsewhere is not reached). The answer is the page's own document's.
+    /// Runs a script in the page's own world and hands what it evaluates to (or the
+    /// error it ends with: `{message, file, line, column, stack}`) to the function
+    /// `__kwebFormat(value, error)` of another world, whose answer is the answer here.
+    /// For developer tools: the page's values, described by code the page has no part in.
+    pub fn evaluate_formatted(&self, format_world: u32, script: &str) -> u64 {
+        let id = next_id();
+        self.send(ViewCmd::Evaluate(id, format!("//kweb:0:t:{format_world}\n{script}")));
+        id
+    }
+    pub fn evaluate_in(&self, world: u32, all_frames: bool, script: &str) -> u64 {
+        let id = next_id();
+        let frames = if all_frames { 'a' } else { 't' };
+        self.send(ViewCmd::Evaluate(id, format!("//kweb:{world}:{frames}\n{script}")));
         id
     }
     pub fn exit_full_screen(&self) {
