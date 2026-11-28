@@ -62,6 +62,7 @@ are fixes Servo should have too, kept in a form that can be sent upstream.
 | `crates/kweb/src/engine.rs` | The engine's thread. The only file that uses Servo. |
 | `crates/kweb/examples/shot.rs` | Renders an address to a PNG without Kite, and can run a script in the page and print what it gives: `cargo run -p kweb --example shot -- <url> <file.png> [width height [script [wait-ms]]]` |
 | `crates/kweb/servo-patches/` | kweb's changes to Servo's own crates, and the scripts that apply them |
+| `crates/kweb-mse/` | Media Source Extensions' machinery: GStreamer's Media Source library with kweb's fixes, built in (see "Sound and video" below) |
 | `crates/kite/src/kwebview.rs` | kweb for C++: one engine for the process, views as handles, events as JSON, Qt's keys turned into the web's. Hooks up Kite's content blocker and the clipboard. |
 | `crates/kite/cpp/kwebview.h`, `.cpp` | `KwebView`, the Qt Quick item: shows the newest picture, sends pointer, wheel and keys. Its properties and methods carry `WebEngineView`'s names. |
 | `crates/kite/qml/KwebPage.qml` | A tab's page while kweb shows it: tells the tab what the page does, and answers "not yet" for what kweb lacks. |
@@ -127,7 +128,53 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
     `tabs.executeScript`, `tabs.get`, the extension's own files loaded into a page
     (`runtime.getURL`), and the extensions' context menu entries;
   - the content blocker's hiding of things in a page, for the rules of a site.
-- YouTube's pages load (video does not play: see below).
+- Sound and video (see "Sound and video" below): files a page names, and what a page
+  hands over itself through Media Source Extensions. YouTube plays, with its own
+  player: it starts, pauses and goes on, seeks forwards to where nothing was loaded
+  yet and back to what was, changes the quality and keeps its place, shows captions,
+  and ends (tried with a 19 second and a 10 minute video, AV1 with Opus, at 240p,
+  480p and 720p; in `shot` and in a tab of Kite, `kwebt/yt.py`). A video started in
+  30 of 30 tries in a Kite tab; before a fault in the Media Source library was found
+  (a push that was refused once ended a stream for good, see `crates/kweb-mse`), one
+  start in six stayed at 0:00 with the waiting sign.
+- `:has()`, `:nth-child(… of …)` and unknown `::-webkit-…` pseudo-elements in style
+  sheets. Without them whole rules were lost (a rule with one selector the engine does
+  not know is dropped with all its others): on YouTube the space between the suggested
+  videos. `target/kite-test/site/has.html` tests `:has()`, also after the page changes.
+- More of CSS that pages of today lean on, each checked with a page of its own in
+  `target/kite-test/site`:
+  - `text-overflow: ellipsis`, `-webkit-line-clamp` and `line-clamp`: a line or a
+    block that is cut short ends with "…" (`ellipsis.html`);
+  - container queries: `@container` by size and by name, the `container` properties,
+    the `cqw` family of units, also when a container changes size (`container.html`);
+  - `@scope`, and `@starting-style` (an element that appears has a style to make its
+    transition from; `starting.html`);
+  - `:dir()`, `:-webkit-any-link`, `:-webkit-autofill` (`dir.html`), and the form
+    selectors that Servo reads but never matches: `:required`, `:optional`,
+    `:in-range`, `:out-of-range`, `:default` (`formsel.html`);
+  - `backdrop-filter`, vertical `writing-mode`, `zoom` (`misc.html`, `zoom.html`).
+- 68 properties the HTML standard has elements reflect from their attributes
+  (`ol.start`, `cell.align`, `table.border` and the like; `reflect.html`), and
+  `OffscreenCanvas`.
+- An `<svg>` in a page takes the page's CSS (`svgcss.html`): fills and strokes given
+  by rules, `currentColor`, custom properties, `display: none`, also when a class or a
+  state changes them. Servo draws only what is written as attributes: GitHub's icons
+  and logo were black or missing.
+- A flex container's own width is worked out as Chrome and Firefox do it (the
+  standard's "Web-compatible" algorithm; `flexmin.html`), and a `console.log` of a
+  large object is cut short: the two things that kept browserscore.dev from working.
+- Numbered lists are numbered (`ol.html`): `start`, `reversed`, an item's `value`, and
+  the list's `type` or `list-style-type` (decimal, letters, Roman numerals and more),
+  also after a script changes the list. Servo gives every item the number 0.
+- Scroll bars for the page: a handle of Kite's own over the page, as the overlay scroll
+  bars of QtWebEngine's pages (shows on scrolling or at the edge, widens under the
+  pointer, can be dragged, goes when idle; stays with "Overlay scrollbars" off). The
+  page says where it is scrolled to through a script in Kite's world
+  (`js/kweb_scroll.js`). What scrolls inside a page has no bar yet.
+- The mouse wheel moves the page in an eased glide, a notch over about a fifth of a
+  second ("Smooth scrolling" in Settings, as for QtWebEngine). `kwebt/scroll.py`.
+- `Range.getClientRects()` on text, which editors measure characters with (CodeMirror
+  in Speedometer's editor test failed without).
 
 - The content blocker refuses requests, by the user's own rules as by the lists
   (`kwebt/block.py`: the same requests are left out as in a QtWebEngine tab).
@@ -157,7 +204,7 @@ walk through `WebTab.qml`):
 | Print, PDF | Servo has neither. Kite's PDF viewer is QtWebEngine's. |
 | Certificate warnings | Servo has no way to ask the user: a page with a bad certificate fails to load. |
 | HTTP sign-in, permission prompts, notifications, protocol handlers | Servo asks; kweb doesn't pass it on yet. |
-| Sound and video | Not built in: this machine has no GStreamer development files. With them, Servo plays what GStreamer can. No Media Source Extensions, so no YouTube-style players. |
+| Sound and video, the rest | No protected media (EME): nothing that needs Widevine plays. No picture-in-picture, no tab muting or "playing" mark in the tab bar, no media keys. A page's sound goes to the system's default output. Not tried: live streams, 1080p and above, other video sites. |
 | Private windows, containers | One set of cookies and storage per engine. Needs an engine (or a Servo) per profile. |
 | Chromium's developer tools, a debugger | A kweb tab has tools of Kite's own instead (below), without a script debugger or profiler. Servo also speaks Firefox's remote protocol; that is not switched on. |
 | Stop, load progress | Servo cannot stop a load and reports stages, not a fraction. |
@@ -232,8 +279,60 @@ kweb through a world.
 - `tabs.executeScript` with `allFrames`, as with QtWebEngine: the page only.
 - Frames from another site are not reached by code Kite runs later (`runInFrames`);
   user scripts do run in them.
-- Vim keys' hints for links inside frames. Picture-in-picture (no video).
+- Vim keys' hints for links inside frames. Picture-in-picture.
 - The blocker's element picker.
+
+## Sound and video
+
+Servo plays media through GStreamer, when it is built with it: kweb's Cargo feature
+`media`, on by default. A page's `<audio>` and `<video>` with a file as source play
+what GStreamer has decoders for on the machine.
+
+The players of the large video sites do not name a file. They make a `MediaSource`,
+give it to the `<video>`, and hand it the video in pieces as it plays (Media Source
+Extensions). Servo 0.8 has none of that. kweb adds it:
+
+- `MediaSource`, `SourceBuffer` and `SourceBufferList` in Servo's script crate
+  (`dom/media/mediasource.rs` and beside it), `URL.createObjectURL(mediaSource)` and
+  `srcObject`, and a media element that plays a media source: its ready state follows
+  what the source has around the playback position, its length is the source's.
+- Servo's player interface and its GStreamer player take a media source
+  (`servo-media-player`, `servo-media-gstreamer`: two more patched crates).
+- The work under them is `crates/kweb-mse`: GStreamer's own Media Source library, which
+  takes the pieces apart and feeds the player. kweb builds a copy of it into itself,
+  because the library as released stops for ever as soon as a page has two source
+  buffers, and has a dozen more faults a real player runs into. `crates/kweb-mse/README.md`
+  lists them.
+
+What a page is told it can play (`MediaSource.isTypeSupported`) is what that library
+can take apart and GStreamer has a decoder for: on a usual desktop WebM and MP4 with
+VP9, AV1, H.264, Opus and AAC.
+
+Not done: `activeSourceBuffers` is all of `sourceBuffers`; `SourceBuffer.abort()` stops
+nothing (a piece is taken whole); no track lists on a source buffer, no live seekable
+range, no media sources in workers, no `ManagedMediaSource`.
+
+Two faults of Servo's media element had to go as well, which a player like YouTube's
+runs into at once: a playing element's player was paused whenever the element's state
+was looked at again, and an element without text tracks never fired `timeupdate`
+(`crates/kweb/servo-patches/README.md`).
+
+A page's volume and mute are done in kweb's player and are not handed on to the sound
+server, where the loudness of a program's stream is the user's own setting (and is
+remembered by the stream's name, for all programs that play through GStreamer as one).
+
+In tests a page's sound is not to be heard: with `KWEB_AUDIO_SINK="fakesink sync=true"`
+in the environment it is played to nowhere, at the speed it would be heard.
+
+Known to be wrong still: the element does not fire `ended` at the end of a media
+source's stream (YouTube notices the end by itself); once in a dozen loads YouTube's
+player did not get past its first appends until the page was loaded again (not seen
+since the lock faults in the library were mended, and not explained).
+
+Tests: `target/kite-test/site/media/` has streams made with GStreamer and two pages,
+`video.html` (files) and `mse.html` (a media source; `?fmt=mp4`, `?object`, `?seek=14`,
+`?piece=20000`, `?remove=2`, `?eos=0`). `cargo run -p kweb-mse --example msetest` plays
+streams through the library alone.
 
 ## Developer tools
 
@@ -280,6 +379,64 @@ Limits, most of them the engine's:
 - No script debugger, no profiler, no memory tools.
 - Closing the tools forgets what they showed.
 - Not tried: a dark theme, Wayland, split view, pages much larger than 1700 elements.
+
+## CSS and HTML against the standards' tests
+
+kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 with
+`shot`; four measures, each of something else.
+
+| Measure | What it says | kweb | To compare |
+|---|---|---|---|
+| [css3test.com](https://css3test.com) | Whether a property, value, selector or at-rule is *read*, for 1,262 features of 140 specifications of the W3C's CSS working group, drafts no browser has among them. Nothing about whether it is drawn right | 48 % (47 % before that day's work) | — |
+| The HTML standard's own interface test, `html/dom/idlharness` of the Web Platform Tests (the test suite kept with the WHATWG's and W3C's standards) | Whether every interface, property and method the HTML standard defines is there, of the right kind: 6,154 checks | 5,339 (87 %); before that day's work 5,056 (82 %) | Servo's nightly as published on wpt.fyi: 5,287 (86 %). Chrome 158: 5,885 (96 %) |
+| [browserscore.dev](https://browserscore.dev) | Which of 1,627 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 50 % (820 features) | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
+| [html5test.com](https://html5test.com) | 555 points for a list of features drawn up until 2016, standards of then and proposals that have since been dropped among them (HTML imports, `registerElement`, Web SQL, the application cache) | 395 | Not kept up: not a measure of today's standard |
+
+The whole of the Web Platform Tests was not run on kweb. What wpt.fyi publishes for
+Servo's nightly (of the same 0.8.0, with Servo's testing switches on, so somewhat ahead
+of kweb) and for Chrome 158, as subtests passed:
+
+| Area | Servo | Chrome |
+|---|---|---|
+| `html/` (159,746 subtests) | 87.8 % | 96.3 % |
+| of it: syntax (the parser) | 94.6 % | 99.3 % |
+| of it: `dom` (interfaces, reflection) | 89.3 % | 97.5 % |
+| of it: semantics (the elements) | 83.3 % | 94.0 % |
+| of it: rendering | 91.3 % | 95.1 % |
+| of it: canvas | 62.8 % | 84.4 % |
+| of it: browsers (history, navigation, windows) | 61.7 % | 85.4 % |
+| of it: interaction (focus, activation), editing | 47.0 %, 25.3 % | 85.2 %, 96.1 % |
+| `dom/` | 96.9 % | 99.3 % |
+| `css/` (211,874 subtests) | 56.6 % | 92.7 % |
+| of it: CSS 2 | 93.1 % | 98.5 % |
+| of it: flexbox, grid | 69.4 %, 62.8 % | 98.8 %, 86.6 % |
+| of it: selectors | 67.2 % | 84.5 % |
+| of it: multi-column, scroll snap, anchor positioning, shapes | 38 %, 20 %, 14 %, 8 % | 99 %, 97 %, 100 %, 100 % |
+
+`target/kite-test` has nothing for these measures; how they were taken:
+`shot https://css3test.com/ out.png 1200 1600 '<script that reads the page's results>' 25000`,
+and `shot 'https://wpt.live/html/dom/idlharness.https.html?include=HTML.+' …` (also
+`?include=(Document|Window)` and `?exclude=(Document|Window|HTML.+)`), reading the
+rows of the `#results` table after 75 seconds.
+
+What is missing, of what pages meet:
+
+- **HTML:** drag and drop (no `DragEvent`, no `draggable`); the Navigation API; the
+  popover methods and `<button popovertarget>`; `designMode`, and much of editing in
+  the page; lazy loading of pictures (`loading`); `download` on links; `showPicker()`;
+  parts of the 2D canvas (`filter`, conic gradients, `isPointInStroke`, the text
+  properties `letterSpacing`, `wordSpacing`, `fontKerning` and their like); event handler properties on MathML and some on SVG elements;
+  cross-origin isolation (COOP, COEP).
+- **CSS:** counters (`counter()`, `counter-reset`, `counter-increment`: only list items
+  are numbered); multi-column layout (`columns` is read and laid out as one column) and
+  everything else that breaks boxes across columns or pages, printing with it; scroll
+  snap; subgrid; anchor positioning; `shape-outside`; view transitions; scroll-driven
+  animations; `text-wrap: balance`; hyphenation; `::first-line`; `@counter-style`;
+  the typed object model (`attributeStyleMap`).
+
+One rule kweb keeps: a property, selector or interface is switched on when the engine
+does what it says, not to score. A page that asks "can you do this" (`@supports`,
+`'loading' in img`) and is told yes takes its own way out away.
 
 ## Acid3
 
@@ -338,6 +495,10 @@ any build of this workspace, also one without kweb.
 
 - The first build compiles Servo: about 850 crates. SpiderMonkey comes as a prebuilt
   archive that its build script downloads. Needs clang, cmake, Python and gperf.
+- Sound and video need GStreamer's development files to build (on openSUSE:
+  `gstreamer-devel`, `gstreamer-plugins-base-devel`, `gstreamer-plugins-bad-devel`), and
+  its plugins to play anything. Without them: `cargo build -p kite --no-default-features`
+  for Kite without kweb, or kweb without its feature `media`.
 - The debug `kite` is about 1.8 GB with kweb (0.44 GB without); a rebuild after a
   change in Kite takes about as long as before.
 - `kite-core` uses rusqlite 0.38 instead of 0.41: Servo's network code uses that one,

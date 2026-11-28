@@ -1,0 +1,868 @@
+diff -ruN gst-mse/kweb/mse/gstappendpipeline.c changed/kweb/mse/gstappendpipeline.c
+--- gst-mse/kweb/mse/gstappendpipeline.c
++++ changed/kweb/mse/gstappendpipeline.c
+@@ -205,6 +205,18 @@
+   }
+ }
+ 
++/* kweb */
++static inline void
++call_end_of_append (KwebAppendPipeline * self)
++{
++  KwebAppendPipelineCallbacks *callbacks = &self->callbacks.callbacks;
++  gpointer user_data = self->callbacks.user_data;
++
++  if (callbacks->end_of_append) {
++    callbacks->end_of_append (self, user_data);
++  }
++}
++
+ static inline void
+ call_eos (KwebAppendPipeline * self, KwebMediaSourceTrack * track)
+ {
+@@ -332,6 +344,8 @@
+       if (gst_message_has_name (message, END_OF_APPEND)) {
+         GST_TRACE_OBJECT (self, "end of append");
+         consume_all_samples (self);
++        /* kweb: only now is the append done. */
++        call_end_of_append (self);
+         goto done;
+       }
+       if (gst_message_has_name (message, SHUTDOWN)) {
+diff -ruN gst-mse/kweb/mse/gstappendpipeline-private.h changed/kweb/mse/gstappendpipeline-private.h
+--- gst-mse/kweb/mse/gstappendpipeline-private.h
++++ changed/kweb/mse/gstappendpipeline-private.h
+@@ -52,6 +52,10 @@
+                                  gpointer              user_data);
+   void (*error)                 (KwebAppendPipeline   * self,
+                                  gpointer              user_data);
++  /* kweb: what was appended last has gone through the pipeline, and its frames
++   * were handed over (new_sample). */
++  void (*end_of_append)         (KwebAppendPipeline   * self,
++                                 gpointer              user_data);
+ } KwebAppendPipelineCallbacks;
+ 
+ KWEB_MSE_PRIVATE
+diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
+--- gst-mse/kweb/mse/gstmediasource.c
++++ changed/kweb/mse/gstmediasource.c
+@@ -611,11 +611,9 @@
+ {
+   g_return_val_if_fail (KWEB_IS_MEDIA_SOURCE (self), DEFAULT_READY_STATE);
+ 
+-  GST_OBJECT_LOCK (self);
+-  KwebMediaSourceReadyState ready_state = self->ready_state;
+-  GST_OBJECT_UNLOCK (self);
+-
+-  return ready_state;
++  /* kweb: read without the lock. Source buffers ask this while they hold their own
++   * locks, and whoever holds this one may be waiting for theirs. */
++  return (KwebMediaSourceReadyState) g_atomic_int_get ((gint *) & self->ready_state);
+ }
+ 
+ /**
+@@ -632,12 +630,18 @@
+ {
+   g_return_val_if_fail (KWEB_IS_MEDIA_SOURCE (self), DEFAULT_POSITION);
+ 
++  /* kweb: the element is asked without the lock held: its answer comes from the
++   * pipeline, which may take its time. */
+   GST_OBJECT_LOCK (self);
+-  GstClockTime position =
+-      is_attached (self) ? kweb_mse_src_get_position (self->element) :
+-      DEFAULT_POSITION;
++  KwebMseSrc *element = is_attached (self) ? gst_object_ref (self->element) : NULL;
+   GST_OBJECT_UNLOCK (self);
+ 
++  GstClockTime position = DEFAULT_POSITION;
++  if (element != NULL) {
++    position = kweb_mse_src_get_position (element);
++    gst_object_unref (element);
++  }
++
+   return position;
+ }
+ 
+@@ -716,6 +720,11 @@
+     return;
+   }
+ 
++  /* kweb: the source buffers are asked for their tracks without the media source's
++   * lock held, for the same reason as in kweb_media_source_seek. */
++  KwebMseSrc *element = gst_object_ref (self->element);
++  GST_OBJECT_UNLOCK (self);
++
+   GPtrArray *all_tracks = g_ptr_array_new ();
+ 
+   for (guint i = 0;; i++) {
+@@ -729,11 +738,10 @@
+     gst_object_unref (buf);
+   }
+ 
+-  GST_OBJECT_UNLOCK (self);
+-
+-  kweb_mse_src_emit_streams (self->element,
++  kweb_mse_src_emit_streams (element,
+       (KwebMediaSourceTrack **) all_tracks->pdata, all_tracks->len);
+ 
++  gst_object_unref (element);
+   g_ptr_array_unref (all_tracks);
+ }
+ 
+@@ -758,6 +766,12 @@
+   if (current == max) {
+     return;
+   }
++  /* kweb: the length a stream says it has is the media source's length only while
++   * the media source has none (the standard's "initialization segment received", step
++   * 2). This set it whenever a stream said one, and so undid what a page had set. */
++  if (GST_CLOCK_TIME_IS_VALID (current)) {
++    return;
++  }
+   GST_DEBUG_OBJECT (self, "updating %" GST_TIMEP_FORMAT "=>%" GST_TIMEP_FORMAT,
+       &current, &max);
+   kweb_media_source_set_duration (self, max, NULL);
+@@ -1012,6 +1026,32 @@
+       decode_error (self);
+       break;
+     default:
++      /* kweb: the length is where the buffers end now (the standard's "end of
++       * stream", step 3.1), which this left undone. */
++      {
++        GstClockTime end = 0;
++        for (guint i = 0;; i++) {
++          KwebSourceBuffer *buf = kweb_source_buffer_list_index (self->buffers, i);
++          if (buf == NULL) {
++            break;
++          }
++          GArray *buffered = kweb_source_buffer_get_buffered (buf, NULL);
++          if (buffered != NULL) {
++            if (buffered->len > 0) {
++              KwebSourceBufferInterval *last = &g_array_index (buffered,
++                  KwebSourceBufferInterval, buffered->len - 1);
++              end = MAX (end, last->end);
++            }
++            g_array_unref (buffered);
++          }
++          gst_object_unref (buf);
++        }
++        if (end > 0) {
++          GST_OBJECT_LOCK (self);
++          self->duration = end;
++          GST_OBJECT_UNLOCK (self);
++        }
++      }
+       update_duration (self);
+       abort_all_source_buffers (self);
+       break;
+@@ -1146,15 +1186,17 @@
+ {
+   g_return_if_fail (KWEB_IS_MEDIA_SOURCE (self));
+ 
+-  GST_OBJECT_LOCK (self);
++  /* kweb: this held the media source's lock while it took each source buffer's. An
++   * append holds its source buffer's lock and asks the media source for its state,
++   * which takes the media source's: a seek while a page appended, as a player does
++   * when it changes the quality, stopped both for ever. The list of source buffers
++   * has a lock of its own. */
+   for (guint i = 0;; i++) {
+     KwebSourceBuffer *buf = kweb_source_buffer_list_index (self->buffers, i);
+     if (buf == NULL) {
+-      goto done;
++      break;
+     }
+     kweb_source_buffer_seek (buf, time);
+     gst_object_unref (buf);
+   }
+-done:
+-  GST_OBJECT_UNLOCK (self);
+ }
+diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
+--- gst-mse/kweb/mse/gstmsesrc.c
++++ changed/kweb/mse/gstmsesrc.c
+@@ -86,8 +86,11 @@
+ 
+ enum
+ {
+-  THRESHOLD_FUTURE_DATA = GST_SECOND * 5,
+-  THRESHOLD_ENOUGH_DATA = GST_SECOND * 50,
++  /* kweb: these were 5 and 50 seconds. A page is told it can play when there is
++   * that much ahead, and players keep less than 50 seconds ahead: they were never
++   * told they could play through. */
++  THRESHOLD_FUTURE_DATA = GST_SECOND * 1,
++  THRESHOLD_ENOUGH_DATA = GST_SECOND * 8,
+ };
+ 
+ static GParamSpec *properties[N_PROPS];
+@@ -125,6 +128,11 @@
+   GCond linked_or_flushing_cond;
+   GMutex linked_or_flushing_lock;
+   gboolean flushing;
++
++  /* kweb: what downstream refused, to be tried again, and how often in a row it
++   * has refused. The task's own; others touch them only while the task is stopped. */
++  GstMiniObject *held;
++  guint refusals;
+ };
+ 
+ #define MEDIA_SOURCE_LOCK(a) g_mutex_lock (&(a)->media_source_lock)
+@@ -209,6 +217,7 @@
+   KwebMseSrcPad *self = KWEB_MSE_SRC_PAD (object);
+ 
+   gst_clear_caps (&self->most_recent_caps);
++  gst_clear_mini_object (&self->held);
+   g_mutex_clear (&self->linked_or_flushing_lock);
+   g_cond_clear (&self->linked_or_flushing_cond);
+ 
+@@ -545,7 +554,8 @@
+ 
+   update_ready_state (self);
+   gst_object_unref (self);
+-  g_usleep (G_TIME_SPAN_SECOND);
++  /* kweb: not once a second: that long a page waited to be told it can play. */
++  g_usleep (G_TIME_SPAN_SECOND / 10);
+ }
+ 
+ static void
+@@ -795,6 +805,9 @@
+     kweb_media_source_track_flush (stream->track);
+     gst_pad_stop_task (GST_PAD (pad));
+     GST_DEBUG_OBJECT (pad, "stopped task");
++    /* kweb: what was kept to try again is from before the seek. */
++    gst_clear_mini_object (&pad->held);
++    pad->refusals = 0;
+     GstSegment *segment = &(pad->segment);
+     segment->base = 0;
+     segment->start = self->start_time;
+@@ -899,6 +912,14 @@
+   self->rate = rate;
+   GST_OBJECT_UNLOCK (self);
+ 
++  /* kweb: a seek and the streams being made known (kweb_mse_src_emit_streams, on
++   * another thread) must not run into one another, so the seek holds the lock of
++   * the streams from its first step to its last. It did not: a seek that found no
++   * streams yet stopped no pad's task, the streams could then come with their tasks
++   * running, the seek went on to empty the tracks under them, and the tasks took
++   * that for a flush of their own. (It also went through the table of streams while
++   * the other thread wrote to it.) */
++  STREAMS_LOCK (self);
+   MEDIA_SOURCE_LOCK (self);
+   flush_all_streams (self, TRUE);
+   if (self->media_source) {
+@@ -910,6 +931,7 @@
+   }
+   MEDIA_SOURCE_UNLOCK (self);
+   resume_all_streams (self);
++  STREAMS_UNLOCK (self);
+ }
+ 
+ static gboolean
+@@ -963,10 +985,15 @@
+   return flushing;
+ }
+ 
++/* kweb: how often a pad's task tries again what downstream did not take, a hundredth
++ * of a second apart, before it gives up as it used to at the first refusal. */
++#define PAD_TASK_RETRIES 1000
++
+ static void
+ pad_task (KwebMseSrcPad * pad)
+ {
+   KwebMseSrc *self = NULL;
++  GstMiniObject *object = NULL;
+   gboolean flushing = await_pad_linked_or_flushing (pad);
+   if (flushing) {
+     GST_TRACE_OBJECT (pad, "pad is flushing");
+@@ -977,7 +1004,11 @@
+ 
+   KwebMediaSourceTrack *track = pad->track;
+ 
+-  GstMiniObject *object = kweb_media_source_track_pop (track);
++  /* kweb: what the last round could not hand on comes first. */
++  object = g_steal_pointer (&pad->held);
++  if (object == NULL) {
++    object = kweb_media_source_track_pop (track);
++  }
+ 
+   if (object == NULL) {
+     GST_DEBUG_OBJECT (pad, "nothing was popped from track, must be flushing");
+@@ -991,8 +1022,8 @@
+     gst_event_set_group_id (event, self->group_id);
+     gst_event_set_stream (event, pad->stream);
+     if (!gst_pad_push_event (GST_PAD (pad), event)) {
+-      GST_ERROR_OBJECT (pad, "failed to push stream start");
+-      goto pause;
++      GST_DEBUG_OBJECT (pad, "failed to push stream start");
++      goto refused;
+     }
+     GST_TRACE_OBJECT (pad, "stream start");
+     g_atomic_int_set (&pad->sent_stream_start, TRUE);
+@@ -1004,8 +1035,8 @@
+     gst_caps_replace (&pad->most_recent_caps, caps);
+     GstEvent *event = gst_event_new_caps (caps);
+     if (!gst_pad_push_event (GST_PAD (pad), event)) {
+-      GST_ERROR_OBJECT (pad, "failed to push caps update");
+-      goto pause;
++      GST_DEBUG_OBJECT (pad, "failed to push caps update");
++      goto refused;
+     }
+     GST_TRACE_OBJECT (pad, "initial caps %" GST_PTR_FORMAT, caps);
+     g_atomic_int_set (&pad->sent_initial_caps, TRUE);
+@@ -1016,8 +1047,8 @@
+         &pad->segment.time);
+     GstEvent *event = gst_event_new_segment (&pad->segment);
+     if (!gst_pad_push_event (GST_PAD (pad), event)) {
+-      GST_ERROR_OBJECT (pad, "failed to push new segment");
+-      goto pause;
++      GST_DEBUG_OBJECT (pad, "failed to push new segment");
++      goto refused;
+     }
+     GST_TRACE_OBJECT (pad, "segment");
+     g_atomic_int_set (&pad->does_need_segment, FALSE);
+@@ -1026,8 +1057,8 @@
+   if (!g_atomic_int_get (&pad->sent_stream_collection)) {
+     GstEvent *event = gst_event_new_stream_collection (self->collection);
+     if (!gst_pad_push_event (GST_PAD (pad), event)) {
+-      GST_ERROR_OBJECT (pad, "failed to push stream collection");
+-      goto pause;
++      GST_DEBUG_OBJECT (pad, "failed to push stream collection");
++      goto refused;
+     }
+     GST_TRACE_OBJECT (pad, "stream collection");
+     g_atomic_int_set (&pad->sent_stream_collection, TRUE);
+@@ -1038,22 +1069,22 @@
+     GstCaps *sample_caps = gst_sample_get_caps (sample);
+ 
+     if (!gst_caps_is_equal (pad->most_recent_caps, sample_caps)) {
+-      gst_caps_replace (&pad->most_recent_caps, sample_caps);
+-      GstEvent *event = gst_event_new_caps (gst_caps_ref (sample_caps));
++      GstEvent *event = gst_event_new_caps (sample_caps);
+       if (!gst_pad_push_event (GST_PAD (pad), event)) {
+-        GST_ERROR_OBJECT (pad, "failed to push new caps");
+-        goto pause;
++        GST_DEBUG_OBJECT (pad, "failed to push new caps");
++        goto refused;
+       }
++      gst_caps_replace (&pad->most_recent_caps, sample_caps);
+       GST_TRACE_OBJECT (pad, "new caps %" GST_PTR_FORMAT, sample_caps);
+     }
+ 
+     GstBuffer *buffer = gst_buffer_copy (gst_sample_get_buffer (sample));
++    GstClockTime buffer_end = GST_CLOCK_TIME_NONE;
+     if (GST_BUFFER_DTS_IS_VALID (buffer)) {
+       GstClockTime duration =
+           GST_BUFFER_DURATION_IS_VALID (buffer) ? GST_BUFFER_DURATION (buffer) :
+           1;
+-      GstClockTime buffer_end = GST_BUFFER_DTS (buffer) + duration;
+-      pad->segment.position = MAX (pad->segment.position, buffer_end);
++      buffer_end = GST_BUFFER_DTS (buffer) + duration;
+     }
+ 
+     GstFlowReturn push_result = gst_pad_push (GST_PAD (pad), buffer);
+@@ -1066,9 +1097,12 @@
+ 
+     switch (combined_result) {
+       case GST_FLOW_OK:
++        if (GST_CLOCK_TIME_IS_VALID (buffer_end)) {
++          pad->segment.position = MAX (pad->segment.position, buffer_end);
++        }
+         break;
+       case GST_FLOW_FLUSHING:
+-        goto pause;
++        goto refused;
+       default:
+         GST_ELEMENT_ERROR (self, CORE, PAD, ("failed to push data downstream"),
+             ("pad result: %s, combined result %s",
+@@ -1077,13 +1111,13 @@
+         goto pause;
+     }
+   } else if (GST_IS_EVENT (object)) {
+-    GstEvent *event = GST_EVENT (g_steal_pointer (&object));
+-    if (GST_EVENT_TYPE (event) == GST_EVENT_EOS) {
++    if (GST_EVENT_TYPE (object) == GST_EVENT_EOS) {
+       GST_LOG_OBJECT (self, "EOS");
+     }
+-    if (!gst_pad_push_event (GST_PAD (pad), event)) {
+-      GST_ERROR_OBJECT (self, "failed to push enqueued event");
+-      goto pause;
++    if (!gst_pad_push_event (GST_PAD (pad),
++            gst_event_ref (GST_EVENT (object)))) {
++      GST_DEBUG_OBJECT (self, "failed to push enqueued event");
++      goto refused;
+     }
+   } else {
+     GST_ERROR_OBJECT (self, "unexpected object on track queue"
+@@ -1091,10 +1125,33 @@
+     g_assert_not_reached ();
+   }
+ 
++  /* kweb: the sample or event is this task's own once it is popped, and was never
++   * given up: every frame that was played stayed in memory. */
++  gst_clear_mini_object (&object);
++  pad->refusals = 0;
+   gst_clear_object (&self);
+   return;
+ 
++refused:
++  /* kweb: downstream did not take an event or a buffer. That ended the task for good
++   * (it was paused, and only a seek starts it again), but it is what happens when the
++   * element downstream is not running yet: this task goes on the moment its pad is
++   * linked, and the player links a pad before it starts what it linked it to. When
++   * the first frames were already waiting, the task pushed at once, was refused, and
++   * the video never started (a start in ten or twenty, under load). So unless it is
++   * this element that is flushing, for a seek or to shut down, what was refused is
++   * kept and tried again shortly. */
++  if (!g_atomic_int_get (&pad->flushing) && pad->refusals < PAD_TASK_RETRIES) {
++    pad->refusals++;
++    pad->held = g_steal_pointer (&object);
++    gst_clear_object (&self);
++    g_usleep (G_USEC_PER_SEC / 100);
++    return;
++  }
++  GST_DEBUG_OBJECT (pad, "giving up what downstream refused");
++
+ pause:
++  gst_clear_mini_object (&object);
+   if (!g_atomic_int_get (&pad->flushing)) {
+     gst_pad_pause_task (GST_PAD (pad));
+   }
+@@ -1116,6 +1173,8 @@
+     set_flushing_and_signal (pad);
+     kweb_media_source_track_flush (pad->track);
+     gst_pad_stop_task (GST_PAD (pad));
++    gst_clear_mini_object (&pad->held);
++    pad->refusals = 0;
+     clear_flushing (pad);
+   }
+ 
+@@ -1218,7 +1277,51 @@
+ 
+   update_ready_state_for_init_segment (self);
+ 
++  /* kweb: the streams are made known together, once every source buffer has said
++   * what is in it. They were made known one by one as that came in: the player
++   * chose among the streams it knew of, was told of more a moment later, and now and
++   * then went on without the picture.
++   *
++   * The tracks are asked for here, in the same pass that finds every source buffer
++   * ready, and not taken from the caller: the caller asked before this was known.
++   * With sound and picture ready at the same moment on two threads, the first had
++   * the tracks of its own buffer only, found the other ready a moment later, and
++   * made its one stream known alone after all; the player then waited for ever. */
++  GPtrArray *all_tracks = g_ptr_array_new ();
++  MEDIA_SOURCE_LOCK (self);
++  gboolean all_known = TRUE;
++  gboolean has_source = self->media_source != NULL;
++  if (has_source) {
++    KwebSourceBufferList *buffers =
++        kweb_media_source_get_source_buffers (self->media_source);
++    for (guint i = 0; all_known; i++) {
++      KwebSourceBuffer *buf = kweb_source_buffer_list_index (buffers, i);
++      if (buf == NULL) {
++        break;
++      }
++      all_known = kweb_source_buffer_has_init_segment (buf);
++      if (all_known) {
++        GPtrArray *of_buffer = kweb_source_buffer_get_all_tracks (buf);
++        g_ptr_array_extend (all_tracks, of_buffer, NULL, NULL);
++        g_ptr_array_unref (of_buffer);
++      }
++      gst_object_unref (buf);
++    }
++    gst_object_unref (buffers);
++  }
++  MEDIA_SOURCE_UNLOCK (self);
++  if (!all_known) {
++    GST_DEBUG_OBJECT (self, "waiting for the other source buffers");
++    g_ptr_array_unref (all_tracks);
++    return;
++  }
++  if (has_source) {
++    tracks = (KwebMediaSourceTrack **) all_tracks->pdata;
++    n_tracks = all_tracks->len;
++  }
++
+   STREAMS_LOCK (self);
++  gboolean added = FALSE;
+ 
+   for (gsize i = 0; i < n_tracks; i++) {
+     KwebMediaSourceTrack *track = tracks[i];
+@@ -1250,9 +1353,21 @@
+     FLOW_COMBINER_LOCK (self);
+     gst_flow_combiner_add_pad (self->flow_combiner, pad);
+     FLOW_COMBINER_UNLOCK (self);
++    added = TRUE;
+   }
+   STREAMS_UNLOCK (self);
+ 
++  g_ptr_array_unref (all_tracks);
++
++  /* kweb: only when a stream came. This is called for every initialization segment,
++   * also for one that brings nothing new (a change of quality, and the append
++   * pipeline reports one segment twice now and then, from two of its threads), and
++   * told the player "these are all the streams" each time. */
++  if (!added) {
++    GST_DEBUG_OBJECT (self, "no new streams");
++    return;
++  }
++
+   gst_element_no_more_pads (element);
+   gst_element_post_message (element, gst_message_new_stream_collection (object,
+           self->collection));
+@@ -1267,7 +1382,8 @@
+ static const gchar *const *
+ kweb_mse_src_uri_get_protocols (GType type)
+ {
+-  static const gchar *protocols[] = { "mse", NULL };
++  /* kweb: not "mse", which a system's own copy of this element answers to. */
++  static const gchar *protocols[] = { "kwebmse", NULL };
+   return protocols;
+ }
+ 
+@@ -1360,7 +1476,9 @@
+     gst_object_unref (buf);
+   }
+   if (!all_received_init_segment) {
+-    return;
++    /* kweb: this returned with the lock held, so that with a second source buffer
++     * whatever took the lock next waited for ever. */
++    goto done;
+   }
+   set_ready_state (self, MAX (self->ready_state,
+           KWEB_MSE_SRC_READY_STATE_HAVE_METADATA));
+@@ -1456,6 +1574,30 @@
+   return has_data;
+ }
+ 
++/* kweb: where playback is, by what plays (the sinks of the pipeline this element is
++ * in). The element's own position is how far it has handed media on, which is ahead
++ * of playback by what the queues after it hold: the ready state went by that, and so
++ * said "nothing to play" while the last seconds of a stream were still to be played. */
++static GstClockTime
++playback_position (KwebMseSrc * self)
++{
++  GstObject *top = gst_object_ref (GST_OBJECT (self));
++  for (;;) {
++    GstObject *parent = gst_object_get_parent (top);
++    if (parent == NULL) {
++      break;
++    }
++    gst_object_unref (top);
++    top = parent;
++  }
++  gint64 position = -1;
++  gboolean known = top != GST_OBJECT (self) && GST_IS_ELEMENT (top) &&
++      gst_element_query_position (GST_ELEMENT (top), GST_FORMAT_TIME, &position)
++      && position >= 0;
++  gst_object_unref (top);
++  return known ? (GstClockTime) position : kweb_mse_src_get_position (self);
++}
++
+ static void
+ update_ready_state (KwebMseSrc * self)
+ {
+@@ -1469,11 +1611,19 @@
+     goto done;
+   }
+ 
+-  GstClockTime position = kweb_mse_src_get_position (self);
++  GstClockTime position = playback_position (self);
+   GstClockTime duration = self->duration;
+ 
++  /* kweb: once the stream has ended, what there is is all there will be. A stream
++   * that stops a little short of the length (sound and picture seldom end together)
++   * had "not enough" for its last seconds otherwise, and playback waited for more. */
++  gboolean ended = kweb_media_source_get_ready_state (self->media_source) ==
++      KWEB_MEDIA_SOURCE_READY_STATE_ENDED;
++
+   if (has_enough_data (self, position, duration)) {
+     set_ready_state (self, KWEB_MSE_SRC_READY_STATE_HAVE_ENOUGH_DATA);
++  } else if (ended && has_current_data (self, position, duration)) {
++    set_ready_state (self, KWEB_MSE_SRC_READY_STATE_HAVE_ENOUGH_DATA);
+   } else if (has_future_data (self, position, duration)) {
+     set_ready_state (self, KWEB_MSE_SRC_READY_STATE_HAVE_FUTURE_DATA);
+   } else if (has_current_data (self, position, duration)) {
+diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
+--- gst-mse/kweb/mse/gstsourcebuffer.c
++++ changed/kweb/mse/gstsourcebuffer.c
+@@ -155,6 +155,11 @@
+   gsize size;
+   GstBuffer *pending_data;
+   GCond pending_data_cond;
++  /* kweb: whether what was appended is still on its way through the append
++   * pipeline, see append_to_buffer_task_func. */
++  GMutex append_in_flight_lock;
++  GCond append_in_flight_cond;
++  gboolean append_in_flight;
+   AppendToBufferTask *append_to_buffer_task;
+   KwebAppendPipeline *append_pipeline;
+   KwebMseEventQueue *event_queue;
+@@ -202,7 +207,9 @@
+   SourceBufferEvent event;
+ } SourceBufferEventItem;
+ 
+-#define DEFAULT_BUFFER_SIZE 1 << 24
++/* kweb: this was 16 MB (1 << 24), which is half a minute of video at the sizes
++ * people watch: a player was told "full" over and over. Browsers keep about this. */
++#define DEFAULT_BUFFER_SIZE (100 * 1024 * 1024)
+ #define DEFAULT_APPEND_MODE KWEB_SOURCE_BUFFER_APPEND_MODE_SEGMENTS
+ 
+ static GParamSpec *properties[N_PROPS];
+@@ -247,6 +254,8 @@
+ static void on_eos (KwebAppendPipeline * pipeline, KwebMediaSourceTrack * track,
+     gpointer user_data);
+ static void on_error (KwebAppendPipeline * pipeline, gpointer user_data);
++static void on_end_of_append (KwebAppendPipeline * pipeline, gpointer user_data);
++static gsize compute_total_size_unlocked (KwebSourceBuffer * self);
+ static void on_new_sample (KwebAppendPipeline * pipeline,
+     KwebMediaSourceTrack * track, GstSample * sample, gpointer user_data);
+ static void on_received_init_segment (KwebAppendPipeline * pipeline,
+@@ -321,6 +330,7 @@
+     .duration_changed = on_duration_changed,
+     .eos = on_eos,
+     .error = on_error,
++    .end_of_append = on_end_of_append,
+     .new_sample = on_new_sample,
+     .received_init_segment = on_received_init_segment,
+   };
+@@ -402,6 +412,8 @@
+   g_hash_table_unref (self->track_buffers);
+   g_hash_table_unref (self->track_feeds);
+   g_mutex_clear (&self->tracks_lock);
++  g_mutex_clear (&self->append_in_flight_lock);
++  g_cond_clear (&self->append_in_flight_cond);
+ 
+   G_OBJECT_CLASS (kweb_source_buffer_parent_class)->finalize (object);
+ }
+@@ -704,6 +716,21 @@
+   GST_OBJECT_LOCK (self);
+   append_error_unlocked (self);
+   GST_OBJECT_UNLOCK (self);
++
++  /* kweb: an append that failed is over too. */
++  on_end_of_append (pipeline, user_data);
++}
++
++/* kweb: what was appended has gone through the append pipeline. */
++static void
++on_end_of_append (KwebAppendPipeline * pipeline, gpointer user_data)
++{
++  KwebSourceBuffer *self = KWEB_SOURCE_BUFFER (user_data);
++
++  g_mutex_lock (&self->append_in_flight_lock);
++  self->append_in_flight = FALSE;
++  g_cond_broadcast (&self->append_in_flight_cond);
++  g_mutex_unlock (&self->append_in_flight_lock);
+ }
+ 
+ static KwebMediaSourceTrackBuffer *
+@@ -938,6 +965,9 @@
+   self->size = 0;
+   self->pending_data = NULL;
+   g_cond_init (&self->pending_data_cond);
++  g_mutex_init (&self->append_in_flight_lock);
++  g_cond_init (&self->append_in_flight_cond);
++  self->append_in_flight = FALSE;
+   self->processed_init_segment = FALSE;
+   self->event_queue =
+       kweb_mse_event_queue_new ((KwebMseEventQueueCallback) dispatch_event, self);
+@@ -1486,6 +1516,45 @@
+     GstClockTime end, GError ** error)
+ {
+   g_return_val_if_fail (KWEB_IS_SOURCE_BUFFER (self), FALSE);
++
++  /* kweb: this did nothing, and said nothing: a page that removes what it has played
++   * to make room (as players do when told the buffer is full) waited for ever for
++   * the removal to be done. The frames go, in whole groups as the track buffers keep
++   * them; the events of a removal follow. */
++  GST_OBJECT_LOCK (self);
++  if (is_removed_unlocked (self) || is_updating (self)) {
++    g_set_error (error,
++        KWEB_MEDIA_SOURCE_ERROR, KWEB_MEDIA_SOURCE_ERROR_INVALID_STATE,
++        "source buffer is removed or still updating");
++    GST_OBJECT_UNLOCK (self);
++    return FALSE;
++  }
++  if (GST_CLOCK_TIME_IS_VALID (end) && end <= start) {
++    g_set_error (error,
++        KWEB_MEDIA_SOURCE_ERROR, KWEB_MEDIA_SOURCE_ERROR_TYPE,
++        "the end of a removal is not after its start");
++    GST_OBJECT_UNLOCK (self);
++    return FALSE;
++  }
++
++  set_updating (self);
++  schedule_event_unlocked (self, ON_UPDATE_START);
++
++  TRACKS_LOCK (self);
++  GHashTableIter iter;
++  g_hash_table_iter_init (&iter, self->track_buffers);
++  for (gpointer value; g_hash_table_iter_next (&iter, NULL, &value);) {
++    KwebMediaSourceTrackBuffer *buffer = value;
++    kweb_media_source_track_buffer_remove_range (buffer, start, end);
++  }
++  self->size = compute_total_size_unlocked (self);
++  TRACKS_UNLOCK (self);
++
++  clear_updating (self);
++  schedule_event_unlocked (self, ON_UPDATE);
++  schedule_event_unlocked (self, ON_UPDATE_END);
++  GST_OBJECT_UNLOCK (self);
++
+   return TRUE;
+ }
+ 
+@@ -1734,6 +1803,10 @@
+   gst_task_stop (task->task);
+   g_atomic_int_set (&task->cancelled, TRUE);
+   g_cond_signal (&task->parent->pending_data_cond);
++  /* kweb */
++  g_mutex_lock (&task->parent->append_in_flight_lock);
++  g_cond_broadcast (&task->parent->append_in_flight_cond);
++  g_mutex_unlock (&task->parent->append_in_flight_lock);
+ }
+ 
+ static void
+@@ -1761,11 +1834,16 @@
+   }
+ 
+   if (!GST_IS_BUFFER (pending_data)) {
++    /* kweb: this said "update" and "update end" here, once a second for as long as
++     * nothing was appended: a page counted appends it had not made as done. */
+     GST_TRACE_OBJECT (self, "no pending data");
+-    append_successful_unlocked (self, is_ended_unlocked (self));
+     goto done;
+   }
+ 
++  g_mutex_lock (&self->append_in_flight_lock);
++  self->append_in_flight = TRUE;
++  g_mutex_unlock (&self->append_in_flight_lock);
++
+   GstFlowReturn result = kweb_append_pipeline_append (self->append_pipeline,
+       pending_data);
+ 
+@@ -1775,6 +1853,30 @@
+     goto done;
+   }
+ 
++  /* kweb: the append is done when what was appended has gone through the append
++   * pipeline and its frames are in the track buffers, not when it was handed to the
++   * pipeline: a page that looks at `buffered` when told "update end" has to find what
++   * it appended there. Not for ever: a pipeline that says nothing is not to hold up
++   * the source buffer. */
++  GST_OBJECT_UNLOCK (self);
++  g_mutex_lock (&self->append_in_flight_lock);
++  gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
++  while (self->append_in_flight && !g_atomic_int_get (&task->cancelled)) {
++    if (!g_cond_wait_until (&self->append_in_flight_cond,
++            &self->append_in_flight_lock, deadline)) {
++      GST_WARNING_OBJECT (self, "an append did not come through in time");
++      break;
++    }
++  }
++  self->append_in_flight = FALSE;
++  g_mutex_unlock (&self->append_in_flight_lock);
++  GST_OBJECT_LOCK (self);
++
++  if (!is_updating (self)) {
++    /* It failed on the way (on_error has said so), or was given up. */
++    goto done;
++  }
++
+   append_successful_unlocked (self, is_ended_unlocked (self));
+ 
+ done:
+@@ -1878,7 +1980,10 @@
+ 
+     GST_TRACE_OBJECT (self, "%s: resume after %u samples",
+         track_id, g_hash_table_size (acc.processed_samples));
+-    gint64 deadline = g_get_monotonic_time () + G_TIME_SPAN_SECOND;
++    /* kweb: this waited a second, and a seek waits for this task to see that it is
++     * cancelled: a seek took a second for every track that had been fed all there
++     * was, before it began. */
++    gint64 deadline = g_get_monotonic_time () + G_TIME_SPAN_SECOND / 50;
+     kweb_media_source_track_buffer_await_new_data_until (buffer, deadline);
+   }
+   g_clear_pointer (&acc.processed_samples, g_hash_table_unref);
+@@ -1935,6 +2040,19 @@
+   g_return_val_if_fail (KWEB_IS_SOURCE_BUFFER (self), FALSE);
+   g_return_val_if_fail (GST_IS_BUFFER (buf), FALSE);
+ 
++  /* kweb: the media source is asked where it is before this takes its own locks. It
++   * was asked with them held, and the media source's lock is one that others hold
++   * while they wait for these (a seek did): both waited for ever. */
++  GstClockTime position = GST_CLOCK_TIME_NONE;
++  GstClockTime duration = GST_CLOCK_TIME_NONE;
++  KwebMediaSource *parent =
++      (KwebMediaSource *) gst_object_get_parent (GST_OBJECT (self));
++  if (parent != NULL) {
++    position = kweb_media_source_get_position (parent);
++    duration = kweb_media_source_get_duration (parent);
++    gst_object_unref (parent);
++  }
++
+   GST_OBJECT_LOCK (self);
+   TRACKS_LOCK (self);
+ 
+@@ -1956,12 +2074,7 @@
+     open_parent_unlocked (self);
+   }
+ 
+-  KwebMediaSource *source = get_media_source_unlocked (self);
+   gsize buffer_size = gst_buffer_get_size (buf);
+-  GstClockTime position = kweb_media_source_get_position (source);
+-  GstClockTime duration = kweb_media_source_get_duration (source);
+-
+-  gst_object_unref (source);
+ 
+   evict_coded_frames_unlocked (self, buffer_size, self->size_limit, position,
+       duration);
+@@ -2077,11 +2190,32 @@
+   return buffered;
+ }
+ 
++/* kweb: whether the source buffer has media from `start` to `end`, by the ranges it
++ * says it has (`buffered`), as the standard has it. The two functions below went by
++ * the frames one by one instead: a time was only "buffered" inside a frame, and a
++ * stream whose frames do not say how long they are (Opus in WebM; they are taken to
++ * be a sixtieth of a second then) has a gap after each. The playback position was
++ * never in a frame of such a stream, and its page was never told it can play. */
++static gboolean
++is_within_buffered_unlocked (KwebSourceBuffer * self, GstClockTime start,
++    GstClockTime end)
++{
++  GArray *ranges = get_buffered_unlocked (self);
++  gboolean within = FALSE;
++  for (guint i = 0; i < ranges->len && !within; i++) {
++    KwebMediaSourceRange *range = &g_array_index (ranges, KwebMediaSourceRange, i);
++    within = range->start <= start && end <= range->end;
++  }
++  g_array_unref (ranges);
++  return within;
++}
++
+ gboolean
+ kweb_source_buffer_is_buffered (KwebSourceBuffer * self, GstClockTime time)
+ {
+   TRACKS_LOCK (self);
+-  gboolean buffered = is_buffered_unlocked (self, time);
++  /* (Not at the very end of a range: there is nothing to play from there.) */
++  gboolean buffered = is_within_buffered_unlocked (self, time, time + 1);
+   TRACKS_UNLOCK (self);
+   return buffered;
+ }
+@@ -2130,6 +2264,14 @@
+ kweb_source_buffer_is_range_buffered (KwebSourceBuffer * self, GstClockTime start,
+     GstClockTime end)
+ {
++  /* kweb: see is_within_buffered_unlocked. */
++  if (TRUE) {
++    TRACKS_LOCK (self);
++    gboolean within = is_within_buffered_unlocked (self, start, end);
++    TRACKS_UNLOCK (self);
++    return within;
++  }
++
+   GHashTableIter iter;
+   gboolean buffered = TRUE;
+   TRACKS_LOCK (self);

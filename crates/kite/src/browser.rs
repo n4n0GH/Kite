@@ -424,6 +424,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "kwebDevToolsScript"]
         fn kweb_dev_tools_script(self: &Browser) -> QString;
+        /// What tells Kite how far a page kweb shows is scrolled, for the scroll bars it
+        /// draws over it (js/kweb_scroll.js, qml/KwebPage.qml). Empty in a Kite without kweb.
+        #[qinvokable]
+        #[cxx_name = "kwebScrollScript"]
+        fn kweb_scroll_script(self: &Browser) -> QString;
         /// The page script applying a plan (js/adblock_content.js).
         #[qinvokable]
         #[cxx_name = "adblockContentScript"]
@@ -2766,6 +2771,9 @@ impl qobject::Browser {
     }
     fn kweb_dev_tools_script(&self) -> QString {
         q(if cfg!(feature = "kweb") { include_str!("js/kweb_devtools.js") } else { "" })
+    }
+    fn kweb_scroll_script(&self) -> QString {
+        q(if cfg!(feature = "kweb") { include_str!("js/kweb_scroll.js") } else { "" })
     }
     fn adblock_content_script(&self) -> QString {
         q(include_str!("js/adblock_content.js"))

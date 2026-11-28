@@ -9,6 +9,11 @@ use std::time::{Duration, Instant};
 
 fn main() {
     env_logger::init();
+    // (KWEB_PTRACE_ANY: any process of the user may attach a debugger to this one, where
+    // the system lets only a parent do so otherwise. For looking at a hang.)
+    if std::env::var_os("KWEB_PTRACE_ANY").is_some() {
+        unsafe { libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0) };
+    }
     let mut args = std::env::args().skip(1);
     let url = args.next().unwrap_or_else(|| "https://example.org/".into());
     let out = args.next().unwrap_or_else(|| "shot.png".into());

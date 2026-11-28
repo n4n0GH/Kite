@@ -1,0 +1,492 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/Cargo.toml b/servo-media-gstreamer/Cargo.toml
+--- a/servo-media-gstreamer/Cargo.toml
++++ b/servo-media-gstreamer/Cargo.toml
+@@ -78,6 +78,10 @@
+ version = "0.25"
+ features = ["v1_18"]
+ 
++# (kweb) Media Source Extensions: GStreamer's Media Source library, as kweb builds it.
++[dependencies.kweb-mse]
++path = "../../../crates/kweb-mse"
++
+ [dependencies.log]
+ version = "0.4.32"
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/lib.rs b/servo-media-gstreamer/lib.rs
+--- a/servo-media-gstreamer/lib.rs
++++ b/servo-media-gstreamer/lib.rs
+@@ -74,6 +74,9 @@
+     ) -> Result<Box<dyn Backend>, ErrorLoadingPlugins<'a>> {
+         gstreamer::init().unwrap();
+ 
++        // (kweb) Media Source Extensions: what kweb's Media Source library can take.
++        servo_media_player::set_source_type_support(kweb_mse::MediaSource::is_type_supported);
++
+         // GStreamer between 1.19.1 and 1.22.7 will not send messages like "end of stream"
+         // to GstPlayer unless there is a GLib main loop running somewhere. We should remove
+         // this workaround when we raise of required version of GStreamer.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/player.rs b/servo-media-gstreamer/player.rs
+--- a/servo-media-gstreamer/player.rs
++++ b/servo-media-gstreamer/player.rs
+@@ -23,7 +23,8 @@
+ use servo_media_player::metadata::Metadata;
+ use servo_media_player::video::VideoFrameRenderer;
+ use servo_media_player::{
+-    PlaybackState, Player, PlayerError, PlayerEvent, SeekLock, SeekLockMsg, StreamType,
++    PlaybackState, Player, PlayerError, PlayerEvent, SeekLock, SeekLockMsg, SourceBufferId,
++    SourceEnd, SourceError, SourceUpdate, StreamType,
+ };
+ use servo_media_streams::registry::{MediaStreamId, get_stream};
+ use servo_media_traits::{BackendMsg, ClientContextId, MediaInstance};
+@@ -120,6 +121,64 @@
+ enum PlayerSource {
+     Seekable(ServoSrc),
+     Stream(ServoMediaStreamSrc),
++    /// (kweb) The source element of a media source.
++    MediaSource(gstreamer::Element),
++}
++
++/// (kweb) What a player made with `StreamType::MediaSource` plays: a media source and
++/// its source buffers, which script feeds through the player's `source_` methods.
++struct PlayerMediaSource {
++    source: kweb_mse::MediaSource,
++    /// By their numbers. A removed one leaves a gap.
++    buffers: Mutex<Vec<Option<kweb_mse::SourceBuffer>>>,
++}
++
++impl PlayerMediaSource {
++    fn buffer(&self, id: SourceBufferId) -> Result<kweb_mse::SourceBuffer, SourceError> {
++        self.buffers
++            .lock()
++            .unwrap()
++            .get(id as usize)
++            .cloned()
++            .flatten()
++            .ok_or_else(|| SourceError::InvalidState("the source buffer was removed".to_owned()))
++    }
++
++    /// What all source buffers have: `HTMLMediaElement.buffered` of an element that
++    /// plays a media source.
++    fn buffered(&self) -> Vec<Range<f64>> {
++        let buffers = self.buffers.lock().unwrap();
++        let mut all: Option<Vec<Range<f64>>> = None;
++        for buffer in buffers.iter().flatten() {
++            let ranges = buffer.buffered();
++            all = Some(match all {
++                None => ranges,
++                Some(all) => {
++                    let mut both = vec![];
++                    for a in &all {
++                        for b in &ranges {
++                            let (start, end) = (a.start.max(b.start), a.end.min(b.end));
++                            if start < end {
++                                both.push(start..end);
++                            }
++                        }
++                    }
++                    both
++                },
++            });
++        }
++        all.unwrap_or_default()
++    }
++}
++
++fn source_error(error: kweb_mse::Error) -> SourceError {
++    match error {
++        kweb_mse::Error::InvalidState(message) => SourceError::InvalidState(message),
++        kweb_mse::Error::Type(message) => SourceError::Type(message),
++        kweb_mse::Error::NotSupported(message) => SourceError::NotSupported(message),
++        kweb_mse::Error::NotFound(message) => SourceError::NotFound(message),
++        kweb_mse::Error::QuotaExceeded(message) => SourceError::QuotaExceeded(message),
++    }
+ }
+ 
+ struct PlayerInner {
+@@ -127,6 +186,9 @@
+     signal_adapter: gstreamer_play::PlaySignalAdapter,
+     source: Option<PlayerSource>,
+     video_sink: gstreamer_app::AppSink,
++    /// (kweb) The element that does a page's volume and mute, when the sound goes to
++    /// the system's output (see `setup`).
++    soft_volume: Option<gstreamer::Element>,
+     input_size: u64,
+     seekable: bool,
+     play_state: gstreamer_play::PlayState,
+@@ -170,7 +232,10 @@
+         }
+ 
+         self.muted.set(muted);
+-        self.player.set_mute(muted);
++        match self.soft_volume.as_ref() {
++            Some(volume) => volume.set_property("mute", muted),
++            None => self.player.set_mute(muted),
++        }
+         Ok(())
+     }
+ 
+@@ -179,7 +244,7 @@
+     }
+ 
+     pub fn set_playback_rate(&mut self, playback_rate: f64) -> Result<(), PlayerError> {
+-        if self.stream_type != StreamType::Seekable {
++        if self.stream_type == StreamType::Stream {
+             return Err(PlayerError::NonSeekableStream);
+         }
+ 
+@@ -259,10 +324,13 @@
+     }
+ 
+     pub fn seek(&mut self, time: f64) -> Result<(), PlayerError> {
+-        if self.stream_type != StreamType::Seekable {
++        if self.stream_type == StreamType::Stream {
+             return Err(PlayerError::NonSeekableStream);
+         }
+-        if let Some(ref metadata) = self.last_metadata &&
++        // (kweb: a media source's length is what script says it is, which the stream
++        // itself may not know.)
++        if self.stream_type != StreamType::MediaSource &&
++            let Some(ref metadata) = self.last_metadata &&
+             let Some(ref duration) = metadata.duration &&
+             duration < &time::Duration::new(time as u64, 0)
+         {
+@@ -282,7 +350,10 @@
+         }
+ 
+         self.volume.set(volume);
+-        self.player.set_volume(volume);
++        match self.soft_volume.as_ref() {
++            Some(element) => element.set_property("volume", volume),
++            None => self.player.set_volume(volume),
++        }
+         Ok(())
+     }
+ 
+@@ -454,6 +525,8 @@
+     /// Whether to enable download buffering. This is only enabled heuristically for some media,
+     /// because it causes issues in certain situations. See <https://github.com/servo/servo/issues/23241>.
+     download_buffering_enabled: AtomicBool,
++    /// (kweb) The media source of a player made with `StreamType::MediaSource`.
++    media_source: Option<Arc<PlayerMediaSource>>,
+ }
+ 
+ impl GStreamerPlayer {
+@@ -486,6 +559,12 @@
+             stream_type,
+             render: Arc::new(Mutex::new(GStreamerRender::new(gl_context))),
+             download_buffering_enabled: AtomicBool::new(false),
++            media_source: (stream_type == StreamType::MediaSource).then(|| {
++                Arc::new(PlayerMediaSource {
++                    source: kweb_mse::MediaSource::new(),
++                    buffers: Mutex::new(vec![]),
++                })
++            }),
+         }
+     }
+ 
+@@ -511,6 +590,7 @@
+ 
+         // FIXME(#282): The progressive downloading breaks playback on Windows and Android.
+         if !cfg!(any(target_os = "windows", target_os = "android")) &&
++            self.media_source.is_none() &&
+             self.download_buffering_enabled.load(Ordering::Relaxed)
+         {
+             // Set player to perform progressive downloading. This will make the
+@@ -544,9 +624,13 @@
+         // Set max size for the player buffer.
+         pipeline.set_property("buffer-size", MAX_BUFFER_SIZE);
+ 
+-        // Set player position interval update to 0.5 seconds.
++        // Set player position interval update to 0.1 seconds.
++        // (kweb: it was 0.5 seconds. A page sees the position move only when it is
++        // told here, and players take a position that stands still for a few of their
++        // own checks to mean that playback has stalled: YouTube showed its "buffering"
++        // wheel over a playing video.)
+         let mut config = player.config();
+-        config.set_position_update_interval(500u32);
++        config.set_position_update_interval(100u32);
+         player
+             .set_config(config)
+             .map_err(|e| PlayerError::Backend(e.to_string()))?;
+@@ -603,6 +687,35 @@
+             );
+         }
+ 
++        // (kweb) How loud a page plays, and whether it is muted, is done here in the
++        // player, by a volume element of its own before the sink. Left to the player's
++        // defaults it is handed to the sink as the loudness of its stream at the sound
++        // server, which is the user's to set (in the system's mixer), and which the
++        // sound server remembers by the stream's name and gives to the next stream of
++        // that name: a page that had played muted left every page after it without
++        // sound, in this and in every other program that plays through GStreamer.
++        //
++        // KWEB_AUDIO_SINK names what the sound goes to instead of the system's output,
++        // as a pipeline description: for tests, which are not to be heard ("fakesink
++        // sync=true" plays to nowhere, at the speed it would be heard).
++        let mut soft_volume = None;
++        if self.audio_renderer.is_none() {
++            let sink = std::env::var("KWEB_AUDIO_SINK")
++                .unwrap_or_else(|_| "autoaudiosink".to_owned());
++            let description = format!("volume name=kweb-volume ! {sink}");
++            match gstreamer::parse::bin_from_description(&description, true) {
++                Ok(bin) => {
++                    soft_volume = bin.by_name("kweb-volume");
++                    pipeline.set_property("audio-sink", &bin);
++                },
++                Err(error) => {
++                    return Err(PlayerError::Backend(format!(
++                        "No audio sink from \"{description}\": {error:?}"
++                    )));
++                },
++            }
++        }
++
+         let video_sink = self.render.lock().unwrap().setup_video_sink(&pipeline)?;
+ 
+         // There's a known bug in gstreamer that may cause a wrong transition
+@@ -627,6 +740,12 @@
+                 })?;
+                 "servosrc://".to_value()
+             },
++            StreamType::MediaSource => {
++                kweb_mse::register().map_err(|error| {
++                    PlayerError::Backend(format!("kwebmsesrc registration error: {error:?}"))
++                })?;
++                format!("{}://", kweb_mse::SCHEME).to_value()
++            },
+         };
+         player.set_property("uri", &uri);
+ 
+@@ -640,6 +759,7 @@
+             signal_adapter: signal_adapter.clone(),
+             source: None,
+             video_sink,
++            soft_volume,
+             input_size: 0,
+             seekable: true,
+             play_state: gstreamer_play::PlayState::Stopped,
+@@ -656,6 +776,12 @@
+ 
+         let inner = self.inner.borrow();
+         let inner = inner.as_ref().unwrap();
++        if let Some(media_source) = self.media_source.as_ref() {
++            let observer = self.observer.clone();
++            media_source.source.connect_open(move || {
++                let _ = notify!(observer, PlayerEvent::SourceOpen);
++            });
++        }
+         let observer = self.observer.clone();
+         // Handle `end-of-stream` signal.
+         signal_adapter.connect_end_of_stream(move |_| {
+@@ -832,11 +958,29 @@
+             let sender_clone = sender.clone();
+             let is_ready_clone = self.is_ready.clone();
+             let observer = self.observer.clone();
++            let media_source = self.media_source.clone();
+             pipeline.connect("source-setup", false, move |args| {
+                 let source = args[1].get::<gstreamer::Element>().unwrap();
+ 
+                 let mut inner = inner_clone.lock().unwrap();
+                 let source = match inner.stream_type {
++                    StreamType::MediaSource => {
++                        // (kweb) The element is the media source's own: the media source
++                        // opens on it, and says what it has around the playback position.
++                        let media_source = media_source
++                            .as_ref()
++                            .expect("A player for a media source has one");
++                        let observer_ = observer.clone();
++                        kweb_mse::connect_source_ready_state(&source, move |state| {
++                            let _ = notify!(observer_, PlayerEvent::SourceReadyState(state));
++                        });
++                        media_source.source.attach(&source);
++                        let sender_clone = sender.clone();
++                        is_ready_clone.call_once(|| {
++                            let _ = notify!(sender_clone, Ok(()));
++                        });
++                        PlayerSource::MediaSource(source)
++                    },
+                     StreamType::Seekable => {
+                         let servosrc = source
+                             .dynamic_cast::<ServoSrc>()
+@@ -999,8 +1143,38 @@
+     inner_player_proxy!(seek, time, f64);
+     inner_player_proxy!(set_volume, volume, f64);
+     inner_player_proxy_getter!(volume, f64, DEFAULT_VOLUME);
+-    inner_player_proxy_getter!(buffered, Vec<Range<f64>>, DEFAULT_TIME_RANGES);
+-    inner_player_proxy_getter!(seekable, Vec<Range<f64>>, DEFAULT_TIME_RANGES);
++
++    fn buffered(&self) -> Vec<Range<f64>> {
++        if let Some(media_source) = self.media_source.as_ref() {
++            return media_source.buffered();
++        }
++        if self.setup().is_err() {
++            return DEFAULT_TIME_RANGES;
++        }
++        let inner = self.inner.borrow();
++        let inner = inner.as_ref().unwrap().lock().unwrap();
++        inner.buffered()
++    }
++
++    fn seekable(&self) -> Vec<Range<f64>> {
++        if let Some(media_source) = self.media_source.as_ref() {
++            // (As the standard has it for a media source: all of a known length, else
++            // up to where the buffers end.)
++            let duration = media_source.source.duration();
++            let end = if duration.is_finite() {
++                duration
++            } else {
++                media_source.buffered().last().map_or(0.0, |range| range.end)
++            };
++            return if end > 0.0 { vec![0.0..end] } else { vec![] };
++        }
++        if self.setup().is_err() {
++            return DEFAULT_TIME_RANGES;
++        }
++        let inner = self.inner.borrow();
++        let inner = inner.as_ref().unwrap().lock().unwrap();
++        inner.seekable()
++    }
+     inner_player_proxy!(set_stream, stream, &MediaStreamId, only_stream, bool);
+     inner_player_proxy!(set_audio_track, stream_index, i32, enabled, bool);
+     inner_player_proxy!(set_video_track, stream_index, i32, enabled, bool);
+@@ -1019,6 +1193,140 @@
+     fn render_use_gl(&self) -> bool {
+         self.render.lock().unwrap().is_gl()
+     }
++
++    // (kweb) Media Source Extensions.
++
++    fn source_add_buffer(&self, content_type: &str) -> Result<SourceBufferId, SourceError> {
++        let media_source = self.media_source()?;
++        let buffer = media_source
++            .source
++            .add_source_buffer(content_type)
++            .map_err(source_error)?;
++        let mut buffers = media_source.buffers.lock().unwrap();
++        let id = buffers.len() as SourceBufferId;
++        let observer = self.observer.clone();
++        buffer.connect_update(move |update| {
++            let update = match update {
++                kweb_mse::Update::Start => SourceUpdate::Start,
++                kweb_mse::Update::Done => SourceUpdate::Done,
++                kweb_mse::Update::Error => SourceUpdate::Error,
++                kweb_mse::Update::Abort => SourceUpdate::Abort,
++                kweb_mse::Update::End => SourceUpdate::End,
++            };
++            let _ = notify!(observer, PlayerEvent::SourceBufferUpdate(id, update));
++        });
++        buffers.push(Some(buffer));
++        Ok(id)
++    }
++
++    fn source_remove_buffer(&self, id: SourceBufferId) -> Result<(), SourceError> {
++        let media_source = self.media_source()?;
++        let buffer = media_source.buffer(id)?;
++        media_source
++            .source
++            .remove_source_buffer(&buffer)
++            .map_err(source_error)?;
++        media_source.buffers.lock().unwrap()[id as usize] = None;
++        Ok(())
++    }
++
++    fn source_append(&self, id: SourceBufferId, data: Vec<u8>) -> Result<(), SourceError> {
++        self.media_source()?
++            .buffer(id)?
++            .append(data)
++            .map_err(source_error)
++    }
++
++    fn source_abort(&self, id: SourceBufferId) -> Result<(), SourceError> {
++        self.media_source()?.buffer(id)?.abort().map_err(source_error)
++    }
++
++    fn source_remove(&self, id: SourceBufferId, start: f64, end: f64) -> Result<(), SourceError> {
++        self.media_source()?
++            .buffer(id)?
++            .remove(start, end)
++            .map_err(source_error)
++    }
++
++    fn source_buffered(&self, id: SourceBufferId) -> Vec<Range<f64>> {
++        self.media_source()
++            .and_then(|media_source| media_source.buffer(id))
++            .map(|buffer| buffer.buffered())
++            .unwrap_or_default()
++    }
++
++    fn source_set_timestamp_offset(
++        &self,
++        id: SourceBufferId,
++        offset: f64,
++    ) -> Result<(), SourceError> {
++        self.media_source()?
++            .buffer(id)?
++            .set_timestamp_offset(offset)
++            .map_err(source_error)
++    }
++
++    fn source_set_append_window(
++        &self,
++        id: SourceBufferId,
++        start: f64,
++        end: f64,
++    ) -> Result<(), SourceError> {
++        self.media_source()?
++            .buffer(id)?
++            .set_append_window(start, end)
++            .map_err(source_error)
++    }
++
++    fn source_set_sequence_mode(
++        &self,
++        id: SourceBufferId,
++        sequence: bool,
++    ) -> Result<(), SourceError> {
++        self.media_source()?
++            .buffer(id)?
++            .set_sequence_mode(sequence)
++            .map_err(source_error)
++    }
++
++    fn source_change_type(&self, id: SourceBufferId, content_type: &str) -> Result<(), SourceError> {
++        self.media_source()?
++            .buffer(id)?
++            .change_type(content_type)
++            .map_err(source_error)
++    }
++
++    fn source_duration(&self) -> f64 {
++        self.media_source()
++            .map_or(f64::NAN, |media_source| media_source.source.duration())
++    }
++
++    fn source_set_duration(&self, duration: f64) -> Result<(), SourceError> {
++        self.media_source()?
++            .source
++            .set_duration(duration)
++            .map_err(source_error)
++    }
++
++    fn source_end_of_stream(&self, how: SourceEnd) -> Result<(), SourceError> {
++        self.media_source()?
++            .source
++            .end_of_stream(match how {
++                SourceEnd::Complete => kweb_mse::EndOfStream::Complete,
++                SourceEnd::NetworkError => kweb_mse::EndOfStream::NetworkError,
++                SourceEnd::DecodeError => kweb_mse::EndOfStream::DecodeError,
++            })
++            .map_err(source_error)
++    }
++}
++
++impl GStreamerPlayer {
++    /// (kweb) The media source this player plays, when it was made for one.
++    fn media_source(&self) -> Result<&Arc<PlayerMediaSource>, SourceError> {
++        self.media_source
++            .as_ref()
++            .ok_or_else(|| SourceError::NotSupported("this player has no media source".to_owned()))
++    }
+ }
+ 
+ impl MediaInstance for GStreamerPlayer {

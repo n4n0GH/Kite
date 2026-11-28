@@ -1,0 +1,19 @@
+[package]
+name = "kweb-mse"
+version.workspace = true
+edition.workspace = true
+# The library in gst-mse/ is GStreamer's, LGPL-2.1-or-later; what is around it is Kite's.
+license = "GPL-3.0-or-later AND LGPL-2.1-or-later"
+description = "Media Source Extensions for kweb: GStreamer's Media Source library, with kweb's fixes, built in"
+
+[dependencies]
+glib = "0.22"
+gstreamer = "0.25"
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"
+
+[dev-dependencies]
+# (For the msetest example.)
+gstreamer-play = "0.25"

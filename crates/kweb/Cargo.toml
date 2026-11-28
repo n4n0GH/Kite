@@ -5,6 +5,13 @@ edition.workspace = true
 license.workspace = true
 description = "kweb — Kite's web engine, built on Servo"
 
+[features]
+# Sound and video, played by GStreamer (Servo's media backend). Needs GStreamer's
+# development files to build (gstreamer, plugins-base and plugins-bad) and its plugins
+# to play anything. Without this feature a page's <audio> and <video> stay silent.
+default = ["media"]
+media = ["servo/media-gstreamer"]
+
 [dependencies]
 # Without default features: no multiprocess, developer tools server or clipboard yet.
 # "bundled" carries Servo's resource files inside the binary.
@@ -26,3 +33,5 @@ http = "1"
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
 env_logger = "0.11"
+# (For the shot example: to let a debugger attach to it when it hangs.)
+libc = "0.2"

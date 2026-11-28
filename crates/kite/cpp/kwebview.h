@@ -9,10 +9,12 @@
 // kweb calls back from its own thread (notify); all that does is queue pump() here.
 #pragma once
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
 #include <QJSValue>
 #include <QQuickItem>
+#include <QTimer>
 #include <QUrl>
 #include <QtQml/qqmlregistration.h>
 
@@ -39,6 +41,9 @@ class KwebView : public QQuickItem
     // of a new one. Set before the item is complete.
     Q_PROPERTY(QString adopt READ adopt WRITE setAdopt)
     Q_PROPERTY(bool crashed READ crashed NOTIFY crashedChanged)
+    // Whether a notch of the mouse wheel moves the page in an eased glide instead of one
+    // jump ("web.smoothScrolling", as for QtWebEngine's pages).
+    Q_PROPERTY(bool smoothScrolling MEMBER m_smoothScrolling)
 
 public:
     explicit KwebView(QQuickItem *parent = nullptr);
@@ -157,6 +162,7 @@ private:
     void resizeView();
     qreal scale() const;
     void key(QKeyEvent *event, bool down);
+    void wheelStep();
     void button(QMouseEvent *event, bool down);
 
     KwebHandle *m_view = nullptr;
@@ -175,4 +181,11 @@ private:
     QImage m_frame;
     bool m_frameNew = false;
     QHash<quint64, QJSValue> m_callbacks;
+    // What of the wheel's notches the page has not been moved by yet (in its own
+    // pixels), where the pointer was, and what hands it over bit by bit.
+    bool m_smoothScrolling = true;
+    QPointF m_wheelLeft;
+    QPointF m_wheelAt;
+    QTimer m_wheelTimer;
+    QElapsedTimer m_wheelClock;
 };

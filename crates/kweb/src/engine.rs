@@ -91,9 +91,16 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     preferences.dom_fontface_enabled = true;
     preferences.dom_web_animations_enabled = true;
     preferences.dom_exec_command_enabled = true;
+    // (A canvas that is not in the page, for drawing ahead or in a worker. Servo passes
+    // four fifths of the standard's tests for it.)
+    preferences.dom_offscreen_canvas_enabled = true;
     preferences.layout_css_columns_enabled = true;
     preferences.layout_css_container_queries_enabled = true;
     preferences.layout_css_font_variations_enabled = true;
+    // What Servo has and leaves off as not finished: `backdrop-filter` and vertical
+    // writing modes. Pages use them, and both are drawn.
+    preferences.layout_css_backdrop_filter_enabled = true;
+    preferences.layout_css_writing_mode_enabled = true;
     if let Some(user_agent) = &config.user_agent {
         preferences.user_agent = user_agent.clone();
     }
@@ -102,6 +109,22 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // CSS masks (`mask-image`): Servo's style engine has them behind a switch that Servo
     // itself never sets. kweb's patch to Servo's layout paints them.
     stylo_static_prefs::set_pref!("layout.css.masking.enabled", true);
+    // `:has()` and `:nth-child(… of …)`: also behind switches Servo never sets. A style
+    // rule with a selector the engine does not know is dropped whole, with all its
+    // other selectors: YouTube's rule for the space between suggested videos went that
+    // way. kweb's patch to Servo's script crate restyles what a `:has()` hangs on when
+    // the page changes below it.
+    stylo_static_prefs::set_pref!("layout.css.has-selector.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.nth-child-of.enabled", true);
+    // `@scope` and `@starting-style`: the style engine's own work, behind switches too.
+    // `text-overflow` and `line-clamp`: known to the style engine and left off because
+    // Servo's layout did nothing with them. kweb's patch to the layout does: a line that
+    // is cut short ends with an ellipsis.
+    stylo_static_prefs::set_pref!("layout.css.text-overflow.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.line-clamp.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.zoom.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.starting-style-at-rules.enabled", true);
 
     let mut protocols = servo::protocol_handler::ProtocolRegistry::default();
     for (scheme, handler) in &config.schemes {

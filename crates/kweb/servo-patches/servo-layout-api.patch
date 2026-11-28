@@ -1,0 +1,129 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout-api/lib.rs b/servo-layout-api/lib.rs
+--- a/servo-layout-api/lib.rs
++++ b/servo-layout-api/lib.rs
+@@ -391,6 +391,14 @@
+         exclude_transform_and_inline: bool,
+     ) -> Option<Rect<Au, CSSPixel>>;
+     fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec;
++    /// (kweb) Where the text of a text node is: a rectangle for each stretch of it on a
++    /// line, cut down to the characters of `range` (offsets into the node's own text).
++    /// An empty range gives where a caret at that offset would be, with no width.
++    fn query_text_rects(
++        &self,
++        node: TrustedNodeAddress,
++        range: std::ops::Range<Utf32CodeUnits>,
++    ) -> CSSPixelRectVec;
+     fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel>;
+     fn query_current_css_zoom(&self, node: TrustedNodeAddress) -> f32;
+     fn query_element_inner_outer_text(&self, node: TrustedNodeAddress) -> String;
+@@ -411,6 +419,16 @@
+         animation_timeline_value: f64,
+     ) -> String;
+ 
++    /// (kweb) The computed style of each of these elements, worked out now for one that
++    /// has none (what is inside something that is not displayed is not styled until it
++    /// is asked for). For the copy an `<svg>` is drawn from.
++    fn query_element_styles(
++        &self,
++        nodes: &[TrustedNodeAddress],
++        animations: DocumentAnimationSet,
++        animation_timeline_value: f64,
++    ) -> Vec<Option<ServoArc<ComputedValues>>>;
++
+     fn query_accesskit_node(&self, node: TrustedNodeAddress) -> Option<accesskit::Node>;
+ 
+     fn query_resolved_font_style(
+@@ -584,7 +602,8 @@
+     Element(UntrustedNodeAddress, AxesOverflow),
+ }
+ 
+-#[derive(Debug, PartialEq)]
++// (kweb: Clone, for the second layout that container queries ask for.)
++#[derive(Clone, Debug, PartialEq)]
+ pub enum QueryMsg {
+     BoxArea,
+     BoxAreas,
+@@ -614,7 +633,8 @@
+ /// Please do not add any other types of reflows. In general, all reflow should
+ /// go through the *update the rendering* step of the HTML specification. Exceptions
+ /// should have careful review.
+-#[derive(Debug, PartialEq)]
++// (kweb: Clone, for the second layout that container queries ask for.)
++#[derive(Clone, Debug, PartialEq)]
+ pub enum ReflowGoal {
+     /// A reflow has been requesting by the *update the rendering* step of the HTML
+     /// event loop. This nominally driven by the display's VSync.
+@@ -662,9 +682,73 @@
+     }
+ }
+ 
++/// (kweb) How large the containers of container queries are: what the layout found
++/// when it last laid them out, for the style engine to answer `@container` by.
++///
++/// Style comes before layout, so a container's size is known a pass late. The layout
++/// says which containers changed size ([`ReflowResult::container_sizes_changed`]), and
++/// script has what is inside them styled again and laid out again.
++pub mod container_sizes {
++    use std::sync::LazyLock;
++    use std::sync::atomic::{AtomicBool, Ordering};
++
++    use app_units::Au;
++    use parking_lot::RwLock;
++    use rustc_hash::{FxHashMap, FxHashSet};
++    use style::dom::OpaqueNode;
++
++    static SIZES: LazyLock<RwLock<FxHashMap<OpaqueNode, (Au, Au)>>> =
++        LazyLock::new(Default::default);
++    /// Whether any style has asked for a container's size: before that the layout has
++    /// no need to look for containers.
++    static ASKED: AtomicBool = AtomicBool::new(false);
++
++    /// The width and height of the content box of a container, for the style engine.
++    pub fn get(node: OpaqueNode) -> Option<(Au, Au)> {
++        ASKED.store(true, Ordering::Relaxed);
++        SIZES.read().get(&node).copied()
++    }
++
++    pub fn asked() -> bool {
++        ASKED.load(Ordering::Relaxed)
++    }
++
++    /// After a layout: `now` is every container of one document and its size, `known`
++    /// the containers this document had the last time. Returns those whose size is new.
++    pub fn update(
++        known: &mut FxHashSet<OpaqueNode>,
++        now: FxHashMap<OpaqueNode, (Au, Au)>,
++    ) -> Vec<OpaqueNode> {
++        let mut sizes = SIZES.write();
++        for gone in known.iter().filter(|node| !now.contains_key(node)) {
++            sizes.remove(gone);
++        }
++        let mut changed = vec![];
++        for (node, size) in &now {
++            if sizes.insert(*node, *size) != Some(*size) {
++                changed.push(*node);
++            }
++        }
++        *known = now.into_keys().collect();
++        changed
++    }
++
++    /// A document goes: so do its containers.
++    pub fn forget(known: &FxHashSet<OpaqueNode>) {
++        let mut sizes = SIZES.write();
++        for node in known {
++            sizes.remove(node);
++        }
++    }
++}
++
+ /// Information derived from a layout pass that needs to be returned to the script thread.
+ #[derive(Default)]
+ pub struct ReflowResult {
++    /// (kweb) The containers of container queries whose size this layout found to be
++    /// another than the styles were worked out with: what is inside them is to be
++    /// styled and laid out again. See [`container_sizes`].
++    pub container_sizes_changed: Vec<UntrustedNodeAddress>,
+     /// The phases that were run during this reflow.
+     pub reflow_phases_run: ReflowPhasesRun,
+     pub reflow_statistics: ReflowStatistics,

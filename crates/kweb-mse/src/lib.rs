@@ -1,0 +1,376 @@
+//! Media Source Extensions for kweb: what a page's `MediaSource` and `SourceBuffer`
+//! objects stand on.
+//!
+//! A page hands over a stream piece by piece (`SourceBuffer.appendBuffer`). Something
+//! has to take the pieces apart into frames, keep the frames by their time, say which
+//! stretches of time it has, and feed a player from them wherever it plays or seeks to.
+//! GStreamer has a library for exactly that, written to the Media Source standard. kweb
+//! builds its own copy of it into itself (`gst-mse/`, made by `vendor.sh`), for two
+//! reasons: the library as released locks up as soon as a page has two source buffers,
+//! which every page with sound and picture apart has (README.md has kweb's changes); and
+//! a system may not have the library at all, or an older one.
+//!
+//! The copy's names start with `Kweb` where GStreamer's start with `Gst`, and its source
+//! element answers to `kwebmse://`, so a system's copy can be in the same process.
+//!
+//! What is here is that library's interface as Rust: [`MediaSource`], [`SourceBuffer`]
+//! and what is to be known of the source element ([`register`], [`source_ready_state`]).
+
+use std::ffi::{CString, c_char, c_int, c_uint};
+use std::ops::Range;
+use std::sync::Once;
+
+use glib::prelude::*;
+use glib::translate::*;
+use gstreamer as gst;
+
+mod ffi {
+    use super::*;
+    use glib::ffi::{GArray, GError, GType, gboolean};
+    use glib::gobject_ffi::GObject;
+
+    /// A stretch of time a source buffer has, in nanoseconds.
+    #[repr(C)]
+    pub struct Interval {
+        pub start: u64,
+        pub end: u64,
+    }
+
+    unsafe extern "C" {
+        pub fn kweb_mse_src_get_type() -> GType;
+        pub fn kweb_mse_src_get_ready_state(element: *mut gst::ffi::GstElement) -> c_int;
+
+        pub fn kweb_media_source_new() -> *mut GObject;
+        pub fn kweb_media_source_is_type_supported(kind: *const c_char) -> gboolean;
+        pub fn kweb_media_source_attach(source: *mut GObject, element: *mut gst::ffi::GstElement);
+        pub fn kweb_media_source_detach(source: *mut GObject);
+        pub fn kweb_media_source_get_duration(source: *mut GObject) -> u64;
+        pub fn kweb_media_source_set_duration(source: *mut GObject, duration: u64, error: *mut *mut GError) -> gboolean;
+        pub fn kweb_media_source_add_source_buffer(source: *mut GObject, kind: *const c_char, error: *mut *mut GError) -> *mut GObject;
+        pub fn kweb_media_source_remove_source_buffer(source: *mut GObject, buffer: *mut GObject, error: *mut *mut GError) -> gboolean;
+        pub fn kweb_media_source_end_of_stream(source: *mut GObject, eos_error: c_int, error: *mut *mut GError) -> gboolean;
+
+        pub fn kweb_source_buffer_append_buffer(buffer: *mut GObject, data: *mut gst::ffi::GstBuffer, error: *mut *mut GError) -> gboolean;
+        pub fn kweb_source_buffer_abort(buffer: *mut GObject, error: *mut *mut GError) -> gboolean;
+        pub fn kweb_source_buffer_remove(buffer: *mut GObject, start: u64, end: u64, error: *mut *mut GError) -> gboolean;
+        pub fn kweb_source_buffer_get_updating(buffer: *mut GObject) -> gboolean;
+        pub fn kweb_source_buffer_get_buffered(buffer: *mut GObject, error: *mut *mut GError) -> *mut GArray;
+        pub fn kweb_source_buffer_set_timestamp_offset(buffer: *mut GObject, offset: u64, error: *mut *mut GError) -> gboolean;
+        pub fn kweb_source_buffer_set_append_window_start(buffer: *mut GObject, start: u64, error: *mut *mut GError) -> gboolean;
+        pub fn kweb_source_buffer_set_append_window_end(buffer: *mut GObject, end: u64, error: *mut *mut GError) -> gboolean;
+        pub fn kweb_source_buffer_set_append_mode(buffer: *mut GObject, mode: c_uint, error: *mut *mut GError) -> gboolean;
+        pub fn kweb_source_buffer_change_content_type(buffer: *mut GObject, kind: *const c_char, error: *mut *mut GError) -> gboolean;
+    }
+}
+
+/// The scheme of the address a player is given to play a media source: `kwebmse://`.
+pub const SCHEME: &str = "kwebmse";
+
+/// Makes the source element known to GStreamer, so that a player given a `kwebmse://`
+/// address makes one. To be called once GStreamer is initialised; calling it again does
+/// nothing.
+pub fn register() -> Result<(), glib::BoolError> {
+    static ONCE: Once = Once::new();
+    let mut result = Ok(());
+    ONCE.call_once(|| {
+        result = gst::Element::register(None, "kwebmsesrc", gst::Rank::PRIMARY, unsafe {
+            glib::Type::from_glib(ffi::kweb_mse_src_get_type())
+        });
+    });
+    result
+}
+
+/// Whether an element (the one a player made for a `kwebmse://` address) is the source
+/// element a [`MediaSource`] attaches to.
+pub fn is_source(element: &gst::Element) -> bool {
+    element.type_() == unsafe { glib::Type::from_glib(ffi::kweb_mse_src_get_type()) }
+}
+
+/// How much of the media around the playback position a source element has: 0 nothing,
+/// 1 what the media is (its tracks), 2 the frame at the position, 3 some more, 4 enough
+/// to play on. The numbers are `HTMLMediaElement.readyState`'s.
+pub fn source_ready_state(element: &gst::Element) -> u8 {
+    debug_assert!(is_source(element));
+    unsafe { ffi::kweb_mse_src_get_ready_state(element.to_glib_none().0) as u8 }
+}
+
+/// Calls `callback` whenever [`source_ready_state`] of the element changes. From a
+/// thread of GStreamer's.
+pub fn connect_source_ready_state(element: &gst::Element, callback: impl Fn(u8) + Send + Sync + 'static) {
+    element.connect_notify(Some("ready-state"), move |element, _| callback(source_ready_state(element)));
+}
+
+fn seconds(nanoseconds: u64) -> f64 {
+    nanoseconds as f64 / 1e9
+}
+
+/// A time as the library takes it. `None` for what it has no way to say: not a number,
+/// negative.
+fn nanoseconds(seconds: f64) -> Option<u64> {
+    (seconds.is_finite() && seconds >= 0.0).then(|| (seconds * 1e9).round() as u64)
+}
+
+unsafe fn outcome(done: glib::ffi::gboolean, error: *mut glib::ffi::GError) -> Result<(), Error> {
+    if error.is_null() {
+        return if done != glib::ffi::GFALSE { Ok(()) } else { Err(Error::InvalidState("refused".into())) };
+    }
+    let error: glib::Error = unsafe { from_glib_full(error) };
+    Err(Error::of(&error))
+}
+
+/// Why the library refused something. The kinds are the standard's exceptions.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Error {
+    InvalidState(String),
+    Type(String),
+    NotSupported(String),
+    NotFound(String),
+    QuotaExceeded(String),
+}
+
+impl Error {
+    fn of(error: &glib::Error) -> Self {
+        let message = error.message().to_owned();
+        // (The numbers of KwebMediaSourceError.)
+        match unsafe { (*error.as_ptr()).code } {
+            1 => Error::Type(message),
+            2 => Error::NotSupported(message),
+            3 => Error::NotFound(message),
+            4 => Error::QuotaExceeded(message),
+            _ => Error::InvalidState(message),
+        }
+    }
+}
+
+/// How a stream ends: as it should, or cut short by an error.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EndOfStream {
+    Complete,
+    NetworkError,
+    DecodeError,
+}
+
+/// What a page's `MediaSource` stands on. It is closed until [`MediaSource::attach`]ed
+/// to a source element, then open: source buffers can be added and fed.
+#[derive(Clone, Debug)]
+pub struct MediaSource(glib::Object);
+
+// (The library's objects are GStreamer objects: made to be used from any thread.)
+unsafe impl Send for MediaSource {}
+unsafe impl Sync for MediaSource {}
+unsafe impl Send for SourceBuffer {}
+unsafe impl Sync for SourceBuffer {}
+
+impl Default for MediaSource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MediaSource {
+    pub fn new() -> Self {
+        Self(unsafe { from_glib_full(ffi::kweb_media_source_new()) })
+    }
+
+    fn raw(&self) -> *mut glib::gobject_ffi::GObject {
+        self.0.as_ptr()
+    }
+
+    /// Whether the library can take a stream of this type apart and there is a decoder
+    /// for what is in it (`MediaSource.isTypeSupported`).
+    pub fn is_type_supported(kind: &str) -> bool {
+        let Ok(kind) = CString::new(kind) else {
+            return false;
+        };
+        unsafe { ffi::kweb_media_source_is_type_supported(kind.as_ptr()) != glib::ffi::GFALSE }
+    }
+
+    /// Opens the media source on a source element ([`is_source`]). `on-source-open`
+    /// follows.
+    pub fn attach(&self, element: &gst::Element) {
+        assert!(is_source(element));
+        unsafe { ffi::kweb_media_source_attach(self.raw(), element.to_glib_none().0) }
+    }
+
+    pub fn detach(&self) {
+        unsafe { ffi::kweb_media_source_detach(self.raw()) }
+    }
+
+    /// Calls `callback` when the media source has opened. From a thread of the
+    /// library's, as all callbacks here.
+    pub fn connect_open(&self, callback: impl Fn() + Send + Sync + 'static) {
+        self.0.connect("on-source-open", false, move |_| {
+            callback();
+            None
+        });
+    }
+
+    /// In seconds; not a number while unknown.
+    pub fn duration(&self) -> f64 {
+        match unsafe { ffi::kweb_media_source_get_duration(self.raw()) } {
+            u64::MAX => f64::NAN,
+            duration => seconds(duration),
+        }
+    }
+
+    pub fn set_duration(&self, duration: f64) -> Result<(), Error> {
+        // (Infinity, a stream without an end, is the library's "none".)
+        let duration = if duration == f64::INFINITY { Some(u64::MAX) } else { nanoseconds(duration) };
+        let Some(duration) = duration else {
+            return Err(Error::Type("not a duration".into()));
+        };
+        let mut error = std::ptr::null_mut();
+        unsafe { outcome(ffi::kweb_media_source_set_duration(self.raw(), duration, &mut error), error) }
+    }
+
+    pub fn add_source_buffer(&self, kind: &str) -> Result<SourceBuffer, Error> {
+        let kind = CString::new(kind).map_err(|_| Error::Type("not a type".into()))?;
+        let mut error = std::ptr::null_mut();
+        let buffer = unsafe { ffi::kweb_media_source_add_source_buffer(self.raw(), kind.as_ptr(), &mut error) };
+        if buffer.is_null() {
+            return Err(unsafe { outcome(glib::ffi::GFALSE, error) }.unwrap_err());
+        }
+        Ok(SourceBuffer(unsafe { from_glib_full(buffer) }))
+    }
+
+    pub fn remove_source_buffer(&self, buffer: &SourceBuffer) -> Result<(), Error> {
+        let mut error = std::ptr::null_mut();
+        unsafe { outcome(ffi::kweb_media_source_remove_source_buffer(self.raw(), buffer.raw(), &mut error), error) }
+    }
+
+    pub fn end_of_stream(&self, how: EndOfStream) -> Result<(), Error> {
+        let how = match how {
+            EndOfStream::Complete => 0,
+            EndOfStream::NetworkError => 1,
+            EndOfStream::DecodeError => 2,
+        };
+        let mut error = std::ptr::null_mut();
+        unsafe { outcome(ffi::kweb_media_source_end_of_stream(self.raw(), how, &mut error), error) }
+    }
+}
+
+/// What became of something a source buffer was given to do (an append, a removal).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Update {
+    /// It has begun.
+    Start,
+    /// It is done.
+    Done,
+    /// It failed: what was appended is not what the buffer's type says.
+    Error,
+    /// It was given up ([`SourceBuffer::abort`]).
+    Abort,
+    /// It is over, however it went. Follows one of the three before.
+    End,
+}
+
+/// What a page's `SourceBuffer` stands on: one stream of a media source, fed in pieces.
+#[derive(Clone, Debug)]
+pub struct SourceBuffer(glib::Object);
+
+impl SourceBuffer {
+    fn raw(&self) -> *mut glib::gobject_ffi::GObject {
+        self.0.as_ptr()
+    }
+
+    /// Calls `callback` for each step of an append.
+    pub fn connect_update(&self, callback: impl Fn(Update) + Send + Sync + 'static) {
+        let callback = std::sync::Arc::new(callback);
+        for (signal, update) in [
+            ("on-update-start", Update::Start),
+            ("on-update", Update::Done),
+            ("on-error", Update::Error),
+            ("on-abort", Update::Abort),
+            ("on-update-end", Update::End),
+        ] {
+            let callback = callback.clone();
+            self.0.connect(signal, false, move |_| {
+                callback(update);
+                None
+            });
+        }
+    }
+
+    /// Hands over the next piece of the stream. It is taken in the background:
+    /// [`Update`]s follow.
+    pub fn append(&self, data: Vec<u8>) -> Result<(), Error> {
+        let data = gst::Buffer::from_slice(data);
+        let mut error = std::ptr::null_mut();
+        unsafe { outcome(ffi::kweb_source_buffer_append_buffer(self.raw(), data.into_glib_ptr(), &mut error), error) }
+    }
+
+    pub fn abort(&self) -> Result<(), Error> {
+        let mut error = std::ptr::null_mut();
+        unsafe { outcome(ffi::kweb_source_buffer_abort(self.raw(), &mut error), error) }
+    }
+
+    /// Takes out the media from `start` to `end` (infinity: to the end), in whole
+    /// groups of frames. [`Update`]s follow, as for an append.
+    pub fn remove(&self, start: f64, end: f64) -> Result<(), Error> {
+        let (Some(start), Some(end)) = (nanoseconds(start), if end == f64::INFINITY { Some(u64::MAX) } else { nanoseconds(end) }) else {
+            return Err(Error::Type("not a time".into()));
+        };
+        let mut error = std::ptr::null_mut();
+        unsafe { outcome(ffi::kweb_source_buffer_remove(self.raw(), start, end, &mut error), error) }
+    }
+
+    /// Whether an append is under way.
+    pub fn updating(&self) -> bool {
+        unsafe { ffi::kweb_source_buffer_get_updating(self.raw()) != glib::ffi::GFALSE }
+    }
+
+    /// The stretches of time the buffer has media for, in seconds, in order.
+    pub fn buffered(&self) -> Vec<Range<f64>> {
+        unsafe {
+            let mut error = std::ptr::null_mut();
+            let array = ffi::kweb_source_buffer_get_buffered(self.raw(), &mut error);
+            if !error.is_null() {
+                glib::ffi::g_error_free(error);
+            }
+            if array.is_null() {
+                return vec![];
+            }
+            let intervals = std::slice::from_raw_parts((*array).data as *const ffi::Interval, (*array).len as usize);
+            let ranges = intervals.iter().map(|interval| seconds(interval.start)..seconds(interval.end)).collect();
+            glib::ffi::g_array_unref(array);
+            ranges
+        }
+    }
+
+    /// Moves what is appended from here on by so many seconds. (Not backwards: the
+    /// library has no negative times.)
+    pub fn set_timestamp_offset(&self, offset: f64) -> Result<(), Error> {
+        let Some(offset) = nanoseconds(offset) else {
+            return Err(Error::NotSupported("a negative offset".into()));
+        };
+        let mut error = std::ptr::null_mut();
+        unsafe { outcome(ffi::kweb_source_buffer_set_timestamp_offset(self.raw(), offset, &mut error), error) }
+    }
+
+    /// The stretch of time outside of which appended frames are dropped. An end of
+    /// infinity for none.
+    pub fn set_append_window(&self, start: f64, end: f64) -> Result<(), Error> {
+        let (Some(start), Some(end)) = (nanoseconds(start), if end == f64::INFINITY { Some(u64::MAX) } else { nanoseconds(end) }) else {
+            return Err(Error::Type("not a time".into()));
+        };
+        let mut error = std::ptr::null_mut();
+        unsafe {
+            outcome(ffi::kweb_source_buffer_set_append_window_start(self.raw(), start, &mut error), error)?;
+            let mut error = std::ptr::null_mut();
+            outcome(ffi::kweb_source_buffer_set_append_window_end(self.raw(), end, &mut error), error)
+        }
+    }
+
+    /// Whether pieces follow one another in time whatever their own times say
+    /// (`mode = "sequence"`), or are placed by their own times ("segments").
+    pub fn set_sequence_mode(&self, sequence: bool) -> Result<(), Error> {
+        let mut error = std::ptr::null_mut();
+        unsafe { outcome(ffi::kweb_source_buffer_set_append_mode(self.raw(), sequence as c_uint, &mut error), error) }
+    }
+
+    pub fn change_type(&self, kind: &str) -> Result<(), Error> {
+        let kind = CString::new(kind).map_err(|_| Error::Type("not a type".into()))?;
+        let mut error = std::ptr::null_mut();
+        unsafe { outcome(ffi::kweb_source_buffer_change_content_type(self.raw(), kind.as_ptr(), &mut error), error) }
+    }
+}

@@ -845,6 +845,8 @@ QtObject {
         if (setting("privacy.globalPrivacyControl"))
             wanted.push({name: "kite:gpc", worldId: 0, runsOnSubFrames: true, injectionPoint: 0,
                          sourceCode: "Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', { get() { return true; }, configurable: true, enumerable: true });"})
+        // Where the page is scrolled to, for the scroll bars Kite draws (KwebPage.qml).
+        wanted.push({name: "kite:kwebScroll", worldId: 1, runsOnSubFrames: false, injectionPoint: 0, sourceCode: Browser.kwebScrollScript()})
         for (const s of sites) if (!/^kite:site-(ua|fp):/.test(s.name)) wanted.push(s)
         for (const s of fromPlugins) wanted.push(s)
         Browser.setKwebScripts(JSON.stringify(wanted), false)

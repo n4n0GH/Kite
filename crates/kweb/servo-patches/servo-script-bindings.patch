@@ -1,7 +1,18 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/Bindings.conf b/servo-script-bindings/codegen/Bindings.conf
 --- a/servo-script-bindings/codegen/Bindings.conf
 +++ b/servo-script-bindings/codegen/Bindings.conf
-@@ -989,7 +989,20 @@
+@@ -935,6 +935,10 @@
+     'cx': ['GetMetadata'],
+ },
+ 
++'MediaSource': {
++    'cx': ['AddSourceBuffer', 'RemoveSourceBuffer', 'EndOfStream'],
++},
++
+ 'MediaStreamTrack': {
+     'cx': ['Clone'],
+ },
+@@ -989,7 +993,20 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -21,6 +32,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    'weakReferenceable': True,
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
+ },
+@@ -1204,6 +1221,10 @@
+     'cx': ['Supports', 'Supports_'],
+ },
+ 
++'SourceBuffer': {
++    'cx': ['AppendBuffer', 'GetBuffered', 'Abort', 'Remove'],
++},
++
+ 'SVGElement': {
+     'cx': ['Blur', 'Focus', 'Style'],
  },
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/interface.rs b/servo-script-bindings/interface.rs
 --- a/servo-script-bindings/interface.rs
@@ -81,10 +103,184 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  /// Choose the compartment to create a new global object in.
  fn select_compartment(cx: &mut js::context::JSContext, options: &mut RealmOptions) {
      type Data = *mut Compartment;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSContainerRule.webidl b/servo-script-bindings/webidls/CSSContainerRule.webidl
+--- a/servo-script-bindings/webidls/CSSContainerRule.webidl
++++ b/servo-script-bindings/webidls/CSSContainerRule.webidl
+@@ -0,0 +1,10 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://drafts.csswg.org/css-conditional-5/#the-csscontainerrule-interface
++[Exposed=Window]
++interface CSSContainerRule : CSSConditionRule {
++    readonly attribute DOMString containerName;
++    readonly attribute DOMString containerQuery;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSScopeRule.webidl b/servo-script-bindings/webidls/CSSScopeRule.webidl
+--- a/servo-script-bindings/webidls/CSSScopeRule.webidl
++++ b/servo-script-bindings/webidls/CSSScopeRule.webidl
+@@ -0,0 +1,10 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://drafts.csswg.org/css-cascade-6/#the-cssscoperule-interface
++[Exposed=Window]
++interface CSSScopeRule : CSSGroupingRule {
++    readonly attribute DOMString? start;
++    readonly attribute DOMString? end;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSStartingStyleRule.webidl b/servo-script-bindings/webidls/CSSStartingStyleRule.webidl
+--- a/servo-script-bindings/webidls/CSSStartingStyleRule.webidl
++++ b/servo-script-bindings/webidls/CSSStartingStyleRule.webidl
+@@ -0,0 +1,8 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://drafts.csswg.org/css-transitions-2/#the-cssstartingstylerule-interface
++[Exposed=Window]
++interface CSSStartingStyleRule : CSSGroupingRule {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLAreaElement.webidl b/servo-script-bindings/webidls/HTMLAreaElement.webidl
+--- a/servo-script-bindings/webidls/HTMLAreaElement.webidl
++++ b/servo-script-bindings/webidls/HTMLAreaElement.webidl
+@@ -6,13 +6,12 @@
+ [Exposed=Window]
+ interface HTMLAreaElement : HTMLElement {
+   [HTMLConstructor] constructor();
+-
+-  // [CEReactions]
+-  //         attribute DOMString alt;
+-  // [CEReactions]
+-  //         attribute DOMString coords;
+-  // [CEReactions]
+-  //         attribute DOMString shape;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString alt;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString coords;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString shape;
+   [CEReactions]
+              attribute DOMString target;
+   // [CEReactions]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLBodyElement.webidl b/servo-script-bindings/webidls/HTMLBodyElement.webidl
+--- a/servo-script-bindings/webidls/HTMLBodyElement.webidl
++++ b/servo-script-bindings/webidls/HTMLBodyElement.webidl
+@@ -16,13 +16,16 @@
+   [CEReactions] attribute [LegacyNullToEmptyString] DOMString text;
+ 
+   // https://github.com/servo/servo/issues/8715
+-  //[CEReactions, LegacyNullToEmptyString] attribute DOMString link;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute [LegacyNullToEmptyString] DOMString link;
+ 
+   // https://github.com/servo/servo/issues/8716
+-  //[CEReactions, LegacyNullToEmptyString] attribute DOMString vLink;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute [LegacyNullToEmptyString] DOMString vLink;
+ 
+   // https://github.com/servo/servo/issues/8717
+-  //[CEReactions, LegacyNullToEmptyString] attribute DOMString aLink;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute [LegacyNullToEmptyString] DOMString aLink;
+ 
+   [CEReactions] attribute [LegacyNullToEmptyString] DOMString bgColor;
+   [CEReactions] attribute DOMString background;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLBRElement.webidl b/servo-script-bindings/webidls/HTMLBRElement.webidl
+--- a/servo-script-bindings/webidls/HTMLBRElement.webidl
++++ b/servo-script-bindings/webidls/HTMLBRElement.webidl
+@@ -12,5 +12,6 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#HTMLBRElement-partial
+ partial interface HTMLBRElement {
+-  //         attribute DOMString clear;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString clear;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLDListElement.webidl b/servo-script-bindings/webidls/HTMLDListElement.webidl
+--- a/servo-script-bindings/webidls/HTMLDListElement.webidl
++++ b/servo-script-bindings/webidls/HTMLDListElement.webidl
+@@ -12,6 +12,6 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#HTMLDListElement-partial
+ partial interface HTMLDListElement {
+-  // [CEReactions]
+-  //         attribute boolean compact;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute boolean compact;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLEmbedElement.webidl b/servo-script-bindings/webidls/HTMLEmbedElement.webidl
+--- a/servo-script-bindings/webidls/HTMLEmbedElement.webidl
++++ b/servo-script-bindings/webidls/HTMLEmbedElement.webidl
+@@ -6,11 +6,10 @@
+ [Exposed=Window]
+ interface HTMLEmbedElement : HTMLElement {
+   [HTMLConstructor] constructor();
+-
+-  // [CEReactions]
+-  //         attribute DOMString src;
+-  // [CEReactions]
+-  //         attribute DOMString type;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString src;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString type;
+   [CEReactions]
+           attribute DOMString width;
+   [CEReactions]
+@@ -22,10 +21,10 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#HTMLEmbedElement-partial
+ partial interface HTMLEmbedElement {
+-  // [CEReactions]
+-  //         attribute DOMString align;
+-  // [CEReactions]
+-  //         attribute DOMString name;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString align;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString name;
+   [CEReactions] attribute unsigned long hspace;
+   [CEReactions] attribute unsigned long vspace;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLFrameSetElement.webidl b/servo-script-bindings/webidls/HTMLFrameSetElement.webidl
+--- a/servo-script-bindings/webidls/HTMLFrameSetElement.webidl
++++ b/servo-script-bindings/webidls/HTMLFrameSetElement.webidl
+@@ -6,11 +6,10 @@
+ [Exposed=Window]
+ interface HTMLFrameSetElement : HTMLElement {
+   [HTMLConstructor] constructor();
+-
+-  // [CEReactions]
+-  //         attribute DOMString cols;
+-  // [CEReactions]
+-  //         attribute DOMString rows;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString cols;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString rows;
+ };
+ 
+ HTMLFrameSetElement includes WindowEventHandlers;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLHeadingElement.webidl b/servo-script-bindings/webidls/HTMLHeadingElement.webidl
+--- a/servo-script-bindings/webidls/HTMLHeadingElement.webidl
++++ b/servo-script-bindings/webidls/HTMLHeadingElement.webidl
+@@ -12,6 +12,6 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#HTMLHeadingElement-partial
+ partial interface HTMLHeadingElement {
+-  // [CEReactions]
+-  //         attribute DOMString align;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString align;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLIFrameElement.webidl b/servo-script-bindings/webidls/HTMLIFrameElement.webidl
 --- a/servo-script-bindings/webidls/HTMLIFrameElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLIFrameElement.webidl
-@@ -19,7 +19,7 @@
+@@ -19,24 +19,26 @@
    [CEReactions] attribute DOMString loading;
    readonly attribute Document? contentDocument;
    readonly attribute WindowProxy? contentWindow;
@@ -93,10 +289,110 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
    // also has obsolete members
  };
+ 
+ // https://html.spec.whatwg.org/multipage/#HTMLIFrameElement-partial
+ partial interface HTMLIFrameElement {
+-  // [CEReactions]
+-  //         attribute DOMString align;
+-  // [CEReactions]
+-  //         attribute DOMString scrolling;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString align;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString scrolling;
+   [CEReactions]
+            attribute DOMString frameBorder;
+   [CEReactions]
+   attribute USVString longDesc;
+ 
+   // [CEReactions, LegacyNullToEmptyString]
+-  // attribute DOMString marginHeight;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString marginHeight;
+   // [CEReactions, LegacyNullToEmptyString]
+-  // attribute DOMString marginWidth;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString marginWidth;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLImageElement.webidl b/servo-script-bindings/webidls/HTMLImageElement.webidl
+--- a/servo-script-bindings/webidls/HTMLImageElement.webidl
++++ b/servo-script-bindings/webidls/HTMLImageElement.webidl
+@@ -40,8 +40,8 @@
+ partial interface HTMLImageElement {
+   [CEReactions]
+            attribute DOMString name;
+-  // [CEReactions]
+-  //          attribute DOMString lowsrc;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString lowsrc;
+   [CEReactions]
+            attribute DOMString align;
+   [CEReactions]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLInputElement.webidl b/servo-script-bindings/webidls/HTMLInputElement.webidl
+--- a/servo-script-bindings/webidls/HTMLInputElement.webidl
++++ b/servo-script-bindings/webidls/HTMLInputElement.webidl
+@@ -12,8 +12,8 @@
+   [CEReactions] attribute boolean alpha;
+   [CEReactions]
+            attribute DOMString alt;
+-  // [CEReactions]
+-  //         attribute DOMString autocomplete;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString autocomplete;
+   [CEReactions]
+            attribute boolean defaultChecked;
+            attribute boolean checked;
+@@ -115,7 +115,8 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#HTMLInputElement-partial
+ partial interface HTMLInputElement {
+-  //         attribute DOMString align;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString align;
+   [CEReactions] attribute DOMString useMap;
+   [CEReactions] attribute unsigned long hspace;
+   [CEReactions] attribute unsigned long vspace;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLLegendElement.webidl b/servo-script-bindings/webidls/HTMLLegendElement.webidl
+--- a/servo-script-bindings/webidls/HTMLLegendElement.webidl
++++ b/servo-script-bindings/webidls/HTMLLegendElement.webidl
+@@ -14,6 +14,6 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#HTMLLegendElement-partial
+ partial interface HTMLLegendElement {
+-  // [CEReactions]
+-  //         attribute DOMString align;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString align;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLLIElement.webidl b/servo-script-bindings/webidls/HTMLLIElement.webidl
+--- a/servo-script-bindings/webidls/HTMLLIElement.webidl
++++ b/servo-script-bindings/webidls/HTMLLIElement.webidl
+@@ -15,6 +15,6 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#HTMLLIElement-partial
+ partial interface HTMLLIElement {
+-  // [CEReactions]
+-  //         attribute DOMString type;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString type;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLMediaElement.webidl b/servo-script-bindings/webidls/HTMLMediaElement.webidl
+--- a/servo-script-bindings/webidls/HTMLMediaElement.webidl
++++ b/servo-script-bindings/webidls/HTMLMediaElement.webidl
+@@ -5,7 +5,8 @@
+ // https://html.spec.whatwg.org/multipage/#htmlmediaelement
+ 
+ enum CanPlayTypeResult { "" /* empty string */, "maybe", "probably" };
+-typedef (MediaStream /*or MediaSource */ or Blob) MediaProvider;
++// (kweb: with MediaSource.)
++typedef (MediaStream or MediaSource or Blob) MediaProvider;
+ 
+ [Exposed=Window, Abstract]
+ interface HTMLMediaElement : HTMLElement {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLObjectElement.webidl b/servo-script-bindings/webidls/HTMLObjectElement.webidl
 --- a/servo-script-bindings/webidls/HTMLObjectElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLObjectElement.webidl
-@@ -7,8 +7,8 @@
+@@ -7,21 +7,22 @@
  interface HTMLObjectElement : HTMLElement {
    [HTMLConstructor] constructor();
  
@@ -107,7 +403,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [CEReactions]
             attribute DOMString type;
    // [CEReactions]
-@@ -20,8 +20,9 @@
+   //         attribute boolean typeMustMatch;
+-  // [CEReactions]
+-  //         attribute DOMString name;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString name;
+   readonly attribute HTMLFormElement? form;
+   [CEReactions]
            attribute DOMString width;
    [CEReactions]
            attribute DOMString height;
@@ -119,6 +421,376 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
    readonly attribute boolean willValidate;
    readonly attribute ValidityState validity;
+@@ -37,17 +38,24 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#HTMLObjectElement-partial
+ partial interface HTMLObjectElement {
+-  //         attribute DOMString align;
+-  //         attribute DOMString archive;
+-  //         attribute DOMString code;
+-  //         attribute boolean declare;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString align;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString archive;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString code;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute boolean declare;
+   [CEReactions] attribute unsigned long hspace;
+-  //         attribute DOMString standby;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString standby;
+   [CEReactions] attribute unsigned long vspace;
+-  //         attribute DOMString codeBase;
+-  //         attribute DOMString codeType;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString codeBase;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString codeType;
+   [CEReactions]
+   attribute DOMString useMap;
+-
+-  //[LegacyNullToEmptyString] attribute DOMString border;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute [LegacyNullToEmptyString] DOMString border;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLOListElement.webidl b/servo-script-bindings/webidls/HTMLOListElement.webidl
+--- a/servo-script-bindings/webidls/HTMLOListElement.webidl
++++ b/servo-script-bindings/webidls/HTMLOListElement.webidl
+@@ -6,19 +6,18 @@
+ [Exposed=Window]
+ interface HTMLOListElement : HTMLElement {
+   [HTMLConstructor] constructor();
+-
+-  // [CEReactions]
+-  //         attribute boolean reversed;
+-  // [CEReactions]
+-  //         attribute long start;
+-  // [CEReactions]
+-  //         attribute DOMString type;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute boolean reversed;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute long start;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString type;
+ 
+   // also has obsolete members
+ };
+ 
+ // https://html.spec.whatwg.org/multipage/#HTMLOListElement-partial
+ partial interface HTMLOListElement {
+-  // [CEReactions]
+-  //         attribute boolean compact;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute boolean compact;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLParamElement.webidl b/servo-script-bindings/webidls/HTMLParamElement.webidl
+--- a/servo-script-bindings/webidls/HTMLParamElement.webidl
++++ b/servo-script-bindings/webidls/HTMLParamElement.webidl
+@@ -6,19 +6,18 @@
+ [Exposed=Window]
+ interface HTMLParamElement : HTMLElement {
+   [HTMLConstructor] constructor();
+-
+-  // [CEReactions]
+-  //         attribute DOMString name;
+-  // [CEReactions]
+-  //         attribute DOMString value;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString name;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString value;
+ 
+   // also has obsolete members
+ };
+ 
+ // https://html.spec.whatwg.org/multipage/#HTMLParamElement-partial
+ partial interface HTMLParamElement {
+-  // [CEReactions]
+-  //         attribute DOMString type;
+-  // [CEReactions]
+-  //         attribute DOMString valueType;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString type;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString valueType;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLTableCaptionElement.webidl b/servo-script-bindings/webidls/HTMLTableCaptionElement.webidl
+--- a/servo-script-bindings/webidls/HTMLTableCaptionElement.webidl
++++ b/servo-script-bindings/webidls/HTMLTableCaptionElement.webidl
+@@ -12,6 +12,6 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#HTMLTableCaptionElement-partial
+ partial interface HTMLTableCaptionElement {
+-  // [CEReactions]
+-  //          attribute DOMString align;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString align;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLTableCellElement.webidl b/servo-script-bindings/webidls/HTMLTableCellElement.webidl
+--- a/servo-script-bindings/webidls/HTMLTableCellElement.webidl
++++ b/servo-script-bindings/webidls/HTMLTableCellElement.webidl
+@@ -11,34 +11,33 @@
+            attribute unsigned long colSpan;
+   [CEReactions]
+            attribute unsigned long rowSpan;
+-  // [CEReactions]
+-  //          attribute DOMString headers;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString headers;
+   readonly attribute long cellIndex;
+-
+-  // [CEReactions]
+-  //          attribute DOMString scope; // only conforming for th elements
+-  // [CEReactions]
+-  //          attribute DOMString abbr;  // only conforming for th elements
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString scope;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString abbr;
+ 
+   // also has obsolete members
+ };
+ 
+ // https://html.spec.whatwg.org/multipage/#HTMLTableCellElement-partial
+ partial interface HTMLTableCellElement {
+-  // [CEReactions]
+-  //          attribute DOMString align;
+-  // [CEReactions]
+-  //          attribute DOMString axis;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString align;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString axis;
+   [CEReactions] attribute DOMString height;
+   [CEReactions] attribute DOMString width;
+-
+-  //          attribute DOMString ch;
+-  // [CEReactions]
+-  //          attribute DOMString chOff;
+-  // [CEReactions]
+-  //          attribute boolean noWrap;
+-  // [CEReactions]
+-  //          attribute DOMString vAlign;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString ch;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString chOff;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute boolean noWrap;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString vAlign;
+ 
+   [CEReactions]
+   attribute [LegacyNullToEmptyString] DOMString bgColor;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLTableColElement.webidl b/servo-script-bindings/webidls/HTMLTableColElement.webidl
+--- a/servo-script-bindings/webidls/HTMLTableColElement.webidl
++++ b/servo-script-bindings/webidls/HTMLTableColElement.webidl
+@@ -15,13 +15,13 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#HTMLTableColElement-partial
+ partial interface HTMLTableColElement {
+-  // [CEReactions]
+-  //          attribute DOMString align;
+-  // [CEReactions]
+-  //          attribute DOMString ch;
+-  // [CEReactions]
+-  //          attribute DOMString chOff;
+-  // [CEReactions]
+-  //          attribute DOMString vAlign;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString align;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString ch;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString chOff;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString vAlign;
+   [CEReactions] attribute DOMString width;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLTableElement.webidl b/servo-script-bindings/webidls/HTMLTableElement.webidl
+--- a/servo-script-bindings/webidls/HTMLTableElement.webidl
++++ b/servo-script-bindings/webidls/HTMLTableElement.webidl
+@@ -38,10 +38,14 @@
+ // https://html.spec.whatwg.org/multipage/#HTMLTableElement-partial
+ partial interface HTMLTableElement {
+   [CEReactions] attribute DOMString align;
+-  // [CEReactions] attribute DOMString border;
+-  // [CEReactions] attribute DOMString frame;
+-  // [CEReactions] attribute DOMString rules;
+-  // [CEReactions] attribute DOMString summary;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString border;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString frame;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString rules;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString summary;
+   [CEReactions] attribute DOMString width;
+ 
+   [CEReactions] attribute [LegacyNullToEmptyString] DOMString bgColor;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLTableRowElement.webidl b/servo-script-bindings/webidls/HTMLTableRowElement.webidl
+--- a/servo-script-bindings/webidls/HTMLTableRowElement.webidl
++++ b/servo-script-bindings/webidls/HTMLTableRowElement.webidl
+@@ -20,14 +20,14 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#HTMLTableRowElement-partial
+ partial interface HTMLTableRowElement {
+-  // [CEReactions]
+-  //          attribute DOMString align;
+-  // [CEReactions]
+-  //          attribute DOMString ch;
+-  // [CEReactions]
+-  //          attribute DOMString chOff;
+-  // [CEReactions]
+-  //          attribute DOMString vAlign;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString align;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString ch;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString chOff;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString vAlign;
+ 
+   [CEReactions]
+            attribute [LegacyNullToEmptyString] DOMString bgColor;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLTableSectionElement.webidl b/servo-script-bindings/webidls/HTMLTableSectionElement.webidl
+--- a/servo-script-bindings/webidls/HTMLTableSectionElement.webidl
++++ b/servo-script-bindings/webidls/HTMLTableSectionElement.webidl
+@@ -18,12 +18,12 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#HTMLTableSectionElement-partial
+ partial interface HTMLTableSectionElement {
+-  // [CEReactions]
+-  //          attribute DOMString align;
+-  // [CEReactions]
+-  //          attribute DOMString ch;
+-  // [CEReactions]
+-  //          attribute DOMString chOff;
+-  // [CEReactions]
+-  //          attribute DOMString vAlign;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString align;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString ch;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString chOff;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString vAlign;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLTextAreaElement.webidl b/servo-script-bindings/webidls/HTMLTextAreaElement.webidl
+--- a/servo-script-bindings/webidls/HTMLTextAreaElement.webidl
++++ b/servo-script-bindings/webidls/HTMLTextAreaElement.webidl
+@@ -6,9 +6,8 @@
+ [Exposed=Window]
+ interface HTMLTextAreaElement : HTMLElement {
+   [HTMLConstructor] constructor();
+-
+-  // [CEReactions]
+-  //          attribute DOMString autocomplete;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString autocomplete;
+   [CEReactions, SetterThrows]
+            attribute unsigned long cols;
+   [CEReactions]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaSource.webidl b/servo-script-bindings/webidls/MediaSource.webidl
+--- a/servo-script-bindings/webidls/MediaSource.webidl
++++ b/servo-script-bindings/webidls/MediaSource.webidl
+@@ -0,0 +1,37 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/media-source/#mediasource
++// (kweb: Servo has no Media Source Extensions. See dom/media/mediasource.rs.)
++
++enum ReadyState {
++  "closed",
++  "open",
++  "ended",
++};
++
++enum EndOfStreamError {
++  "network",
++  "decode",
++};
++
++[Exposed=Window]
++interface MediaSource : EventTarget {
++  constructor();
++
++  readonly attribute SourceBufferList sourceBuffers;
++  readonly attribute SourceBufferList activeSourceBuffers;
++  readonly attribute ReadyState readyState;
++  [SetterThrows] attribute unrestricted double duration;
++  attribute EventHandler onsourceopen;
++  attribute EventHandler onsourceended;
++  attribute EventHandler onsourceclose;
++
++  [Throws] SourceBuffer addSourceBuffer(DOMString type);
++  [Throws] undefined removeSourceBuffer(SourceBuffer sourceBuffer);
++  [Throws] undefined endOfStream(optional EndOfStreamError error);
++  [Throws] undefined setLiveSeekableRange(double start, double end);
++  [Throws] undefined clearLiveSeekableRange();
++  static boolean isTypeSupported(DOMString type);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SourceBufferList.webidl b/servo-script-bindings/webidls/SourceBufferList.webidl
+--- a/servo-script-bindings/webidls/SourceBufferList.webidl
++++ b/servo-script-bindings/webidls/SourceBufferList.webidl
+@@ -0,0 +1,14 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/media-source/#sourcebufferlist
++// (kweb: see dom/media/sourcebufferlist.rs.)
++
++[Exposed=Window]
++interface SourceBufferList : EventTarget {
++  readonly attribute unsigned long length;
++  attribute EventHandler onaddsourcebuffer;
++  attribute EventHandler onremovesourcebuffer;
++  getter SourceBuffer (unsigned long index);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SourceBuffer.webidl b/servo-script-bindings/webidls/SourceBuffer.webidl
+--- a/servo-script-bindings/webidls/SourceBuffer.webidl
++++ b/servo-script-bindings/webidls/SourceBuffer.webidl
+@@ -0,0 +1,31 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/media-source/#sourcebuffer
++// (kweb: see dom/media/sourcebuffer.rs.)
++
++enum AppendMode {
++  "segments",
++  "sequence",
++};
++
++[Exposed=Window]
++interface SourceBuffer : EventTarget {
++  [SetterThrows] attribute AppendMode mode;
++  readonly attribute boolean updating;
++  [Throws] readonly attribute TimeRanges buffered;
++  [SetterThrows] attribute double timestampOffset;
++  [SetterThrows] attribute double appendWindowStart;
++  [SetterThrows] attribute unrestricted double appendWindowEnd;
++  attribute EventHandler onupdatestart;
++  attribute EventHandler onupdate;
++  attribute EventHandler onupdateend;
++  attribute EventHandler onerror;
++  attribute EventHandler onabort;
++
++  [Throws] undefined appendBuffer(BufferSource data);
++  [Throws] undefined abort();
++  [Throws] undefined changeType(DOMString type);
++  [Throws] undefined remove(double start, unrestricted double end);
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedLength.webidl b/servo-script-bindings/webidls/SVGAnimatedLength.webidl
 --- a/servo-script-bindings/webidls/SVGAnimatedLength.webidl
 +++ b/servo-script-bindings/webidls/SVGAnimatedLength.webidl
@@ -197,3 +869,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    // float getComputedTextLength();
    // float getSubStringLength(unsigned long charnum, unsigned long nchars);
    // DOMPoint getStartPositionOfChar(unsigned long charnum);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/URL.webidl b/servo-script-bindings/webidls/URL.webidl
+--- a/servo-script-bindings/webidls/URL.webidl
++++ b/servo-script-bindings/webidls/URL.webidl
+@@ -26,7 +26,8 @@
+            attribute USVString hash;
+ 
+   // https://w3c.github.io/FileAPI/#creating-revoking
+-  static DOMString createObjectURL(Blob blob);
++  // (kweb: or a MediaSource, as Media Source Extensions add.)
++  static DOMString createObjectURL((Blob or MediaSource) obj);
+   static undefined revokeObjectURL(DOMString url);
+ 
+   USVString toJSON();

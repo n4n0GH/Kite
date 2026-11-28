@@ -1,0 +1,83 @@
+# kweb-mse
+
+What a page's `MediaSource` and `SourceBuffer` stand on in kweb: Media Source
+Extensions, the way the players of the large video sites hand a browser their video.
+
+A page hands over a stream piece by piece. Something has to take the pieces apart into
+frames, keep the frames by their time, say which stretches of time it has, and feed a
+player from them wherever it plays or seeks to. GStreamer has a library that does this,
+written to the Media Source standard (`gst-libs/gst/mse` in gst-plugins-bad, since
+GStreamer 1.24). This crate builds a copy of that library into kweb and gives it a small
+Rust interface (`src/lib.rs`).
+
+## Why a copy
+
+- **The library as released does not work for what it is for.** With two source
+  buffers, which every page with sound and picture apart has, it stops for ever at the
+  first piece (a mutex that is not given back). GStreamer 1.28 and its development
+  branch are the same in this. The other faults a real player runs into are below.
+- A system may not have the library, or an older one. kweb needs GStreamer itself and
+  its plugins for taking streams apart (`parsebin`, the demuxers and parsers) and for
+  decoding, but not the system's Media Source library.
+
+The copy's own names start with `Kweb` where GStreamer's start with `Gst` (types,
+functions, macros), its headers are under `kweb/mse/`, and its source element answers
+to `kwebmse://` and not `mse://`. So the copy and a system's own library can be loaded
+into one process: GLib knows types by their names, and two libraries that both make a
+`GstMediaSource` could not.
+
+## The files
+
+| | |
+|---|---|
+| `vendor.sh` | Makes `gst-mse/`: fetches the library at a fixed commit, renames, generates what meson would (the enum types), applies `changes.patch`. `--check` says whether `gst-mse/` is what that gives; `--patch` writes `changes.patch` anew from `gst-mse/` |
+| `gst-mse/` | The result, in git, so that a build needs neither the network nor `glib-mkenums` |
+| `changes.patch` | kweb's changes to the library, against the renamed files |
+| `build.rs` | Compiles `gst-mse/` into the crate. Needs GStreamer's development files (`gstreamer-1.0`, `gstreamer-base-1.0`, `gstreamer-app-1.0`, 1.24 or later) |
+| `src/lib.rs` | `MediaSource`, `SourceBuffer`, and what is to be known of the source element |
+| `examples/msetest.rs` | The library without the engine: plays files handed over in pieces, prints what happens. `cargo run -p kweb-mse --example msetest -- 'video/webm; codecs="vp9"' v.webm 'audio/webm; codecs="opus"' a.webm 12` (the last number: where to seek to after four seconds) |
+
+To change the library: edit `gst-mse/`, run `vendor.sh --patch`, then `vendor.sh --check`.
+Each change has a comment that starts with `kweb:` and says what was wrong.
+
+## kweb's changes
+
+These are faults of the library, found by playing first test streams and then YouTube
+through it. They are written to be sent upstream.
+
+| What was wrong | The change | Where |
+|---|---|---|
+| With a second source buffer, the first initialization segment to arrive left a mutex locked, and whatever took it next waited for ever: nothing played | The mutex is given back | `gstmsesrc.c` (`update_ready_state_for_init_segment`) |
+| An append was reported done ("update end") when its bytes had been handed to the library's own pipeline, before they were taken apart. A page that looks at `buffered` then, as players do, did not find what it had appended | The append is done when what was appended has gone through the pipeline and its frames are in the track buffers; a pipeline that says nothing for five seconds does not hold the buffer up | `gstappendpipeline.c` (a new callback, `end_of_append`), `gstsourcebuffer.c` (`append_to_buffer_task_func`) |
+| While nothing was appended, "update" and "update end" were reported once a second: a page counted appends it had not made as done | Not reported | `gstsourcebuffer.c` (`append_to_buffer_task_func`) |
+| The length a stream says it has replaced the length a page had set, whenever a stream said one | Only while the media source has no length, as the standard has it | `gstmediasource.c` (`on_duration_changed`) |
+| At the end of the stream the length was left as it was | It becomes where the buffers end, as the standard has it | `gstmediasource.c` (`kweb_media_source_end_of_stream`) |
+| `remove()` did nothing and reported nothing: a page that removes what it has played to make room waited for ever | The frames go (in whole groups, as the track buffers keep them), and the events of a removal follow | `gstsourcebuffer.c` (`kweb_source_buffer_remove`) |
+| A source buffer took 16 MB, half a minute of video at the sizes people watch | 100 MB | `gstsourcebuffer.c` |
+| Whether the playback position "has data" went by the frames one by one, and a time between two frames had none. A stream whose frames do not say how long they are (Opus in WebM; they are taken to be a sixtieth of a second) has a gap after each, the position was never in a frame, and the page was never told it can play | By the ranges the buffer says it has (`buffered`) | `gstsourcebuffer.c` (`is_within_buffered_unlocked`) |
+| The position that was asked about was how far the source element had handed media on, which is ahead of playback by what the queues after it hold | Where the pipeline's sinks are | `gstmsesrc.c` (`playback_position`) |
+| "Enough data" took 50 seconds ahead of the position and "future data" 5: players keep less ahead than that and were never told they could play through | 8 seconds and 1 | `gstmsesrc.c` |
+| After the stream had ended, its last seconds had "not enough data" wherever sound and picture did not end together | Once ended, what there is is enough | `gstmsesrc.c` (`update_ready_state`) |
+| The ready state was looked at once a second | Ten times a second | `gstmsesrc.c` |
+| A stream was made known to the player when its source buffer had said what is in it, each on its own. The player chose among the streams it knew of, was told of another a moment later, and now and then played on without the picture | The streams are made known together, once every source buffer has said what is in it. The tracks are asked for in the same pass that finds every source buffer ready (with sound and picture ready at the same moment on two threads, a list taken before that check had one buffer's tracks only) | `gstmsesrc.c` (`kweb_mse_src_emit_streams`) |
+| The player was told "these are all the streams" for every initialization segment, also for one that brought no new stream: at a change of quality, and at the start whenever the append pipeline reported one segment twice (it does now and then, from two of its threads) | Only when a stream came | `gstmsesrc.c` (`kweb_mse_src_emit_streams`) |
+| A pad's task that had an event or a buffer refused downstream paused itself, and only a seek starts a paused task again. But a refusal is also what a push into an element that is not running yet gets, and the task goes on the moment its pad is linked, which a player does before it starts what it linked the pad to. When the first frames were already waiting the task pushed at once, was refused, and the video never started: one start in five or six of a YouTube video in a Kite tab under load, none with the library's debug log on, which slows the task down | What was refused is kept and tried again a hundredth of a second later, up to ten seconds, unless it is the element itself that is flushing (a seek, shutting down) | `gstmsesrc.c` (`pad_task`) |
+| The samples a pad's task took from a track's queue were never given up: every frame that was played stayed in memory | Released when pushed | `gstmsesrc.c` (`pad_task`) |
+| A seek went through the element's streams without the lock that making the streams known holds. A seek that came while the streams appeared could stop no pad's task, empty the tracks under tasks that had just started, and leave those paused (found by reading the code; it is not what kept videos from starting, which was the pad's task above) | The seek holds the streams' lock from its first step to its last | `gstmsesrc.c` (`kweb_mse_src_seek`) |
+| A seek held the media source's lock while it took each source buffer's; an append holds its source buffer's and asks the media source for its state. A seek while a page appended, as a player does when the quality changes, stopped both for ever, and the page with them | A seek goes through the source buffers without the media source's lock, an append asks the media source before it takes its own locks, and the media source's state is read without a lock | `gstmediasource.c` (`kweb_media_source_seek`, the getters), `gstsourcebuffer.c` (`kweb_source_buffer_append_buffer`) |
+| A seek took a second for every track that had been fed all there was: the task that feeds a track slept that long before it saw that it had been cancelled | A fiftieth of a second | `gstsourcebuffer.c` (`track_feed_task`) |
+
+## What is left
+
+- `abort()` ends the library's append pipeline instead of resetting it; kweb does not
+  call it (see `dom/media/sourcebuffer.rs` in the patched Servo).
+- A negative `timestampOffset` cannot be said (the library's times are unsigned).
+- After `endOfStream()` the library has ended its append pipelines; whether a later
+  append (a page seeking back and filling a gap) is taken has not been tried.
+- A frame that does not say how long it is is taken to last a sixtieth of a second.
+
+## Licence
+
+The library in `gst-mse/` is GStreamer's and under the LGPL, version 2.1 or later; its
+files say so. `changes.patch` is under the same. The rest of the crate is Kite's,
+GPL-3.0-or-later.

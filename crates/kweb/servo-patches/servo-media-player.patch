@@ -1,0 +1,167 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-player/lib.rs b/servo-media-player/lib.rs
+--- a/servo-media-player/lib.rs
++++ b/servo-media-player/lib.rs
+@@ -86,6 +86,14 @@
+     /// The player has performed a seek to the given time offset in seconds.
+     SeekDone(f64),
+     StateChanged(PlaybackState),
++    /// (kweb) The media source of a player made for one (`StreamType::MediaSource`) is
++    /// open: source buffers can be added to it.
++    SourceOpen,
++    /// (kweb) A step of what a source buffer was given to do.
++    SourceBufferUpdate(SourceBufferId, SourceUpdate),
++    /// (kweb) How much of the media around the playback position the media source has:
++    /// the numbers of `HTMLMediaElement.readyState`.
++    SourceReadyState(u8),
+ }
+ 
+ #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+@@ -94,6 +102,66 @@
+     Stream,
+     /// The stream is seekable.
+     Seekable,
++    /// (kweb) The media is handed over by script piece by piece, through Media Source
++    /// Extensions: the `source_` methods of [`Player`].
++    MediaSource,
++}
++
++/// (kweb) The number a player gives a source buffer of its media source.
++pub type SourceBufferId = u32;
++
++/// (kweb) A step of what a source buffer was given to do (an append, a removal).
++#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
++pub enum SourceUpdate {
++    /// It has begun.
++    Start,
++    /// It is done.
++    Done,
++    /// It failed: what was appended is not what the buffer's type says.
++    Error,
++    /// It was given up.
++    Abort,
++    /// It is over, however it went. Follows one of the three before.
++    End,
++}
++
++/// (kweb) Why a media source or a source buffer refused something. The kinds are the
++/// exceptions of the Media Source standard.
++#[derive(Clone, Debug, PartialEq)]
++pub enum SourceError {
++    InvalidState(String),
++    Type(String),
++    NotSupported(String),
++    NotFound(String),
++    QuotaExceeded(String),
++}
++
++/// (kweb) How the stream of a media source ends: as it should, or cut short.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum SourceEnd {
++    Complete,
++    NetworkError,
++    DecodeError,
++}
++
++static SOURCE_TYPE_SUPPORT: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock::new();
++
++/// (kweb) The media backend says how it answers `MediaSource.isTypeSupported`. Once.
++pub fn set_source_type_support(supported: fn(&str) -> bool) {
++    let _ = SOURCE_TYPE_SUPPORT.set(supported);
++}
++
++/// (kweb) Whether a player for a media source can be given a source buffer for a stream
++/// of this type (`video/webm; codecs="vp9"`): `MediaSource.isTypeSupported`. Never, with
++/// a backend that has no media sources.
++pub fn source_type_supported(content_type: &str) -> bool {
++    SOURCE_TYPE_SUPPORT
++        .get()
++        .is_some_and(|supported| supported(content_type))
++}
++
++fn no_media_source<T>() -> Result<T, SourceError> {
++    Err(SourceError::NotSupported("this player has no media source".to_owned()))
+ }
+ 
+ pub trait Player: Send + MediaInstance {
+@@ -131,4 +199,81 @@
+     fn render_use_gl(&self) -> bool;
+     fn set_audio_track(&self, stream_index: i32, enabled: bool) -> Result<(), PlayerError>;
+     fn set_video_track(&self, stream_index: i32, enabled: bool) -> Result<(), PlayerError>;
++
++    // (kweb) Media Source Extensions, for a player made with `StreamType::MediaSource`.
++    // Such a player plays what its source buffers were given. `PlayerEvent::SourceOpen`
++    // says when buffers can be added, `SourceBufferUpdate` what becomes of an append.
++    // The times are in seconds.
++
++    /// Adds a source buffer for a stream of this type (`video/webm; codecs="vp9"`).
++    fn source_add_buffer(&self, _content_type: &str) -> Result<SourceBufferId, SourceError> {
++        no_media_source()
++    }
++    fn source_remove_buffer(&self, _buffer: SourceBufferId) -> Result<(), SourceError> {
++        no_media_source()
++    }
++    /// Hands a source buffer the next piece of its stream. It is taken in the background.
++    fn source_append(&self, _buffer: SourceBufferId, _data: Vec<u8>) -> Result<(), SourceError> {
++        no_media_source()
++    }
++    /// Gives up the append under way and forgets a piece that was not whole.
++    fn source_abort(&self, _buffer: SourceBufferId) -> Result<(), SourceError> {
++        no_media_source()
++    }
++    /// Takes the media from `start` to `end` (infinity: to the end) out of a source
++    /// buffer. `SourceBufferUpdate`s follow, as for an append.
++    fn source_remove(
++        &self,
++        _buffer: SourceBufferId,
++        _start: f64,
++        _end: f64,
++    ) -> Result<(), SourceError> {
++        no_media_source()
++    }
++    /// The stretches of time a source buffer has media for, in order.
++    fn source_buffered(&self, _buffer: SourceBufferId) -> Vec<Range<f64>> {
++        vec![]
++    }
++    /// Moves what is appended from here on by so many seconds.
++    fn source_set_timestamp_offset(
++        &self,
++        _buffer: SourceBufferId,
++        _offset: f64,
++    ) -> Result<(), SourceError> {
++        no_media_source()
++    }
++    /// The stretch of time outside of which appended frames are dropped.
++    fn source_set_append_window(
++        &self,
++        _buffer: SourceBufferId,
++        _start: f64,
++        _end: f64,
++    ) -> Result<(), SourceError> {
++        no_media_source()
++    }
++    /// Whether pieces follow one another in time whatever their own times say.
++    fn source_set_sequence_mode(
++        &self,
++        _buffer: SourceBufferId,
++        _sequence: bool,
++    ) -> Result<(), SourceError> {
++        no_media_source()
++    }
++    fn source_change_type(
++        &self,
++        _buffer: SourceBufferId,
++        _content_type: &str,
++    ) -> Result<(), SourceError> {
++        no_media_source()
++    }
++    /// Not a number while unknown, infinity for a stream without an end.
++    fn source_duration(&self) -> f64 {
++        f64::NAN
++    }
++    fn source_set_duration(&self, _duration: f64) -> Result<(), SourceError> {
++        no_media_source()
++    }
++    fn source_end_of_stream(&self, _how: SourceEnd) -> Result<(), SourceError> {
++        no_media_source()
++    }
+ }

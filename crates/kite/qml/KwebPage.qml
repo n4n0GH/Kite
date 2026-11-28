@@ -21,6 +21,9 @@ KwebView {
     // (A tab's page, for the mouse gestures' input filter: bootstrap.cpp.)
     readonly property bool kiteTabPage: true
 
+    // A notch of the wheel moves the page in a glide, as in QtWebEngine's pages.
+    smoothScrolling: !!wt.app.liveSettings["web.smoothScrolling"]
+
     // ---- what a WebEngineView has and kweb doesn't yet ----
     readonly property bool recentlyAudible: false
     property bool audioMuted: false
@@ -242,6 +245,7 @@ KwebView {
     }
     onIconChanged: wt.window.setTabProperty(wt.tabId, "icon", icon.toString())
     onLoadStarted: u => {
+        scrolled = {x: 0, y: 0, width: 0, height: 0, viewWidth: 0, viewHeight: 0}
         wt.navEvent("onBeforeNavigate", {url: u.toString(), parentFrameId: -1})
         wt.loadsStarted++
         wt.crashed = false
@@ -295,6 +299,13 @@ KwebView {
     onWorldMessage: (world, top, url, level, text) => {
         // The developer tools' script (world 2), which the tools hear themselves (KwebDevTools.qml).
         if (world === 2) return
+        // Where the page is scrolled to (js/kweb_scroll.js).
+        if (level === "kite-scroll") {
+            if (world !== 1 || !top) return
+            const n = text.split(" ").map(Number)
+            if (n.length === 6 && n.every(isFinite)) scrolled = {x: n[0], y: n[1], width: n[2], height: n[3], viewWidth: n[4], viewHeight: n[5]}
+            return
+        }
         // An extension's content script calling the extension API (content_transport.js).
         if (level === "kite-ext") {
             if (world < 10 || !wt.app.setting("engine.kwebExtensions")) return
@@ -342,6 +353,89 @@ KwebView {
             for (const c of ctxs) if (c in page._extWorlds && !worlds.includes(page._extWorlds[c].world)) worlds.push(page._extWorlds[c].world)
             for (const world of worlds) page.runInFrames("globalThis.__kiteDown && __kiteDown(" + JSON.stringify(json) + ")", world)
         }
+    }
+
+    // ---- the page's scroll bars ----
+    // kweb's engine draws none. Kite draws its own over the page, to look and behave as
+    // the overlay scroll bars of QtWebEngine's pages do: a thin grey handle that shows
+    // when the page scrolls or the pointer comes to the edge, widens under the pointer,
+    // can be dragged, and goes again. With "appearance.overlayScrollbars" off they stay.
+    // (For the page itself. What scrolls inside a page has none yet.)
+    property var scrolled: ({x: 0, y: 0, width: 0, height: 0, viewWidth: 0, viewHeight: 0})
+    readonly property bool overlayBars: !!wt.app.setting("appearance.overlayScrollbars")
+    function scrollPageTo(x, y) {
+        page.runJavaScript("(e => e && e.scrollTo({left: " + Math.round(x) + ", top: " + Math.round(y)
+                           + ", behavior: 'instant'}))(document.scrollingElement || document.documentElement)", 1)
+    }
+    component PageScrollBar: Item {
+        id: bar
+        property bool vertical: true
+        // Of the page, along this bar: where it is, how long it is, how much of it shows.
+        property real at: 0
+        property real length: 0
+        property real shown: 0
+        signal moved(real to)
+        readonly property bool needed: shown > 0 && length > shown + 1
+        readonly property real track: vertical ? height : width
+        readonly property real handleLength: needed ? Math.max(32, Math.min(track, track * shown / length)) : 0
+        readonly property real handleAt: needed ? (track - handleLength) * Math.max(0, Math.min(1, at / (length - shown))) : 0
+        // Scrolled a moment ago.
+        property bool lit: false
+        readonly property bool showing: needed && (!page.overlayBars || lit || near.hovered || grip.pressed)
+        visible: needed
+        onAtChanged: { lit = true; idle.restart() }
+        Timer { id: idle; interval: 1200; onTriggered: bar.lit = false }
+        HoverHandler { id: near }
+        Rectangle {
+            property real thickness: near.hovered || grip.pressed ? 8 : 4
+            x: bar.vertical ? bar.width - width - 2 : bar.handleAt
+            y: bar.vertical ? bar.handleAt : bar.height - height - 2
+            width: bar.vertical ? thickness : bar.handleLength
+            height: bar.vertical ? bar.handleLength : thickness
+            radius: thickness / 2
+            // A grey that reads on light and dark pages alike (as js/scrollbars.js has it).
+            color: Qt.rgba(0.5, 0.5, 0.5, grip.pressed ? 0.95 : 0.75)
+            opacity: bar.showing ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: 180 } }
+            Behavior on thickness { NumberAnimation { duration: 100 } }
+        }
+        // The handle, to drag. Only while it shows: an edge of a page is the page's.
+        MouseArea {
+            id: grip
+            x: bar.vertical ? 0 : bar.handleAt
+            y: bar.vertical ? bar.handleAt : 0
+            width: bar.vertical ? bar.width : bar.handleLength
+            height: bar.vertical ? bar.handleLength : bar.height
+            enabled: bar.showing
+            acceptedButtons: Qt.LeftButton
+            preventStealing: true
+            property real held: 0
+            onPressed: mouse => held = bar.vertical ? mouse.y : mouse.x
+            onPositionChanged: mouse => {
+                if (!pressed || bar.track <= bar.handleLength) return
+                const here = mapToItem(bar, mouse.x, mouse.y)
+                const along = (bar.vertical ? here.y : here.x) - held
+                bar.moved(Math.max(0, Math.min(1, along / (bar.track - bar.handleLength))) * (bar.length - bar.shown))
+            }
+            onWheel: wheel => wheel.accepted = false
+        }
+    }
+    PageScrollBar {
+        vertical: true
+        z: 10
+        anchors { top: parent.top; bottom: parent.bottom; right: parent.right; bottomMargin: horizontalBar.needed ? 12 : 0 }
+        width: 14
+        at: page.scrolled.y; length: page.scrolled.height; shown: page.scrolled.viewHeight
+        onMoved: to => page.scrollPageTo(page.scrolled.x, to)
+    }
+    PageScrollBar {
+        id: horizontalBar
+        vertical: false
+        z: 10
+        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; rightMargin: 12 }
+        height: 14
+        at: page.scrolled.x; length: page.scrolled.width; shown: page.scrolled.viewWidth
+        onMoved: to => page.scrollPageTo(to, page.scrolled.y)
     }
 
     // The latest lines of this page's console, for the developer tools to begin with

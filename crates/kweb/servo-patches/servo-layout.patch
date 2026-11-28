@@ -583,10 +583,392 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let containing_block = if clip_id.is_some() || spatial_id.is_some() {
              if let Some(clip_id) = clip_id {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flexbox/layout.rs b/servo-layout/flexbox/layout.rs
+--- a/servo-layout/flexbox/layout.rs
++++ b/servo-layout/flexbox/layout.rs
+@@ -390,6 +390,8 @@
+     }
+ }
+ 
++// (kweb: `flex_grow_or_shrink_factor` is of the ideal algorithm, see `main_content_sizes`.)
++#[allow(dead_code)]
+ #[derive(Debug, Default)]
+ struct DesiredFlexFractionAndGrowOrShrinkFactor {
+     desired_flex_fraction: f32,
+@@ -404,6 +406,8 @@
+     min_flex_factors: DesiredFlexFractionAndGrowOrShrinkFactor,
+     max_flex_factors: DesiredFlexFractionAndGrowOrShrinkFactor,
+     min_content_main_size_for_multiline_container: Au,
++    /// (kweb) The item's max-content contribution, capped and floored as the one above.
++    max_content_contribution: Au,
+     depends_on_block_constraints: bool,
+ }
+ 
+@@ -535,6 +539,16 @@
+ 
+         let chosen_min_flex_fraction = normalize_flex_fraction(chosen_min_flex_fraction);
+         let chosen_max_flex_fraction = normalize_flex_fraction(chosen_max_flex_fraction);
++        // (kweb) What is above and the fractions it comes to are the standard's "ideal
++        // algorithm", of which the standard itself says that it "is not Web-compatible":
++        // pages were written against what browsers did, which is its other, "Web-compatible
++        // intrinsic sizing algorithm" (<https://drafts.csswg.org/css-flexbox-1/#intrinsic-main-sizes>,
++        // an implementation conforms with either). That one is used below: the sizes of
++        // a flex container are the sums of its items' contributions. By the ideal one a
++        // row in which one item cannot shrink keeps every other item at its full width,
++        // so a title that can wrap counted as one long line, and a column next to a
++        // sidebar grew past the window (browserscore.dev).
++        let _ = (chosen_min_flex_fraction, chosen_max_flex_fraction);
+ 
+         let main_gap = match self.config.flex_axis {
+             FlexAxis::Row => self.style.get_column_gap(),
+@@ -559,22 +573,24 @@
+             outer_flex_base_size,
+             outer_min_main_size,
+             outer_max_main_size,
+-            min_flex_factors,
+-            max_flex_factors,
++            min_flex_factors: _,
++            max_flex_factors: _,
+             min_content_main_size_for_multiline_container,
++            max_content_contribution,
+             depends_on_block_constraints,
+         } in item_infos.iter()
+         {
++            let _ = (outer_flex_base_size, outer_min_main_size, outer_max_main_size);
+             // > 4. Add each item’s flex base size to the product of its flex grow factor (scaled flex shrink
+             // > factor, if shrinking) and the chosen flex fraction, then clamp that result by the max main size
+             // > floored by the min main size.
+             // > 5. The flex container’s max-content size is the largest sum (among all the lines) of the
+             // > afore-calculated sizes of all items within a single line.
+-            container_max_content_size += (*outer_flex_base_size +
+-                Au::from_f32_px(
+-                    max_flex_factors.flex_grow_or_shrink_factor * chosen_max_flex_fraction,
+-                ))
+-            .clamp_between_extremums(*outer_min_main_size, *outer_max_main_size);
++            // (kweb: the Web-compatible algorithm.)
++            // > For the max-content size of a flex container, take the sum of the
++            // > max-content contributions of all the non-collapsed flex items in the flex
++            // > container.
++            container_max_content_size += *max_content_contribution;
+ 
+             // > The min-content main size of a single-line flex container is calculated
+             // > identically to the max-content main size, except that the flex items’
+@@ -587,11 +603,11 @@
+             // > base size if the item is not shrinkable, and then further clamped by the item’s
+             // > min and max main sizes.
+             if self.config.flex_wrap == FlexWrap::NOWRAP {
+-                container_min_content_size += (*outer_flex_base_size +
+-                    Au::from_f32_px(
+-                        min_flex_factors.flex_grow_or_shrink_factor * chosen_min_flex_fraction,
+-                    ))
+-                .clamp_between_extremums(*outer_min_main_size, *outer_max_main_size);
++                // (kweb: the Web-compatible algorithm.)
++                // > For the min-content size of a single-line container, take the sum of
++                // > the min-content contributions of all the non-collapsed flex items in
++                // > the flex container.
++                container_min_content_size += *min_content_main_size_for_multiline_container;
+             } else {
+                 container_min_content_size
+                     .max_assign(*min_content_main_size_for_multiline_container);
+@@ -2574,6 +2590,16 @@
+         min_content_main_size_for_multiline_container =
+             min_content_main_size_for_multiline_container
+                 .clamp_between_extremums(outer_min_main_size, outer_max_main_size);
++        // (kweb) The same for the max-content contribution.
++        let mut max_content_contribution = content_contribution_sizes.max_content;
++        if style_position.flex_grow.is_zero() {
++            max_content_contribution.min_assign(outer_flex_base_size);
++        }
++        if style_position.flex_shrink.is_zero() {
++            max_content_contribution.max_assign(outer_flex_base_size);
++        }
++        max_content_contribution = max_content_contribution
++            .clamp_between_extremums(outer_min_main_size, outer_max_main_size);
+ 
+         FlexItemBoxInlineContentSizesInfo {
+             outer_flex_base_size,
+@@ -2582,6 +2608,7 @@
+             min_flex_factors,
+             max_flex_factors,
+             min_content_main_size_for_multiline_container,
++            max_content_contribution,
+             depends_on_block_constraints,
+         }
+     }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/line.rs b/servo-layout/flow/inline/line.rs
+--- a/servo-layout/flow/inline/line.rs
++++ b/servo-layout/flow/inline/line.rs
+@@ -8,7 +8,7 @@
+ 
+ use app_units::Au;
+ use bitflags::bitflags;
+-use fonts::{ShapedTextSlice, TrailingWhiteSpace};
++use fonts::{ShapedTextSlice, ShapedTextSlicer, ShapingOptions, TrailingWhiteSpace};
+ use itertools::Either;
+ use servo_base::text::Utf32CodeUnits;
+ use style::Zero;
+@@ -952,6 +952,170 @@
+     }
+ }
+ 
++/// (kweb) Cuts the content of a line short and ends it with an ellipsis, so that both fit
++/// into `available`: for `text-overflow: ellipsis` on a line that is too long, and (with
++/// `always`) for the last line `line-clamp` lets through, which gets its ellipsis also
++/// when it fits. Returns whether the line was changed.
++///
++/// Text is cut between characters: what is kept of the word that was cut into is shaped
++/// anew. An inline box that does not fit whole (a picture, say) goes. What is right to
++/// left is not handled apart, and the ellipsis is always "…".
++pub(super) fn end_line_with_ellipsis(items: &mut Vec<LineItem>, available: Au, always: bool) -> bool {
++    fn shape(info: &FontAndScriptInfo, text: &str) -> Option<Arc<ShapedTextSlice>> {
++        let options: ShapingOptions = info.into();
++        let shaped_text = info.font_info.font.shape_text(text, &options);
++        ShapedTextSlicer::new(shaped_text).slice_until_character_offset(
++            Utf32CodeUnits(text.chars().count() as u32),
++            TrailingWhiteSpace {
++                hangable: Utf32CodeUnits(0),
++                removable: Utf32CodeUnits(0),
++            },
++            false,
++        )
++    }
++    let width_of = |item: &LineItem| match item {
++        LineItem::TextRun(_, text) => text.text.iter().map(|slice| slice.total_advance()).sum(),
++        LineItem::Atomic(_, atomic) => atomic.size.inline,
++        LineItem::Tab { advance, .. } => *advance,
++        _ => Au::zero(),
++    };
++
++    // The ellipsis is in the font of the line's first text.
++    let Some(info) = items.iter().find_map(|item| match item {
++        LineItem::TextRun(_, text) if !text.text.is_empty() => Some(text.info.clone()),
++        _ => None,
++    }) else {
++        return false;
++    };
++    let Some(ellipsis) = shape(&info, "\u{2026}") else {
++        return false;
++    };
++    // A line that fits is left alone: only one that is too long gives up room for the
++    // ellipsis. (A box as wide as its text, which is what a box sized by its content
++    // is, must not lose the end of it.)
++    if !always && items.iter().map(&width_of).sum::<Au>() <= available {
++        return false;
++    }
++    let room = (available - ellipsis.total_advance()).max(Au::zero());
++
++    // Where the content stops fitting beside the ellipsis.
++    let mut used = Au::zero();
++    let mut cut = None;
++    for (index, item) in items.iter().enumerate() {
++        let width = width_of(item);
++        if used + width > room {
++            cut = Some(index);
++            break;
++        }
++        used += width;
++    }
++    let cut = match cut {
++        Some(cut) => cut,
++        None if always => items.len(),
++        None => return false,
++    };
++
++    let rest = items.split_off(cut);
++    let mut rest = rest.into_iter();
++    // What the ellipsis belongs to: the text that was cut, or else the text before it.
++    let mut owner: Option<(Option<InlineBoxIdentifier>, Arc<SharedTextRunData>, BaseFragmentInfo, Utf32CodeUnits)> =
++        items.iter().rev().find_map(|item| match item {
++            LineItem::TextRun(identifier, text) => Some((
++                *identifier,
++                text.text_fragment_run_data.clone(),
++                text.base_fragment_info,
++                text.character_range_in_dom_node.end,
++            )),
++            _ => None,
++        });
++    let first_of_rest = rest.next();
++    if let Some(LineItem::TextRun(identifier, mut text)) = first_of_rest {
++        let mut kept = vec![];
++        let mut characters = Utf32CodeUnits(0);
++        for slice in std::mem::take(&mut text.text) {
++            if used + slice.total_advance() <= room {
++                used += slice.total_advance();
++                characters += slice.character_count();
++                kept.push(slice);
++                continue;
++            }
++            // The word that is cut into: as many of its characters as fit.
++            let mut fitting = Utf32CodeUnits(0);
++            let mut advance = Au::zero();
++            for glyph in slice.glyphs() {
++                if used + advance + glyph.advance() > room {
++                    break;
++                }
++                advance += glyph.advance();
++                fitting += glyph.character_count();
++            }
++            if fitting.0 > 0 {
++                let run = &text.text_fragment_run_data;
++                let start = (run.character_range_in_ifc_text.start +
++                    text.character_range_in_dom_node.start +
++                    characters)
++                    .0 as usize;
++                let part: Option<String> = run.text_content.get().map(|content| {
++                    content.chars().skip(start).take(fitting.0 as usize).collect()
++                });
++                if let Some(part) = part.as_deref().and_then(|part| shape(&text.info, part)) {
++                    used += part.total_advance();
++                    characters += fitting;
++                    kept.push(part);
++                }
++            }
++            break;
++        }
++        text.character_range_in_dom_node.end = text.character_range_in_dom_node.start + characters;
++        owner = Some((
++            identifier,
++            text.text_fragment_run_data.clone(),
++            text.base_fragment_info,
++            text.character_range_in_dom_node.end,
++        ));
++        if !kept.is_empty() {
++            text.text = kept;
++            items.push(LineItem::TextRun(identifier, text));
++        }
++    } else if let Some(item) = first_of_rest {
++        // (Not text: it goes, but for the end of a box, which is looked at below.)
++        rest = vec![item].into_iter().chain(rest).collect::<Vec<_>>().into_iter();
++    }
++
++    let Some((identifier, run_data, base_fragment_info, at)) = owner else {
++        // Nothing but boxes on the line: there is no text to give the ellipsis to.
++        items.extend(rest);
++        return false;
++    };
++    items.push(LineItem::TextRun(
++        identifier,
++        TextRunLineItem {
++            text_fragment_run_data: run_data,
++            info,
++            base_fragment_info,
++            text: vec![ellipsis],
++            character_range_in_dom_node: at..at,
++            is_empty_for_text_cursor: false,
++        },
++    ));
++
++    // Of what was cut off, the ends of the inline boxes that began before the cut stay:
++    // their boxes are on the line.
++    let mut began_after = vec![];
++    for item in rest {
++        match item {
++            LineItem::InlineStartBoxPaddingBorderMargin(ref state) => began_after.push(state.identifier),
++            LineItem::InlineEndBoxPaddingBorderMargin(ref state)
++                if !began_after.contains(&state.identifier) =>
++            {
++                items.push(item)
++            },
++            _ => {},
++        }
++    }
++    true
++}
++
+ pub(super) struct TextRunLineItem {
+     pub text_fragment_run_data: Arc<SharedTextRunData>,
+     pub info: FontAndScriptInfo,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/mod.rs b/servo-layout/flow/inline/mod.rs
 --- a/servo-layout/flow/inline/mod.rs
 +++ b/servo-layout/flow/inline/mod.rs
-@@ -2595,8 +2595,13 @@
+@@ -1052,6 +1052,20 @@
+     /// is encountered.
+     pub have_deferred_soft_wrap_opportunity: bool,
+ 
++    /// (kweb) `line-clamp` of the block these lines are in: how many lines are let
++    /// through. The last of them ends with an ellipsis if more would follow, and what
++    /// would follow is not laid out. (For lines right in the block that has the
++    /// property, which is what the titles and teasers it is used for are; not for the
++    /// lines of blocks inside it.)
++    line_clamp: Option<usize>,
++    /// (kweb) How many lines with something on them are done, for `line_clamp`.
++    lines_done: usize,
++    /// (kweb) Whether the line being finished is the last there is.
++    finishing_last_line: bool,
++    /// (kweb) `text-overflow: ellipsis` on a block that does not show what overflows it:
++    /// a line too long for it is cut short and ends with an ellipsis.
++    ellipsis_for_overflow: bool,
++
+     /// Whether or not the layout of this InlineFormattingContext depends on the block size
+     /// of its container for the purposes of flexbox layout.
+     depends_on_block_constraints: bool,
+@@ -1230,10 +1244,12 @@
+ 
+         // Finally we finish the line itself and convert all of the LineItems into
+         // fragments.
++        self.finishing_last_line = true;
+         self.finish_current_line_and_reset(
+             true,  /* last_line_or_forced_line_break */
+             false, /* for_block_level */
+         );
++        self.finishing_last_line = false;
+     }
+ 
+     /// Finish layout of all inline boxes for the current line. This will gather all
+@@ -1244,6 +1260,34 @@
+         last_line_or_forced_line_break: bool,
+         for_block_level: bool,
+     ) {
++        // (kweb) `line-clamp` and `text-overflow: ellipsis`.
++        let counts = !self.current_line.for_block_level && !self.current_line.is_phantom();
++        if counts && self.line_clamp.is_some_and(|lines| self.lines_done >= lines) {
++            // A line past the last that is let through: it is not there.
++            let start_position = self.current_line.start_position;
++            let cloneable_inline_box_pbm_size = self.current_line.cloneable_inline_box_pbm_size.clone();
++            self.current_line = LineUnderConstruction::new(start_position);
++            self.current_line.for_block_level = for_block_level;
++            self.current_line.cloneable_inline_box_pbm_size = cloneable_inline_box_pbm_size;
++            return;
++        }
++        if counts {
++            let last_let_through = !self.finishing_last_line &&
++                self.line_clamp.is_some_and(|lines| self.lines_done + 1 == lines);
++            if last_let_through || self.ellipsis_for_overflow {
++                let available = self.available_line_space();
++                if line::end_line_with_ellipsis(
++                    &mut self.current_line.line_items,
++                    available,
++                    last_let_through,
++                ) {
++                    self.current_line.inline_position =
++                        self.current_line.inline_position.min(available);
++                }
++            }
++            self.lines_done += 1;
++        }
++
+         let hanging_white_space = self
+             .current_line
+             .trim_trailing_white_space_and_calculate_hanging(
+@@ -2330,6 +2374,17 @@
+             caret_placeholder: None,
+             deferred_br_clear: Clear::None,
+             have_deferred_soft_wrap_opportunity: false,
++            line_clamp: match containing_block.style.get_box().line_clamp.max_lines.lines {
++                style::values::generics::Optional::Some(lines) => Some(lines.0.max(1) as usize),
++                _ => None,
++            },
++            lines_done: 0,
++            finishing_last_line: false,
++            ellipsis_for_overflow: matches!(
++                containing_block.style.get_text().text_overflow.second,
++                style::values::specified::text::TextOverflowSide::Ellipsis
++            ) && containing_block.style.get_box().overflow_x !=
++                style::values::computed::Overflow::Visible,
+             depends_on_block_constraints: false,
+             white_space_collapse: style_text.white_space_collapse,
+             text_wrap_mode: style_text.text_wrap_mode,
+@@ -2595,8 +2650,13 @@
          parent_container: Option<&InlineContainerState>,
          default_font: Option<FontRef>,
      ) -> Self {
@@ -603,7 +985,126 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/layout_impl.rs b/servo-layout/layout_impl.rs
 --- a/servo-layout/layout_impl.rs
 +++ b/servo-layout/layout_impl.rs
-@@ -937,7 +937,8 @@
+@@ -41,7 +41,7 @@
+     self as profile_time, TimerMetadata, TimerMetadataFrameType, TimerMetadataReflowType,
+ };
+ use profile_traits::{path, time_profile};
+-use rustc_hash::FxHashMap;
++use rustc_hash::{FxHashMap, FxHashSet};
+ use script::layout_dom::{
+     ServoDangerousStyleDocument, ServoDangerousStyleElement, ServoLayoutElement, ServoLayoutNode,
+ };
+@@ -91,6 +91,7 @@
+ use crate::dom::NodeExt;
+ use crate::query::{
+     BoxAreaInclusion, find_character_offset_in_fragment_descendants, get_the_text_steps,
++    process_text_rects_request,
+     process_box_area_request, process_box_areas_request, process_client_rect_request,
+     process_containing_block_descendant_query, process_containing_block_query,
+     process_current_css_zoom_query, process_effective_overflow_query,
+@@ -223,6 +224,13 @@
+     /// If this changed, then we need to create a new display list.
+     previously_highlighted_dom_node: Cell<Option<OpaqueNode>>,
+ 
++    /// (kweb) The containers of container queries this document had at its last layout.
++    container_nodes: FxHashSet<OpaqueNode>,
++    /// (kweb) How many layouts in a row found containers of a new size. Past a few, the
++    /// sizes are no longer reported: a container whose size goes by what is in it, which
++    /// goes by the container's size, would be laid out for ever.
++    container_passes: u8,
++
+     /// Handler for all Paint Timings
+     paint_timing_handler: RefCell<Option<PaintTimingHandler>>,
+ 
+@@ -263,6 +271,7 @@
+ 
+ impl Drop for LayoutThread {
+     fn drop(&mut self) {
++        layout_api::container_sizes::forget(&self.container_nodes);
+         let (keys, instance_keys) = self
+             .font_context
+             .collect_unused_webrender_resources(true /* all */);
+@@ -442,6 +451,31 @@
+     /// Get a `Vec` of bounding boxes of this node's `Fragment`s specific area in the coordinate space of
+     /// the Document. This is used to implement `getClientRects()`.
+     ///
++    /// (kweb) See <https://drafts.csswg.org/cssom-view/#dom-range-getclientrects>.
++    #[servo_tracing::instrument(skip_all)]
++    fn query_text_rects(
++        &self,
++        node: TrustedNodeAddress,
++        range: std::ops::Range<Utf32CodeUnits>,
++    ) -> CSSPixelRectVec {
++        with_layout_state(|| {
++            if self.fragment_tree.borrow().is_none() {
++                return None;
++            }
++
++            let node = unsafe { ServoLayoutNode::new(&node) };
++            let stacking_context_tree = self.stacking_context_tree.borrow();
++            let stacking_context_tree = stacking_context_tree.as_ref()?;
++            Some(process_text_rects_request(
++                self,
++                stacking_context_tree,
++                node,
++                range,
++            ))
++        })
++        .unwrap_or_default()
++    }
++
+     /// See <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>.
+     #[servo_tracing::instrument(skip_all)]
+     fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec {
+@@ -563,6 +597,38 @@
+         })
+     }
+ 
++    fn query_element_styles(
++        &self,
++        nodes: &[TrustedNodeAddress],
++        animations: DocumentAnimationSet,
++        animation_timeline_value: f64,
++    ) -> Vec<Option<ServoArc<ComputedValues>>> {
++        let Some(first) = nodes.first() else {
++            return vec![];
++        };
++        with_layout_state(|| {
++            let first = unsafe { ServoLayoutNode::new(first) };
++            let document = unsafe { first.dangerous_style_node() }.owner_doc();
++            let shared_locks = document.shared_style_locks();
++            let guards = StylesheetGuards {
++                author: &shared_locks.author.read(),
++                ua_or_user: &shared_locks.ua_or_user.read(),
++            };
++            let snapshot_map = SnapshotMap::new();
++            let shared_style_context = self.build_shared_style_context(
++                guards,
++                &snapshot_map,
++                animation_timeline_value,
++                &animations,
++                TraversalFlags::empty(),
++            );
++            crate::query::process_element_styles_query(
++                &shared_style_context,
++                nodes.iter().map(|node| unsafe { ServoLayoutNode::new(node) }),
++            )
++        })
++    }
++
+     #[servo_tracing::instrument(skip_all)]
+     fn query_resolved_font_style(
+         &self,
+@@ -913,6 +979,8 @@
+             resolved_images_cache: Default::default(),
+             debug: opts::get().debug.clone(),
+             previously_highlighted_dom_node: Cell::new(None),
++            container_nodes: Default::default(),
++            container_passes: 0,
+             paint_timing_handler: Default::default(),
+             pending_container_timing_records: Default::default(),
+             user_stylesheets: config.user_stylesheets,
+@@ -937,7 +1005,8 @@
              stylist: &self.stylist,
              options: GLOBAL_STYLE_DATA.options.clone(),
              guards,
@@ -613,3 +1114,615 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
+@@ -1146,11 +1215,30 @@
+                 accessibility_damage.as_mut(),
+             );
+ 
+-        if self.build_stacking_context_tree_for_reflow(&reflow_request) {
+-            reflow_phases_run.insert(ReflowPhasesRun::BuiltStackingContextTree);
++        // (kweb) An `<svg>` in which the style of something changed is drawn from a copy
++        // that is out of date now: script makes it anew (see `style::servo::restyled_svg`).
++        for svg in style::servo::restyled_svg::take(document.as_node().opaque()) {
++            image_resolver
++                .pending_svg_elements_for_serialization
++                .lock()
++                .push(svg.into());
+         }
+-        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
+-            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
++
++        // (kweb) Container queries: if this layout found containers of another size
++        // than the styles were worked out with, script styles and lays out again right
++        // away, and there is no point in drawing this layout.
++        let container_sizes_changed = if reflow_phases_run.contains(ReflowPhasesRun::RanLayout) {
++            self.update_container_sizes()
++        } else {
++            vec![]
++        };
++        if container_sizes_changed.is_empty() {
++            if self.build_stacking_context_tree_for_reflow(&reflow_request) {
++                reflow_phases_run.insert(ReflowPhasesRun::BuiltStackingContextTree);
++            }
++            if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
++                reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
++            }
+         }
+         if self.handle_update_scroll_node_request(&reflow_request) {
+             reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
+@@ -1187,6 +1275,7 @@
+             .unwrap_or_default();
+ 
+         Some(ReflowResult {
++            container_sizes_changed,
+             reflow_phases_run,
+             pending_images,
+             pending_rasterization_images,
+@@ -1203,6 +1292,48 @@
+     }
+ 
+     #[servo_tracing::instrument(skip_all)]
++    /// (kweb) Notes the size of every container of container queries in the fragment
++    /// tree for the style engine, and returns the containers whose size is new. See
++    /// `layout_api::container_sizes`.
++    fn update_container_sizes(&mut self) -> Vec<UntrustedNodeAddress> {
++        if !layout_api::container_sizes::asked() {
++            return vec![];
++        }
++        let mut now: FxHashMap<OpaqueNode, (Au, Au)> = Default::default();
++        if let Some(fragment_tree) = self.fragment_tree.borrow().as_ref() {
++            fragment_tree.find(|fragment, _, _| -> Option<()> {
++                let (crate::fragment_tree::Fragment::Box(fragment) |
++                    crate::fragment_tree::Fragment::Float(fragment)) = fragment
++                else {
++                    return None;
++                };
++                let tag = fragment.base.tag?;
++                if !tag.pseudo_element_chain.is_empty() {
++                    return None;
++                }
++                let style = fragment.style();
++                let style_box = style.get_box();
++                if style_box.container_type.is_normal() || style_box.display.is_inline_flow() {
++                    return None;
++                }
++                let size = fragment.content_rect().size;
++                // (Of an element in several pieces, the first.)
++                now.entry(tag.node).or_insert((size.width, size.height));
++                None
++            });
++        }
++        let changed = layout_api::container_sizes::update(&mut self.container_nodes, now);
++        if changed.is_empty() {
++            self.container_passes = 0;
++            return vec![];
++        }
++        self.container_passes += 1;
++        if self.container_passes > 4 {
++            return vec![];
++        }
++        changed.into_iter().map(Into::into).collect()
++    }
++
+     fn prepare_stylist_for_reflow<'dom>(
+         &mut self,
+         reflow_request: &ReflowRequest,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/lists.rs b/servo-layout/lists.rs
+--- a/servo-layout/lists.rs
++++ b/servo-layout/lists.rs
+@@ -6,7 +6,10 @@
+ use style::properties::longhands::list_style_type::computed_value::T as ListStyleType;
+ use style::values::computed::Image;
+ use style::values::generics::counters::Content;
++use layout_api::{LayoutElement, LayoutNode};
++use script::layout_dom::ServoLayoutNode;
+ use stylo_atoms::atom;
++use web_atoms::{local_name, ns};
+ 
+ use crate::context::LayoutContext;
+ use crate::dom_traversal::{
+@@ -50,6 +53,7 @@
+         Content::Normal => marker_image().or_else(|| {
+             Some(vec![PseudoElementContentItem::Text(marker_string(
+                 &list_style.list_style_type,
++                || list_item_ordinal(info.node),
+             )?)])
+         })?,
+     };
+@@ -129,7 +133,10 @@
+ }
+ 
+ /// <https://drafts.csswg.org/css-lists/#marker-string>
+-pub(crate) fn marker_string(list_style_type: &ListStyleType) -> Option<String> {
++pub(crate) fn marker_string(
++    list_style_type: &ListStyleType,
++    ordinal: impl FnOnce() -> i32,
++) -> Option<String> {
+     let suffix = match &list_style_type.0 {
+         CounterStyle::None => return None,
+         CounterStyle::String(string) => return Some(string.to_string()),
+@@ -163,7 +170,216 @@
+     };
+     Some(format!(
+         "{}{}",
+-        generate_counter_representation(&list_style_type.0),
++        counter_representation(&list_style_type.0, ordinal),
+         suffix
+     ))
+ }
++
++/// (kweb) The number of a list item: its "ordinal value", as the HTML standard has it
++/// (<https://html.spec.whatwg.org/multipage/#ordinal-value>). A list counts from its
++/// `start`, down if it is `reversed`, and an item with a `value` goes on from there.
++///
++/// Servo has no counters, and gave every item of every numbered list the number 0. This
++/// is the counting lists need, worked out from the list's children when an item's marker
++/// is made; script has an item's box made anew when its number may have changed (see
++/// `Element::list_numbers_changed`). The items of a list are its children that are list
++/// items: an item deeper in, with no list of its own around it, starts at one.
++#[expect(unsafe_code)]
++pub(crate) fn list_item_ordinal(node: ServoLayoutNode<'_>) -> i32 {
++    use style::attr::parse_integer;
++
++    // SAFETY: Layout is running, and so the tree is not changing.
++    let Some(parent) = (unsafe { node.dangerous_flat_tree_parent_considering_pseudos() }) else {
++        return 1;
++    };
++    let list = parent
++        .as_html_element()
++        .filter(|element| element.local_name() == &local_name!("ol"));
++    let reversed =
++        list.is_some_and(|list| list.attribute(&ns!(), &local_name!("reversed")).is_some());
++    let start = list.and_then(|list| {
++        parse_integer(
++            list.attribute_as_str(&ns!(), &local_name!("start"))?
++                .chars(),
++        )
++        .ok()
++    });
++    let is_item = |child: &ServoLayoutNode<'_>| {
++        child.as_element().is_some_and(|element| {
++            element.style_data().is_some_and(|data| {
++                data.element_data
++                    .borrow()
++                    .styles
++                    .get_primary()
++                    .is_some_and(|style| style.get_box().display.is_list_item())
++            })
++        })
++    };
++    let value_of = |child: &ServoLayoutNode<'_>| {
++        let element = child.as_html_element()?;
++        if element.local_name() != &local_name!("li") {
++            return None;
++        }
++        parse_integer(
++            element
++                .attribute_as_str(&ns!(), &local_name!("value"))?
++                .chars(),
++        )
++        .ok()
++    };
++
++    let step = if reversed { -1 } else { 1 };
++    let mut number = match start {
++        Some(start) => start,
++        None if reversed => parent.flat_tree_children().filter(is_item).count() as i32,
++        None => 1,
++    };
++    for child in parent.flat_tree_children() {
++        if !is_item(&child) {
++            continue;
++        }
++        if let Some(value) = value_of(&child) {
++            number = value;
++        }
++        if child == node {
++            return number;
++        }
++        number = number.saturating_add(step);
++    }
++    1
++}
++
++/// (kweb) What a counter style writes for a number
++/// (<https://drafts.csswg.org/css-counter-styles-3/#generate-a-counter>): the styles
++/// lists are numbered with. One that is not known, or cannot write the number, writes
++/// it in decimal, which is also the standard's way out.
++fn counter_representation(counter_style: &CounterStyle, ordinal: impl FnOnce() -> i32) -> String {
++    fn decimal(value: i32, zero: char) -> String {
++        let digits: String = value
++            .unsigned_abs()
++            .to_string()
++            .chars()
++            .map(|digit| char::from_u32(zero as u32 + digit.to_digit(10).unwrap()).unwrap_or(digit))
++            .collect();
++        if value < 0 { format!("-{digits}") } else { digits }
++    }
++    fn alphabetic(value: i32, letters: &[&str]) -> Option<String> {
++        if value < 1 || letters.is_empty() {
++            return None;
++        }
++        let mut value = value as usize;
++        let mut out = vec![];
++        while value > 0 {
++            value -= 1;
++            out.push(letters[value % letters.len()]);
++            value /= letters.len();
++        }
++        Some(out.into_iter().rev().collect())
++    }
++    fn numeric(value: i32, digits: &[&str]) -> Option<String> {
++        if digits.len() < 2 {
++            return None;
++        }
++        let mut rest = value.unsigned_abs() as usize;
++        let mut out = vec![];
++        loop {
++            out.push(digits[rest % digits.len()]);
++            rest /= digits.len();
++            if rest == 0 {
++                break;
++            }
++        }
++        let text: String = out.into_iter().rev().collect();
++        Some(if value < 0 { format!("-{text}") } else { text })
++    }
++    fn roman(value: i32, upper: bool) -> Option<String> {
++        if !(1..=3999).contains(&value) {
++            return None;
++        }
++        const PARTS: [(i32, &str); 13] = [
++            (1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"),
++            (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i"),
++        ];
++        let mut rest = value;
++        let mut out = String::new();
++        for (worth, letters) in PARTS {
++            while rest >= worth {
++                out.push_str(letters);
++                rest -= worth;
++            }
++        }
++        Some(if upper { out.to_uppercase() } else { out })
++    }
++    const LATIN: [&str; 26] = [
++        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r",
++        "s", "t", "u", "v", "w", "x", "y", "z",
++    ];
++    const GREEK: [&str; 24] = [
++        "α", "β", "γ", "δ", "ε", "ζ", "η", "θ", "ι", "κ", "λ", "μ", "ν", "ξ", "ο", "π", "ρ", "σ",
++        "τ", "υ", "φ", "χ", "ψ", "ω",
++    ];
++    const CJK: [&str; 10] = ["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
++
++    match counter_style {
++        CounterStyle::None | CounterStyle::String(_) => unreachable!("Invalid counter style"),
++        CounterStyle::Name(name) => {
++            let name: &str = &name.0;
++            // (What is not a number is the same for every item.)
++            if matches!(
++                name,
++                "disc" | "circle" | "square" | "disclosure-open" | "disclosure-closed"
++            ) {
++                return generate_counter_representation(counter_style).to_owned();
++            }
++            let value = ordinal();
++            let written = match name {
++                "decimal-leading-zero" => Some(if value < 0 {
++                    format!("-{:02}", value.unsigned_abs())
++                } else {
++                    format!("{value:02}")
++                }),
++                "lower-alpha" | "lower-latin" => alphabetic(value, &LATIN),
++                "upper-alpha" | "upper-latin" => {
++                    alphabetic(value, &LATIN).map(|text| text.to_uppercase())
++                },
++                "lower-roman" => roman(value, false),
++                "upper-roman" => roman(value, true),
++                "lower-greek" => alphabetic(value, &GREEK),
++                "cjk-decimal" => numeric(value, &CJK),
++                // The scripts whose ten digits follow one another: what the style writes
++                // for nothing is their zero.
++                "arabic-indic" | "bengali" | "cambodian" | "khmer" | "devanagari" | "gujarati" |
++                "gurmukhi" | "kannada" | "lao" | "malayalam" | "mongolian" | "myanmar" |
++                "oriya" | "persian" | "tamil" | "telugu" | "thai" | "tibetan" => {
++                    generate_counter_representation(counter_style)
++                        .chars()
++                        .next()
++                        .map(|zero| decimal(value, zero))
++                },
++                _ => None,
++            };
++            written.unwrap_or_else(|| decimal(value, '0'))
++        },
++        CounterStyle::Symbols { ty, symbols } => {
++            let symbols: Vec<&str> = symbols.0.iter().map(symbol_to_string).collect();
++            let value = ordinal();
++            let count = symbols.len() as i32;
++            let written = match ty {
++                _ if count == 0 => None,
++                SymbolsType::Cyclic => {
++                    Some(symbols[(value - 1).rem_euclid(count) as usize].to_owned())
++                },
++                SymbolsType::Fixed => (1..=count)
++                    .contains(&value)
++                    .then(|| symbols[(value - 1) as usize].to_owned()),
++                SymbolsType::Numeric => numeric(value, &symbols),
++                SymbolsType::Alphabetic if count >= 2 => alphabetic(value, &symbols),
++                SymbolsType::Alphabetic => None,
++                SymbolsType::Symbolic => (value >= 1 && value <= 60 * count).then(|| {
++                    symbols[((value - 1) % count) as usize].repeat(((value - 1) / count + 1) as usize)
++                }),
++            };
++            written.unwrap_or_else(|| decimal(value, '0'))
++        },
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/query.rs b/servo-layout/query.rs
+--- a/servo-layout/query.rs
++++ b/servo-layout/query.rs
+@@ -21,7 +21,7 @@
+ use paint_api::display_list::ScrollTree;
+ use script::layout_dom::ServoLayoutNode;
+ use servo_arc::Arc as ServoArc;
+-use servo_base::text::Utf32CodeUnits;
++use servo_base::text::{RangeAny, Utf32CodeUnits};
+ use servo_geometry::{FastLayoutTransform, au_rect_to_f32_rect, f32_rect_to_au_rect};
+ use servo_url::ServoUrl;
+ use style::Zero;
+@@ -55,7 +55,7 @@
+ use crate::dom::NodeExt;
+ use crate::flow::inline::text_transform::TextTransformationIterator;
+ use crate::fragment_tree::{
+-    BoxFragment, Fragment, FragmentFlags, FragmentTree, SpecificLayoutInfo,
++    BoxFragment, Fragment, FragmentFlags, FragmentTree, SpecificLayoutInfo, TextFragment,
+ };
+ use crate::geom::{AuOrAuto, LengthPercentageOrAuto, PhysicalRect, PhysicalSides};
+ use crate::layout_impl::LayoutThread;
+@@ -156,6 +156,164 @@
+         .collect()
+ }
+ 
++/// (kweb) Where the text of a text node is, for `Range.getClientRects()`: a rectangle
++/// for each of the node's text fragments (one for each line the text is on, or more),
++/// cut down to the characters of `range`, which is in the offsets of the node's own text.
++/// An empty range gives where a caret at that offset would be, with no width.
++///
++/// A text node has no box of its own to ask for its fragments, so they are looked for
++/// under the fragments of the nearest ancestor that has any.
++///
++/// As the code that paints a selection, this takes no account of right-to-left and
++/// vertical text.
++pub(crate) fn process_text_rects_request(
++    layout_thread: &LayoutThread,
++    stacking_context_tree: &StackingContextTree,
++    node: ServoLayoutNode<'_>,
++    range: std::ops::Range<Utf32CodeUnits>,
++) -> CSSPixelRectVec {
++    let text_node = node.opaque();
++    let mut ancestor = node;
++    #[expect(unsafe_code)]
++    let (ancestor, fragments) = loop {
++        let Some(parent) = (unsafe { ancestor.dangerous_flat_tree_parent_considering_pseudos() })
++        else {
++            return vec![];
++        };
++        ancestor = parent;
++        let fragments = ancestor.fragments_for_pseudo(None);
++        if !fragments.is_empty() {
++            break (ancestor.opaque(), fragments);
++        }
++    };
++
++    let collapsed = range.start == range.end;
++    let mut rects = vec![];
++    let mut found = |fragment: &TextFragment, origin: Point2D<Au, CSSPixel>| {
++        if fragment.is_empty_for_text_cursor && !collapsed {
++            return;
++        }
++        let wanted = fragment
++            .run_data
++            .map_dom_range_to_transformed_range(RangeAny::new(Some(range.start), Some(range.end)));
++        let held = &fragment.character_range_in_dom_node;
++        if collapsed {
++            if wanted.start < held.start || wanted.start > held.end {
++                return;
++            }
++        } else if wanted.end <= held.start || wanted.start >= held.end {
++            return;
++        }
++
++        let mut character = held.start;
++        let mut advance = Au::zero();
++        let mut start = None;
++        let mut end = None;
++        'slices: for slice in fragment.glyphs.iter() {
++            for glyph in slice.glyphs() {
++                if character >= wanted.start && start.is_none() {
++                    start = Some(advance);
++                }
++                if character >= wanted.end {
++                    break 'slices;
++                }
++                character += glyph.character_count();
++                advance += glyph.advance();
++                if glyph.char_is_word_separator() {
++                    advance += fragment.justification_adjustment;
++                }
++                if character <= wanted.end {
++                    end = Some(advance);
++                }
++            }
++        }
++        let start = start.unwrap_or(advance);
++        let end = if collapsed { start } else { end.unwrap_or(start).max(start) };
++
++        let rect = fragment.base.rect();
++        let rect: Rect<Au, CSSPixel> = Rect::new(
++            Point2D::new(origin.x + rect.origin.x + start, origin.y + rect.origin.y),
++            Size2D::new(end - start, rect.size.height),
++        );
++        // Layout makes a fragment of every word, where a line may break. What is asked
++        // for is one rectangle for the text of a line, so a fragment that goes on where
++        // the one before it ends is added to that.
++        if let Some(last) = rects.last_mut() {
++            let last: &mut Rect<Au, CSSPixel> = last;
++            if last.origin.y == rect.origin.y &&
++                last.size.height == rect.size.height &&
++                (last.max_x() - rect.origin.x).abs() <= Au(1)
++            {
++                last.size.width = rect.max_x() - last.origin.x;
++                return;
++            }
++        }
++        rects.push(rect);
++    };
++
++    fn walk(
++        fragment: &Fragment,
++        origin: Point2D<Au, CSSPixel>,
++        text_node: OpaqueNode,
++        ancestor: OpaqueNode,
++        found: &mut impl FnMut(&TextFragment, Point2D<Au, CSSPixel>),
++    ) {
++        match fragment {
++            Fragment::Text(text) => {
++                if text.base.tag.is_some_and(|tag| tag.node == text_node) {
++                    found(text, origin);
++                }
++            },
++            Fragment::Box(inner) | Fragment::Float(inner) => {
++                // (The box of another element: the text is not in there.)
++                if inner.base.tag.is_some_and(|tag| tag.node != ancestor) {
++                    return;
++                }
++                let origin = origin + inner.content_rect().origin.to_vector();
++                for child in inner.children.iter() {
++                    walk(child, origin, text_node, ancestor, found);
++                }
++            },
++            Fragment::Positioning(inner) => {
++                let origin = origin + inner.base.rect().origin.to_vector();
++                for child in inner.children.iter() {
++                    walk(child, origin, text_node, ancestor, found);
++                }
++            },
++            _ => {},
++        }
++    }
++
++    for fragment in fragments.iter() {
++        let Some(inner) = fragment.retrieve_box_fragment() else {
++            continue;
++        };
++        let origin = inner.cumulative_content_box_rect(layout_thread.into()).origin;
++        for child in inner.children.iter() {
++            walk(child, origin, text_node, ancestor, &mut found);
++        }
++    }
++
++    // (A caret between two lines is at the end of one and the start of the next. It is
++    // shown at the start of the next.)
++    if collapsed && rects.len() > 1 {
++        rects.drain(..rects.len() - 1);
++    }
++
++    let transform =
++        root_transform_for_fragments(&stacking_context_tree.paint_info.scroll_tree, &fragments);
++    let Some(transform) = transform else {
++        return rects
++            .into_iter()
++            .map(|rect| Rect::new(rect.origin, Size2D::zero()))
++            .collect();
++    };
++    rects
++        .into_iter()
++        .filter_map(|rect| transform_au_rectangle(rect, transform))
++        .collect()
++}
++
+ pub fn process_client_rect_request(node: ServoLayoutNode<'_>) -> Rect<i32, CSSPixel> {
+     node.fragments_for_pseudo(None)
+         .first()
+@@ -507,6 +665,37 @@
+     }
+ }
+ 
++/// (kweb) See `Layout::query_element_styles`.
++#[expect(unsafe_code)]
++pub fn process_element_styles_query(
++    context: &SharedStyleContext,
++    nodes: impl Iterator<Item = ServoLayoutNode<'static>>,
++) -> Vec<Option<ServoArc<ComputedValues>>> {
++    let mut tlc = ThreadLocalStyleContext::new();
++    let mut context = StyleContext {
++        shared: context,
++        thread_local: &mut tlc,
++    };
++    nodes
++        .map(|node| {
++            let element = node.as_element()?;
++            if let Some(data) = element.style_data() &&
++                let Some(style) = data.element_data.borrow().styles.get_primary()
++            {
++                return Some(style.clone());
++            }
++            let styles = resolve_style(
++                &mut context,
++                unsafe { element.dangerous_style_element() },
++                RuleInclusion::All,
++                None,
++                None,
++            );
++            Some(styles.primary().clone())
++        })
++        .collect()
++}
++
+ #[expect(unsafe_code)]
+ pub fn process_resolved_style_request_for_unstyled_node(
+     context: &SharedStyleContext,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/replaced.rs b/servo-layout/replaced.rs
+--- a/servo-layout/replaced.rs
++++ b/servo-layout/replaced.rs
+@@ -227,6 +227,17 @@
+                 .handle_animated_image(node.opaque(), image.clone());
+         }
+ 
++        // (kweb) `zoom` also makes a picture's own size larger, as it does every length
++        // of the element. (An `<svg>`'s lengths were computed with it above.)
++        let mut natural_size = natural_size;
++        if !matches!(kind, ReplacedContentKind::SVGElement { .. }) {
++            let zoom = node.style(&context.style_context).effective_zoom.value();
++            if zoom != 1.0 {
++                natural_size.width = natural_size.width.map(|width| width.scale_by(zoom));
++                natural_size.height = natural_size.height.map(|height| height.scale_by(zoom));
++            }
++        }
++
+         Some(Self {
+             base_fragment_info: node.into(),
+             kind,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/stylesheets/servo.css b/servo-layout/stylesheets/servo.css
+--- a/servo-layout/stylesheets/servo.css
++++ b/servo-layout/stylesheets/servo.css
+@@ -441,13 +441,13 @@
+ }
+ 
+ /*
+- * Until servo supports svg properly, make sure to at least prevent svg
+- * children from being layed out and rendered like usual html.
+- * https://github.com/servo/servo/issues/10646
++ * (kweb) Here Servo had `svg > * { display: none }`, "until servo supports svg
++ * properly", to keep what is in an <svg> from being laid out as HTML. An <svg> is
++ * drawn as one picture now, and nothing in it gets a box either way. With the rule,
++ * `display` of everything in an <svg> was `none` whatever the page said, so that
++ * what a page hides in a drawing (the other state of an icon) could not be told from
++ * what it shows, and nothing below an <svg>'s children was styled until asked for.
+  */
+-svg > * {
+-  display: none;
+-}
+ 
+ *|*::-servo-anonymous-box {
+   unicode-bidi: inherit;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kite-core", "crates/kite", "crates/kweb"]
+members = ["crates/kite-core", "crates/kite", "crates/kweb", "crates/kweb-mse"]
 # (Servo's crates as kweb patches them: dependencies, not parts of Kite.)
 exclude = ["third_party"]
 
@@ -29,6 +29,9 @@ opt-level = 3
 # from the published crates and the patches; it is not in git.
 [patch.crates-io]
 servo-layout = { path = "third_party/servo/servo-layout" }
+servo-layout-api = { path = "third_party/servo/servo-layout-api" }
+servo-media-gstreamer = { path = "third_party/servo/servo-media-gstreamer" }
+servo-media-player = { path = "third_party/servo/servo-media-player" }
 servo-net = { path = "third_party/servo/servo-net" }
 servo-script = { path = "third_party/servo/servo-script" }
 servo-script-bindings = { path = "third_party/servo/servo-script-bindings" }

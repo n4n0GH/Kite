@@ -1,3 +1,82 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/matching.rs b/stylo/matching.rs
+--- a/stylo/matching.rs
++++ b/stylo/matching.rs
+@@ -715,6 +715,30 @@
+             pseudo_element,
+         );
+ 
++        // (kweb) `@starting-style`: an element that had no style before, or was
++        // `display: none`, has nothing to go from; with such a rule it goes from the
++        // style the rule gives. (For the element itself, not its pseudo-elements.)
++        let starting_style = if pseudo_element.is_none()
++            && new_values.get_ui().specifies_transitions()
++            && !new_values.get_box().display.is_none()
++            && old_values
++                .as_ref()
++                .is_none_or(|old| old.get_box().display.is_none())
++        {
++            StyleResolverForElement::new(
++                *self,
++                context,
++                RuleInclusion::All,
++                PseudoElementResolution::IfApplicable,
++            )
++            .resolve_starting_style(new_values)
++            .map(|style| style.0)
++            .filter(|style| !style.get_box().display.is_none())
++        } else {
++            None
++        };
++        let old_values = &starting_style.clone().or_else(|| old_values.clone());
++
+         let might_need_transitions_update = self.might_need_transitions_update(
+             context,
+             old_values.as_deref(),
+@@ -806,6 +830,12 @@
+ 
+         let difference = self.compute_style_difference(old_values, new_values, pseudo);
+ 
++        // (kweb) An `<svg>` is drawn from a copy that carries its elements' styles.
++        #[cfg(feature = "servo")]
++        if pseudo.is_none() && !std::ptr::eq(old_values, new_values) {
++            crate::servo::restyled_svg::note_if_svg(*self, old_values, new_values);
++        }
++
+         *damage |= difference.damage;
+ 
+         debug!(" > style difference: {:?}", difference);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/shorthands.rs b/stylo/properties/shorthands.rs
+--- a/stylo/properties/shorthands.rs
++++ b/stylo/properties/shorthands.rs
+@@ -542,7 +542,7 @@
+     }
+ }
+ 
+-#[cfg(feature = "gecko")]
++// (kweb) Also for Servo.
+ pub mod container {
+     use super::*;
+     pub use crate::properties::generated::shorthands::container::*;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/shorthands.toml b/stylo/properties/shorthands.toml
+--- a/stylo/properties/shorthands.toml
++++ b/stylo/properties/shorthands.toml
+@@ -209,7 +209,7 @@
+ kind = "two_properties"
+ 
+ [container]
+-engine = "gecko"
++servo_pref = "layout.css.container-queries.enabled"
+ sub_properties = ["container-name", "container-type"]
+ spec = "https://drafts.csswg.org/css-contain-3/#container-shorthand"
+ 
+@@ -556,7 +556,6 @@
+ derive_serialize = true
+ 
+ [-webkit-line-clamp]
+-engine = "gecko"
+ flags = "IS_LEGACY_SHORTHAND ALLOWS_DISABLED_SUBPROPERTIES"
+ sub_properties = ["line-clamp"]
+ spec = "https://drafts.csswg.org/css-overflow-4/#webkit-line-clamp"
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/media_features.rs b/stylo/servo/media_features.rs
 --- a/stylo/servo/media_features.rs
 +++ b/stylo/servo/media_features.rs
@@ -57,3 +136,250 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          atom!("prefers-color-scheme"),
          AllowsRanges::No,
          keyword_evaluator!(eval_prefers_color_scheme, PrefersColorScheme),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/mod.rs b/stylo/servo/mod.rs
+--- a/stylo/servo/mod.rs
++++ b/stylo/servo/mod.rs
+@@ -12,5 +12,6 @@
+ mod encoding_support;
+ pub mod media_features;
+ pub mod restyle_damage;
++pub mod restyled_svg;
+ pub mod selector_parser;
+ mod shadow_parts;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/restyled_svg.rs b/stylo/servo/restyled_svg.rs
+--- a/stylo/servo/restyled_svg.rs
++++ b/stylo/servo/restyled_svg.rs
+@@ -0,0 +1,74 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Which `<svg>` elements had the style of something in them change.
++//!
++//! Servo draws an `<svg>` in a page from a text copy of it, made once and kept. The
++//! copy carries the styles the page's CSS gives the elements (kweb's patch to Servo's
++//! script crate writes them in), so it is out of date when such a style changes: a
++//! colour on hover, a theme switched. The style engine notes the `<svg>` here when it
++//! gives an element in one a new style; the layout takes the notes after styling and
++//! has script make those copies anew.
++//!
++//! Only elements that are styled are seen: the `<svg>` and its children. What is
++//! deeper is styled when the copy is made, and a change there is seen only when it
++//! comes down from one of those (an inherited `fill`, say).
++
++use crate::dom::{OpaqueNode, TDocument, TElement, TNode};
++use crate::properties::ComputedValues;
++use parking_lot::Mutex;
++use std::collections::HashSet;
++use std::sync::LazyLock;
++
++/// Pairs of a document and an `<svg>` in it.
++static RESTYLED: LazyLock<Mutex<HashSet<(OpaqueNode, OpaqueNode)>>> =
++    LazyLock::new(Default::default);
++
++/// Called for an element whose style was worked out again.
++pub fn note_if_svg<E: TElement>(element: E, old: &ComputedValues, new: &ComputedValues) {
++    if element.namespace() != &web_atoms::ns!(svg) {
++        return;
++    }
++    // The outermost `<svg>` this element is in, or is.
++    let mut outermost = None;
++    let mut current = Some(element);
++    while let Some(ancestor) = current {
++        if ancestor.namespace() != &web_atoms::ns!(svg) {
++            break;
++        }
++        if ancestor.local_name() == &web_atoms::local_name!("svg") {
++            outermost = Some(ancestor);
++        }
++        current = ancestor.traversal_parent();
++    }
++    let Some(svg) = outermost else {
++        return;
++    };
++    // Of the `<svg>` itself only what its content takes over from it matters: the rest
++    // (its size, a transform that turns it round and round) is applied to the picture.
++    if svg == element &&
++        old.get_inherited_svg() == new.get_inherited_svg() &&
++        old.get_inherited_text().color == new.get_inherited_text().color &&
++        old.get_font() == new.get_font()
++    {
++        return;
++    }
++    let document = svg.as_node().owner_doc().as_node().opaque();
++    RESTYLED.lock().insert((document, svg.as_node().opaque()));
++}
++
++/// The `<svg>` elements of a document that were noted, which are then forgotten.
++pub fn take(document: OpaqueNode) -> Vec<OpaqueNode> {
++    let mut restyled = RESTYLED.lock();
++    if restyled.is_empty() {
++        return vec![];
++    }
++    let taken: Vec<OpaqueNode> = restyled
++        .iter()
++        .filter(|(of, _)| *of == document)
++        .map(|(_, svg)| *svg)
++        .collect();
++    restyled.retain(|(of, _)| *of != document);
++    taken
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/selector_parser.rs b/stylo/servo/selector_parser.rs
+--- a/stylo/servo/selector_parser.rs
++++ b/stylo/servo/selector_parser.rs
+@@ -66,6 +66,13 @@
+     ServoTextControlInnerContainer,
+     ServoTextControlInnerEditor,
+ 
++    // (kweb) A `::-webkit-…` pseudo-element this engine has no meaning for
++    // (`::-webkit-scrollbar` and its like). It is valid and matches nothing, as the
++    // Compatibility standard has it and as other engines do, so that a rule that names
++    // one among its selectors keeps its other selectors: a selector that is not valid
++    // takes the whole rule with it.
++    UnknownWebkit,
++
+     // Other Servo-specific pseudos.
+     ServoAnonymousBox,
+     ServoAnonymousTable,
+@@ -102,6 +109,7 @@
+             MozProgressBar => "::-moz-progress-bar",
+             ServoTextControlInnerContainer => "::-servo-text-control-inner-container",
+             ServoTextControlInnerEditor => "::-servo-text-control-inner-editor",
++            UnknownWebkit => "::-webkit-unknown",
+             ServoAnonymousBox => "::-servo-anonymous-box",
+             ServoAnonymousTable => "::-servo-anonymous-table",
+             ServoAnonymousTableCell => "::-servo-anonymous-table-cell",
+@@ -159,7 +167,7 @@
+     /// Whether this is an unknown ::-webkit- pseudo-element.
+     #[inline]
+     pub fn is_unknown_webkit_pseudo_element(&self) -> bool {
+-        false
++        *self == PseudoElement::UnknownWebkit
+     }
+ 
+     /// Whether this pseudo-element is the ::marker pseudo.
+@@ -261,7 +269,8 @@
+             | PseudoElement::SliderTrack
+             | PseudoElement::MozProgressBar
+             | PseudoElement::ServoTextControlInnerContainer
+-            | PseudoElement::ServoTextControlInnerEditor => PseudoElementCascadeType::Lazy,
++            | PseudoElement::ServoTextControlInnerEditor
++            | PseudoElement::UnknownWebkit => PseudoElementCascadeType::Lazy,
+             PseudoElement::ServoAnonymousBox
+             | PseudoElement::ServoAnonymousTable
+             | PseudoElement::ServoAnonymousTableCell
+@@ -377,6 +386,8 @@
+     CustomState(CustomState),
+     Default,
+     Defined,
++    /// (kweb) `:dir(ltr)` and `:dir(rtl)`: whether it is the one for right to left.
++    Dir(bool),
+     Disabled,
+     Enabled,
+     Focus,
+@@ -440,6 +451,9 @@
+             serialize_identifier(lang, dest)?;
+             return dest.write_char(')');
+         }
++        if let Dir(rtl) = *self {
++            return dest.write_str(if rtl { ":dir(rtl)" } else { ":dir(ltr)" });
++        }
+ 
+         dest.write_str(match *self {
+             Self::Active => ":active",
+@@ -483,7 +497,7 @@
+             Self::UserValid => ":user-valid",
+             Self::Valid => ":valid",
+             Self::Visited => ":visited",
+-            Self::Lang(_) => unreachable!(),
++            Self::Lang(_) | Self::Dir(_) => unreachable!(),
+         })
+     }
+ }
+@@ -528,7 +542,7 @@
+             Self::UserValid => ElementState::USER_VALID,
+             Self::Valid => ElementState::VALID,
+             Self::Visited => ElementState::VISITED,
+-            Self::CustomState(_) | Self::Lang(_) | Self::ServoNonZeroBorder => {
++            Self::CustomState(_) | Self::Lang(_) | Self::Dir(_) | Self::ServoNonZeroBorder => {
+                 ElementState::empty()
+             },
+         }
+@@ -619,6 +633,11 @@
+             "active" => NonTSPseudoClass::Active,
+             "any-link" => NonTSPseudoClass::AnyLink,
+             "autofill" => NonTSPseudoClass::Autofill,
++            // (kweb) The spellings from before these were standard, which style sheets
++            // still have, and `:in-range`, which was matched but could not be written.
++            "-webkit-any-link" => NonTSPseudoClass::AnyLink,
++            "-webkit-autofill" => NonTSPseudoClass::Autofill,
++            "in-range" => NonTSPseudoClass::InRange,
+             "checked" => NonTSPseudoClass::Checked,
+             "default" => NonTSPseudoClass::Default,
+             "defined" => NonTSPseudoClass::Defined,
+@@ -685,6 +704,12 @@
+                 let result = AtomIdent::from(parser.expect_ident()?.as_ref());
+                 NonTSPseudoClass::CustomState(CustomState(result))
+             },
++            // (kweb) Any other direction is valid and matches nothing, as the standard
++            // has it; "ltr" is what all that is not "rtl" comes to.
++            "dir" => {
++                let direction = parser.expect_ident()?;
++                NonTSPseudoClass::Dir(direction.eq_ignore_ascii_case("rtl"))
++            },
+             _ => return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent)),
+         };
+ 
+@@ -757,7 +782,16 @@
+                 }
+                 ServoTableWrapper
+             },
+-            _ => return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))
++            _ => {
++                // (kweb) See `PseudoElement::UnknownWebkit`.
++                if self.in_user_agent_stylesheet() ||
++                    name.len() <= 8 ||
++                    !name.as_bytes()[..8].eq_ignore_ascii_case(b"-webkit-")
++                {
++                    return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))
++                }
++                UnknownWebkit
++            }
+ 
+         };
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/stylesheets/rule_parser.rs b/stylo/stylesheets/rule_parser.rs
+--- a/stylo/stylesheets/rule_parser.rs
++++ b/stylo/stylesheets/rule_parser.rs
+@@ -282,7 +282,8 @@
+             "counter-style" if cfg!(feature = "gecko") => Self::CounterStyle,
+             "media" => Self::Media,
+             "custom-media" if crate::pref!("layout.css.custom-media.enabled") => Self::CustomMedia,
+-            "container" if cfg!(feature = "gecko") => Self::Container,
++            // (kweb) Also for Servo, where the layout now says how large a container is.
++            "container" if crate::pref!("layout.css.container-queries.enabled", gecko = true) => Self::Container,
+             "supports" => Self::Supports,
+             "keyframes" => Self::Keyframes(None),
+             "-webkit-keyframes" => Self::Keyframes(Some(VendorPrefix::WebKit)),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/length.rs b/stylo/values/specified/length.rs
+--- a/stylo/values/specified/length.rs
++++ b/stylo/values/specified/length.rs
+@@ -188,12 +188,12 @@
+             "dvi" if !in_page_rule => Self::Dvi,
+             // Container query lengths. Inherit the limitation from viewport units since
+             // we may fall back to them.
+-            "cqw" if !in_page_rule && cfg!(feature = "gecko") => Self::Cqw,
+-            "cqh" if !in_page_rule && cfg!(feature = "gecko") => Self::Cqh,
+-            "cqi" if !in_page_rule && cfg!(feature = "gecko") => Self::Cqi,
+-            "cqb" if !in_page_rule && cfg!(feature = "gecko") => Self::Cqb,
+-            "cqmin" if !in_page_rule && cfg!(feature = "gecko") => Self::Cqmin,
+-            "cqmax" if !in_page_rule && cfg!(feature = "gecko") => Self::Cqmax,
++            "cqw" if !in_page_rule && crate::pref!("layout.css.container-queries.enabled", gecko = true) => Self::Cqw,
++            "cqh" if !in_page_rule && crate::pref!("layout.css.container-queries.enabled", gecko = true) => Self::Cqh,
++            "cqi" if !in_page_rule && crate::pref!("layout.css.container-queries.enabled", gecko = true) => Self::Cqi,
++            "cqb" if !in_page_rule && crate::pref!("layout.css.container-queries.enabled", gecko = true) => Self::Cqb,
++            "cqmin" if !in_page_rule && crate::pref!("layout.css.container-queries.enabled", gecko = true) => Self::Cqmin,
++            "cqmax" if !in_page_rule && crate::pref!("layout.css.container-queries.enabled", gecko = true) => Self::Cqmax,
+             _ => return Err(()),
+         })
+     }

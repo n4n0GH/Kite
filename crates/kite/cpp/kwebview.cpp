@@ -15,6 +15,7 @@
 #include <QQuickWindow>
 #include <QSGSimpleTextureNode>
 #include <QSGTexture>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
@@ -139,6 +140,9 @@ extern "C" void kite_cpp_kweb_set_clipboard_text(const char *text, size_t len)
 KwebView::KwebView(QQuickItem *parent) : QQuickItem(parent)
 {
     setFlag(ItemHasContents);
+    m_wheelTimer.setInterval(10);
+    m_wheelTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_wheelTimer, &QTimer::timeout, this, &KwebView::wheelStep);
     setFlag(ItemIsFocusScope, false);
     setAcceptedMouseButtons(Qt::AllButtons);
     setAcceptHoverEvents(true);
@@ -487,10 +491,52 @@ void KwebView::wheelEvent(QWheelEvent *event)
     // A touchpad says how far in pixels. A wheel says how far it turned, in eighths of
     // a degree: one notch (120) is three lines of text, as elsewhere on the desktop.
     QPointF d = event->pixelDelta();
-    if (d.isNull()) d = QPointF(event->angleDelta()) / 120.0 * 3 * 19;
+    const bool notches = d.isNull();
+    if (notches) d = QPointF(event->angleDelta()) / 120.0 * 3 * 19;
     if (event->modifiers() & Qt::ShiftModifier && qFuzzyIsNull(d.x())) d = QPointF(d.y(), 0);
-    kweb_view_wheel(m_view, float(p.x()), float(p.y()), d.x() * scale(), d.y() * scale());
+    d *= scale();
     event->accept();
+    if (!notches || !m_smoothScrolling) {
+        // A touchpad's own small steps are smooth as they come.
+        m_wheelTimer.stop();
+        m_wheelLeft = QPointF();
+        kweb_view_wheel(m_view, float(p.x()), float(p.y()), d.x(), d.y());
+        return;
+    }
+    // A notch is three lines at once: a jump. The page is moved by it over a moment
+    // instead, quickly at first and then easing out (wheelStep). More notches before it
+    // is there add to the way; a notch the other way drops what was left of the way.
+    if (m_wheelLeft.x() * d.x() < 0) m_wheelLeft.setX(0);
+    if (m_wheelLeft.y() * d.y() < 0) m_wheelLeft.setY(0);
+    m_wheelLeft += d;
+    m_wheelAt = p;
+    if (!m_wheelTimer.isActive()) {
+        m_wheelClock.start();
+        m_wheelTimer.start();
+        wheelStep();
+    }
+}
+
+void KwebView::wheelStep()
+{
+    if (!m_view) { m_wheelTimer.stop(); m_wheelLeft = QPointF(); return; }
+    // Each step takes a share of what is left, by the time since the step before: after
+    // 55 ms about a third of the way is left, after a fifth of a second next to nothing.
+    const qreal elapsed = qBound<qreal>(4, m_wheelClock.restart(), 50);
+    const qreal share = 1 - std::exp(-elapsed / 55.0);
+    const auto part = [share](qreal left) {
+        if (qAbs(left) <= 1) return left;
+        const qreal step = left * share;
+        // (At least a pixel: the tail of the glide is not to creep.)
+        return qAbs(step) < 1 ? (left < 0 ? -1.0 : 1.0) : step;
+    };
+    const QPointF step(part(m_wheelLeft.x()), part(m_wheelLeft.y()));
+    m_wheelLeft -= step;
+    kweb_view_wheel(m_view, float(m_wheelAt.x()), float(m_wheelAt.y()), step.x(), step.y());
+    if (qFuzzyIsNull(m_wheelLeft.x()) && qFuzzyIsNull(m_wheelLeft.y())) {
+        m_wheelLeft = QPointF();
+        m_wheelTimer.stop();
+    }
 }
 
 void KwebView::key(QKeyEvent *event, bool down)

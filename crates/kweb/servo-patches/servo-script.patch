@@ -97,6 +97,563 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // Step 1. If namespace is the empty string, then set it to null.
      let namespace = namespace_from_domstring(namespace);
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/console.rs b/servo-script/dom/console.rs
+--- a/servo-script/dom/console.rs
++++ b/servo-script/dom/console.rs
+@@ -54,6 +54,15 @@
+ const MAX_LOG_DEPTH: usize = 10;
+ /// The maximum elements in an object logged by console methods.
+ const MAX_LOG_CHILDREN: usize = 15;
++/// (kweb) How many objects and properties are written out for one value handed to a
++/// console method, all levels together. The two limits above bound how deep and how
++/// wide an object is written, not how much of it: an object of objects that each hold
++/// a list of more (a tree with links back to its parent, say) could come to fifteen to
++/// the tenth power of entries. A page that logged such objects (Vue's development
++/// warnings hand over component trees) wrote more than a gigabyte for one message,
++/// took ten seconds over it, had thousands to write, and the browser that was sent
++/// each of them stood still.
++const MAX_LOG_ENTRIES: usize = 200;
+ 
+ /// <https://developer.mozilla.org/en-US/docs/Web/API/Console>
+ #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+@@ -582,6 +591,7 @@
+         cx: &mut JSContext,
+         value: HandleValue,
+         parents: Vec<u64>,
++        entries_left: &mut usize,
+     ) -> DOMString {
+         rooted!(&in(cx) let mut obj = value.to_object());
+         let mut object_class = ESClass::Other;
+@@ -607,8 +617,15 @@
+         }
+ 
+         let mut explicit_keys = object_class == ESClass::Object;
+-        let mut props = Vec::with_capacity(ids.len());
++        let mut props = Vec::with_capacity(ids.len().min(MAX_LOG_CHILDREN));
++        let mut truncate = truncate;
+         for id in ids.iter().take(MAX_LOG_CHILDREN) {
++            // (kweb) Nothing more of this value is written once its share is used up.
++            if *entries_left == 0 {
++                truncate = true;
++                break;
++            }
++            *entries_left -= 1;
+             rooted!(&in(cx) let id = *id);
+             rooted!(&in(cx) let mut desc = PropertyDescriptor::default());
+ 
+@@ -639,7 +656,8 @@
+                     explicit_keys = false;
+                 }
+             }
+-            let value_string = stringify_inner(cx, property.handle(), parents.clone());
++            let value_string =
++                stringify_inner(cx, property.handle(), parents.clone(), entries_left);
+             if explicit_keys {
+                 let key = if id.is_string() || id.is_symbol() || id.is_int() {
+                     rooted!(&in(cx) let mut key_value = UndefinedValue());
+@@ -664,10 +682,18 @@
+             DOMString::from(format!("{{{}}}", itertools::join(props, ", ")))
+         }
+     }
+-    fn stringify_inner(cx: &mut JSContext, value: HandleValue, mut parents: Vec<u64>) -> DOMString {
++    fn stringify_inner(
++        cx: &mut JSContext,
++        value: HandleValue,
++        mut parents: Vec<u64>,
++        entries_left: &mut usize,
++    ) -> DOMString {
+         if parents.len() >= MAX_LOG_DEPTH {
+             return DOMString::from_static("...");
+         }
++        if value.is_object() && *entries_left == 0 {
++            return DOMString::from_static("…");
++        }
+         let value_bits = value.asBits_;
+         if parents.contains(&value_bits) {
+             return DOMString::from_static("[circular]");
+@@ -685,9 +711,9 @@
+         {
+             return repr;
+         }
+-        stringify_object_from_handle_value(cx, value, parents)
++        stringify_object_from_handle_value(cx, value, parents, entries_left)
+     }
+-    stringify_inner(cx, message, Vec::new())
++    stringify_inner(cx, message, Vec::new(), &mut MAX_LOG_ENTRIES.clone())
+ }
+ 
+ #[expect(unsafe_code)]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssconditionrule.rs b/servo-script/dom/css/cssconditionrule.rs
+--- a/servo-script/dom/css/cssconditionrule.rs
++++ b/servo-script/dom/css/cssconditionrule.rs
+@@ -10,6 +10,7 @@
+ use style::stylesheets::CssRules as StyleCssRules;
+ 
+ use super::cssgroupingrule::CSSGroupingRule;
++use super::csscontainerrule::CSSContainerRule;
+ use super::cssmediarule::CSSMediaRule;
+ use super::cssstylesheet::CSSStyleSheet;
+ use super::csssupportsrule::CSSSupportsRule;
+@@ -66,6 +67,8 @@
+             rule.get_condition_text()
+         } else if let Some(rule) = self.downcast::<CSSSupportsRule>() {
+             rule.get_condition_text()
++        } else if let Some(rule) = self.downcast::<CSSContainerRule>() {
++            rule.get_condition_text()
+         } else {
+             unreachable!()
+         }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/csscontainerrule.rs b/servo-script/dom/css/csscontainerrule.rs
+--- a/servo-script/dom/css/csscontainerrule.rs
++++ b/servo-script/dom/css/csscontainerrule.rs
+@@ -0,0 +1,122 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `@container` rules as scripts see them.
++
++use std::cell::RefCell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::reflect_dom_object;
++use servo_arc::Arc;
++use style::shared_lock::{SharedRwLockReadGuard, ToCssWithGuard};
++use style::stylesheets::{ContainerRule, CssRuleType};
++use style_traits::ToCss;
++
++use super::cssconditionrule::CSSConditionRule;
++use super::cssrule::SpecificCSSRule;
++use super::cssstylesheet::CSSStyleSheet;
++use crate::dom::bindings::codegen::Bindings::CSSContainerRuleBinding::CSSContainerRuleMethods;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::css::cssgroupingrule::CSSGroupingRule;
++use crate::dom::window::Window;
++
++#[dom_struct]
++pub(crate) struct CSSContainerRule {
++    css_condition_rule: CSSConditionRule,
++    #[ignore_malloc_size_of = "Stylo"]
++    #[no_trace]
++    container_rule: RefCell<Arc<ContainerRule>>,
++}
++
++impl CSSContainerRule {
++    fn new_inherited(
++        parent_rule: Option<&CSSGroupingRule>,
++        parent_stylesheet: &CSSStyleSheet,
++        containerrule: Arc<ContainerRule>,
++    ) -> CSSContainerRule {
++        let list = containerrule.rules.clone();
++        CSSContainerRule {
++            css_condition_rule: CSSConditionRule::new_inherited(
++                parent_rule,
++                parent_stylesheet,
++                list,
++            ),
++            container_rule: RefCell::new(containerrule),
++        }
++    }
++
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        parent_rule: Option<&CSSGroupingRule>,
++        parent_stylesheet: &CSSStyleSheet,
++        containerrule: Arc<ContainerRule>,
++    ) -> DomRoot<CSSContainerRule> {
++        reflect_dom_object(
++            cx,
++            Box::new(CSSContainerRule::new_inherited(
++                parent_rule,
++                parent_stylesheet,
++                containerrule,
++            )),
++            window,
++        )
++    }
++
++    pub(crate) fn get_condition_text(&self) -> DOMString {
++        self.container_rule
++            .borrow()
++            .conditions
++            .to_css_string()
++            .into()
++    }
++
++    pub(crate) fn update_rule(
++        &self,
++        containerrule: Arc<ContainerRule>,
++        guard: &SharedRwLockReadGuard,
++    ) {
++        self.css_condition_rule
++            .update_rules(containerrule.rules.clone(), guard);
++        *self.container_rule.borrow_mut() = containerrule;
++    }
++}
++
++impl SpecificCSSRule for CSSContainerRule {
++    fn ty(&self) -> CssRuleType {
++        CssRuleType::Container
++    }
++
++    fn get_css(&self) -> DOMString {
++        let guard = self.css_condition_rule.shared_lock().read();
++        self.container_rule.borrow().to_css_string(&guard).into()
++    }
++}
++
++impl CSSContainerRuleMethods<crate::DomTypeHolder> for CSSContainerRule {
++    /// <https://drafts.csswg.org/css-conditional-5/#dom-csscontainerrule-containername>
++    /// (Of the first condition, where a rule has several.)
++    fn ContainerName(&self) -> DOMString {
++        let rule = self.container_rule.borrow();
++        match rule.conditions.0.first() {
++            Some(condition) if !condition.name().is_none() => {
++                condition.name().to_css_string().into()
++            },
++            _ => DOMString::new(),
++        }
++    }
++
++    /// <https://drafts.csswg.org/css-conditional-5/#dom-csscontainerrule-containerquery>
++    fn ContainerQuery(&self) -> DOMString {
++        let rule = self.container_rule.borrow();
++        rule.conditions
++            .0
++            .first()
++            .and_then(|condition| condition.query_condition())
++            .map(|query| query.to_css_string().into())
++            .unwrap_or_default()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssgroupingrule.rs b/servo-script/dom/css/cssgroupingrule.rs
+--- a/servo-script/dom/css/cssgroupingrule.rs
++++ b/servo-script/dom/css/cssgroupingrule.rs
+@@ -10,6 +10,8 @@
+ 
+ use super::cssconditionrule::CSSConditionRule;
+ use super::csslayerblockrule::CSSLayerBlockRule;
++use super::cssscoperule::CSSScopeRule;
++use super::cssstartingstylerule::CSSStartingStyleRule;
+ use super::cssrule::CSSRule;
+ use super::cssrulelist::{CSSRuleList, RulesSource};
+ use super::cssstylerule::CSSStyleRule;
+@@ -45,6 +47,10 @@
+                 rule.clone_rules()
+             } else if let Some(rule) = self.downcast::<CSSLayerBlockRule>() {
+                 rule.clone_rules()
++            } else if let Some(rule) = self.downcast::<CSSScopeRule>() {
++                rule.clone_rules()
++            } else if let Some(rule) = self.downcast::<CSSStartingStyleRule>() {
++                rule.clone_rules()
+             } else if let Some(rule) = self.downcast::<CSSStyleRule>() {
+                 rule.ensure_rules()
+             } else {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssrule.rs b/servo-script/dom/css/cssrule.rs
+--- a/servo-script/dom/css/cssrule.rs
++++ b/servo-script/dom/css/cssrule.rs
+@@ -15,7 +15,10 @@
+ use super::cssimportrule::CSSImportRule;
+ use super::csskeyframerule::CSSKeyframeRule;
+ use super::csskeyframesrule::CSSKeyframesRule;
++use super::csscontainerrule::CSSContainerRule;
+ use super::csslayerblockrule::CSSLayerBlockRule;
++use super::cssscoperule::CSSScopeRule;
++use super::cssstartingstylerule::CSSStartingStyleRule;
+ use super::csslayerstatementrule::CSSLayerStatementRule;
+ use super::cssmediarule::CSSMediaRule;
+ use super::cssnamespacerule::CSSNamespaceRule;
+@@ -75,6 +78,12 @@
+             rule as &dyn SpecificCSSRule
+         } else if let Some(rule) = self.downcast::<CSSLayerBlockRule>() {
+             rule as &dyn SpecificCSSRule
++        } else if let Some(rule) = self.downcast::<CSSContainerRule>() {
++            rule as &dyn SpecificCSSRule
++        } else if let Some(rule) = self.downcast::<CSSScopeRule>() {
++            rule as &dyn SpecificCSSRule
++        } else if let Some(rule) = self.downcast::<CSSStartingStyleRule>() {
++            rule as &dyn SpecificCSSRule
+         } else if let Some(rule) = self.downcast::<CSSLayerStatementRule>() {
+             rule as &dyn SpecificCSSRule
+         } else if let Some(rule) = self.downcast::<CSSNestedDeclarations>() {
+@@ -153,7 +162,13 @@
+                 s,
+             )),
+             StyleCssRule::Page(_) => unreachable!(),
+-            StyleCssRule::Container(_) => unimplemented!(), // TODO
++            StyleCssRule::Container(s) => DomRoot::upcast(CSSContainerRule::new(
++                cx,
++                window,
++                parent_rule,
++                parent_stylesheet,
++                s.clone(),
++            )),
+             StyleCssRule::Document(_) => unimplemented!(),  // TODO
+             StyleCssRule::LayerBlock(s) => DomRoot::upcast(CSSLayerBlockRule::new(
+                 cx,
+@@ -178,8 +193,20 @@
+                 s,
+             )),
+             StyleCssRule::Margin(_) => unimplemented!(), // TODO
+-            StyleCssRule::Scope(_) => unimplemented!(),  // TODO
+-            StyleCssRule::StartingStyle(_) => unimplemented!(), // TODO
++            StyleCssRule::Scope(s) => DomRoot::upcast(CSSScopeRule::new(
++                cx,
++                window,
++                parent_rule,
++                parent_stylesheet,
++                s.clone(),
++            )),
++            StyleCssRule::StartingStyle(s) => DomRoot::upcast(CSSStartingStyleRule::new(
++                cx,
++                window,
++                parent_rule,
++                parent_stylesheet,
++                s.clone(),
++            )),
+             StyleCssRule::PositionTry(_) => unimplemented!(), // TODO
+             StyleCssRule::CustomMedia(_) => unimplemented!(), // TODO
+             StyleCssRule::NestedDeclarations(s) => DomRoot::upcast(CSSNestedDeclarations::new(
+@@ -265,7 +292,11 @@
+                 }
+             },
+             StyleCssRule::Page(_) => unreachable!(),
+-            StyleCssRule::Container(_) => unimplemented!(), // TODO
++            StyleCssRule::Container(s) => {
++                if let Some(rule) = self.downcast::<CSSContainerRule>() {
++                    rule.update_rule(s.clone(), guard);
++                }
++            },
+             StyleCssRule::Document(_) => unimplemented!(),  // TODO
+             StyleCssRule::LayerBlock(s) => {
+                 if let Some(rule) = self.downcast::<CSSLayerBlockRule>() {
+@@ -284,8 +315,16 @@
+                 }
+             },
+             StyleCssRule::Margin(_) => unimplemented!(), // TODO
+-            StyleCssRule::Scope(_) => unimplemented!(),  // TODO
+-            StyleCssRule::StartingStyle(_) => unimplemented!(), // TODO
++            StyleCssRule::Scope(s) => {
++                if let Some(rule) = self.downcast::<CSSScopeRule>() {
++                    rule.update_rule(s.clone(), guard);
++                }
++            },
++            StyleCssRule::StartingStyle(s) => {
++                if let Some(rule) = self.downcast::<CSSStartingStyleRule>() {
++                    rule.update_rule(s.clone(), guard);
++                }
++            },
+             StyleCssRule::PositionTry(_) => unimplemented!(), // TODO
+             StyleCssRule::CustomMedia(_) => unimplemented!(), // TODO
+             StyleCssRule::NestedDeclarations(s) => {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssscoperule.rs b/servo-script/dom/css/cssscoperule.rs
+--- a/servo-script/dom/css/cssscoperule.rs
++++ b/servo-script/dom/css/cssscoperule.rs
+@@ -0,0 +1,98 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `Scope` rules as scripts see them.
++
++use std::cell::RefCell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::reflect_dom_object;
++use servo_arc::Arc;
++use style::shared_lock::{Locked, SharedRwLockReadGuard, ToCssWithGuard};
++use style::stylesheets::{CssRuleType, CssRules, ScopeRule};
++use cssparser::ToCss;
++
++use super::cssgroupingrule::CSSGroupingRule;
++use super::cssrule::SpecificCSSRule;
++use super::cssstylesheet::CSSStyleSheet;
++use crate::dom::bindings::codegen::Bindings::CSSScopeRuleBinding::CSSScopeRuleMethods;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::window::Window;
++
++#[dom_struct]
++pub(crate) struct CSSScopeRule {
++    css_grouping_rule: CSSGroupingRule,
++    #[ignore_malloc_size_of = "Stylo"]
++    #[no_trace]
++    scope_rule: RefCell<Arc<ScopeRule>>,
++}
++
++impl CSSScopeRule {
++    fn new_inherited(
++        parent_rule: Option<&CSSGroupingRule>,
++        parent_stylesheet: &CSSStyleSheet,
++        rule: Arc<ScopeRule>,
++    ) -> CSSScopeRule {
++        CSSScopeRule {
++            css_grouping_rule: CSSGroupingRule::new_inherited(parent_rule, parent_stylesheet),
++            scope_rule: RefCell::new(rule),
++        }
++    }
++
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        parent_rule: Option<&CSSGroupingRule>,
++        parent_stylesheet: &CSSStyleSheet,
++        rule: Arc<ScopeRule>,
++    ) -> DomRoot<CSSScopeRule> {
++        reflect_dom_object(
++            cx,
++            Box::new(CSSScopeRule::new_inherited(parent_rule, parent_stylesheet, rule)),
++            window,
++        )
++    }
++
++    pub(crate) fn clone_rules(&self) -> Arc<Locked<CssRules>> {
++        self.scope_rule.borrow().rules.clone()
++    }
++
++    pub(crate) fn update_rule(&self, rule: Arc<ScopeRule>, guard: &SharedRwLockReadGuard) {
++        self.css_grouping_rule.update_rules(&rule.rules, guard);
++        *self.scope_rule.borrow_mut() = rule;
++    }
++}
++
++impl SpecificCSSRule for CSSScopeRule {
++    fn ty(&self) -> CssRuleType {
++        CssRuleType::Scope
++    }
++
++    fn get_css(&self) -> DOMString {
++        let guard = self.css_grouping_rule.shared_lock().read();
++        self.scope_rule.borrow().to_css_string(&guard).into()
++    }
++}
++
++impl CSSScopeRuleMethods<crate::DomTypeHolder> for CSSScopeRule {
++    /// <https://drafts.csswg.org/css-cascade-6/#dom-cssscoperule-start>
++    fn GetStart(&self) -> Option<DOMString> {
++        let rule = self.scope_rule.borrow();
++        rule.bounds
++            .start
++            .as_ref()
++            .map(|selectors| selectors.to_css_string().into())
++    }
++
++    /// <https://drafts.csswg.org/css-cascade-6/#dom-cssscoperule-end>
++    fn GetEnd(&self) -> Option<DOMString> {
++        let rule = self.scope_rule.borrow();
++        rule.bounds
++            .end
++            .as_ref()
++            .map(|selectors| selectors.to_css_string().into())
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssstartingstylerule.rs b/servo-script/dom/css/cssstartingstylerule.rs
+--- a/servo-script/dom/css/cssstartingstylerule.rs
++++ b/servo-script/dom/css/cssstartingstylerule.rs
+@@ -0,0 +1,79 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `StartingStyle` rules as scripts see them.
++
++use std::cell::RefCell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::reflect_dom_object;
++use servo_arc::Arc;
++use style::shared_lock::{Locked, SharedRwLockReadGuard, ToCssWithGuard};
++use style::stylesheets::{CssRuleType, CssRules, StartingStyleRule};
++
++use super::cssgroupingrule::CSSGroupingRule;
++use super::cssrule::SpecificCSSRule;
++use super::cssstylesheet::CSSStyleSheet;
++use crate::dom::bindings::codegen::Bindings::CSSStartingStyleRuleBinding::CSSStartingStyleRuleMethods;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::window::Window;
++
++#[dom_struct]
++pub(crate) struct CSSStartingStyleRule {
++    css_grouping_rule: CSSGroupingRule,
++    #[ignore_malloc_size_of = "Stylo"]
++    #[no_trace]
++    starting_style_rule: RefCell<Arc<StartingStyleRule>>,
++}
++
++impl CSSStartingStyleRule {
++    fn new_inherited(
++        parent_rule: Option<&CSSGroupingRule>,
++        parent_stylesheet: &CSSStyleSheet,
++        rule: Arc<StartingStyleRule>,
++    ) -> CSSStartingStyleRule {
++        CSSStartingStyleRule {
++            css_grouping_rule: CSSGroupingRule::new_inherited(parent_rule, parent_stylesheet),
++            starting_style_rule: RefCell::new(rule),
++        }
++    }
++
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        parent_rule: Option<&CSSGroupingRule>,
++        parent_stylesheet: &CSSStyleSheet,
++        rule: Arc<StartingStyleRule>,
++    ) -> DomRoot<CSSStartingStyleRule> {
++        reflect_dom_object(
++            cx,
++            Box::new(CSSStartingStyleRule::new_inherited(parent_rule, parent_stylesheet, rule)),
++            window,
++        )
++    }
++
++    pub(crate) fn clone_rules(&self) -> Arc<Locked<CssRules>> {
++        self.starting_style_rule.borrow().rules.clone()
++    }
++
++    pub(crate) fn update_rule(&self, rule: Arc<StartingStyleRule>, guard: &SharedRwLockReadGuard) {
++        self.css_grouping_rule.update_rules(&rule.rules, guard);
++        *self.starting_style_rule.borrow_mut() = rule;
++    }
++}
++
++impl SpecificCSSRule for CSSStartingStyleRule {
++    fn ty(&self) -> CssRuleType {
++        CssRuleType::StartingStyle
++    }
++
++    fn get_css(&self) -> DOMString {
++        let guard = self.css_grouping_rule.shared_lock().read();
++        self.starting_style_rule.borrow().to_css_string(&guard).into()
++    }
++}
++
++impl CSSStartingStyleRuleMethods<crate::DomTypeHolder> for CSSStartingStyleRule {}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/mod.rs b/servo-script/dom/css/mod.rs
+--- a/servo-script/dom/css/mod.rs
++++ b/servo-script/dom/css/mod.rs
+@@ -5,6 +5,7 @@
+ #[expect(clippy::module_inception, reason = "The interface name is CSS")]
+ pub(crate) mod css;
+ pub(crate) mod cssconditionrule;
++pub(crate) mod csscontainerrule;
+ pub(crate) mod cssfontfacedescriptors;
+ pub(crate) mod cssfontfacerule;
+ pub(crate) mod cssfontfeaturevaluesmap;
+@@ -21,6 +22,8 @@
+ pub(crate) mod csspropertyrule;
+ pub(crate) mod cssrule;
+ pub(crate) mod cssrulelist;
++pub(crate) mod cssscoperule;
++pub(crate) mod cssstartingstylerule;
+ pub(crate) mod cssstyledeclaration;
+ pub(crate) mod cssstylerule;
+ pub(crate) mod cssstylesheet;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document.rs b/servo-script/dom/document/document.rs
 --- a/servo-script/dom/document/document.rs
 +++ b/servo-script/dom/document/document.rs
@@ -162,7 +719,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -6045,7 +6078,9 @@
+@@ -4825,6 +4858,9 @@
+             return;
+         }
+ 
++        // (kweb) `:has()` with an attribute in it (`:has(.open)`, `:has([hidden])`).
++        el.relative_selectors_changed();
++
+         // FIXME(emilio): Kind of a shame we have to duplicate this.
+         //
+         // I'm getting rid of the whole hashtable soon anyway, since all it does
+@@ -6045,7 +6081,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -198,10 +765,167 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/element/element.rs b/servo-script/dom/element/element.rs
 --- a/servo-script/dom/element/element.rs
 +++ b/servo-script/dom/element/element.rs
-@@ -5075,17 +5075,33 @@
+@@ -200,6 +200,16 @@
+ // https://html.spec.whatwg.org/multipage/#selector-focus
+ 
+ /// <https://dom.spec.whatwg.org/#element>
++/// (kweb) The marks matching leaves on an element a `:has()` hangs on.
++const RELATIVE_SELECTOR_ANCHOR: ElementSelectorFlags =
++    ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR
++        .union(ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT);
++
++/// (kweb) Whether any element has been marked so: until then there is nothing to do
++/// for `:has()` when a page changes, which is the case on most pages.
++static RELATIVE_SELECTOR_ANCHORS_SEEN: std::sync::atomic::AtomicBool =
++    std::sync::atomic::AtomicBool::new(false);
++
+ #[dom_struct]
+ pub struct Element {
+     node: Node,
+@@ -410,6 +420,76 @@
+         }
+     }
+ 
++    /// (kweb) The list items from `from` on, among its siblings, may have other numbers
++    /// now: their boxes are made anew, which is when the layout works a number out
++    /// (`list_item_ordinal` in the layout crate).
++    pub(crate) fn list_numbers_changed(&self, no_gc: &NoGC, from: Option<&Node>) {
++        let Some(from) = from else {
++            return;
++        };
++        if !from.is_connected() {
++            return;
++        }
++        for sibling in from.inclusively_following_siblings() {
++            if sibling.is::<Element>() {
++                sibling.dirty(no_gc, NodeDamage::Other);
++            }
++        }
++    }
++
++    /// (kweb) Something changed at this element or below it (children came or went, an
++    /// attribute or a state changed) that a `:has()` may look at. Whatever a `:has()`
++    /// hangs on, of this element and what is above it, is matched anew: the element
++    /// alone where it is what the selector styles (`a:has(b)`), with all that is in it
++    /// where the selector goes on from there (`a:has(b) c`). Matching leaves a mark on
++    /// every element a `:has()` hung on, which is what this goes by; Servo has `:has()`
++    /// switched off and nothing of its own that does this.
++    ///
++    /// For a `:has()` that looks at siblings (`a:has(+ b)`), the siblings before this
++    /// element and before those above it are looked at as well, where matching has
++    /// marked that one of them looked this way.
++    pub(crate) fn relative_selectors_changed(&self) {
++        if !RELATIVE_SELECTOR_ANCHORS_SEEN.load(Ordering::Relaxed) ||
++            !self.upcast::<Node>().is_connected()
++        {
++            return;
++        }
++        let document = self.owner_document();
++        let restyle = |element: &Element| {
++            let flags = element.get_selector_flags();
++            if !flags.intersects(RELATIVE_SELECTOR_ANCHOR) {
++                return;
++            }
++            let mut entry = document.ensure_pending_restyle(element);
++            entry.hint.insert(
++                if flags.contains(ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT) {
++                    RestyleHint::restyle_subtree()
++                } else {
++                    RestyleHint::RESTYLE_SELF
++                },
++            );
++        };
++        for ancestor in self
++            .upcast::<Node>()
++            .inclusive_ancestors(ShadowIncluding::Yes)
++        {
++            let Some(element) = ancestor.downcast::<Element>() else {
++                continue;
++            };
++            restyle(element);
++            if element
++                .get_selector_flags()
++                .intersects(ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_SIBLING)
++            {
++                for sibling in ancestor.preceding_siblings() {
++                    if let Some(sibling) = sibling.downcast::<Element>() {
++                        restyle(sibling);
++                    }
++                }
++            }
++        }
++    }
++
+     pub(crate) fn has_dirty_descendants(&self) -> bool {
+         self.upcast::<Node>()
+             .get_flag(NodeFlags::HAS_DIRTY_DESCENDANTS)
+@@ -2942,6 +3022,10 @@
+     fn insert_selector_flags(&self, flags: ElementSelectorFlags) {
+         self.selector_flags
+             .fetch_or(flags.bits(), Ordering::Relaxed);
++        // (kweb) See `Element::relative_selectors_changed`.
++        if flags.intersects(RELATIVE_SELECTOR_ANCHOR) {
++            RELATIVE_SELECTOR_ANCHORS_SEEN.store(true, Ordering::Relaxed);
++        }
+     }
+ 
+     #[inline]
+@@ -4838,6 +4922,18 @@
+             .unwrap()
+             .attribute_mutated(cx, attr, mutation);
+         let node = self.upcast::<Node>();
++        // (kweb) What the numbers of a list's items go by.
++        if self.is_html_element() {
++            match (self.local_name(), attr.local_name()) {
++                (&local_name!("ol"), &local_name!("start") | &local_name!("reversed")) => {
++                    self.list_numbers_changed(cx.no_gc(), node.GetFirstChild().as_deref());
++                },
++                (&local_name!("li"), &local_name!("value")) => {
++                    self.list_numbers_changed(cx.no_gc(), Some(node));
++                },
++                _ => {},
++            }
++        }
+         match *attr.local_name() {
+             // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
+             // Event handler content attributes are defined on `Element` rather than `HTMLElement`
+@@ -5075,17 +5171,66 @@
              s.children_changed(cx, mutation);
          }
  
++        // (kweb) A numbered list: the items after one that came or went have new numbers,
++        // and in a list that counts down so have those before it.
++        if self.is_html_element() && self.local_name() == &local_name!("ol") {
++            let reversed = self.has_attribute(&local_name!("reversed"));
++            let first = self.upcast::<Node>().GetFirstChild();
++            let from = match mutation {
++                ChildrenMutation::ChangeText | ChildrenMutation::ReplaceAll => None,
++                _ if reversed => first.as_deref(),
++                ChildrenMutation::Append { .. } => None,
++                ChildrenMutation::Insert { next, .. } | ChildrenMutation::Prepend { next } => {
++                    Some(*next)
++                },
++                ChildrenMutation::Replace { next, .. } => *next,
++            };
++            self.list_numbers_changed(cx.no_gc(), from);
++        }
++
++        // (kweb) `:has()`: what hangs on this element's children is matched anew, and
++        // among the children what hangs on a sibling.
++        self.relative_selectors_changed();
++        if RELATIVE_SELECTOR_ANCHORS_SEEN.load(Ordering::Relaxed) {
++            if let Some(last) = self.upcast::<Node>().GetLastChild() {
++                if let Some(last) = last.downcast::<Element>() {
++                    last.relative_selectors_changed();
++                } else if let Some(last) = last
++                    .preceding_siblings()
++                    .find_map(DomRoot::downcast::<Element>)
++                {
++                    last.relative_selectors_changed();
++                }
++            }
++        }
++
 +        // A selector that looks at an element's siblings (`:nth-last-of-type()`, `~`,
 +        // `+`, `:first-child`) can be the left part of a longer one, so what matches
 +        // changes for everything below the elements it is about, not for them alone:
@@ -233,7 +957,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5109,9 @@
+@@ -5093,6 +5238,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -243,6 +967,99 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
+@@ -5320,6 +5468,9 @@
+             return;
+         }
+ 
++        // (kweb) `:has()` with a state in it (`:has(:checked)`, `:has(:hover)`).
++        self.relative_selectors_changed();
++
+         // Add a pending restyle for this node which captures a snapshot of the state
+         // before the change.
+         {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/form/validitystate.rs b/servo-script/dom/form/validitystate.rs
+--- a/servo-script/dom/form/validitystate.rs
++++ b/servo-script/dom/form/validitystate.rs
+@@ -149,6 +149,70 @@
+         self.invalid_flags.get()
+     }
+ 
++    /// (kweb) `:required` and `:optional`, `:in-range` and `:out-of-range`, and
++    /// `:default` for a box that starts out ticked: Servo's style engine matches them
++    /// by states that nothing ever set, so none of them matched anything. They are set
++    /// here, whenever a control's validity is worked out anew (its value or one of its
++    /// attributes changed), from the HTML standard's definitions
++    /// (<https://html.spec.whatwg.org/multipage/#selector-required> and after).
++    /// Not done: `:default` for a form's default button and for `<option selected>`.
++    fn update_form_pseudo_classes(&self, cx: &mut JSContext) {
++        use html5ever::local_name;
++
++        let element = &*self.element;
++        let (is_input, is_other) = if element.is_html_element() {
++            let name = element.local_name();
++            (
++                name == &local_name!("input"),
++                name == &local_name!("select") || name == &local_name!("textarea"),
++            )
++        } else {
++            (false, false)
++        };
++        let input_type = if is_input {
++            String::from(element.get_string_attribute(&local_name!("type"))).to_ascii_lowercase()
++        } else {
++            String::new()
++        };
++
++        // `required` applies to the controls a user fills in.
++        let required = element.has_attribute(&local_name!("required")) &&
++            (is_other ||
++                (is_input &&
++                    !matches!(
++                        &*input_type,
++                        "hidden" | "range" | "color" | "submit" | "image" | "reset" | "button"
++                    )));
++        let optional = (is_input || is_other) && !required;
++
++        // A control has "range limitations" when it has a `min` or a `max` (a slider
++        // always has both).
++        let limited = is_input &&
++            match &*input_type {
++                "range" => true,
++                "number" | "date" | "month" | "week" | "time" | "datetime-local" => {
++                    element.has_attribute(&local_name!("min")) ||
++                        element.has_attribute(&local_name!("max"))
++                },
++                _ => false,
++            };
++        let out_of_range = limited &&
++            self.invalid_flags
++                .get()
++                .intersects(ValidationFlags::RANGE_UNDERFLOW | ValidationFlags::RANGE_OVERFLOW);
++
++        let default = is_input &&
++            matches!(&*input_type, "checkbox" | "radio") &&
++            element.has_attribute(&local_name!("checked"));
++
++        let no_gc = cx.no_gc();
++        element.set_state(no_gc, ElementState::REQUIRED, required);
++        element.set_state(no_gc, ElementState::OPTIONAL_, optional);
++        element.set_state(no_gc, ElementState::INRANGE, limited && !out_of_range);
++        element.set_state(no_gc, ElementState::OUTOFRANGE, out_of_range);
++        element.set_state(no_gc, ElementState::DEFAULT, default);
++    }
++
+     pub(crate) fn update_pseudo_classes(&self, cx: &mut JSContext) {
+         if self.element.is_instance_validatable(cx.no_gc()) {
+             let is_valid = self.invalid_flags.get().is_empty();
+@@ -163,6 +227,8 @@
+                 .set_state(cx.no_gc(), ElementState::INVALID, false);
+         }
+ 
++        self.update_form_pseudo_classes(cx);
++
+         if let Some(form_control) = self.element.as_maybe_form_control() &&
+             let Some(form_owner) = form_control.form_owner()
+         {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/globalscope/globalscope.rs b/servo-script/dom/globalscope/globalscope.rs
 --- a/servo-script/dom/globalscope/globalscope.rs
 +++ b/servo-script/dom/globalscope/globalscope.rs
@@ -264,6 +1081,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      let clasp = unsafe { get_object_class(global) };
  
      unsafe {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/document_structure/htmlbodyelement.rs b/servo-script/dom/html/document_structure/htmlbodyelement.rs
+--- a/servo-script/dom/html/document_structure/htmlbodyelement.rs
++++ b/servo-script/dom/html/document_structure/htmlbodyelement.rs
+@@ -56,6 +56,14 @@
+ }
+ 
+ impl HTMLBodyElementMethods<crate::DomTypeHolder> for HTMLBodyElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Link, "link");
++    make_setter!(SetLink, "link");
++    make_getter!(VLink, "vlink");
++    make_setter!(SetVLink, "vlink");
++    make_getter!(ALink, "alink");
++    make_setter!(SetALink, "alink");
++
+     // https://html.spec.whatwg.org/multipage/#dom-body-bgcolor
+     make_getter!(BgColor, "bgcolor");
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/document_structure/htmlheadelement.rs b/servo-script/dom/html/document_structure/htmlheadelement.rs
 --- a/servo-script/dom/html/document_structure/htmlheadelement.rs
 +++ b/servo-script/dom/html/document_structure/htmlheadelement.rs
@@ -317,6 +1152,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              local_name!("rel") | local_name!("rev") => {
                  self.relations
                      .set(LinkRelations::for_element(self.upcast()));
+@@ -377,6 +381,14 @@
+ }
+ 
+ impl HTMLAreaElementMethods<crate::DomTypeHolder> for HTMLAreaElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Alt, "alt");
++    make_setter!(SetAlt, "alt");
++    make_getter!(Coords, "coords");
++    make_setter!(SetCoords, "coords");
++    make_getter!(Shape, "shape");
++    make_setter!(SetShape, "shape");
++
+     // https://html.spec.whatwg.org/multipage/#attr-hyperlink-target
+     make_getter!(Target, "target");
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlembedelement.rs b/servo-script/dom/html/embedded_content/htmlembedelement.rs
+--- a/servo-script/dom/html/embedded_content/htmlembedelement.rs
++++ b/servo-script/dom/html/embedded_content/htmlembedelement.rs
+@@ -53,6 +53,16 @@
+ }
+ 
+ impl HTMLEmbedElementMethods<crate::DomTypeHolder> for HTMLEmbedElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Src, "src");
++    make_setter!(SetSrc, "src");
++    make_getter!(Type, "type");
++    make_setter!(SetType, "type");
++    make_getter!(Align, "align");
++    make_setter!(SetAlign, "align");
++    make_getter!(Name, "name");
++    make_setter!(SetName, "name");
++
+     // <https://html.spec.whatwg.org/multipage/#dom-embed-width>
+     make_getter!(Width, "width");
+     // <https://html.spec.whatwg.org/multipage/#dom-embed-width>
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlframesetelement.rs b/servo-script/dom/html/embedded_content/htmlframesetelement.rs
+--- a/servo-script/dom/html/embedded_content/htmlframesetelement.rs
++++ b/servo-script/dom/html/embedded_content/htmlframesetelement.rs
+@@ -2,6 +2,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use crate::dom::bindings::str::DOMString;
+ use dom_struct::dom_struct;
+ use html5ever::{LocalName, Prefix};
+ use js::rust::HandleObject;
+@@ -51,6 +52,12 @@
+ }
+ 
+ impl HTMLFrameSetElementMethods<crate::DomTypeHolder> for HTMLFrameSetElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Cols, "cols");
++    make_setter!(SetCols, "cols");
++    make_getter!(Rows, "rows");
++    make_setter!(SetRows, "rows");
++
+     // https://html.spec.whatwg.org/multipage/#windoweventhandlers
+     window_event_handlers!(ForwardToWindow);
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmliframeelement.rs b/servo-script/dom/html/embedded_content/htmliframeelement.rs
 --- a/servo-script/dom/html/embedded_content/htmliframeelement.rs
 +++ b/servo-script/dom/html/embedded_content/htmliframeelement.rs
@@ -353,7 +1247,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Parse the `sandbox` attribute value given the [`Attr`]. This sets the `sandboxing_flag_set`
-@@ -1017,6 +1036,17 @@
+@@ -947,6 +966,16 @@
+ }
+ 
+ impl HTMLIFrameElementMethods<crate::DomTypeHolder> for HTMLIFrameElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Align, "align");
++    make_setter!(SetAlign, "align");
++    make_getter!(Scrolling, "scrolling");
++    make_setter!(SetScrolling, "scrolling");
++    make_getter!(MarginHeight, "marginheight");
++    make_setter!(SetMarginHeight, "marginheight");
++    make_getter!(MarginWidth, "marginwidth");
++    make_setter!(SetMarginWidth, "marginwidth");
++
+     // https://html.spec.whatwg.org/multipage/#dom-iframe-src
+     make_url_getter!(Src, "src");
+ 
+@@ -1017,6 +1046,17 @@
              .and_then(|id| self.script_window_proxies.find_window_proxy(id))
      }
  
@@ -371,6 +1282,436 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#concept-bcc-content-document>
      fn GetContentDocument(&self) -> Option<DomRoot<Document>> {
          // Step 1. If container's content navigable is null, then return null.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlimageelement.rs b/servo-script/dom/html/embedded_content/htmlimageelement.rs
+--- a/servo-script/dom/html/embedded_content/htmlimageelement.rs
++++ b/servo-script/dom/html/embedded_content/htmlimageelement.rs
+@@ -1613,6 +1613,10 @@
+ }
+ 
+ impl HTMLImageElementMethods<crate::DomTypeHolder> for HTMLImageElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Lowsrc, "lowsrc");
++    make_setter!(SetLowsrc, "lowsrc");
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-image>
+     fn Image(
+         cx: &mut JSContext,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlmediaelement.rs b/servo-script/dom/html/embedded_content/htmlmediaelement.rs
+--- a/servo-script/dom/html/embedded_content/htmlmediaelement.rs
++++ b/servo-script/dom/html/embedded_content/htmlmediaelement.rs
+@@ -58,7 +58,7 @@
+ use crate::dom::bindings::codegen::Bindings::URLBinding::URLMethods;
+ use crate::dom::bindings::codegen::Bindings::WindowBinding::Window_Binding::WindowMethods;
+ use crate::dom::bindings::codegen::UnionTypes::{
+-    MediaStreamOrBlob, VideoTrackOrAudioTrackOrTextTrack,
++    MediaStreamOrMediaSourceOrBlob, VideoTrackOrAudioTrackOrTextTrack,
+ };
+ use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
+ use crate::dom::bindings::inheritance::Castable;
+@@ -86,6 +86,7 @@
+ use crate::dom::mediaerror::MediaError;
+ use crate::dom::mediafragmentparser::MediaFragmentParser;
+ use crate::dom::medialist::MediaList;
++use crate::dom::mediasource::MediaSource;
+ use crate::dom::mediastream::MediaStream;
+ use crate::dom::node::virtualmethods::VirtualMethods;
+ use crate::dom::node::{Node, NodeDamage, NodeTraits, UnbindContext};
+@@ -128,16 +129,21 @@
+ #[derive(JSTraceable, MallocSizeOf)]
+ enum SrcObject {
+     MediaStream(Dom<MediaStream>),
++    /// (kweb) Media Source Extensions.
++    MediaSource(Dom<MediaSource>),
+     Blob(Dom<Blob>),
+ }
+ 
+-impl From<MediaStreamOrBlob> for SrcObject {
+-    fn from(src_object: MediaStreamOrBlob) -> SrcObject {
++impl From<MediaStreamOrMediaSourceOrBlob> for SrcObject {
++    fn from(src_object: MediaStreamOrMediaSourceOrBlob) -> SrcObject {
+         match src_object {
+-            MediaStreamOrBlob::Blob(blob) => SrcObject::Blob(Dom::from_ref(&*blob)),
+-            MediaStreamOrBlob::MediaStream(stream) => {
++            MediaStreamOrMediaSourceOrBlob::Blob(blob) => SrcObject::Blob(Dom::from_ref(&*blob)),
++            MediaStreamOrMediaSourceOrBlob::MediaStream(stream) => {
+                 SrcObject::MediaStream(Dom::from_ref(&*stream))
+             },
++            MediaStreamOrMediaSourceOrBlob::MediaSource(source) => {
++                SrcObject::MediaSource(Dom::from_ref(&*source))
++            },
+         }
+     }
+ }
+@@ -227,6 +233,11 @@
+     event_handler: RefCell<Option<Arc<Mutex<HTMLMediaElementEventHandler>>>>,
+     /// <https://html.spec.whatwg.org/multipage/#show-poster-flag>
+     show_poster: Cell<bool>,
++    /// (kweb) The media source this element plays, once it has taken one.
++    media_source: MutNullableDom<MediaSource>,
++    /// (kweb) What the player last said the media source has around the playback
++    /// position, as a ready state: kept for when the element can take it up.
++    media_source_ready_state: Cell<Option<ReadyState>>,
+     /// <https://html.spec.whatwg.org/multipage/#dom-media-duration>
+     duration: Cell<f64>,
+     /// <https://html.spec.whatwg.org/multipage/#current-playback-position>
+@@ -436,6 +447,8 @@
+             audio_renderer: Default::default(),
+             event_handler: Default::default(),
+             show_poster: Cell::new(true),
++            media_source: Default::default(),
++            media_source_ready_state: Cell::new(None),
+             duration: Cell::new(f64::NAN),
+             current_playback_position: Cell::new(0.),
+             official_playback_position: Cell::new(0.),
+@@ -483,7 +496,12 @@
+             .as_ref()
+             .is_some_and(|player| !player.lock().unwrap().paused());
+ 
+-        if self.is_potentially_playing() && !is_playing {
++        // (kweb: the player was paused here whenever it was playing, also when the
++        // element still is potentially playing. So a `play()` on a playing element, or
++        // a change of ready state while playing, stopped the player and left the
++        // element saying it plays: YouTube after a seek stood still.)
++        let is_potentially_playing = self.is_potentially_playing();
++        if is_potentially_playing && !is_playing {
+             if let Some(ref player) = *self.player.borrow() {
+                 let player = player.lock().unwrap();
+ 
+@@ -498,6 +516,7 @@
+                 }
+             }
+         } else if is_playing &&
++            !is_potentially_playing &&
+             let Some(ref player) = *self.player.borrow() &&
+             let Err(error) = player.lock().unwrap().pause()
+         {
+@@ -622,6 +641,24 @@
+         // Step 2. Let other cues be a list of cues, initialized to contain
+         // all the cues of hidden and showing text tracks of the media element
+         // that are not present in current cues.
++        // (kweb: step 6 is done here, before the steps for cues. It came after two
++        // returns for an element without text tracks, so that such an element never
++        // fired `timeupdate` while it played: a page that goes by that event took a
++        // playing video to have stalled, and YouTube showed its "buffering" wheel.)
++        //
++        // Step 6. If the time was reached through the usual monotonic increase of the current
++        // playback position during normal playback, and if the user agent has not fired a
++        // timeupdate event at the element in the past 15 to 250ms and is not still running event
++        // handlers for such an event, then the user agent must queue a media element task given the
++        // media element to fire an event named timeupdate at the element.
++        if playback_was_moved_monotonic_increase &&
++            Instant::now() > self.next_timeupdate_event.get()
++        {
++            self.queue_media_element_task_to_fire_event(atom!("timeupdate"));
++            self.next_timeupdate_event
++                .set(Instant::now() + Duration::from_millis(250));
++        }
++
+         let Some(text_tracks_list) = self.text_tracks_list.get() else {
+             return;
+         };
+@@ -673,18 +710,7 @@
+                 vec![]
+             };
+ 
+-        // Step 6. If the time was reached through the usual monotonic increase of the current
+-        // playback position during normal playback, and if the user agent has not fired a
+-        // timeupdate event at the element in the past 15 to 250ms and is not still running event
+-        // handlers for such an event, then the user agent must queue a media element task given the
+-        // media element to fire an event named timeupdate at the element.
+-        if playback_was_moved_monotonic_increase &&
+-            Instant::now() > self.next_timeupdate_event.get()
+-        {
+-            self.queue_media_element_task_to_fire_event(atom!("timeupdate"));
+-            self.next_timeupdate_event
+-                .set(Instant::now() + Duration::from_millis(250));
+-        }
++        // (Step 6 is done above.)
+ 
+         // Step 7. If all of the cues in current cues have their text track cue active flag set,
+         // none of the cues in other cues have their text track cue active flag set,
+@@ -1327,6 +1353,16 @@
+         // attribute to the result of applying the URL serializer to urlRecord.
+         *self.current_src.safe_borrow_mut(cx.no_gc()) = url_record.as_str().into();
+ 
++        // (kweb) <https://w3c.github.io/media-source/#mediasource-attach>: the address is
++        // one `URL.createObjectURL` gave a media source.
++        if let Some(source) = self
++            .owner_window()
++            .media_source_for_url(url_record.as_str())
++        {
++            self.resource_fetch_algorithm(cx, Resource::MediaSource(source));
++            return;
++        }
++
+         // Step 9.attribute.5. If urlRecord is not failure, then run the resource fetch
+         // algorithm with urlRecord. If that algorithm returns without aborting this one,
+         // then the load failed.
+@@ -1703,11 +1739,16 @@
+                 // Steps 5.remote.2-5.remote.8
+                 self.fetch_request(cx, None, None);
+             },
++            Resource::MediaSource(source) => self.attach_media_source(cx, &source),
+             Resource::Object => {
+                 if let Some(ref src_object) = *self.src_object.borrow() {
+                     match src_object {
++                        SrcObject::MediaSource(source) => {
++                            let source = DomRoot::from_ref(&**source);
++                            self.attach_media_source(cx, &source);
++                        },
+                         SrcObject::Blob(blob) => {
+-                            let blob_url = URL::CreateObjectURL(&self.global(), blob);
++                            let blob_url = URL::create_blob_url(&self.global(), blob);
+                             *self.blob_url.borrow_mut() =
+                                 Some(ServoUrl::parse(&blob_url.str()).expect("infallible"));
+                             self.fetch_request(cx, None, None);
+@@ -1735,6 +1776,88 @@
+         }
+     }
+ 
++    /// (kweb) <https://w3c.github.io/media-source/#mediasource-attach>: this element
++    /// plays a media source. The player was made for one; the source is open once the
++    /// player says so (`PlayerEvent::SourceOpen`).
++    fn attach_media_source(&self, cx: &JSContext, source: &MediaSource) {
++        if !source.attach(self) {
++            // > If readyState is NOT set to "closed": Run the "If the media data cannot
++            // > be fetched at all" steps of the resource fetch algorithm.
++            self.resource_selection_algorithm_failure_steps(cx);
++            return;
++        }
++        self.media_source.set(Some(source));
++        self.media_source_ready_state.set(None);
++
++        // > Set the media element's delaying-the-load-event-flag to false.
++        let this = Trusted::new(self);
++        let generation_id = self.generation_id.get();
++        self.owner_global()
++            .task_manager()
++            .media_element_task_source()
++            .queue(task!(media_source_attached: move |cx| {
++                let this = this.root();
++                if generation_id != this.generation_id.get() {
++                    return;
++                }
++                this.delay_load_event(cx, false);
++            }));
++    }
++
++    /// (kweb) The player of this element, for the media source it plays.
++    pub(crate) fn media_player(&self) -> Option<Arc<Mutex<dyn Player>>> {
++        self.player.borrow().clone()
++    }
++
++    /// (kweb) The media source this element plays has another length
++    /// (<https://w3c.github.io/media-source/#duration-change-algorithm>).
++    pub(crate) fn media_source_duration_changed(&self, duration: f64) {
++        if self.duration.get() == duration {
++            return;
++        }
++        self.duration.set(duration);
++        self.queue_media_element_task_to_fire_event(atom!("durationchange"));
++        if self.current_playback_position.get() > duration {
++            self.seek(duration, /* approximate_for_speed */ false);
++        }
++    }
++
++    /// (kweb) The stream of the media source this element plays ended with an error
++    /// (<https://w3c.github.io/media-source/#end-of-stream-algorithm>, step 3).
++    pub(crate) fn media_source_failed(&self, cx: &mut JSContext, decode: bool) {
++        if self.in_error_state() {
++            return;
++        }
++        if self.ready_state.get() == ReadyState::HaveNothing {
++            self.media_data_processing_failure_steps(cx);
++        } else {
++            self.media_data_processing_fatal_steps(
++                cx,
++                if decode { MEDIA_ERR_DECODE } else { MEDIA_ERR_NETWORK },
++            );
++        }
++    }
++
++    /// (kweb) What the media source has around the playback position, from the player:
++    /// the ready state of an element that plays one follows it
++    /// (<https://w3c.github.io/media-source/#buffer-monitoring>).
++    fn media_source_ready_state_changed(&self, cx: &mut JSContext, state: u8) {
++        let state = match state {
++            0 => return,
++            1 => ReadyState::HaveMetadata,
++            2 => ReadyState::HaveCurrentData,
++            3 => ReadyState::HaveFutureData,
++            _ => ReadyState::HaveEnoughData,
++        };
++        self.media_source_ready_state.set(Some(state));
++        // (Until the element knows what the media is, there is nothing to follow: the
++        // state is taken up when it does, in `playback_metadata_updated`.)
++        if self.media_source.get().is_none() || self.ready_state.get() == ReadyState::HaveNothing {
++            return;
++        }
++        self.change_ready_state(cx, state);
++    }
++
+     /// Queues a task to run the [dedicated media source failure steps][steps].
+     ///
+     /// [steps]: https://html.spec.whatwg.org/multipage/#dedicated-media-source-failure-steps
+@@ -2262,12 +2385,14 @@
+                 if let Some(ref src_object) = *self.src_object.borrow() {
+                     match src_object {
+                         SrcObject::MediaStream(_) => StreamType::Stream,
++                        SrcObject::MediaSource(_) => StreamType::MediaSource,
+                         _ => StreamType::Seekable,
+                     }
+                 } else {
+                     return Err(());
+                 }
+             },
++            Resource::MediaSource(_) => StreamType::MediaSource,
+             _ => StreamType::Seekable,
+         };
+ 
+@@ -2389,6 +2514,13 @@
+         self.video_renderer.lock().unwrap().reset();
+         *self.event_handler.borrow_mut() = None;
+ 
++        // (kweb) <https://w3c.github.io/media-source/#mediasource-detach>
++        if let Some(source) = self.media_source.get() {
++            self.media_source.set(None);
++            source.detached();
++        }
++        self.media_source_ready_state.set(None);
++
+         if let Some(video_element) = self.downcast::<HTMLVideoElement>() {
+             video_element.set_natural_dimensions(no_gc, None, None);
+         }
+@@ -2722,11 +2854,16 @@
+         // in principle infinite), update the duration attribute to the value positive Infinity.
+         // Note: The user agent will queue a media element task given the media element to fire an
+         // event named durationchange at the element at this point.
+-        self.duration.set(
+-            metadata
+-                .duration
+-                .map_or(f64::INFINITY, |duration| duration.as_secs_f64()),
+-        );
++        let duration = metadata
++            .duration
++            .map_or(f64::INFINITY, |duration| duration.as_secs_f64());
++        // (kweb: the length of a media source is what its page says, and what the
++        // stream says only until then.)
++        let duration = match self.media_source.get() {
++            Some(source) => source.duration_of_stream(duration),
++            None => duration,
++        };
++        self.duration.set(duration);
+         self.queue_media_element_task_to_fire_event(atom!("durationchange"));
+ 
+         // Step 5. For video elements, set the videoWidth and videoHeight attributes, and queue a
+@@ -2744,6 +2881,14 @@
+         // Step 6. Set the readyState attribute to HAVE_METADATA.
+         self.change_ready_state(cx, ReadyState::HaveMetadata);
+ 
++        // (kweb) What the media source has by now.
++        if self.media_source.get().is_some() &&
++            let Some(state) = self.media_source_ready_state.get() &&
++            state > ReadyState::HaveMetadata
++        {
++            self.change_ready_state(cx, state);
++        }
++
+         // Step 7. Let jumped be false.
+         let mut jumped = false;
+ 
+@@ -2797,6 +2942,12 @@
+     }
+ 
+     fn playback_duration_changed(&self, duration: Option<Duration>) {
++        // (kweb) The length of a media source is the source's to say
++        // (`media_source_duration_changed`).
++        if self.media_source.get().is_some() {
++            return;
++        }
++
+         let duration = duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64());
+ 
+         if self.duration.get() == duration {
+@@ -2961,13 +3112,17 @@
+         match *state {
+             PlaybackState::Paused => {
+                 media_session_playback_state = MediaSessionPlaybackState::Paused;
+-                if self.ready_state.get() == ReadyState::HaveMetadata {
++                if self.ready_state.get() == ReadyState::HaveMetadata &&
++                    self.media_source.get().is_none()
++                {
+                     self.change_ready_state(cx, ReadyState::HaveEnoughData);
+                 }
+             },
+             PlaybackState::Playing => {
+                 media_session_playback_state = MediaSessionPlaybackState::Playing;
+-                if self.ready_state.get() == ReadyState::HaveMetadata {
++                if self.ready_state.get() == ReadyState::HaveMetadata &&
++                    self.media_source.get().is_none()
++                {
+                     self.change_ready_state(cx, ReadyState::HaveEnoughData);
+                 }
+             },
+@@ -3374,19 +3529,24 @@
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
+-    fn GetSrcObject(&self) -> Option<MediaStreamOrBlob> {
++    fn GetSrcObject(&self) -> Option<MediaStreamOrMediaSourceOrBlob> {
+         (*self.src_object.borrow())
+             .as_ref()
+             .map(|src_object| match src_object {
+-                SrcObject::Blob(blob) => MediaStreamOrBlob::Blob(DomRoot::from_ref(blob)),
++                SrcObject::Blob(blob) => {
++                    MediaStreamOrMediaSourceOrBlob::Blob(DomRoot::from_ref(blob))
++                },
+                 SrcObject::MediaStream(stream) => {
+-                    MediaStreamOrBlob::MediaStream(DomRoot::from_ref(stream))
++                    MediaStreamOrMediaSourceOrBlob::MediaStream(DomRoot::from_ref(stream))
++                },
++                SrcObject::MediaSource(source) => {
++                    MediaStreamOrMediaSourceOrBlob::MediaSource(DomRoot::from_ref(source))
+                 },
+             })
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
+-    fn SetSrcObject(&self, cx: &mut JSContext, value: Option<MediaStreamOrBlob>) {
++    fn SetSrcObject(&self, cx: &mut JSContext, value: Option<MediaStreamOrMediaSourceOrBlob>) {
+         *self.src_object.borrow_mut() = value.map(|value| value.into());
+         self.media_element_load_algorithm(cx);
+     }
+@@ -3885,6 +4045,8 @@
+ enum Resource {
+     Object,
+     Url(ServoUrl),
++    /// (kweb) A media source, found by its address.
++    MediaSource(DomRoot<MediaSource>),
+ }
+ 
+ #[derive(Debug, MallocSizeOf, PartialEq)]
+@@ -4426,6 +4588,20 @@
+             PlayerEvent::SeekDone(position) => element.playback_seek_done(cx, position),
+             PlayerEvent::StateChanged(ref state) => element.playback_state_changed(cx, state),
+             PlayerEvent::VideoFrameUpdated => element.playback_video_frame_updated(cx.no_gc()),
++            // (kweb) Media Source Extensions.
++            PlayerEvent::SourceOpen => {
++                if let Some(source) = element.media_source.get() {
++                    source.opened();
++                }
++            },
++            PlayerEvent::SourceBufferUpdate(buffer, update) => {
++                if let Some(source) = element.media_source.get() {
++                    source.buffer_update(cx, buffer, update);
++                }
++            },
++            PlayerEvent::SourceReadyState(state) => {
++                element.media_source_ready_state_changed(cx, state)
++            },
+         }
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlobjectelement.rs b/servo-script/dom/html/embedded_content/htmlobjectelement.rs
 --- a/servo-script/dom/html/embedded_content/htmlobjectelement.rs
 +++ b/servo-script/dom/html/embedded_content/htmlobjectelement.rs
@@ -553,7 +1894,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -69,27 +201,229 @@
+@@ -69,27 +201,249 @@
      }
  }
  
@@ -641,7 +1982,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                .unwrap();
 +        }
 +    }
-+
+ 
+-impl ProcessDataURL for &HTMLObjectElement {
+-    // Makes the local `data` member match the status of the `data` attribute and starts
+-    /// prefetching the image. This method must be called after `data` is changed.
+-    fn process_data_url(&self) {
 +    /// Shows the element's children, and lets go of a document or picture that was shown.
 +    fn show_fallback(&self, cx: &mut JSContext) {
 +        self.content.set(Content::Fallback);
@@ -652,11 +1997,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            return;
 +        }
 +        let (_, fallback, frame, image) = self.tree(cx);
- 
--impl ProcessDataURL for &HTMLObjectElement {
--    // Makes the local `data` member match the status of the `data` attribute and starts
--    /// prefetching the image. This method must be called after `data` is changed.
--    fn process_data_url(&self) {
++
 +        // (Taking the iframe out of the tree destroys its browsing context.)
 +        frame.upcast::<Node>().remove_self(cx);
 +        image.upcast::<Node>().remove_self(cx);
@@ -772,6 +2113,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HTMLObjectElementMethods<crate::DomTypeHolder> for HTMLObjectElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Name, "name");
++    make_setter!(SetName, "name");
++    make_getter!(Align, "align");
++    make_setter!(SetAlign, "align");
++    make_getter!(Archive, "archive");
++    make_setter!(SetArchive, "archive");
++    make_getter!(Code, "code");
++    make_setter!(SetCode, "code");
++    make_bool_getter!(Declare, "declare");
++    make_bool_setter!(SetDeclare, "declare");
++    make_getter!(Standby, "standby");
++    make_setter!(SetStandby, "standby");
++    make_getter!(CodeBase, "codebase");
++    make_setter!(SetCodeBase, "codebase");
++    make_getter!(CodeType, "codetype");
++    make_setter!(SetCodeType, "codetype");
++    make_getter!(Border, "border");
++    make_setter!(SetBorder, "border");
++
 +    /// <https://html.spec.whatwg.org/multipage/#dom-object-contentdocument>
 +    fn GetContentDocument(&self) -> Option<DomRoot<Document>> {
 +        self.frame()?.GetContentDocument()
@@ -796,7 +2157,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#dom-object-type
      make_getter!(Type, "type");
  
-@@ -189,11 +523,26 @@
+@@ -189,11 +543,26 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          match *attr.local_name() {
@@ -826,7 +2187,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              local_name!("form") => {
                  self.form_attribute_mutated(cx, mutation);
              },
-@@ -201,6 +550,15 @@
+@@ -201,6 +570,15 @@
          }
      }
  
@@ -842,6 +2203,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn parse_plain_attribute(&self, name: &LocalName, value: DOMString) -> AttrValue {
          match *name {
              local_name!("width") |
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlparamelement.rs b/servo-script/dom/html/embedded_content/htmlparamelement.rs
+--- a/servo-script/dom/html/embedded_content/htmlparamelement.rs
++++ b/servo-script/dom/html/embedded_content/htmlparamelement.rs
+@@ -2,6 +2,8 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use crate::dom::bindings::str::DOMString;
++use crate::dom::bindings::codegen::Bindings::HTMLParamElementBinding::HTMLParamElementMethods;
+ use dom_struct::dom_struct;
+ use html5ever::{LocalName, Prefix};
+ use js::rust::HandleObject;
+@@ -44,3 +46,15 @@
+         )
+     }
+ }
++
++impl HTMLParamElementMethods<crate::DomTypeHolder> for HTMLParamElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Name, "name");
++    make_setter!(SetName, "name");
++    make_getter!(Value, "value");
++    make_setter!(SetValue, "value");
++    make_getter!(Type, "type");
++    make_setter!(SetType, "type");
++    make_getter!(ValueType, "valuetype");
++    make_setter!(SetValueType, "valuetype");
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmlbuttonelement.rs b/servo-script/dom/html/form_controls/htmlbuttonelement.rs
 --- a/servo-script/dom/html/form_controls/htmlbuttonelement.rs
 +++ b/servo-script/dom/html/form_controls/htmlbuttonelement.rs
@@ -862,6 +2251,130 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              local_name!("command") => self.set_type(
                  cx,
                  self.upcast::<Element>()
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmlinputelement.rs b/servo-script/dom/html/form_controls/htmlinputelement.rs
+--- a/servo-script/dom/html/form_controls/htmlinputelement.rs
++++ b/servo-script/dom/html/form_controls/htmlinputelement.rs
+@@ -1098,6 +1098,12 @@
+ }
+ 
+ impl HTMLInputElementMethods<crate::DomTypeHolder> for HTMLInputElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Autocomplete, "autocomplete");
++    make_setter!(SetAutocomplete, "autocomplete");
++    make_getter!(Align, "align");
++    make_setter!(SetAlign, "align");
++
+     // https://html.spec.whatwg.org/multipage/#dom-input-accept
+     make_getter!(Accept, "accept");
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmllegendelement.rs b/servo-script/dom/html/form_controls/htmllegendelement.rs
+--- a/servo-script/dom/html/form_controls/htmllegendelement.rs
++++ b/servo-script/dom/html/form_controls/htmllegendelement.rs
+@@ -2,6 +2,7 @@
+ // License, v. 2.0. If a copy of the MPL was not distributed with this
+ // file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ 
++use crate::dom::bindings::str::DOMString;
+ use dom_struct::dom_struct;
+ use html5ever::{LocalName, Prefix};
+ use js::context::JSContext;
+@@ -86,6 +87,10 @@
+ }
+ 
+ impl HTMLLegendElementMethods<crate::DomTypeHolder> for HTMLLegendElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Align, "align");
++    make_setter!(SetAlign, "align");
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-legend-form>
+     fn GetForm(&self) -> Option<DomRoot<HTMLFormElement>> {
+         let parent = self.upcast::<Node>().GetParentElement()?;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmltextareaelement.rs b/servo-script/dom/html/form_controls/htmltextareaelement.rs
+--- a/servo-script/dom/html/form_controls/htmltextareaelement.rs
++++ b/servo-script/dom/html/form_controls/htmltextareaelement.rs
+@@ -349,6 +349,10 @@
+ }
+ 
+ impl HTMLTextAreaElementMethods<crate::DomTypeHolder> for HTMLTextAreaElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Autocomplete, "autocomplete");
++    make_setter!(SetAutocomplete, "autocomplete");
++
+     // TODO A few of these attributes have default values and additional
+     // constraints
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/grouping_content/htmldlistelement.rs b/servo-script/dom/html/grouping_content/htmldlistelement.rs
+--- a/servo-script/dom/html/grouping_content/htmldlistelement.rs
++++ b/servo-script/dom/html/grouping_content/htmldlistelement.rs
+@@ -2,6 +2,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use crate::dom::bindings::codegen::Bindings::HTMLDListElementBinding::HTMLDListElementMethods;
+ use dom_struct::dom_struct;
+ use html5ever::{LocalName, Prefix};
+ use js::rust::HandleObject;
+@@ -44,3 +45,9 @@
+         )
+     }
+ }
++
++impl HTMLDListElementMethods<crate::DomTypeHolder> for HTMLDListElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_bool_getter!(Compact, "compact");
++    make_bool_setter!(SetCompact, "compact");
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/grouping_content/htmllielement.rs b/servo-script/dom/html/grouping_content/htmllielement.rs
+--- a/servo-script/dom/html/grouping_content/htmllielement.rs
++++ b/servo-script/dom/html/grouping_content/htmllielement.rs
+@@ -49,6 +49,10 @@
+ }
+ 
+ impl HTMLLIElementMethods<crate::DomTypeHolder> for HTMLLIElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Type, "type");
++    make_setter!(SetType, "type");
++
+     // https://html.spec.whatwg.org/multipage/#dom-li-value
+     make_int_getter!(Value, "value");
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/grouping_content/htmlolistelement.rs b/servo-script/dom/html/grouping_content/htmlolistelement.rs
+--- a/servo-script/dom/html/grouping_content/htmlolistelement.rs
++++ b/servo-script/dom/html/grouping_content/htmlolistelement.rs
+@@ -2,6 +2,8 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use crate::dom::bindings::str::DOMString;
++use crate::dom::bindings::codegen::Bindings::HTMLOListElementBinding::HTMLOListElementMethods;
+ use dom_struct::dom_struct;
+ use html5ever::{LocalName, Prefix};
+ use js::rust::HandleObject;
+@@ -44,3 +46,24 @@
+         )
+     }
+ }
++
++impl HTMLOListElementMethods<crate::DomTypeHolder> for HTMLOListElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_bool_getter!(Reversed, "reversed");
++    make_bool_setter!(SetReversed, "reversed");
++    /// <https://html.spec.whatwg.org/multipage/#dom-ol-start>
++    fn Start(&self) -> i32 {
++        use crate::dom::bindings::inheritance::Castable;
++        use crate::dom::element::Element;
++        let value: String = self
++            .upcast::<Element>()
++            .get_string_attribute(&html5ever::local_name!("start"))
++            .into();
++        style::attr::parse_integer(value.chars()).unwrap_or(1)
++    }
++    make_int_setter!(SetStart, "start");
++    make_getter!(Type, "type");
++    make_setter!(SetType, "type");
++    make_bool_getter!(Compact, "compact");
++    make_bool_setter!(SetCompact, "compact");
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/links/mod.rs b/servo-script/dom/html/links/mod.rs
 --- a/servo-script/dom/html/links/mod.rs
 +++ b/servo-script/dom/html/links/mod.rs
@@ -978,6 +2491,144 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/tabular_data/htmltablecaptionelement.rs b/servo-script/dom/html/tabular_data/htmltablecaptionelement.rs
+--- a/servo-script/dom/html/tabular_data/htmltablecaptionelement.rs
++++ b/servo-script/dom/html/tabular_data/htmltablecaptionelement.rs
+@@ -2,6 +2,8 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use crate::dom::bindings::str::DOMString;
++use crate::dom::bindings::codegen::Bindings::HTMLTableCaptionElementBinding::HTMLTableCaptionElementMethods;
+ use dom_struct::dom_struct;
+ use html5ever::{LocalName, Prefix};
+ use js::rust::HandleObject;
+@@ -48,3 +50,9 @@
+         n
+     }
+ }
++
++impl HTMLTableCaptionElementMethods<crate::DomTypeHolder> for HTMLTableCaptionElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Align, "align");
++    make_setter!(SetAlign, "align");
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/tabular_data/htmltablecellelement.rs b/servo-script/dom/html/tabular_data/htmltablecellelement.rs
+--- a/servo-script/dom/html/tabular_data/htmltablecellelement.rs
++++ b/servo-script/dom/html/tabular_data/htmltablecellelement.rs
+@@ -64,6 +64,32 @@
+ }
+ 
+ impl HTMLTableCellElementMethods<crate::DomTypeHolder> for HTMLTableCellElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Headers, "headers");
++    make_setter!(SetHeaders, "headers");
++    make_enumerated_getter!(
++        Scope,
++        "scope",
++        "row" | "col" | "rowgroup" | "colgroup",
++        missing => "",
++        invalid => ""
++    );
++    make_setter!(SetScope, "scope");
++    make_getter!(Abbr, "abbr");
++    make_setter!(SetAbbr, "abbr");
++    make_getter!(Align, "align");
++    make_setter!(SetAlign, "align");
++    make_getter!(Axis, "axis");
++    make_setter!(SetAxis, "axis");
++    make_getter!(Ch, "char");
++    make_setter!(SetCh, "char");
++    make_getter!(ChOff, "charoff");
++    make_setter!(SetChOff, "charoff");
++    make_bool_getter!(NoWrap, "nowrap");
++    make_bool_setter!(SetNoWrap, "nowrap");
++    make_getter!(VAlign, "valign");
++    make_setter!(SetVAlign, "valign");
++
+     // https://html.spec.whatwg.org/multipage/#dom-tdth-colspan
+     make_uint_getter!(ColSpan, "colspan", DEFAULT_COLSPAN);
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/tabular_data/htmltablecolelement.rs b/servo-script/dom/html/tabular_data/htmltablecolelement.rs
+--- a/servo-script/dom/html/tabular_data/htmltablecolelement.rs
++++ b/servo-script/dom/html/tabular_data/htmltablecolelement.rs
+@@ -56,6 +56,16 @@
+ }
+ 
+ impl HTMLTableColElementMethods<crate::DomTypeHolder> for HTMLTableColElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Align, "align");
++    make_setter!(SetAlign, "align");
++    make_getter!(Ch, "char");
++    make_setter!(SetCh, "char");
++    make_getter!(ChOff, "charoff");
++    make_setter!(SetChOff, "charoff");
++    make_getter!(VAlign, "valign");
++    make_setter!(SetVAlign, "valign");
++
+     // <https://html.spec.whatwg.org/multipage/#attr-col-span>
+     make_uint_getter!(Span, "span", 1);
+     // <https://html.spec.whatwg.org/multipage/#attr-col-span>
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/tabular_data/htmltableelement.rs b/servo-script/dom/html/tabular_data/htmltableelement.rs
+--- a/servo-script/dom/html/tabular_data/htmltableelement.rs
++++ b/servo-script/dom/html/tabular_data/htmltableelement.rs
+@@ -192,6 +192,16 @@
+ }
+ 
+ impl HTMLTableElementMethods<crate::DomTypeHolder> for HTMLTableElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Border, "border");
++    make_setter!(SetBorder, "border");
++    make_getter!(Frame, "frame");
++    make_setter!(SetFrame, "frame");
++    make_getter!(Rules, "rules");
++    make_setter!(SetRules, "rules");
++    make_getter!(Summary, "summary");
++    make_setter!(SetSummary, "summary");
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-table-rows>
+     fn Rows(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
+         let filter = self.get_rows();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/tabular_data/htmltablerowelement.rs b/servo-script/dom/html/tabular_data/htmltablerowelement.rs
+--- a/servo-script/dom/html/tabular_data/htmltablerowelement.rs
++++ b/servo-script/dom/html/tabular_data/htmltablerowelement.rs
+@@ -77,6 +77,16 @@
+ }
+ 
+ impl HTMLTableRowElementMethods<crate::DomTypeHolder> for HTMLTableRowElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Align, "align");
++    make_setter!(SetAlign, "align");
++    make_getter!(Ch, "char");
++    make_setter!(SetCh, "char");
++    make_getter!(ChOff, "charoff");
++    make_setter!(SetChOff, "charoff");
++    make_getter!(VAlign, "valign");
++    make_setter!(SetVAlign, "valign");
++
+     // https://html.spec.whatwg.org/multipage/#dom-tr-bgcolor
+     make_getter!(BgColor, "bgcolor");
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/tabular_data/htmltablesectionelement.rs b/servo-script/dom/html/tabular_data/htmltablesectionelement.rs
+--- a/servo-script/dom/html/tabular_data/htmltablesectionelement.rs
++++ b/servo-script/dom/html/tabular_data/htmltablesectionelement.rs
+@@ -62,6 +62,16 @@
+ }
+ 
+ impl HTMLTableSectionElementMethods<crate::DomTypeHolder> for HTMLTableSectionElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Align, "align");
++    make_setter!(SetAlign, "align");
++    make_getter!(Ch, "char");
++    make_setter!(SetCh, "char");
++    make_getter!(ChOff, "charoff");
++    make_setter!(SetChOff, "charoff");
++    make_getter!(VAlign, "valign");
++    make_setter!(SetVAlign, "valign");
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-tbody-rows>
+     fn Rows(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
+         HTMLCollection::new_with_filter_fn(
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/textual/htmlanchorelement.rs b/servo-script/dom/html/textual/htmlanchorelement.rs
 --- a/servo-script/dom/html/textual/htmlanchorelement.rs
 +++ b/servo-script/dom/html/textual/htmlanchorelement.rs
@@ -1009,6 +2660,902 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              local_name!("rel") | local_name!("rev") => {
                  self.relations
                      .set(LinkRelations::for_element(self.upcast()));
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/textual/htmlbrelement.rs b/servo-script/dom/html/textual/htmlbrelement.rs
+--- a/servo-script/dom/html/textual/htmlbrelement.rs
++++ b/servo-script/dom/html/textual/htmlbrelement.rs
+@@ -2,6 +2,8 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use crate::dom::bindings::str::DOMString;
++use crate::dom::bindings::codegen::Bindings::HTMLBRElementBinding::HTMLBRElementMethods;
+ use dom_struct::dom_struct;
+ use html5ever::{LocalName, Prefix};
+ use js::rust::HandleObject;
+@@ -42,3 +44,9 @@
+         )
+     }
+ }
++
++impl HTMLBRElementMethods<crate::DomTypeHolder> for HTMLBRElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Clear, "clear");
++    make_setter!(SetClear, "clear");
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/textual/htmlheadingelement.rs b/servo-script/dom/html/textual/htmlheadingelement.rs
+--- a/servo-script/dom/html/textual/htmlheadingelement.rs
++++ b/servo-script/dom/html/textual/htmlheadingelement.rs
+@@ -2,6 +2,8 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use crate::dom::bindings::str::DOMString;
++use crate::dom::bindings::codegen::Bindings::HTMLHeadingElementBinding::HTMLHeadingElementMethods;
+ use dom_struct::dom_struct;
+ use html5ever::{LocalName, Prefix};
+ use js::rust::HandleObject;
+@@ -58,3 +60,9 @@
+         )
+     }
+ }
++
++impl HTMLHeadingElementMethods<crate::DomTypeHolder> for HTMLHeadingElement {
++    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Align, "align");
++    make_setter!(SetAlign, "align");
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediasource.rs b/servo-script/dom/media/mediasource.rs
+--- a/servo-script/dom/media/mediasource.rs
++++ b/servo-script/dom/media/mediasource.rs
+@@ -0,0 +1,379 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Media Source Extensions, which Servo has none of: a page makes a `MediaSource`,
++//! gives it to a media element (`video.src = URL.createObjectURL(source)`, or
++//! `srcObject`), adds a `SourceBuffer` for each stream and hands those the media piece
++//! by piece. It is how the players of the large video sites work.
++//!
++//! The objects here keep what a page sees of the standard's states and fire its events.
++//! The work is the player's (`servo_media::player::Player`, its `source_` methods): the
++//! media element makes a player for a media source, and the source and its buffers
++//! reach their side of it through the element. So a media source can do nothing before
++//! it is attached to an element, as the standard has it too ("closed").
++//!
++//! Not done: `activeSourceBuffers` is all of `sourceBuffers`, track lists of a source
++//! buffer, a live seekable range, media sources in workers, `ManagedMediaSource`.
++//! `SourceBuffer.abort()` stops nothing (the player takes a piece whole).
++
++use std::cell::Cell;
++use std::sync::{Arc, Mutex};
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::cformat;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++use servo_media::player::{Player, SourceBufferId, SourceEnd, SourceError, SourceUpdate};
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::codegen::Bindings::MediaSourceBinding::{
++    EndOfStreamError, MediaSourceMethods, ReadyState,
++};
++use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::num::Finite;
++use crate::dom::bindings::refcounted::Trusted;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::html::htmlmediaelement::HTMLMediaElement;
++use crate::dom::sourcebuffer::SourceBuffer;
++use crate::dom::sourcebufferlist::SourceBufferList;
++use crate::dom::window::Window;
++
++/// Fires an event at a media source or one of its objects, from a task: the standard's
++/// "queue a task to fire an event".
++pub(crate) fn queue_event(target: &EventTarget, name: &'static str) {
++    let global = target.global();
++    let target = Trusted::new(target);
++    global
++        .task_manager()
++        .media_element_task_source()
++        .queue(task!(media_source_event: move |cx| {
++            target.root().fire_event(cx, Atom::from(name));
++        }));
++}
++
++/// What the player refused, as the exception the standard has for it.
++pub(crate) fn source_error(error: SourceError) -> Error {
++    match error {
++        SourceError::InvalidState(message) => Error::InvalidState(Some(message)),
++        SourceError::Type(message) => Error::Type(cformat!("{}", message)),
++        SourceError::NotSupported(message) => Error::NotSupported(Some(message)),
++        SourceError::NotFound(message) => Error::NotFound(Some(message)),
++        SourceError::QuotaExceeded(_) => Error::QuotaExceeded {
++            quota: None,
++            requested: None,
++        },
++    }
++}
++
++/// <https://w3c.github.io/media-source/#mediasource>
++#[dom_struct]
++pub(crate) struct MediaSource {
++    eventtarget: EventTarget,
++    /// <https://w3c.github.io/media-source/#dom-mediasource-readystate>
++    ready_state: Cell<ReadyState>,
++    source_buffers: Dom<SourceBufferList>,
++    active_source_buffers: Dom<SourceBufferList>,
++    /// The media element this is attached to, whose player does the work.
++    element: MutNullableDom<HTMLMediaElement>,
++    /// <https://w3c.github.io/media-source/#dom-mediasource-duration>
++    duration: Cell<f64>,
++}
++
++impl MediaSource {
++    fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++    ) -> DomRoot<MediaSource> {
++        let source_buffers = SourceBufferList::new(cx, window);
++        let active_source_buffers = SourceBufferList::new(cx, window);
++        reflect_dom_object_with_proto(
++            cx,
++            Box::new(MediaSource {
++                eventtarget: EventTarget::new_inherited(),
++                ready_state: Cell::new(ReadyState::Closed),
++                source_buffers: Dom::from_ref(&*source_buffers),
++                active_source_buffers: Dom::from_ref(&*active_source_buffers),
++                element: Default::default(),
++                duration: Cell::new(f64::NAN),
++            }),
++            window,
++            proto,
++        )
++    }
++
++    pub(crate) fn is_open(&self) -> bool {
++        self.ready_state.get() == ReadyState::Open
++    }
++
++    /// The player of the element this is attached to.
++    pub(crate) fn player(&self) -> Option<Arc<Mutex<dyn Player>>> {
++        self.element.get().and_then(|element| element.media_player())
++    }
++
++    fn open_player(&self) -> Fallible<Arc<Mutex<dyn Player>>> {
++        self.player()
++            .filter(|_| self.is_open())
++            .ok_or_else(|| Error::InvalidState(Some("The media source is not open".into())))
++    }
++
++    fn any_buffer_updating(&self) -> bool {
++        self.source_buffers
++            .all()
++            .iter()
++            .any(|buffer| buffer.is_updating())
++    }
++
++    /// <https://w3c.github.io/media-source/#mediasource-attach>, the first part: a media
++    /// element takes this as its source. Not done (`false`) when this is some element's
++    /// source already. It is open once the element's player says so ([`Self::opened`]).
++    pub(crate) fn attach(&self, element: &HTMLMediaElement) -> bool {
++        if self.ready_state.get() != ReadyState::Closed || self.element.get().is_some() {
++            return false;
++        }
++        self.element.set(Some(element));
++        true
++    }
++
++    /// The element's player has taken up the media source.
++    pub(crate) fn opened(&self) {
++        if self.ready_state.get() != ReadyState::Closed || self.element.get().is_none() {
++            return;
++        }
++        self.ready_state.set(ReadyState::Open);
++        queue_event(self.upcast(), "sourceopen");
++    }
++
++    /// <https://w3c.github.io/media-source/#mediasource-detach>: the element is done
++    /// with this source (it loads something else, or goes).
++    pub(crate) fn detached(&self) {
++        self.element.set(None);
++        if self.ready_state.get() == ReadyState::Closed {
++            return;
++        }
++        self.ready_state.set(ReadyState::Closed);
++        self.duration.set(f64::NAN);
++        for buffer in self.source_buffers.all() {
++            buffer.removed();
++        }
++        self.active_source_buffers.clear();
++        self.source_buffers.clear();
++        queue_event(self.upcast(), "sourceclose");
++    }
++
++    /// An append to an ended source opens it again
++    /// (<https://w3c.github.io/media-source/#sourcebuffer-prepare-append>, step 4).
++    pub(crate) fn reopen(&self) {
++        if self.ready_state.get() == ReadyState::Ended {
++            self.ready_state.set(ReadyState::Open);
++            queue_event(self.upcast(), "sourceopen");
++        }
++    }
++
++    /// A step of an append, from the player.
++    pub(crate) fn buffer_update(&self, cx: &mut JSContext, id: SourceBufferId, update: SourceUpdate) {
++        let Some(buffer) = self
++            .source_buffers
++            .all()
++            .into_iter()
++            .find(|buffer| buffer.id() == id)
++        else {
++            return;
++        };
++        buffer.update(cx, update);
++        if update == SourceUpdate::Error {
++            // <https://w3c.github.io/media-source/#sourcebuffer-append-error>, step 5:
++            // the stream ends, with a decode error. (The player has ended its side.)
++            self.ended(cx, Some(EndOfStreamError::Decode));
++        }
++    }
++
++    /// <https://w3c.github.io/media-source/#end-of-stream-algorithm>, what a page sees
++    /// of it.
++    fn ended(&self, cx: &mut JSContext, error: Option<EndOfStreamError>) {
++        self.ready_state.set(ReadyState::Ended);
++        queue_event(self.upcast(), "sourceended");
++        let Some(element) = self.element.get() else {
++            return;
++        };
++        match error {
++            None => {
++                // The length is where the buffers end now.
++                if let Some(player) = self.player() {
++                    let duration = player.lock().unwrap().source_duration();
++                    if !duration.is_nan() {
++                        self.duration.set(duration);
++                        element.media_source_duration_changed(duration);
++                    }
++                }
++            },
++            Some(error) => element.media_source_failed(cx, error == EndOfStreamError::Decode),
++        }
++    }
++
++    /// The length the stream itself says it has, from the player: what the length is
++    /// until a page says otherwise
++    /// (<https://w3c.github.io/media-source/#sourcebuffer-init-segment-received>, step 2).
++    /// Gives the length the element is to show.
++    pub(crate) fn duration_of_stream(&self, duration: f64) -> f64 {
++        if self.duration.get().is_nan() {
++            self.duration.set(duration);
++        }
++        self.duration.get()
++    }
++}
++
++impl MediaSourceMethods<crate::DomTypeHolder> for MediaSource {
++    /// <https://w3c.github.io/media-source/#dom-mediasource-constructor>
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++    ) -> DomRoot<MediaSource> {
++        MediaSource::new(cx, window, proto)
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-sourcebuffers>
++    fn SourceBuffers(&self) -> DomRoot<SourceBufferList> {
++        DomRoot::from_ref(&*self.source_buffers)
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-activesourcebuffers>
++    fn ActiveSourceBuffers(&self) -> DomRoot<SourceBufferList> {
++        DomRoot::from_ref(&*self.active_source_buffers)
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-readystate>
++    fn ReadyState(&self) -> ReadyState {
++        self.ready_state.get()
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-duration>
++    fn Duration(&self) -> f64 {
++        if self.ready_state.get() == ReadyState::Closed {
++            return f64::NAN;
++        }
++        self.duration.get()
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-duration>
++    fn SetDuration(&self, value: f64) -> ErrorResult {
++        if value < 0.0 || value.is_nan() {
++            return Err(Error::Type(c"Not a duration".to_owned()));
++        }
++        let player = self.open_player()?;
++        if self.any_buffer_updating() {
++            return Err(Error::InvalidState(Some(
++                "A source buffer is updating".into(),
++            )));
++        }
++        if value == self.duration.get() {
++            return Ok(());
++        }
++        player
++            .lock()
++            .unwrap()
++            .source_set_duration(value)
++            .map_err(source_error)?;
++        self.duration.set(value);
++        if let Some(element) = self.element.get() {
++            element.media_source_duration_changed(value);
++        }
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-addsourcebuffer>
++    fn AddSourceBuffer(&self, cx: &mut JSContext, type_: DOMString) -> Fallible<DomRoot<SourceBuffer>> {
++        let content_type = type_.str().to_string();
++        if content_type.is_empty() {
++            return Err(Error::Type(c"No type".to_owned()));
++        }
++        if !servo_media::player::source_type_supported(&content_type) {
++            return Err(Error::NotSupported(Some(format!(
++                "No source buffer for {content_type}"
++            ))));
++        }
++        let player = self.open_player()?;
++        let id = player
++            .lock()
++            .unwrap()
++            .source_add_buffer(&content_type)
++            .map_err(source_error)?;
++        let global = self.global();
++        let buffer = SourceBuffer::new(cx, global.as_window(), self, id);
++        self.source_buffers.add(&buffer);
++        self.active_source_buffers.add(&buffer);
++        Ok(buffer)
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-removesourcebuffer>
++    fn RemoveSourceBuffer(&self, _cx: &mut JSContext, buffer: &SourceBuffer) -> ErrorResult {
++        if !self.source_buffers.remove(buffer) {
++            return Err(Error::NotFound(Some(
++                "Not a source buffer of this media source".into(),
++            )));
++        }
++        self.active_source_buffers.remove(buffer);
++        if let Some(player) = self.player() {
++            let _ = player.lock().unwrap().source_remove_buffer(buffer.id());
++        }
++        buffer.removed();
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-endofstream>
++    fn EndOfStream(&self, cx: &mut JSContext, error: Option<EndOfStreamError>) -> ErrorResult {
++        let player = self.open_player()?;
++        if self.any_buffer_updating() {
++            return Err(Error::InvalidState(Some(
++                "A source buffer is updating".into(),
++            )));
++        }
++        player
++            .lock()
++            .unwrap()
++            .source_end_of_stream(match error {
++                None => SourceEnd::Complete,
++                Some(EndOfStreamError::Network) => SourceEnd::NetworkError,
++                Some(EndOfStreamError::Decode) => SourceEnd::DecodeError,
++            })
++            .map_err(source_error)?;
++        self.ended(cx, error);
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-setliveseekablerange>
++    fn SetLiveSeekableRange(&self, start: Finite<f64>, end: Finite<f64>) -> ErrorResult {
++        self.open_player()?;
++        if *start < 0.0 || *start > *end {
++            return Err(Error::Type(c"Not a range".to_owned()));
++        }
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-clearliveseekablerange>
++    fn ClearLiveSeekableRange(&self) -> ErrorResult {
++        self.open_player()?;
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-mediasource-istypesupported>
++    fn IsTypeSupported(_window: &Window, type_: DOMString) -> bool {
++        servo_media::player::source_type_supported(&type_.str())
++    }
++
++    // <https://w3c.github.io/media-source/#dom-mediasource-onsourceopen>
++    event_handler!(sourceopen, GetOnsourceopen, SetOnsourceopen);
++
++    // <https://w3c.github.io/media-source/#dom-mediasource-onsourceended>
++    event_handler!(sourceended, GetOnsourceended, SetOnsourceended);
++
++    // <https://w3c.github.io/media-source/#dom-mediasource-onsourceclose>
++    event_handler!(sourceclose, GetOnsourceclose, SetOnsourceclose);
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mod.rs b/servo-script/dom/media/mod.rs
+--- a/servo-script/dom/media/mod.rs
++++ b/servo-script/dom/media/mod.rs
+@@ -11,7 +11,10 @@
+ pub(crate) mod mediaquerylist;
+ pub(crate) mod mediaquerylistevent;
+ pub(crate) mod mediasession;
++pub(crate) mod mediasource;
+ pub(crate) mod mediastream;
+ pub(crate) mod mediastreamtrack;
++pub(crate) mod sourcebuffer;
++pub(crate) mod sourcebufferlist;
+ pub(crate) mod videotrack;
+ pub(crate) mod videotracklist;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/sourcebufferlist.rs b/servo-script/dom/media/sourcebufferlist.rs
+--- a/servo-script/dom/media/sourcebufferlist.rs
++++ b/servo-script/dom/media/sourcebufferlist.rs
+@@ -0,0 +1,99 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The list of a media source's source buffers. See `mediasource.rs`.
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::cell::DomRefCell;
++use script_bindings::reflector::reflect_dom_object;
++
++use crate::dom::bindings::codegen::Bindings::SourceBufferListBinding::SourceBufferListMethods;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::mediasource::queue_event;
++use crate::dom::sourcebuffer::SourceBuffer;
++use crate::dom::window::Window;
++
++/// <https://w3c.github.io/media-source/#sourcebufferlist>
++#[dom_struct]
++pub(crate) struct SourceBufferList {
++    eventtarget: EventTarget,
++    buffers: DomRefCell<Vec<Dom<SourceBuffer>>>,
++}
++
++impl SourceBufferList {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window) -> DomRoot<SourceBufferList> {
++        reflect_dom_object(
++            cx,
++            Box::new(SourceBufferList {
++                eventtarget: EventTarget::new_inherited(),
++                buffers: DomRefCell::new(vec![]),
++            }),
++            window,
++        )
++    }
++
++    pub(crate) fn all(&self) -> Vec<DomRoot<SourceBuffer>> {
++        self.buffers
++            .borrow()
++            .iter()
++            .map(|buffer| DomRoot::from_ref(&**buffer))
++            .collect()
++    }
++
++    pub(crate) fn add(&self, buffer: &SourceBuffer) {
++        self.buffers.borrow_mut().push(Dom::from_ref(buffer));
++        queue_event(self.upcast(), "addsourcebuffer");
++    }
++
++    /// Whether it was in the list.
++    pub(crate) fn remove(&self, buffer: &SourceBuffer) -> bool {
++        let mut buffers = self.buffers.borrow_mut();
++        let count = buffers.len();
++        buffers.retain(|held| &**held != buffer);
++        let removed = buffers.len() != count;
++        drop(buffers);
++        if removed {
++            queue_event(self.upcast(), "removesourcebuffer");
++        }
++        removed
++    }
++
++    pub(crate) fn clear(&self) {
++        let mut buffers = self.buffers.borrow_mut();
++        let any = !buffers.is_empty();
++        buffers.clear();
++        drop(buffers);
++        if any {
++            queue_event(self.upcast(), "removesourcebuffer");
++        }
++    }
++}
++
++impl SourceBufferListMethods<crate::DomTypeHolder> for SourceBufferList {
++    /// <https://w3c.github.io/media-source/#dom-sourcebufferlist-length>
++    fn Length(&self) -> u32 {
++        self.buffers.borrow().len() as u32
++    }
++
++    /// <https://w3c.github.io/media-source/#dfn-sourcebufferlist-getter>
++    fn IndexedGetter(&self, index: u32) -> Option<DomRoot<SourceBuffer>> {
++        self.buffers
++            .borrow()
++            .get(index as usize)
++            .map(|buffer| DomRoot::from_ref(&**buffer))
++    }
++
++    // <https://w3c.github.io/media-source/#dom-sourcebufferlist-onaddsourcebuffer>
++    event_handler!(addsourcebuffer, GetOnaddsourcebuffer, SetOnaddsourcebuffer);
++
++    // <https://w3c.github.io/media-source/#dom-sourcebufferlist-onremovesourcebuffer>
++    event_handler!(
++        removesourcebuffer,
++        GetOnremovesourcebuffer,
++        SetOnremovesourcebuffer
++    );
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/sourcebuffer.rs b/servo-script/dom/media/sourcebuffer.rs
+--- a/servo-script/dom/media/sourcebuffer.rs
++++ b/servo-script/dom/media/sourcebuffer.rs
+@@ -0,0 +1,348 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) One stream of a media source, which a page hands over piece by piece. See
++//! `mediasource.rs`.
++
++use std::cell::Cell;
++use std::sync::{Arc, Mutex};
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::reflect_dom_object;
++use servo_media::player::{Player, SourceBufferId, SourceUpdate};
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::buffer_source::get_buffer_source_slice;
++use crate::dom::bindings::codegen::Bindings::MediaSourceBinding::MediaSourceMethods;
++use crate::dom::bindings::codegen::Bindings::SourceBufferBinding::{
++    AppendMode, SourceBufferMethods,
++};
++use crate::dom::bindings::codegen::UnionTypes::ArrayBufferViewOrArrayBuffer;
++use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::num::Finite;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::mediasource::{MediaSource, queue_event, source_error};
++use crate::dom::timeranges::{TimeRanges, TimeRangesContainer};
++use crate::dom::window::Window;
++
++/// <https://w3c.github.io/media-source/#sourcebuffer>
++#[dom_struct]
++pub(crate) struct SourceBuffer {
++    eventtarget: EventTarget,
++    /// The media source this is a buffer of. None once it was removed from it.
++    source: MutNullableDom<MediaSource>,
++    /// The player's number for it.
++    id: SourceBufferId,
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-updating>
++    updating: Cell<bool>,
++    /// How many appends were given up by `abort()` while the player still had them:
++    /// what the player says of those is not for the page.
++    given_up: Cell<u32>,
++    mode: Cell<AppendMode>,
++    timestamp_offset: Cell<f64>,
++    append_window_start: Cell<f64>,
++    append_window_end: Cell<f64>,
++}
++
++impl SourceBuffer {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        source: &MediaSource,
++        id: SourceBufferId,
++    ) -> DomRoot<SourceBuffer> {
++        reflect_dom_object(
++            cx,
++            Box::new(SourceBuffer {
++                eventtarget: EventTarget::new_inherited(),
++                source: MutNullableDom::new(Some(source)),
++                id,
++                updating: Cell::new(false),
++                given_up: Cell::new(0),
++                mode: Cell::new(AppendMode::Segments),
++                timestamp_offset: Cell::new(0.0),
++                append_window_start: Cell::new(0.0),
++                append_window_end: Cell::new(f64::INFINITY),
++            }),
++            window,
++        )
++    }
++
++    pub(crate) fn id(&self) -> SourceBufferId {
++        self.id
++    }
++
++    pub(crate) fn is_updating(&self) -> bool {
++        self.updating.get()
++    }
++
++    /// It is no longer a buffer of its media source.
++    pub(crate) fn removed(&self) {
++        if self.updating.replace(false) {
++            // <https://w3c.github.io/media-source/#dom-mediasource-removesourcebuffer>,
++            // step 3: what it was doing is given up.
++            self.given_up.set(self.given_up.get() + 1);
++            queue_event(self.upcast(), "abort");
++            queue_event(self.upcast(), "updateend");
++        }
++        self.source.set(None);
++    }
++
++    /// The media source, if this is still one of its buffers.
++    fn attached(&self) -> Fallible<DomRoot<MediaSource>> {
++        self.source.get().ok_or_else(|| {
++            Error::InvalidState(Some(
++                "The source buffer was removed from its media source".into(),
++            ))
++        })
++    }
++
++    /// For what changes how appends are taken: not while one is under way, and not
++    /// after removal.
++    fn idle(&self) -> Fallible<DomRoot<MediaSource>> {
++        let source = self.attached()?;
++        if self.updating.get() {
++            return Err(Error::InvalidState(Some(
++                "The source buffer is updating".into(),
++            )));
++        }
++        Ok(source)
++    }
++
++    fn player(&self, source: &MediaSource) -> Fallible<Arc<Mutex<dyn Player>>> {
++        source.player().ok_or_else(|| {
++            Error::InvalidState(Some("The media source is not attached".into()))
++        })
++    }
++
++    /// A step of an append, from the player.
++    pub(crate) fn update(&self, cx: &mut JSContext, update: SourceUpdate) {
++        if self.given_up.get() > 0 {
++            if update == SourceUpdate::End {
++                self.given_up.set(self.given_up.get() - 1);
++            }
++            return;
++        }
++        let name = match update {
++            SourceUpdate::Start => "updatestart",
++            SourceUpdate::Done => {
++                self.updating.set(false);
++                "update"
++            },
++            SourceUpdate::Error => {
++                self.updating.set(false);
++                "error"
++            },
++            SourceUpdate::Abort => {
++                self.updating.set(false);
++                "abort"
++            },
++            SourceUpdate::End => {
++                self.updating.set(false);
++                "updateend"
++            },
++        };
++        self.upcast::<EventTarget>().fire_event(cx, Atom::from(name));
++    }
++}
++
++impl SourceBufferMethods<crate::DomTypeHolder> for SourceBuffer {
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-mode>
++    fn Mode(&self) -> AppendMode {
++        self.mode.get()
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-mode>
++    fn SetMode(&self, mode: AppendMode) -> ErrorResult {
++        let source = self.idle()?;
++        source.reopen();
++        self.player(&source)?
++            .lock()
++            .unwrap()
++            .source_set_sequence_mode(self.id, mode == AppendMode::Sequence)
++            .map_err(source_error)?;
++        self.mode.set(mode);
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-updating>
++    fn Updating(&self) -> bool {
++        self.updating.get()
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-buffered>
++    fn GetBuffered(&self, cx: &mut JSContext) -> Fallible<DomRoot<TimeRanges>> {
++        let source = self.attached()?;
++        let mut ranges = TimeRangesContainer::default();
++        if let Some(player) = source.player() {
++            for range in player.lock().unwrap().source_buffered(self.id) {
++                let _ = ranges.add(range.start, range.end);
++            }
++        }
++        Ok(TimeRanges::new(cx, self.global().as_window(), ranges))
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-timestampoffset>
++    fn TimestampOffset(&self) -> Finite<f64> {
++        Finite::wrap(self.timestamp_offset.get())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-timestampoffset>
++    fn SetTimestampOffset(&self, offset: Finite<f64>) -> ErrorResult {
++        let source = self.idle()?;
++        source.reopen();
++        self.player(&source)?
++            .lock()
++            .unwrap()
++            .source_set_timestamp_offset(self.id, *offset)
++            .map_err(source_error)?;
++        self.timestamp_offset.set(*offset);
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-appendwindowstart>
++    fn AppendWindowStart(&self) -> Finite<f64> {
++        Finite::wrap(self.append_window_start.get())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-appendwindowstart>
++    fn SetAppendWindowStart(&self, start: Finite<f64>) -> ErrorResult {
++        let source = self.idle()?;
++        if *start < 0.0 || *start >= self.append_window_end.get() {
++            return Err(Error::Type(c"Not a start of the append window".to_owned()));
++        }
++        self.player(&source)?
++            .lock()
++            .unwrap()
++            .source_set_append_window(self.id, *start, self.append_window_end.get())
++            .map_err(source_error)?;
++        self.append_window_start.set(*start);
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-appendwindowend>
++    fn AppendWindowEnd(&self) -> f64 {
++        self.append_window_end.get()
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-appendwindowend>
++    fn SetAppendWindowEnd(&self, end: f64) -> ErrorResult {
++        let source = self.idle()?;
++        if end.is_nan() || end <= self.append_window_start.get() {
++            return Err(Error::Type(c"Not an end of the append window".to_owned()));
++        }
++        self.player(&source)?
++            .lock()
++            .unwrap()
++            .source_set_append_window(self.id, self.append_window_start.get(), end)
++            .map_err(source_error)?;
++        self.append_window_end.set(end);
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-appendbuffer>
++    fn AppendBuffer(&self, cx: &mut JSContext, data: ArrayBufferViewOrArrayBuffer) -> ErrorResult {
++        // <https://w3c.github.io/media-source/#sourcebuffer-prepare-append>
++        let source = self.idle()?;
++        let player = self.player(&source)?;
++        source.reopen();
++        let data = get_buffer_source_slice(&data, cx.no_gc()).to_vec();
++        player
++            .lock()
++            .unwrap()
++            .source_append(self.id, data)
++            .map_err(source_error)?;
++        // (`updatestart`, and what follows it, come from the player.)
++        self.updating.set(true);
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-abort>
++    fn Abort(&self, _cx: &mut JSContext) -> ErrorResult {
++        let source = self.attached()?;
++        if !source.is_open() {
++            return Err(Error::InvalidState(Some(
++                "The media source is not open".into(),
++            )));
++        }
++        if self.updating.replace(false) {
++            // The player takes a piece whole, so there is nothing of it to stop: what
++            // it says of this append is kept from the page instead.
++            self.given_up.set(self.given_up.get() + 1);
++            queue_event(self.upcast(), "abort");
++            queue_event(self.upcast(), "updateend");
++        }
++        self.append_window_start.set(0.0);
++        self.append_window_end.set(f64::INFINITY);
++        if let Ok(player) = self.player(&source) {
++            let _ = player
++                .lock()
++                .unwrap()
++                .source_set_append_window(self.id, 0.0, f64::INFINITY);
++        }
++        Ok(())
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-changetype>
++    fn ChangeType(&self, type_: DOMString) -> ErrorResult {
++        let content_type = type_.str().to_string();
++        if content_type.is_empty() {
++            return Err(Error::Type(c"No type".to_owned()));
++        }
++        let source = self.idle()?;
++        if !servo_media::player::source_type_supported(&content_type) {
++            return Err(Error::NotSupported(Some(format!(
++                "No source buffer for {content_type}"
++            ))));
++        }
++        source.reopen();
++        self.player(&source)?
++            .lock()
++            .unwrap()
++            .source_change_type(self.id, &content_type)
++            .map_err(source_error)
++    }
++
++    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-remove>
++    fn Remove(&self, _cx: &mut JSContext, start: Finite<f64>, end: f64) -> ErrorResult {
++        let source = self.idle()?;
++        let duration = source.Duration();
++        if duration.is_nan() || *start < 0.0 || *start > duration {
++            return Err(Error::Type(c"Not a start of a removal".to_owned()));
++        }
++        if end.is_nan() || end <= *start {
++            return Err(Error::Type(c"Not an end of a removal".to_owned()));
++        }
++        let player = self.player(&source)?;
++        source.reopen();
++        player
++            .lock()
++            .unwrap()
++            .source_remove(self.id, *start, end)
++            .map_err(source_error)?;
++        // (`updatestart`, and what follows it, come from the player.)
++        self.updating.set(true);
++        Ok(())
++    }
++
++    // <https://w3c.github.io/media-source/#dom-sourcebuffer-onupdatestart>
++    event_handler!(updatestart, GetOnupdatestart, SetOnupdatestart);
++
++    // <https://w3c.github.io/media-source/#dom-sourcebuffer-onupdate>
++    event_handler!(update, GetOnupdate, SetOnupdate);
++
++    // <https://w3c.github.io/media-source/#dom-sourcebuffer-onupdateend>
++    event_handler!(updateend, GetOnupdateend, SetOnupdateend);
++
++    // <https://w3c.github.io/media-source/#dom-sourcebuffer-onerror>
++    event_handler!(error, GetOnerror, SetOnerror);
++
++    // <https://w3c.github.io/media-source/#dom-sourcebuffer-onabort>
++    event_handler!(abort, GetOnabort, SetOnabort);
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/mod.rs b/servo-script/dom/mod.rs
 --- a/servo-script/dom/mod.rs
 +++ b/servo-script/dom/mod.rs
@@ -1356,6 +3903,158 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5.
          let old_previous_sibling = node.GetPreviousSibling();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/range/range.rs b/servo-script/dom/range/range.rs
+--- a/servo-script/dom/range/range.rs
++++ b/servo-script/dom/range/range.rs
+@@ -4,7 +4,6 @@
+ 
+ use std::cell::LazyCell;
+ use std::cmp::Ordering;
+-use std::iter;
+ use std::rc::Rc;
+ 
+ use app_units::Au;
+@@ -16,6 +15,7 @@
+ use script_bindings::cell::DomRefCell;
+ use script_bindings::dom::{MutDom, UnrootedDom};
+ use script_bindings::reflector::reflect_weak_referenceable_dom_object_with_proto;
++use servo_base::text::Utf16CodeUnits;
+ use smallvec::SmallVec;
+ use style_traits::CSSPixel;
+ 
+@@ -375,9 +375,13 @@
+     }
+ 
+     /// <https://drafts.csswg.org/cssom-view/#dom-range-getclientrects>
++    ///
++    /// (kweb) The rectangles of the text the range selects, each cut down to the part of
++    /// its line that is selected, and the boxes of the elements the range holds whole:
++    /// of the outermost such elements, as what is inside one adds nothing. Servo gave
++    /// the boxes of every element after the start of the range, to the end of the
++    /// document when the range was within one node, and nothing for text.
+     fn client_rects(&self, cx: &mut JSContext) -> Vec<Rect<Au, CSSPixel>> {
+-        // FIXME: For text nodes that are only partially selected, this should return the client
+-        // rect of the selected part, not the whole text node.
+         let start = self.start_container();
+         let end = self.end_container();
+         // > The getClientRects() method, when invoked, must return an empty DOMRectList
+@@ -385,36 +389,72 @@
+         if !start.is_connected() || !end.is_connected() {
+             return vec![];
+         }
++        let (start_offset, end_offset) = (self.start_offset(), self.end_offset());
++        let collapsed = self.collapsed();
+ 
+-        // Per the spec, only Text nodes contribute rects when the range is collapsed
+-        // (including when the boundary points are identical).
+-        if self.collapsed() {
+-            if start.is::<CharacterData>() {
+-                return start.border_boxes(cx);
+-            } else {
+-                return vec![];
++        // The node after `node` and all that is in it, in tree order.
++        fn after(node: &Node) -> Option<DomRoot<Node>> {
++            let mut node = DomRoot::from_ref(node);
++            loop {
++                if let Some(sibling) = node.GetNextSibling() {
++                    return Some(sibling);
++                }
++                node = node.GetParentNode()?;
+             }
+         }
++        // The first node at or after a boundary point, in tree order.
++        fn at(container: &Node, offset: u32) -> Option<DomRoot<Node>> {
++            container
++                .children()
++                .nth(offset as usize)
++                .or_else(|| after(container))
++        }
+ 
+-        let document = start.owner_doc();
+-        let nodes: Vec<DomRoot<Node>> = {
+-            let unrooted_end = end.as_unrooted(cx.no_gc());
+-            start
+-                .following_nodes_unrooted(
+-                    cx.no_gc(),
+-                    document.upcast::<Node>(),
+-                    ShadowIncluding::No,
+-                )
+-                .take_while(|node| *node != *end)
+-                .chain(iter::once(unrooted_end))
+-                .map(|node| node.as_rooted())
+-                .collect()
++        // The walk goes over the nodes from the start of the range to its end, and not
++        // into an element that is in the range whole.
++        let mut next = if start.is::<CharacterData>() {
++            Some(DomRoot::from_ref(&*start))
++        } else {
++            at(&start, start_offset)
++        };
++        let stop = if end.is::<CharacterData>() {
++            after(&end)
++        } else {
++            at(&end, end_offset)
+         };
+ 
+-        nodes
+-            .iter()
+-            .flat_map(move |node| node.border_boxes(cx))
+-            .collect()
++        let window = start.owner_window();
++        let mut rects = vec![];
++        while let Some(node) = next {
++            if stop.as_ref().is_some_and(|stop| *stop == node) {
++                break;
++            }
++            if node.is::<Text>() {
++                let from = if node == start { start_offset } else { 0 };
++                let to = if node == end { end_offset } else { node.len() };
++                // > For each Text node selected or partially selected by the range
++                // > (including when the boundary points are identical), include scaled
++                // > DOMRect object (for the part that is selected, not the entire line box).
++                if from < to || collapsed {
++                    let range = {
++                        let data = node.downcast::<CharacterData>().unwrap().data();
++                        Utf16CodeUnits(from).to_utf32_code_units_in(&data)..
++                            Utf16CodeUnits(to).to_utf32_code_units_in(&data)
++                    };
++                    rects.extend(window.text_rects_query(cx, &node, range));
++                }
++                next = after(&node);
++            } else if node.is::<Element>() && !node.is_inclusive_ancestor_of(&end) {
++                // > For each element selected by the range, whose parent is not selected
++                // > by the range, include the border areas returned by invoking
++                // > getClientRects() on the element.
++                rects.extend(node.border_boxes(cx));
++                next = after(&node);
++            } else {
++                next = node.GetFirstChild().or_else(|| after(&node));
++            }
++        }
++        rects
+     }
+ 
+     /// <https://dom.spec.whatwg.org/#concept-range-bp-set>
+@@ -1411,9 +1451,16 @@
+         // Step 3. If all rectangles in list have zero width or height, return the first rectangle in list.
+         // Step 4. Otherwise, return a DOMRect object describing the smallest rectangle that includes all
+         // of the rectangles in list of which the height or width is not zero.
+-        let bounding_rect = list
+-            .into_iter()
+-            .fold(euclid::Rect::zero(), |acc, rect| acc.union(&rect));
++        // (kweb: a rectangle without width or height used to be lost here, and with it
++        // where a caret is.)
++        let bounding_rect = if list.iter().all(|rect| rect.is_empty()) {
++            list.first().copied().unwrap_or_else(euclid::Rect::zero)
++        } else {
++            list.into_iter()
++                .filter(|rect| !rect.is_empty())
++                .reduce(|acc, rect| acc.union(&rect))
++                .unwrap_or_else(euclid::Rect::zero)
++        };
+ 
+         DOMRect::new(
+             cx,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/encoding.rs b/servo-script/dom/servoparser/encoding.rs
 --- a/servo-script/dom/servoparser/encoding.rs
 +++ b/servo-script/dom/servoparser/encoding.rs
@@ -2100,6 +4799,227 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .or_init(|| SVGAnimatedLength::new(cx, element, local_name!("ry")))
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgsvgelement.rs b/servo-script/dom/svg/svgsvgelement.rs
+--- a/servo-script/dom/svg/svgsvgelement.rs
++++ b/servo-script/dom/svg/svgsvgelement.rs
+@@ -75,7 +75,9 @@
+         )
+     }
+ 
+-    pub(crate) fn serialize_and_cache_subtree(&self, cx: &mut js::context::JSContext) {
++    /// (kweb: returns whether the copy is another than the one there was, which is when
++    /// the element's box has to be made anew.)
++    pub(crate) fn serialize_and_cache_subtree(&self, cx: &mut js::context::JSContext) -> bool {
+         let document_fragment = self.owner_document().CreateDocumentFragment(cx);
+         let cloned_node = Node::clone(
+             cx,
+@@ -91,23 +93,203 @@
+         {
+             error!("Unable to clone SVG tree");
+             *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
+-            return;
++            return true;
+         }
+ 
++        self.write_styles_into_copy(cx, &cloned_node);
+         self.process_use_elements(cx, &cloned_node);
+ 
+         let Ok(xml_source) = cloned_node.xml_serialize(TraversalScope::IncludeNode) else {
+             *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
+-            return;
++            return true;
+         };
+ 
+         let xml_source: String = xml_source.into();
+         let base64_encoded_source = base64::engine::general_purpose::STANDARD.encode(xml_source);
+         let data_url = format!("data:image/svg+xml;base64,{base64_encoded_source}");
+         match ServoUrl::parse(&data_url) {
+-            Ok(url) => *self.cached_serialized_data_url.borrow_mut() = Some(Ok(url)),
++            Ok(url) => {
++                // (kweb) Made again because a style changed, and the same as before: the
++                // picture there is stands.
++                let before = self.cached_serialized_data_url.borrow().clone();
++                if before.as_ref().is_some_and(|before| before.as_ref() == Ok(&url)) {
++                    return false;
++                }
++                if let Some(Ok(before)) = before {
++                    let owner_window = self.owner_window();
++                    owner_window
++                        .image_cache()
++                        .evict_rasterized_image(&self.uuid);
++                    owner_window.layout_mut().remove_cached_image(&before);
++                    owner_window.image_cache().evict_completed_image(
++                        &before,
++                        owner_window.origin().immutable(),
++                        &None,
++                    );
++                }
++                *self.cached_serialized_data_url.borrow_mut() = Some(Ok(url));
++            },
+             Err(error) => error!("Unable to parse serialized SVG data url: {error}"),
+         };
++        true
++    }
++
++    /// (kweb) Writes what the page's style sheets say of this element's content into
++    /// the copy it is drawn from, as `style` attributes: the paint and stroke
++    /// properties, opacity, `display: none`, visibility, and the font of text.
++    ///
++    /// Servo hands an `<svg>` to its SVG renderer as text, and the renderer knows
++    /// nothing of the page's CSS: only what was written as attributes was drawn, and
++    /// anything coloured by a rule (`svg { fill: currentColor }`, a class, a custom
++    /// property) came out black. The colours are written as sRGB, which is all the
++    /// renderer reads.
++    ///
++    /// Not carried: `transform` and the like as CSS has them, gradients' `stop-color`,
++    /// and a paint that is a `url()`, which stays as the page's markup has it.
++    fn write_styles_into_copy(&self, cx: &mut JSContext, copy: &Node) {
++        use std::fmt::Write;
++
++        use style::color::ColorSpace;
++        use style::properties::ComputedValues;
++        use style::values::computed::Color;
++        use style::values::generics::svg::{SVGLength, SVGOpacity, SVGPaintKind, SVGStrokeDashArray};
++        use style_traits::ToCss;
++
++        let originals: Vec<DomRoot<Node>> = self
++            .upcast::<Node>()
++            .traverse_preorder(ShadowIncluding::No)
++            .collect();
++        let copies: Vec<DomRoot<Node>> = copy.traverse_preorder(ShadowIncluding::No).collect();
++        if originals.len() != copies.len() {
++            return;
++        }
++        let styles = self.owner_window().element_styles_query_without_reflow(&originals);
++        if styles.len() != originals.len() {
++            return;
++        }
++
++        // A colour as the renderer reads it, and how see-through it is.
++        fn rgb(style: &ComputedValues, color: &Color) -> (String, f32) {
++            let color = style.resolve_color(color).to_color_space(ColorSpace::Srgb);
++            let part = |value: f32| {
++                if value.is_nan() {
++                    0
++                } else {
++                    (value.clamp(0.0, 1.0) * 255.0).round() as u8
++                }
++            };
++            (
++                format!(
++                    "rgb({},{},{})",
++                    part(color.components.0),
++                    part(color.components.1),
++                    part(color.components.2)
++                ),
++                if color.alpha.is_nan() { 1.0 } else { color.alpha },
++            )
++        }
++
++        for (index, ((original, copy), style)) in
++            originals.iter().zip(copies.iter()).zip(styles.iter()).enumerate()
++        {
++            let (Some(original), Some(copy), Some(style)) = (
++                original.downcast::<Element>(),
++                copy.downcast::<Element>(),
++                style.as_ref(),
++            ) else {
++                continue;
++            };
++            if original.namespace() != &ns!(svg) || original.local_name() != copy.local_name() {
++                continue;
++            }
++            let is_root = index == 0;
++            let svg = style.get_inherited_svg();
++            let mut text = String::new();
++
++            for (name, paint, opacity) in [
++                ("fill", &svg.fill, &svg.fill_opacity),
++                ("stroke", &svg.stroke, &svg.stroke_opacity),
++            ] {
++                let opacity = match opacity {
++                    SVGOpacity::Opacity(opacity) => Some(*opacity),
++                    _ => None,
++                };
++                match &paint.kind {
++                    SVGPaintKind::None => {
++                        let _ = write!(text, "{name}:none;");
++                    },
++                    SVGPaintKind::Color(color) => {
++                        let (color, alpha) = rgb(style, color);
++                        let _ = write!(text, "{name}:{color};");
++                        if let Some(opacity) = opacity {
++                            let _ = write!(text, "{name}-opacity:{};", opacity * alpha);
++                        }
++                    },
++                    _ => {
++                        if let Some(opacity) = opacity {
++                            let _ = write!(text, "{name}-opacity:{opacity};");
++                        }
++                    },
++                }
++            }
++            if let SVGLength::LengthPercentage(width) = &svg.stroke_width {
++                let _ = write!(text, "stroke-width:{};", width.to_css_string());
++            }
++            if let SVGStrokeDashArray::Values(values) = &svg.stroke_dasharray {
++                let values: Vec<String> = values.iter().map(|value| value.to_css_string()).collect();
++                let _ = write!(
++                    text,
++                    "stroke-dasharray:{};",
++                    if values.is_empty() { "none".to_owned() } else { values.join(",") }
++                );
++            }
++            if let SVGLength::LengthPercentage(offset) = &svg.stroke_dashoffset {
++                let _ = write!(text, "stroke-dashoffset:{};", offset.to_css_string());
++            }
++            let _ = write!(
++                text,
++                "stroke-linecap:{};stroke-linejoin:{};stroke-miterlimit:{};fill-rule:{};",
++                svg.stroke_linecap.to_css_string(),
++                svg.stroke_linejoin.to_css_string(),
++                svg.stroke_miterlimit.to_css_string(),
++                svg.fill_rule.to_css_string(),
++            );
++            let (color, _) = rgb(style, &Color::CurrentColor);
++            let _ = write!(text, "color:{color};");
++            let font = style.get_font();
++            let _ = write!(
++                text,
++                "font-family:{};font-size:{}px;font-weight:{};font-style:{};",
++                font.font_family.to_css_string(),
++                font.font_size.computed_size().px(),
++                font.font_weight.to_css_string(),
++                font.font_style.to_css_string(),
++            );
++            // What is the element's alone is applied to the picture as a whole where it
++            // is the `<svg>` itself.
++            if !is_root {
++                let opacity = style.get_effects().opacity;
++                if opacity != 1.0 {
++                    let _ = write!(text, "opacity:{opacity};");
++                }
++                if style.get_box().display.is_none() {
++                    text.push_str("display:none;");
++                }
++                let visibility = style.get_inherited_box().visibility.to_css_string();
++                if visibility != "visible" {
++                    let _ = write!(text, "visibility:{visibility};");
++                }
++            }
++
++            // After what the markup has, so that this is what counts.
++            let before = String::from(copy.get_string_attribute(&local_name!("style")));
++            let whole = if before.trim().is_empty() {
++                text
++            } else {
++                format!("{};{text}", before.trim().trim_end_matches(';'))
++            };
++            copy.set_string_attribute(cx, &local_name!("style"), DOMString::from(whole));
++        }
+     }
+ 
+     fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgtextcontentelement.rs b/servo-script/dom/svg/svgtextcontentelement.rs
 --- a/servo-script/dom/svg/svgtextcontentelement.rs
 +++ b/servo-script/dom/svg/svgtextcontentelement.rs
@@ -2132,10 +5052,116 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .map_or(0, |text| text.str().encode_utf16().count() as i32)
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/url/url.rs b/servo-script/dom/url/url.rs
+--- a/servo-script/dom/url/url.rs
++++ b/servo-script/dom/url/url.rs
+@@ -22,7 +22,9 @@
+ use uuid::Uuid;
+ 
+ use crate::dom::bindings::codegen::Bindings::URLBinding::URLMethods;
++use crate::dom::bindings::codegen::UnionTypes::BlobOrMediaSource;
+ use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
++use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::{DomRoot, MutNullableDom};
+ use crate::dom::bindings::str::{DOMString, USVString};
+@@ -30,6 +32,7 @@
+ use crate::dom::globalscope::GlobalScope;
+ use crate::dom::url::urlhelper::UrlHelper;
+ use crate::dom::url::urlsearchparams::URLSearchParams;
++use crate::dom::window::Window;
+ 
+ /// <https://url.spec.whatwg.org/#url>
+ #[dom_struct]
+@@ -95,6 +98,17 @@
+     }
+ 
+     /// <https://w3c.github.io/FileAPI/#unicodeBlobURL>
++    /// <https://w3c.github.io/FileAPI/#dfn-createObjectURL>
++    pub(crate) fn create_blob_url(global: &GlobalScope, blob: &Blob) -> DOMString {
++        // XXX: Second field is an unicode-serialized Origin, it is a temporary workaround
++        //      and should not be trusted. See issue https://github.com/servo/servo/issues/11722
++        let origin = global.origin();
++
++        let id = blob.get_blob_url_id();
++
++        DOMString::from(URL::unicode_serialization_blob_url(origin.immutable(), &id))
++    }
++
+     fn unicode_serialization_blob_url(origin: &ImmutableOrigin, id: &Uuid) -> String {
+         // Step 1. Let result be the empty string.
+         // Step 2. Append the string "blob:" to result.
+@@ -193,18 +207,31 @@
+     }
+ 
+     /// <https://w3c.github.io/FileAPI/#dfn-createObjectURL>
+-    fn CreateObjectURL(global: &GlobalScope, blob: &Blob) -> DOMString {
+-        // XXX: Second field is an unicode-serialized Origin, it is a temporary workaround
+-        //      and should not be trusted. See issue https://github.com/servo/servo/issues/11722
+-        let origin = global.origin();
+-
+-        let id = blob.get_blob_url_id();
+-
+-        DOMString::from(URL::unicode_serialization_blob_url(origin.immutable(), &id))
++    fn CreateObjectURL(global: &GlobalScope, object: BlobOrMediaSource) -> DOMString {
++        match object {
++            BlobOrMediaSource::Blob(blob) => URL::create_blob_url(global, &blob),
++            // (kweb) <https://w3c.github.io/media-source/#dom-url-createobjecturl>: an
++            // address only the window that made it can give to a media element.
++            BlobOrMediaSource::MediaSource(source) => {
++                let url = URL::unicode_serialization_blob_url(
++                    global.origin().immutable(),
++                    &Uuid::new_v4(),
++                );
++                if let Some(window) = global.downcast::<Window>() {
++                    window.register_media_source(url.clone(), &source);
++                }
++                DOMString::from(url)
++            },
++        }
+     }
+ 
+     /// <https://w3c.github.io/FileAPI/#dfn-revokeObjectURL>
+     fn RevokeObjectURL(global: &GlobalScope, url: DOMString) {
++        // (kweb) The address of a media source is the window's own to forget.
++        if let Some(window) = global.downcast::<Window>() {
++            window.revoke_media_source(&url.str());
++        }
++
+         // If the value provided for the url argument is not a Blob URL OR
+         // if the value provided for the url argument does not have an entry in the Blob URL Store,
+         // this method call does nothing. User agents may display a message on the error console.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/window.rs b/servo-script/dom/window/window.rs
 --- a/servo-script/dom/window/window.rs
 +++ b/servo-script/dom/window/window.rs
-@@ -453,6 +453,16 @@
+@@ -98,6 +98,7 @@
+ use storage_traits::StorageThreads;
+ use storage_traits::webstorage_thread::WebStorageType;
+ use style::dom::OpaqueNode;
++use style::invalidation::element::restyle_hints::RestyleHint;
+ use style::error_reporting::{ContextualParseError, ParseErrorReporter};
+ use style::properties::PropertyId;
+ use style::properties::style_structs::Font;
+@@ -142,6 +143,7 @@
+ use crate::dom::bindings::str::{DOMString, USVString};
+ use crate::dom::bindings::structuredclone;
+ use crate::dom::bindings::trace::{CustomTraceable, HashMapTracedValues, JSTraceable};
++use crate::dom::mediasource::MediaSource;
+ use crate::dom::bindings::utils::GlobalStaticData;
+ use crate::dom::bindings::weakref::DOMTracker;
+ #[cfg(feature = "bluetooth")]
+@@ -428,6 +430,10 @@
+         HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
+     >,
+ 
++    /// (kweb) The media sources `URL.createObjectURL` has given an address, by that
++    /// address: how a media element with such an address as its `src` finds its source.
++    media_source_urls: DomRefCell<HashMapTracedValues<String, Dom<MediaSource>, FxBuildHasher>>,
++
+     /// Directory to store unminified css for this window if unminify-css
+     /// opt is enabled.
+     unminified_css_dir: DomRefCell<Option<String>>,
+@@ -453,6 +459,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -2152,7 +5178,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -863,6 +873,23 @@
+@@ -863,6 +879,23 @@
          &self.paint_api
      }
  
@@ -2176,7 +5202,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -1692,7 +1719,15 @@
+@@ -1692,7 +1725,15 @@
              return None;
          }
          // Step 7.
@@ -2193,7 +5219,135 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -4224,6 +4259,9 @@
+@@ -2827,6 +2868,7 @@
+             };
+ 
+         // Send new document and relevant styles to layout.
++        let goal_for_container_queries = reflow_goal.clone();
+         let reflow = ReflowRequest {
+             document: document.upcast::<Node>().to_trusted_node_address(),
+             epoch: document.current_rendering_epoch(),
+@@ -2888,6 +2930,25 @@
+ 
+         document.update_animations_post_reflow();
+ 
++        // (kweb) Container queries: the layout found containers of another size than the
++        // styles were worked out with. What is inside them is styled anew, and laid out
++        // again right here, so that nothing is drawn or measured in between.
++        if !reflow_result.container_sizes_changed.is_empty() {
++            for address in &reflow_result.container_sizes_changed {
++                #[expect(unsafe_code)]
++                let node = unsafe { from_untrusted_node_address(*address) };
++                if let Some(element) = node.downcast::<Element>() {
++                    document
++                        .ensure_pending_restyle(element)
++                        .hint
++                        .insert(RestyleHint::restyle_subtree());
++                    node.dirty(cx.no_gc(), NodeDamage::Other);
++                }
++            }
++            let (phases, statistics) = self.reflow(cx, goal_for_container_queries);
++            return (reflow_result.reflow_phases_run | phases, statistics);
++        }
++
+         (
+             reflow_result.reflow_phases_run,
+             reflow_result.reflow_statistics,
+@@ -3067,6 +3128,25 @@
+         );
+     }
+ 
++    /// (kweb) The computed styles of these nodes where they are elements, as they are
++    /// after the last layout. See `Layout::query_element_styles`.
++    pub(crate) fn element_styles_query_without_reflow(
++        &self,
++        nodes: &[DomRoot<Node>],
++    ) -> Vec<Option<ServoArc<style::properties::ComputedValues>>> {
++        let document = self.Document();
++        let animations = document.animation_manager().sets();
++        let addresses: Vec<_> = nodes
++            .iter()
++            .map(|node| node.to_trusted_node_address())
++            .collect();
++        self.layout.borrow().query_element_styles(
++            &addresses,
++            animations,
++            document.current_animation_timeline_value(),
++        )
++    }
++
+     pub(crate) fn resolved_font_style_query(
+         &self,
+         cx: &mut JSContext,
+@@ -3162,6 +3242,41 @@
+             .query_box_areas(node.to_trusted_node_address(), area)
+     }
+ 
++    /// (kweb) Where the text of a text node is, for the characters of `range`: see
++    /// `Layout::query_text_rects`.
++    pub(crate) fn text_rects_query(
++        &self,
++        cx: &mut JSContext,
++        node: &Node,
++        range: std::ops::Range<Utf32CodeUnits>,
++    ) -> CSSPixelRectVec {
++        self.layout_reflow(cx, QueryMsg::BoxAreas);
++        self.layout
++            .borrow()
++            .query_text_rects(node.to_trusted_node_address(), range)
++    }
++
++    /// (kweb) `URL.createObjectURL` for a media source.
++    pub(crate) fn register_media_source(&self, url: String, source: &MediaSource) {
++        self.media_source_urls
++            .borrow_mut()
++            .insert(url, Dom::from_ref(source));
++    }
++
++    /// (kweb) `URL.revokeObjectURL`, for the address of a media source. (An element
++    /// that has taken the source keeps it.)
++    pub(crate) fn revoke_media_source(&self, url: &str) {
++        self.media_source_urls.borrow_mut().remove(url);
++    }
++
++    /// (kweb) The media source `URL.createObjectURL` gave this address.
++    pub(crate) fn media_source_for_url(&self, url: &str) -> Option<DomRoot<MediaSource>> {
++        self.media_source_urls
++            .borrow()
++            .get(url)
++            .map(|source| DomRoot::from_ref(&**source))
++    }
++
+     pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
+         self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
+         self.layout
+@@ -3991,9 +4106,14 @@
+ 
+         for node in pending_svg_element_for_serialization.into_iter() {
+             let node = unsafe { from_untrusted_node_address(node) };
+-            let svg = node.downcast::<SVGSVGElement>().unwrap();
+-            svg.serialize_and_cache_subtree(cx);
+-            node.dirty(cx.no_gc(), NodeDamage::Other);
++            // (kweb: also asked for when a style in it changed, and then it may be
++            // another node by now, or come to the same picture.)
++            let Some(svg) = node.downcast::<SVGSVGElement>() else {
++                continue;
++            };
++            if svg.serialize_and_cache_subtree(cx) {
++                node.dirty(cx.no_gc(), NodeDamage::Other);
++            }
+         }
+     }
+ 
+@@ -4213,6 +4333,7 @@
+             pending_image_callbacks: Default::default(),
+             pending_layout_images: Default::default(),
+             pending_images_for_rasterization: Default::default(),
++            media_source_urls: Default::default(),
+             unminified_css_dir: DomRefCell::new(if unminify_css {
+                 Some(unminified_path("unminified-css"))
+             } else {
+@@ -4224,6 +4345,9 @@
              exists_mut_observer: Cell::new(false),
              paint_api,
              user_scripts,
@@ -2634,7 +5788,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      fn id(&self) -> Option<&Atom> {
          // Script can't mutate the element while layout runs.
-@@ -679,6 +685,16 @@
+@@ -463,8 +469,16 @@
+         self.element.namespace()
+     }
+ 
+-    fn query_container_size(&self, _display: &Display) -> Size2D<Option<app_units::Au>> {
+-        todo!();
++    fn query_container_size(&self, display: &Display) -> Size2D<Option<app_units::Au>> {
++        // (kweb) What the layout found the last time it laid this element out; nothing
++        // before the first layout, and nothing for what has no box of a size of its own.
++        if display.is_none() || display.is_contents() || display.is_inline_flow() {
++            return Size2D::new(None, None);
++        }
++        match layout_api::container_sizes::get(self.as_node().opaque()) {
++            Some((width, height)) => Size2D::new(Some(width), Some(height)),
++            None => Size2D::new(None, None),
++        }
+     }
+ 
+     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {
+@@ -679,6 +693,16 @@
          self.as_node().parent_node()?.as_element()
      }
  
@@ -2651,7 +5824,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn parent_node_is_shadow_root(&self) -> bool {
          self.as_node().parent_node().is_some_and(|parent_node| {
              parent_node.node.type_id_for_layout() ==
-@@ -785,12 +801,22 @@
+@@ -785,15 +809,45 @@
      fn match_non_ts_pseudo_class(
          &self,
          pseudo_class: &NonTSPseudoClass,
@@ -2678,6 +5851,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              NonTSPseudoClass::CustomState(ref state) => self.has_custom_state(&state.0),
              NonTSPseudoClass::Lang(ref lang) => self.match_element_lang(None, lang),
++            // (kweb) By the nearest `dir` attribute that says a direction. (`dir=auto`,
++            // which goes by the text, counts as saying none.)
++            NonTSPseudoClass::Dir(rtl) => {
++                let mut is_rtl = false;
++                let mut current = Some(*self);
++                while let Some(element) = current {
++                    match element
++                        .element
++                        .get_attr_val_for_layout(&ns!(), &local_name!("dir"))
++                    {
++                        Some(direction) if direction.eq_ignore_ascii_case("rtl") => {
++                            is_rtl = true;
++                            break;
++                        },
++                        Some(direction) if direction.eq_ignore_ascii_case("ltr") => break,
++                        _ => current = element.parent_element(),
++                    }
++                }
++                is_rtl == rtl
++            },
+ 
+             NonTSPseudoClass::ServoNonZeroBorder => !matches!(
+                 self.element
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/lib.rs b/servo-script/lib.rs
 --- a/servo-script/lib.rs
 +++ b/servo-script/lib.rs
