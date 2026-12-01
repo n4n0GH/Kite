@@ -12,3 +12,198 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          // This is necessary to allow hyper to perform various background tasks for HTTP/2.
          .timer(TokioTimer::new())
          // This is necessary for hyper to reap unused idle keep-alive connections.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/image_cache.rs b/servo-net/image_cache.rs
+--- a/servo-net/image_cache.rs
++++ b/servo-net/image_cache.rs
+@@ -93,6 +93,157 @@
+         .map_err(|_| "Not a valid SVG document")
+ }
+ 
++/// (kweb) How the root of an SVG document says its drawing is fitted into the space it
++/// is given: its `viewBox`, and its `preserveAspectRatio` as where the drawing is put
++/// (0, a half or 1 of the room left, across and down) and whether it is cut (`slice`)
++/// or shown whole; `None` for `preserveAspectRatio="none"`, which stretches it.
++///
++/// The SVG renderer works this out for the size the document says it has and for no
++/// other, so it is read once more here, from the text of the root's tag.
++#[derive(Clone, Copy, Debug, MallocSizeOf, PartialEq)]
++struct SvgFit {
++    view_box: Option<(f32, f32, f32, f32)>,
++    align: Option<(f32, f32, bool)>,
++}
++
++impl Default for SvgFit {
++    fn default() -> Self {
++        SvgFit {
++            view_box: None,
++            align: Some((0.5, 0.5, false)),
++        }
++    }
++}
++
++impl SvgFit {
++    fn of_document(bytes: &[u8]) -> SvgFit {
++        let mut fit = SvgFit::default();
++        let Ok(text) = std::str::from_utf8(bytes) else {
++            return fit;
++        };
++        // The root's tag: the first `<svg` that is a whole name.
++        let mut from = 0;
++        let tag = loop {
++            let Some(at) = text[from..].find("<svg") else {
++                return fit;
++            };
++            let start = from + at + 4;
++            match text[start..].chars().next() {
++                Some(next) if next.is_ascii_whitespace() || next == '>' || next == '/' => {
++                    break &text[start..];
++                },
++                Some(_) => from = start,
++                None => return fit,
++            }
++        };
++        // Its attributes, up to the `>` that is not in a value.
++        let mut rest = tag;
++        loop {
++            rest = rest.trim_start();
++            if rest.is_empty() || rest.starts_with('>') || rest.starts_with("/>") {
++                break;
++            }
++            let Some(equals) = rest.find('=') else {
++                break;
++            };
++            let name = rest[..equals].trim();
++            let value = rest[equals + 1..].trim_start();
++            let Some(quote) = value.chars().next().filter(|quote| matches!(quote, '"' | '\'')) else {
++                break;
++            };
++            let Some(end) = value[1..].find(quote) else {
++                break;
++            };
++            let (value, after) = (&value[1..1 + end], &value[end + 2..]);
++            match name {
++                "viewBox" => {
++                    let numbers: Vec<f32> = value
++                        .split(|c: char| c.is_ascii_whitespace() || c == ',')
++                        .filter(|part| !part.is_empty())
++                        .filter_map(|part| part.parse().ok())
++                        .collect();
++                    if let [x, y, width, height] = numbers[..] &&
++                        width > 0. &&
++                        height > 0.
++                    {
++                        fit.view_box = Some((x, y, width, height));
++                    }
++                },
++                "preserveAspectRatio" => {
++                    let mut words = value.split_ascii_whitespace();
++                    let align = words.next().unwrap_or("xMidYMid");
++                    let slice = words.next() == Some("slice");
++                    let part = |name: &str| match name {
++                        "Min" => Some(0.),
++                        "Mid" => Some(0.5),
++                        "Max" => Some(1.),
++                        _ => None,
++                    };
++                    fit.align = if align == "none" {
++                        None
++                    } else if let (Some(x), Some(y)) = (
++                        align.get(1..4).and_then(part),
++                        align.get(5..8).and_then(part),
++                    ) && align.starts_with('x') &&
++                        align.get(4..5) == Some("Y")
++                    {
++                        Some((x, y, slice))
++                    } else {
++                        Some((0.5, 0.5, false))
++                    };
++                },
++                _ => {},
++            }
++            rest = after;
++        }
++        fit
++    }
++
++    /// What takes a box of user units (x, y, width, height) into a space of `width` by
++    /// `height`: the scale across and down, and where the origin lands.
++    fn into_space(&self, user: (f32, f32, f32, f32), width: f32, height: f32) -> (f32, f32, f32, f32) {
++        let (x, y, user_width, user_height) = user;
++        let (across, down) = (width / user_width, height / user_height);
++        match self.align {
++            None => (across, down, -x * across, -y * down),
++            Some((align_x, align_y, slice)) => {
++                let scale = if slice { across.max(down) } else { across.min(down) };
++                (
++                    scale,
++                    scale,
++                    -x * scale + (width - user_width * scale) * align_x,
++                    -y * scale + (height - user_height * scale) * align_y,
++                )
++            },
++        }
++    }
++
++    /// What the renderer is to do to its drawing, which it makes for the document's
++    /// own size, when the picture is asked for at another size.
++    ///
++    /// A picture's drawing is fitted into the size it is shown at as its
++    /// `preserveAspectRatio` has it: whole and in the middle, unless it says
++    /// otherwise. It was stretched to the size, so that a round icon in a box that is
++    /// not square was an ellipse. (An `<svg>` in a page without a `viewBox` is left
++    /// as it was: its drawing is not to be scaled at all, and how many pixels a unit
++    /// of it is cannot be told here.)
++    fn transform(&self, natural: (f32, f32), requested: (f32, f32), in_a_page: bool) -> tiny_skia::Transform {
++        let stretched = tiny_skia::Transform::from_scale(requested.0 / natural.0, requested.1 / natural.1);
++        if self.view_box.is_none() && in_a_page {
++            return stretched;
++        }
++        let user = self.view_box.unwrap_or((0., 0., natural.0, natural.1));
++        // What the renderer has done already, and what is wanted.
++        let (done_x, done_y, done_tx, done_ty) = self.into_space(user, natural.0, natural.1);
++        let (x, y, tx, ty) = self.into_space(user, requested.0, requested.1);
++        if !(done_x > 0. && done_y > 0. && x.is_finite() && y.is_finite()) {
++            return stretched;
++        }
++        let (by_x, by_y) = (x / done_x, y / done_y);
++        tiny_skia::Transform::from_row(by_x, 0., 0., by_y, tx - done_tx * by_x, ty - done_ty * by_y)
++    }
++}
++
+ fn decode_bytes_sync(
+     key: LoadKey,
+     bytes: &[u8],
+@@ -115,6 +266,7 @@
+                 DecodedImage::Vector(VectorImageData {
+                     svg_tree: Arc::new(svg_tree),
+                     cors_status: cors,
++                    fit: SvgFit::of_document(bytes),
+                 })
+             })
+     } else {
+@@ -250,6 +402,8 @@
+     #[conditional_malloc_size_of]
+     svg_tree: Arc<usvg::Tree>,
+     cors_status: CorsStatus,
++    /// (kweb)
++    fit: SvgFit,
+ }
+ 
+ impl std::fmt::Debug for VectorImageData {
+@@ -1130,9 +1284,13 @@
+ 
+         let store = self.store.clone();
+         self.thread_pool.spawn(move || {
+-            let transform = tiny_skia::Transform::from_scale(
+-                tinyskia_requested_size.width() as f32 / natural_size.width() as f32,
+-                tinyskia_requested_size.height() as f32 / natural_size.height() as f32,
++            let transform = vector_image.fit.transform(
++                (natural_size.width() as f32, natural_size.height() as f32),
++                (
++                    tinyskia_requested_size.width() as f32,
++                    tinyskia_requested_size.height() as f32,
++                ),
++                svg_id.is_some(),
+             );
+             let mut pixmap = tiny_skia::Pixmap::new(
+                 tinyskia_requested_size.width(),

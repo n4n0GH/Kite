@@ -1,3 +1,80 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/counter_style/mod.rs b/stylo/counter_style/mod.rs
+--- a/stylo/counter_style/mod.rs
++++ b/stylo/counter_style/mod.rs
+@@ -310,6 +310,12 @@
+     };
+     if let Some(error) = error {
+         context.log_css_error(start, error);
++        // (kweb) Such a rule "does not define a counter style (but is still a valid
++        // at-rule)", as the standard has it: it stays a rule of its sheet, and layout
++        // asks `defines_a_counter_style` before it numbers by it.
++        if cfg!(feature = "servo") {
++            return Ok(rule);
++        }
+         Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError))
+     } else {
+         Ok(rule)
+@@ -338,6 +344,26 @@
+         }
+     }
+ 
++    /// (kweb) Whether the rule has the symbols its system needs: without them it is a
++    /// rule that defines no counter style
++    /// (<https://drafts.csswg.org/css-counter-styles-3/#counter-style-symbols>).
++    pub fn defines_a_counter_style(&self) -> bool {
++        match *self.resolved_system() {
++            System::Cyclic | System::Fixed { .. } | System::Symbolic => {
++                self.descriptors.symbols.is_some()
++            },
++            System::Alphabetic | System::Numeric => self
++                .descriptors
++                .symbols
++                .as_ref()
++                .is_some_and(|symbols| symbols.0.len() >= 2),
++            System::Additive => self.descriptors.additive_symbols.is_some(),
++            System::Extends(_) => {
++                self.descriptors.symbols.is_none() && self.descriptors.additive_symbols.is_none()
++            },
++        }
++    }
++
+     /// Expose the descriptors as read-only, since we rely on updating our generation when they
+     /// change, and some setters need extra validation.
+     pub fn descriptors(&self) -> &Descriptors {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/device/servo.rs b/stylo/device/servo.rs
+--- a/stylo/device/servo.rs
++++ b/stylo/device/servo.rs
+@@ -49,6 +49,11 @@
+         base_size: CSSPixelLength,
+         flags: QueryFontMetricsFlags,
+     ) -> FontMetrics;
++    /// (kweb) The height of a line in this font where `line-height` is `normal`, for
++    /// the `lh` and `rlh` units. `None` where that is not known.
++    fn normal_line_height(&self, _font: &Font, _base_size: CSSPixelLength) -> Option<CSSPixelLength> {
++        None
++    }
+     /// Gets the base size given a generic font family.
+     fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length;
+ }
+@@ -129,8 +134,16 @@
+         _element: Option<()>,
+     ) -> NonNegativeLength {
+         (match font.line_height {
+-            // TODO: compute `normal` from the font metrics
+-            LineHeight::Normal => CSSPixelLength::new(0.),
++            // (kweb) From the font, as the lines of text are laid out. This was 0, so
++            // that `1lh` was nothing wherever no `line-height` was set.
++            LineHeight::Normal => {
++                self.used_font_metrics.store(true, Ordering::Relaxed);
++                let size = font.font_size.computed_size();
++                self.extra
++                    .font_metrics_provider
++                    .normal_line_height(font, size)
++                    .unwrap_or(size * 1.2)
++            },
+             LineHeight::Number(number) => font.font_size.computed_size() * number.0,
+             LineHeight::Length(length) => length.0,
+         })
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/matching.rs b/stylo/matching.rs
 --- a/stylo/matching.rs
 +++ b/stylo/matching.rs
@@ -85,6 +162,69 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
          *damage |= difference.damage;
  
          debug!(" > style difference: {:?}", difference);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/build.py b/stylo/properties/build.py
+--- a/stylo/properties/build.py
++++ b/stylo/properties/build.py
+@@ -52,6 +52,9 @@
+             p.name: {"pref": getattr(p, "servo_pref")}
+             for prop in properties_list
+             if prop.enabled_in_content()
++            # (kweb) Not what is of `@page` rules alone (`size`, `page-orientation`): an
++            # element's `style` has no such properties.
++            and "style" in prop.rule_types_allowed_names()
+             for p in [prop] + prop.aliases
+         }
+         for kind, properties_list in [
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/counted_unknown_properties.py b/stylo/properties/counted_unknown_properties.py
+--- a/stylo/properties/counted_unknown_properties.py
++++ b/stylo/properties/counted_unknown_properties.py
+@@ -7,8 +7,6 @@
+     "speak",
+     "text-size-adjust",
+     "-webkit-user-drag",
+-    "orphans",
+-    "widows",
+     "-webkit-user-modify",
+     "-webkit-margin-before",
+     "-webkit-margin-after",
+@@ -35,7 +33,6 @@
+     "-webkit-locale",
+     "-webkit-padding-after",
+     "-webkit-border-horizontal-spacing",
+-    "color-rendering",
+     "-webkit-column-break-before",
+     "-webkit-transform-origin-x",
+     "-webkit-transform-origin-y",
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/data.py b/stylo/properties/data.py
+--- a/stylo/properties/data.py
++++ b/stylo/properties/data.py
+@@ -599,6 +599,7 @@
+                 "StrokeLinejoin",
+                 "StrokeLinecap",
+                 "ShapeRendering",
++                "ColorRendering",
+                 "TextAnchor",
+                 "ImageOrientation",
+                 "TextOrientation",
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/declaration_block.rs b/stylo/properties/declaration_block.rs
+--- a/stylo/properties/declaration_block.rs
++++ b/stylo/properties/declaration_block.rs
+@@ -1460,6 +1460,15 @@
+         /* attr_taint */ Default::default(),
+     );
+ 
++    // (kweb) A property that this kind of rule may not hold (`color` in an `@page` rule,
++    // `size` in a style rule): not parsed. A sheet's text is checked for this where its
++    // declarations are read; a value set by a script comes in here unchecked.
++    if let Some(non_custom) = id.non_custom_id() &&
++        !non_custom.allowed_in_rule(context.rule_types())
++    {
++        return Err(());
++    }
++
+     let property_id_for_error_reporting = if context.error_reporting_enabled() {
+         Some(id.clone())
+     } else {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/longhands.toml b/stylo/properties/longhands.toml
 --- a/stylo/properties/longhands.toml
 +++ b/stylo/properties/longhands.toml
@@ -236,7 +376,43 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
  affects = "layout"
-@@ -1656,7 +1658,7 @@
+@@ -1526,7 +1528,8 @@
+ type = "OverflowAnchor"
+ initial = "computed::OverflowAnchor::Auto"
+ struct = "box"
+-engine = "gecko"
++# (kweb: also for Servo. `auto` lets a browser keep what one reads in place while things
++# above it change size and `none` forbids it. kweb never does that, with either value.)
+ gecko_pref = "layout.css.scroll-anchoring.enabled"
+ spec = "https://drafts.csswg.org/css-scroll-anchoring/#exclusion-api"
+ animation_type = "discrete"
+@@ -1636,8 +1639,10 @@
+ [page]
+ type = "PageName"
+ initial = "computed::PageName::auto()"
+-struct = "page"
+-engine = "gecko"
++# (kweb: Firefox keeps this in a struct of its own, "page". Here it is with the columns,
++# so that the style of every element is not a pointer larger for what only print uses.)
++struct = "column"
++# (kweb: also for Servo. Of printed pages, of which there are none here: read only.)
+ spec = "https://drafts.csswg.org/css-page-3/#using-named-pages"
+ animation_type = "discrete"
+ affects = "layout"
+@@ -1645,8 +1650,10 @@
+ [page-orientation]
+ type = "PageOrientation"
+ initial = "computed::PageOrientation::Upright"
+-struct = "page"
+-engine = "gecko"
++# (kweb: Firefox keeps this in a struct of its own, "page". Here it is with the columns,
++# so that the style of every element is not a pointer larger for what only print uses.)
++struct = "column"
++# (kweb: also for Servo. Of printed pages, of which there are none here: read only.)
+ spec = "https://drafts.csswg.org/css-page-3/#page-orientation-prop"
+ animation_type = "none"
+ rule_types_allowed = ["page"]
+@@ -1656,7 +1663,7 @@
  type = "SVGPaintOrder"
  initial = "computed::SVGPaintOrder::normal()"
  struct = "inherited_svg"
@@ -245,7 +421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#PaintOrder"
  affects = "paint"
-@@ -1762,7 +1764,7 @@
+@@ -1762,7 +1769,7 @@
  type = "PrintColorAdjust"
  initial = "computed::PrintColorAdjust::Economy"
  struct = "inherited_box"
@@ -254,7 +430,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  aliases = ["color-adjust"]
  spec = "https://drafts.csswg.org/css-color-adjust/#print-color-adjust"
  animation_type = "discrete"
-@@ -1833,7 +1835,7 @@
+@@ -1833,7 +1840,7 @@
  type = "ScrollSnapAlign"
  initial = "computed::ScrollSnapAlign::none()"
  struct = "box"
@@ -263,7 +439,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-align"
  animation_type = "discrete"
  affects = "paint"
-@@ -1842,7 +1844,7 @@
+@@ -1842,7 +1849,7 @@
  type = "ScrollSnapStop"
  initial = "computed::ScrollSnapStop::Normal"
  struct = "box"
@@ -272,7 +448,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-stop"
  animation_type = "discrete"
  affects = "paint"
-@@ -1851,7 +1853,7 @@
+@@ -1851,7 +1858,7 @@
  type = "ScrollSnapType"
  initial = "computed::ScrollSnapType::none()"
  struct = "box"
@@ -281,7 +457,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-type"
  animation_type = "discrete"
  affects = "paint"
-@@ -1922,7 +1924,7 @@
+@@ -1922,7 +1929,7 @@
  type = "ScrollbarGutter"
  initial = "computed::ScrollbarGutter::AUTO"
  struct = "box"
@@ -290,7 +466,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-overflow-3/#scrollbar-gutter-property"
  affects = "layout"
-@@ -1965,7 +1967,7 @@
+@@ -1954,8 +1961,10 @@
+ [size]
+ type = "PageSize"
+ initial = "computed::PageSize::auto()"
+-struct = "page"
+-engine = "gecko"
++# (kweb: Firefox keeps this in a struct of its own, "page". Here it is with the columns,
++# so that the style of every element is not a pointer larger for what only print uses.)
++struct = "column"
++# (kweb: also for Servo. Of printed pages, of which there are none here: read only.)
+ spec = "https://drafts.csswg.org/css-page-3/#page-size-prop"
+ animation_type = "none"
+ rule_types_allowed = ["page"]
+@@ -1965,7 +1974,7 @@
  type = "Color"
  initial = "computed::Color::BLACK"
  struct = "svg"
@@ -299,7 +488,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/pservers.html#StopColorProperties"
  affects = "paint"
  
-@@ -1973,7 +1975,7 @@
+@@ -1973,7 +1982,7 @@
  type = "Opacity"
  initial = "1.0"
  struct = "svg"
@@ -308,7 +497,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/pservers.html#StopOpacityProperty"
  affects = "paint"
  
-@@ -2107,7 +2109,7 @@
+@@ -2107,7 +2116,7 @@
  type = "TransformBox"
  initial = "computed::TransformBox::ViewBox"
  struct = "box"
@@ -317,7 +506,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-transforms/#transform-box"
  animation_type = "discrete"
  affects = "overflow"
-@@ -2340,7 +2342,7 @@
+@@ -2340,7 +2349,7 @@
  type = "VectorEffect"
  initial = "computed::VectorEffect::none()"
  struct = "svg"
@@ -326,7 +515,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/coords.html#VectorEffects"
  affects = "layout"
-@@ -2615,7 +2617,7 @@
+@@ -2525,6 +2534,36 @@
+ animation_type = "discrete"
+ affects = "overflow"
+ 
++# (kweb) What is said of how a paragraph may be cut by the end of a page or a column.
++# There are no pages here and no second column: read, passed down, and of no effect.
++[orphans]
++type = "Integer"
++initial = "2"
++struct = "inherited_text"
++parse_method = "parse_positive"
++spec = "https://drafts.csswg.org/css-break/#widows-orphans"
++animation_type = "discrete"
++affects = ""
++
++[widows]
++type = "Integer"
++initial = "2"
++struct = "inherited_text"
++parse_method = "parse_positive"
++spec = "https://drafts.csswg.org/css-break/#widows-orphans"
++animation_type = "discrete"
++affects = ""
++
++# (kweb) SVG's hint of whether colours are to be worked out fast or well. A hint a
++# browser may pass over, as all of them do: read and of no effect.
++[color-rendering]
++struct = "inherited_svg"
++spec = "https://svgwg.org/svg2-draft/painting.html#ColorRenderingProperty"
++animation_type = "discrete"
++affects = ""
++type = "ColorRendering"
++initial = "computed::ColorRendering::Auto"
++
+ [forced-color-adjust]
+ type = "ForcedColorAdjust"
+ initial = "computed::ForcedColorAdjust::Auto"
+@@ -2615,7 +2654,7 @@
  type = "TextDecorationSkipInk"
  initial = "computed::TextDecorationSkipInk::Auto"
  struct = "inherited_text"
@@ -335,7 +561,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-skip-ink-property"
  affects = "overflow"
-@@ -3374,7 +3376,7 @@
+@@ -3374,7 +3413,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -344,7 +570,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-top"
-@@ -3384,7 +3386,7 @@
+@@ -3384,7 +3423,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -353,7 +579,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-right"
-@@ -3394,7 +3396,7 @@
+@@ -3394,7 +3433,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -362,7 +588,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-bottom"
-@@ -3404,7 +3406,7 @@
+@@ -3404,7 +3443,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -371,7 +597,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-left"
-@@ -3414,7 +3416,7 @@
+@@ -3414,7 +3453,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -380,7 +606,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.4"
-@@ -3425,7 +3427,7 @@
+@@ -3425,7 +3464,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -389,7 +615,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.5"
-@@ -3436,7 +3438,7 @@
+@@ -3436,7 +3475,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -398,7 +624,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.6"
-@@ -3447,7 +3449,7 @@
+@@ -3447,7 +3486,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -407,7 +633,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.7"
-@@ -3548,7 +3550,7 @@
+@@ -3548,7 +3587,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -416,7 +642,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-top"
-@@ -3558,7 +3560,7 @@
+@@ -3558,7 +3597,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -425,7 +651,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-right"
-@@ -3568,7 +3570,7 @@
+@@ -3568,7 +3607,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -434,7 +660,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-bottom"
-@@ -3578,7 +3580,7 @@
+@@ -3578,7 +3617,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -443,7 +669,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-left"
-@@ -3588,7 +3590,7 @@
+@@ -3588,7 +3627,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -452,7 +678,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.4"
-@@ -3599,7 +3601,7 @@
+@@ -3599,7 +3638,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -461,7 +687,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.5"
-@@ -3610,7 +3612,7 @@
+@@ -3610,7 +3649,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -470,7 +696,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.6"
-@@ -3621,7 +3623,7 @@
+@@ -3621,7 +3660,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -479,7 +705,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.7"
-@@ -3884,7 +3886,7 @@
+@@ -3884,7 +3923,7 @@
  
  [image-orientation]
  struct = "inherited_box"
@@ -488,7 +714,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-images/#propdef-image-orientation"
  animation_type = "discrete"
  affects = "layout"
-@@ -3893,7 +3895,7 @@
+@@ -3893,7 +3932,7 @@
  
  [text-anchor]
  struct = "inherited_svg"
@@ -497,7 +723,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/text.html#TextAnchorProperty"
  animation_type = "discrete"
  affects = "layout"
-@@ -3902,7 +3904,7 @@
+@@ -3902,7 +3941,7 @@
  
  [color-interpolation]
  struct = "inherited_svg"
@@ -506,7 +732,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3911,7 +3913,7 @@
+@@ -3911,7 +3950,7 @@
  
  [color-interpolation-filters]
  struct = "inherited_svg"
@@ -515,7 +741,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationFiltersProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3920,7 +3922,7 @@
+@@ -3920,7 +3959,7 @@
  
  [shape-rendering]
  struct = "inherited_svg"
@@ -524,6 +750,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ShapeRenderingProperty"
  animation_type = "discrete"
  affects = "paint"
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/properties.mako.rs b/stylo/properties/properties.mako.rs
+--- a/stylo/properties/properties.mako.rs
++++ b/stylo/properties/properties.mako.rs
+@@ -403,6 +403,14 @@
+     /// Returns whether a given rule allows a given property.
+     #[inline]
+     pub fn allowed_in_rule(self, rule_types: CssRuleTypes) -> bool {
++        // (kweb) In a rule for a margin of a page (`@top-left` and the like, in an
++        // `@page` rule): what a style rule may have. Only what a page rule may have
++        // was let in, which left such a rule with nearly nothing in it.
++        let rule_types = if rule_types.contains(CssRuleType::Margin) {
++            CssRuleTypes::from(CssRuleType::Style)
++        } else {
++            rule_types
++        };
+         debug_assert!(
+             rule_types.contains(CssRuleType::Keyframe) ||
+             rule_types.contains(CssRuleType::Page) ||
+@@ -2839,7 +2847,8 @@
+         $macro_name! {
+             % for kind, props in [("Longhand", data.longhands), ("Shorthand", data.shorthands)]:
+                 % for property in props:
+-                    % if property.enabled_in_content():
++                    ## (kweb) Not what is of `@page` rules alone: see build.py.
++                    % if property.enabled_in_content() and "style" in property.rule_types_allowed_names():
+                         % for prop in [property] + property.aliases:
+                             % if '-' in prop.name:
+                                 [${prop.ident.capitalize()}, Set${prop.ident.capitalize()},
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/shorthands.rs b/stylo/properties/shorthands.rs
 --- a/stylo/properties/shorthands.rs
 +++ b/stylo/properties/shorthands.rs
@@ -1166,8 +1420,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/stylesheets/rule_parser.rs b/stylo/stylesheets/rule_parser.rs
 --- a/stylo/stylesheets/rule_parser.rs
 +++ b/stylo/stylesheets/rule_parser.rs
-@@ -282,7 +282,8 @@
-             "counter-style" if cfg!(feature = "gecko") => Self::CounterStyle,
+@@ -279,15 +279,19 @@
+             "font-face" => Self::FontFace,
+             "font-feature-values" => Self::FontFeatureValues,
+             "font-palette-values" if crate::pref!("layout.css.font-palette.enabled", gecko = true) => Self::FontPaletteValues,
+-            "counter-style" if cfg!(feature = "gecko") => Self::CounterStyle,
++            // (kweb: also for Servo, whose layout now numbers by these rules.)
++            "counter-style" => Self::CounterStyle,
              "media" => Self::Media,
              "custom-media" if crate::pref!("layout.css.custom-media.enabled") => Self::CustomMedia,
 -            "container" if cfg!(feature = "gecko") => Self::Container,
@@ -1176,6 +1435,51 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
              "supports" => Self::Supports,
              "keyframes" => Self::Keyframes(None),
              "-webkit-keyframes" => Self::Keyframes(Some(VendorPrefix::WebKit)),
+             "-moz-keyframes" if cfg!(feature = "gecko") => Self::Keyframes(Some(VendorPrefix::Moz)),
+-            "page" if cfg!(feature = "gecko") => Self::Page,
++            // (kweb: also for Servo. Nothing is printed here: the rule is read, kept and shown
++            // to scripts, and does nothing.)
++            "page" => Self::Page,
+             "property" if crate::pref!("layout.css.properties-and-values.enabled") => Self::Property,
+             "-moz-document" if cfg!(feature = "gecko") => Self::Document,
+             "import" => Self::Import,
+@@ -300,7 +304,8 @@
+             "view-transition" if crate::pref!("dom.viewTransitions.cross-document.enabled") => Self::ViewTransition,
+             _ => {
+                 // The margin at-rules supported within @page.
+-                if cfg!(feature = "gecko") && crate::pref!("layout.css.margin-rules.enabled")
++                // (kweb: also for Servo, by the same switch.)
++                if crate::pref!("layout.css.margin-rules.enabled")
+                     && let Some(rule_type) = MarginRuleType::from_name(name) {
+                         return Some(Self::Margin(rule_type));
+                     }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/mod.rs b/stylo/values/computed/mod.rs
+--- a/stylo/values/computed/mod.rs
++++ b/stylo/values/computed/mod.rs
+@@ -116,8 +116,8 @@
+ pub use self::rect::NonNegativeLengthOrNumberRect;
+ pub use self::resolution::Resolution;
+ pub use self::svg::{
+-    ColorInterpolation, DProperty, MaskComposite, MaskMode, MaskType, MozContextProperties,
+-    ShapeRendering, StrokeLinecap, StrokeLinejoin, TextAnchor,
++    ColorInterpolation, ColorRendering, DProperty, MaskComposite, MaskMode, MaskType,
++    MozContextProperties, ShapeRendering, StrokeLinecap, StrokeLinejoin, TextAnchor,
+ };
+ pub use self::svg::{SVGLength, SVGOpacity, SVGPaint, SVGPaintKind};
+ pub use self::svg::{SVGPaintOrder, SVGStrokeDashArray, SVGWidth, VectorEffect};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/svg.rs b/stylo/values/computed/svg.rs
+--- a/stylo/values/computed/svg.rs
++++ b/stylo/values/computed/svg.rs
+@@ -10,7 +10,8 @@
+ use crate::values::computed::{LengthPercentage, NonNegativeLengthPercentage, Opacity};
+ use crate::values::generics::svg as generic;
+ pub use crate::values::specified::svg::{
+-    ColorInterpolation, MaskComposite, MaskMode, MaskType, ShapeRendering, StrokeLinecap,
++    ColorInterpolation, ColorRendering, MaskComposite, MaskMode, MaskType, ShapeRendering,
++    StrokeLinecap,
+     StrokeLinejoin, TextAnchor,
+ };
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/box.rs b/stylo/values/specified/box.rs
 --- a/stylo/values/specified/box.rs
 +++ b/stylo/values/specified/box.rs
@@ -1205,7 +1509,55 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  }
  
  impl ScrollSnapAlign {
-@@ -2485,6 +2489,9 @@
+@@ -2015,6 +2019,19 @@
+     Avoid,
+     Left,
+     Right,
++    // (kweb) The other values of CSS Fragmentation 3. They say where a page or a column
++    // may end or has to: kweb has neither pages nor more than one column, and so, like
++    // the values above, they are read and do nothing.
++    #[cfg(feature = "servo")]
++    AvoidPage,
++    #[cfg(feature = "servo")]
++    Recto,
++    #[cfg(feature = "servo")]
++    Verso,
++    #[cfg(feature = "servo")]
++    AvoidColumn,
++    #[cfg(feature = "servo")]
++    Column,
+ }
+ 
+ impl BreakBetween {
+@@ -2030,6 +2047,13 @@
+             BreakBetween::Auto | BreakBetween::Avoid | BreakBetween::Left | BreakBetween::Right => {
+                 Ok(break_value)
+             },
++            // (The `page-break-*` properties have none of the newer values.)
++            #[cfg(feature = "servo")]
++            BreakBetween::AvoidPage |
++            BreakBetween::Recto |
++            BreakBetween::Verso |
++            BreakBetween::AvoidColumn |
++            BreakBetween::Column => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
+             BreakBetween::Page => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
+         }
+     }
+@@ -2048,6 +2072,13 @@
+             },
+             BreakBetween::Page => dest.write_str("always"),
+             BreakBetween::Always => Ok(()),
++            // (kweb) (Not values of the `page-break-*` properties.)
++            #[cfg(feature = "servo")]
++            BreakBetween::AvoidPage |
++            BreakBetween::Recto |
++            BreakBetween::Verso |
++            BreakBetween::AvoidColumn |
++            BreakBetween::Column => Ok(()),
+         }
+     }
+ }
+@@ -2485,6 +2516,9 @@
  #[repr(u8)]
  pub enum ImageOrientation {
      FromImage,
@@ -1215,6 +1567,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      None,
  }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/color.rs b/stylo/values/specified/color.rs
+--- a/stylo/values/specified/color.rs
++++ b/stylo/values/specified/color.rs
+@@ -1184,6 +1184,10 @@
+     Auto,
+     /// Respect specified colors.
+     None,
++    /// (kweb) As `none`, but with the parent's colour where colours are forced. They
++    /// never are here, and so this does as little as the two above.
++    #[cfg(feature = "servo")]
++    PreserveParentColor,
+ }
+ 
+ /// Possible values for the forced-colors media query.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/counters.rs b/stylo/values/specified/counters.rs
 --- a/stylo/values/specified/counters.rs
 +++ b/stylo/values/specified/counters.rs
@@ -1250,6 +1616,58 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              _ => return Err(()),
          })
      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/mod.rs b/stylo/values/specified/mod.rs
+--- a/stylo/values/specified/mod.rs
++++ b/stylo/values/specified/mod.rs
+@@ -106,8 +106,8 @@
+ pub use self::rect::NonNegativeLengthOrNumberRect;
+ pub use self::resolution::{NoCalcResolution, Resolution};
+ pub use self::svg::{
+-    ColorInterpolation, DProperty, MaskComposite, MaskMode, MaskType, MozContextProperties,
+-    ShapeRendering, StrokeLinecap, StrokeLinejoin, TextAnchor,
++    ColorInterpolation, ColorRendering, DProperty, MaskComposite, MaskMode, MaskType,
++    MozContextProperties, ShapeRendering, StrokeLinecap, StrokeLinejoin, TextAnchor,
+ };
+ pub use self::svg::{SVGLength, SVGOpacity, SVGPaint};
+ pub use self::svg::{SVGPaintOrder, SVGStrokeDashArray, SVGWidth, VectorEffect};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/svg.rs b/stylo/values/specified/svg.rs
+--- a/stylo/values/specified/svg.rs
++++ b/stylo/values/specified/svg.rs
+@@ -483,6 +483,34 @@
+     Geometricprecision,
+ }
+ 
++/// (kweb) https://svgwg.org/svg2-draft/painting.html#ColorRenderingProperty
++#[allow(missing_docs)]
++#[derive(
++    Clone,
++    Copy,
++    Debug,
++    Deserialize,
++    Eq,
++    FromPrimitive,
++    Hash,
++    MallocSizeOf,
++    Parse,
++    PartialEq,
++    Serialize,
++    SpecifiedValueInfo,
++    ToComputedValue,
++    ToCss,
++    ToResolvedValue,
++    ToShmem,
++    ToTyped,
++)]
++#[repr(u8)]
++pub enum ColorRendering {
++    Auto,
++    Optimizespeed,
++    Optimizequality,
++}
++
+ /// https://svgwg.org/svg2-draft/painting.html#StrokeLinecapProperty
+ #[allow(missing_docs)]
+ #[derive(
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/text.rs b/stylo/values/specified/text.rs
 --- a/stylo/values/specified/text.rs
 +++ b/stylo/values/specified/text.rs
@@ -1279,7 +1697,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/ui.rs b/stylo/values/specified/ui.rs
 --- a/stylo/values/specified/ui.rs
 +++ b/stylo/values/specified/ui.rs
-@@ -274,21 +274,16 @@
+@@ -274,22 +274,20 @@
  pub enum PointerEvents {
      Auto,
      None,
@@ -1302,5 +1720,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      Stroke,
 -    #[cfg(feature = "gecko")]
      All,
++    // (kweb) SVG 2's own; as the ones above.
++    #[cfg(feature = "servo")]
++    BoundingBox,
  }
  
+ /// Internal property to represent the inert attribute state:

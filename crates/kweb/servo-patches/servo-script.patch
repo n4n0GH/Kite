@@ -662,7 +662,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/web-animations-1/#dom-animation-animation-effect-timeline-timeline>
-@@ -117,4 +482,188 @@
+@@ -117,4 +482,236 @@
          // > to set the timeline of an animation.
          self.set_the_timeline(timeline);
      }
@@ -844,12 +844,74 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.persisted.set(true);
 +    }
 +
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-commitstyles>
++    ///
++    /// (kweb) Writes what the element's properties are right now, with this animation
++    /// in them, into its `style` attribute, for each property the animation sets: a
++    /// page does this before it cancels an animation whose end it wants to keep.
++    fn CommitStyles(&self, cx: &mut JSContext) -> ErrorResult {
++        use crate::dom::bindings::codegen::Bindings::CSSStyleDeclarationBinding::CSSStyleDeclarationMethods;
++        use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::HTMLElementMethods;
++        use crate::dom::bindings::codegen::Bindings::SVGElementBinding::SVGElementMethods;
++        use crate::dom::html::htmlelement::HTMLElement;
++        use crate::dom::node::Node;
++        use crate::dom::svg::svgelement::SVGElement;
++
++        let Some(effect) = self.associated_effect.get() else {
++            return Ok(());
++        };
++        let Some(effect) = effect.downcast::<KeyframeEffect>() else {
++            return Ok(());
++        };
++        let Some(target) = effect.target() else {
++            return Ok(());
++        };
++        let style = if let Some(element) = target.downcast::<HTMLElement>() {
++            element.Style(cx)
++        } else if let Some(element) = target.downcast::<SVGElement>() {
++            element.Style(cx)
++        } else {
++            return Err(Error::NoModificationAllowed(Some(
++                "The animation's element has no style attribute".into(),
++            )));
++        };
++        if !target.upcast::<Node>().is_connected() {
++            return Err(Error::InvalidState(Some(
++                "The animation's element is not being rendered".into(),
++            )));
++        }
++        let global = self.global();
++        let computed = global.as_window().GetComputedStyle(cx, &target, None);
++        for name in effect.property_names() {
++            let value = computed.GetPropertyValue(DOMString::from(name.clone()));
++            if value.is_empty() {
++                continue;
++            }
++            style.SetProperty(cx, DOMString::from(name), value, DOMString::new())?;
++        }
++        Ok(())
++    }
++
 +    // <https://drafts.csswg.org/web-animations-1/#dom-animation-onfinish>
 +    event_handler!(finish, GetOnfinish, SetOnfinish);
 +    // <https://drafts.csswg.org/web-animations-1/#dom-animation-oncancel>
 +    event_handler!(cancel, GetOncancel, SetOncancel);
 +    // <https://drafts.csswg.org/web-animations-1/#dom-animation-onremove>
 +    event_handler!(remove, GetOnremove, SetOnremove);
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/animationtimeline.rs b/servo-script/dom/animations/animationtimeline.rs
+--- a/servo-script/dom/animations/animationtimeline.rs
++++ b/servo-script/dom/animations/animationtimeline.rs
+@@ -49,4 +49,10 @@
+     fn GetCurrentTime(&self) -> Option<Finite<f64>> {
+         Finite::new(self.current_time.get().as_seconds_f64() * 1000.0)
+     }
++
++    /// <https://drafts.csswg.org/web-animations-2/#dom-animationtimeline-duration>
++    /// (kweb) A timeline that goes by the clock, which is the only kind here, has no end.
++    fn GetDuration(&self) -> Option<Finite<f64>> {
++        None
++    }
  }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/keyframeeffect.rs b/servo-script/dom/animations/keyframeeffect.rs
 --- a/servo-script/dom/animations/keyframeeffect.rs
@@ -963,7 +1025,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-setkeyframes>
      fn SetKeyframes(&self, cx: &mut JSContext, keyframes: *mut JSObject) {
          // > This effect’s set of keyframes is replaced with the result of performing the procedure to
-@@ -249,6 +299,92 @@
+@@ -249,6 +299,108 @@
      }
  }
  
@@ -978,6 +1040,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// between its neighbours that have one, the first at the start and the last at the
 +    /// end (<https://drafts.csswg.org/web-animations-1/#compute-missing-keyframe-offsets>),
 +    /// and a keyframe's `easing` becomes its `animation-timing-function`.
++    /// (kweb) The names of the properties the keyframes set, each once.
++    pub(crate) fn property_names(&self) -> Vec<String> {
++        let mut names: Vec<String> = vec![];
++        for keyframe in self.keyframes.borrow().iter() {
++            for declaration in &keyframe.declarations {
++                for declaration in declaration.block.declarations() {
++                    let name = declaration.id().name().into_owned();
++                    if !names.contains(&name) {
++                        names.push(name);
++                    }
++                }
++            }
++        }
++        names
++    }
++
 +    pub(crate) fn style_keyframes(&self) -> Option<StyleKeyframesAnimation> {
 +        let keyframes = self.keyframes.borrow();
 +        if keyframes.is_empty() {
@@ -1056,7 +1134,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  /// <https://drafts.csswg.org/web-animations-1/#process-a-keyframes-argument>
  fn process_a_keyframes_argument(
      cx: &mut JSContext,
-@@ -293,14 +429,148 @@
+@@ -293,14 +445,148 @@
      match result {
          Ok(()) => Ok(keyframes),
          Err(ForOfIterationFailure::ValueIsNotIterable) => {
@@ -1549,6 +1627,241 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .unwrap_or_default()
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/csscounterstylerule.rs b/servo-script/dom/css/csscounterstylerule.rs
+--- a/servo-script/dom/css/csscounterstylerule.rs
++++ b/servo-script/dom/css/csscounterstylerule.rs
+@@ -0,0 +1,231 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::cell::RefCell;
++
++use cssparser::Parser;
++use dom_struct::dom_struct;
++use js::context::{JSContext, NoGC};
++use script_bindings::reflector::reflect_dom_object;
++use servo_arc::Arc;
++use style::counter_style::{CounterStyleRule, DescriptorId, parse_counter_style_name_definition};
++use style::shared_lock::{Locked, ToCssWithGuard};
++use style::stylesheets::CssRuleType;
++use style_traits::{ParsingMode, ToCss};
++
++use super::cssrule::{CSSRule, SpecificCSSRule};
++use super::cssstylesheet::CSSStyleSheet;
++use crate::css::css::parser_context_for_document;
++use crate::dom::bindings::codegen::Bindings::CSSCounterStyleRuleBinding::CSSCounterStyleRuleMethods;
++use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::cssgroupingrule::CSSGroupingRule;
++use crate::dom::window::Window;
++
++/// <https://drafts.csswg.org/css-counter-styles-3/#the-csscounterstylerule-interface>
++///
++/// (kweb) An `@counter-style` rule as an object. What is set is checked as the rule's
++/// text would be: a value that is not one of the descriptor's, or that the rule's
++/// system cannot have, is left out, as the standard has it.
++#[dom_struct]
++pub(crate) struct CSSCounterStyleRule {
++    css_rule: CSSRule,
++    #[ignore_malloc_size_of = "Stylo"]
++    #[no_trace]
++    rule: RefCell<Arc<Locked<CounterStyleRule>>>,
++}
++
++impl CSSCounterStyleRule {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        parent_rule: Option<&CSSGroupingRule>,
++        parent_stylesheet: &CSSStyleSheet,
++        rule: Arc<Locked<CounterStyleRule>>,
++    ) -> DomRoot<CSSCounterStyleRule> {
++        reflect_dom_object(
++            cx,
++            Box::new(CSSCounterStyleRule {
++                css_rule: CSSRule::new_inherited(parent_rule, parent_stylesheet),
++                rule: RefCell::new(rule),
++            }),
++            window,
++        )
++    }
++
++    pub(crate) fn update_rule(&self, rule: Arc<Locked<CounterStyleRule>>) {
++        *self.rule.borrow_mut() = rule;
++    }
++
++    fn get(&self, id: DescriptorId) -> DOMString {
++        let guard = self.css_rule.shared_lock().read();
++        let mut text = String::new();
++        let _ = self
++            .rule
++            .borrow()
++            .read_with(&guard)
++            .descriptors()
++            .get(id, &mut text);
++        text.into()
++    }
++
++    fn set(&self, no_gc: &NoGC, id: DescriptorId, value: DOMString) {
++        self.css_rule.parent_stylesheet().will_modify(no_gc);
++        let document = self.css_rule.global().as_window().Document();
++        let url_data = document.url().into_url().into();
++        let context = parser_context_for_document(
++            &document,
++            CssRuleType::CounterStyle,
++            ParsingMode::DEFAULT,
++            &url_data,
++        );
++        let value = value.str().to_owned();
++        let mut parser = Parser::new(&value);
++        let changed = {
++            let mut guard = self.css_rule.shared_lock().write();
++            self.rule
++                .borrow()
++                .write_with(&mut guard)
++                .set_descriptor(id, &context, &mut parser)
++                .unwrap_or(false)
++        };
++        if changed {
++            self.css_rule.parent_stylesheet().notify_invalidations(no_gc);
++        }
++    }
++}
++
++impl SpecificCSSRule for CSSCounterStyleRule {
++    fn ty(&self) -> CssRuleType {
++        CssRuleType::CounterStyle
++    }
++
++    fn get_css(&self) -> DOMString {
++        let guard = self.css_rule.shared_lock().read();
++        self.rule
++            .borrow()
++            .read_with(&guard)
++            .to_css_string(&guard)
++            .into()
++    }
++}
++
++impl CSSCounterStyleRuleMethods<crate::DomTypeHolder> for CSSCounterStyleRule {
++    /// <https://drafts.csswg.org/css-counter-styles-3/#dom-csscounterstylerule-name>
++    fn Name(&self) -> DOMString {
++        let guard = self.css_rule.shared_lock().read();
++        self.rule
++            .borrow()
++            .read_with(&guard)
++            .name()
++            .to_css_string()
++            .into()
++    }
++
++    fn SetName(&self, no_gc: &NoGC, value: DOMString) {
++        let value = value.str().to_owned();
++        let mut parser = Parser::new(&value);
++        let Ok(name) = parser.parse_entirely(parse_counter_style_name_definition) else {
++            return;
++        };
++        self.css_rule.parent_stylesheet().will_modify(no_gc);
++        {
++            let mut guard = self.css_rule.shared_lock().write();
++            self.rule.borrow().write_with(&mut guard).set_name(name);
++        }
++        self.css_rule.parent_stylesheet().notify_invalidations(no_gc);
++    }
++
++    /// <https://drafts.csswg.org/css-counter-styles-3/#dom-csscounterstylerule-system>
++    fn System(&self) -> DOMString {
++        self.get(DescriptorId::System)
++    }
++
++    fn SetSystem(&self, no_gc: &NoGC, value: DOMString) {
++        self.set(no_gc, DescriptorId::System, value)
++    }
++
++    /// <https://drafts.csswg.org/css-counter-styles-3/#dom-csscounterstylerule-symbols>
++    fn Symbols(&self) -> DOMString {
++        self.get(DescriptorId::Symbols)
++    }
++
++    fn SetSymbols(&self, no_gc: &NoGC, value: DOMString) {
++        self.set(no_gc, DescriptorId::Symbols, value)
++    }
++
++    /// <https://drafts.csswg.org/css-counter-styles-3/#dom-csscounterstylerule-additivesymbols>
++    fn AdditiveSymbols(&self) -> DOMString {
++        self.get(DescriptorId::AdditiveSymbols)
++    }
++
++    fn SetAdditiveSymbols(&self, no_gc: &NoGC, value: DOMString) {
++        self.set(no_gc, DescriptorId::AdditiveSymbols, value)
++    }
++
++    /// <https://drafts.csswg.org/css-counter-styles-3/#dom-csscounterstylerule-negative>
++    fn Negative(&self) -> DOMString {
++        self.get(DescriptorId::Negative)
++    }
++
++    fn SetNegative(&self, no_gc: &NoGC, value: DOMString) {
++        self.set(no_gc, DescriptorId::Negative, value)
++    }
++
++    /// <https://drafts.csswg.org/css-counter-styles-3/#dom-csscounterstylerule-prefix>
++    fn Prefix(&self) -> DOMString {
++        self.get(DescriptorId::Prefix)
++    }
++
++    fn SetPrefix(&self, no_gc: &NoGC, value: DOMString) {
++        self.set(no_gc, DescriptorId::Prefix, value)
++    }
++
++    /// <https://drafts.csswg.org/css-counter-styles-3/#dom-csscounterstylerule-suffix>
++    fn Suffix(&self) -> DOMString {
++        self.get(DescriptorId::Suffix)
++    }
++
++    fn SetSuffix(&self, no_gc: &NoGC, value: DOMString) {
++        self.set(no_gc, DescriptorId::Suffix, value)
++    }
++
++    /// <https://drafts.csswg.org/css-counter-styles-3/#dom-csscounterstylerule-range>
++    fn Range(&self) -> DOMString {
++        self.get(DescriptorId::Range)
++    }
++
++    fn SetRange(&self, no_gc: &NoGC, value: DOMString) {
++        self.set(no_gc, DescriptorId::Range, value)
++    }
++
++    /// <https://drafts.csswg.org/css-counter-styles-3/#dom-csscounterstylerule-pad>
++    fn Pad(&self) -> DOMString {
++        self.get(DescriptorId::Pad)
++    }
++
++    fn SetPad(&self, no_gc: &NoGC, value: DOMString) {
++        self.set(no_gc, DescriptorId::Pad, value)
++    }
++
++    /// <https://drafts.csswg.org/css-counter-styles-3/#dom-csscounterstylerule-speakas>
++    fn SpeakAs(&self) -> DOMString {
++        self.get(DescriptorId::SpeakAs)
++    }
++
++    fn SetSpeakAs(&self, no_gc: &NoGC, value: DOMString) {
++        self.set(no_gc, DescriptorId::SpeakAs, value)
++    }
++
++    /// <https://drafts.csswg.org/css-counter-styles-3/#dom-csscounterstylerule-fallback>
++    fn Fallback(&self) -> DOMString {
++        self.get(DescriptorId::Fallback)
++    }
++
++    fn SetFallback(&self, no_gc: &NoGC, value: DOMString) {
++        self.set(no_gc, DescriptorId::Fallback, value)
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssgroupingrule.rs b/servo-script/dom/css/cssgroupingrule.rs
 --- a/servo-script/dom/css/cssgroupingrule.rs
 +++ b/servo-script/dom/css/cssgroupingrule.rs
@@ -1561,13 +1874,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use super::cssrule::CSSRule;
  use super::cssrulelist::{CSSRuleList, RulesSource};
  use super::cssstylerule::CSSStyleRule;
-@@ -45,6 +47,10 @@
+@@ -45,6 +47,13 @@
                  rule.clone_rules()
              } else if let Some(rule) = self.downcast::<CSSLayerBlockRule>() {
                  rule.clone_rules()
 +            } else if let Some(rule) = self.downcast::<CSSScopeRule>() {
 +                rule.clone_rules()
 +            } else if let Some(rule) = self.downcast::<CSSStartingStyleRule>() {
++                rule.clone_rules()
++            } else if let Some(rule) = self.downcast::<crate::dom::css::csspagerule::CSSPageRule>() {
++                // (kweb)
 +                rule.clone_rules()
              } else if let Some(rule) = self.downcast::<CSSStyleRule>() {
                  rule.ensure_rules()
@@ -1743,10 +2059,371 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/css-animations/#dom-csskeyframesrule-appendrule>
      fn AppendRule(&self, no_gc: &NoGC, rule: DOMString) {
          let style_stylesheet = self.css_rule.parent_stylesheet().style_stylesheet();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssmarginrule.rs b/servo-script/dom/css/cssmarginrule.rs
+--- a/servo-script/dom/css/cssmarginrule.rs
++++ b/servo-script/dom/css/cssmarginrule.rs
+@@ -0,0 +1,99 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::cell::RefCell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::reflect_dom_object;
++use servo_arc::Arc;
++use style::shared_lock::ToCssWithGuard;
++use style::stylesheets::{CssRuleType, MarginRule};
++
++use super::cssrule::{CSSRule, SpecificCSSRule};
++use super::cssstylesheet::CSSStyleSheet;
++use crate::dom::bindings::codegen::Bindings::CSSMarginRuleBinding::CSSMarginRuleMethods;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::css::cssstyledeclaration::{
++    CSSModificationAccess, CSSStyleDeclaration, CSSStyleOwner,
++};
++use crate::dom::cssgroupingrule::CSSGroupingRule;
++use crate::dom::window::Window;
++
++/// <https://drafts.csswg.org/cssom/#the-cssmarginrule-interface>
++///
++/// (kweb) A rule for one of the margins of a printed page (`@top-left` and the
++/// like), in an `@page` rule. Read, kept and shown to scripts, as that rule is.
++#[dom_struct]
++pub(crate) struct CSSMarginRule {
++    css_rule: CSSRule,
++    #[ignore_malloc_size_of = "Stylo"]
++    #[no_trace]
++    margin_rule: RefCell<Arc<MarginRule>>,
++    style_declaration: MutNullableDom<CSSStyleDeclaration>,
++}
++
++impl CSSMarginRule {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        parent_rule: Option<&CSSGroupingRule>,
++        parent_stylesheet: &CSSStyleSheet,
++        margin_rule: Arc<MarginRule>,
++    ) -> DomRoot<CSSMarginRule> {
++        reflect_dom_object(
++            cx,
++            Box::new(CSSMarginRule {
++                css_rule: CSSRule::new_inherited(parent_rule, parent_stylesheet),
++                margin_rule: RefCell::new(margin_rule),
++                style_declaration: Default::default(),
++            }),
++            window,
++        )
++    }
++
++    pub(crate) fn update_rule(&self, margin_rule: Arc<MarginRule>) {
++        if let Some(ref style_declaration) = self.style_declaration.get() {
++            style_declaration.update_property_declaration_block(&margin_rule.block);
++        }
++        *self.margin_rule.borrow_mut() = margin_rule;
++    }
++}
++
++impl SpecificCSSRule for CSSMarginRule {
++    fn ty(&self) -> CssRuleType {
++        CssRuleType::Margin
++    }
++
++    fn get_css(&self) -> DOMString {
++        let guard = self.css_rule.shared_lock().read();
++        self.margin_rule.borrow().to_css_string(&guard).into()
++    }
++}
++
++impl CSSMarginRuleMethods<crate::DomTypeHolder> for CSSMarginRule {
++    /// <https://drafts.csswg.org/cssom/#dom-cssmarginrule-name>
++    fn Name(&self) -> DOMString {
++        DOMString::from(self.margin_rule.borrow().name())
++    }
++
++    /// <https://drafts.csswg.org/cssom/#dom-cssmarginrule-style>
++    fn Style(&self, cx: &mut JSContext) -> DomRoot<CSSStyleDeclaration> {
++        self.style_declaration.or_init(|| {
++            CSSStyleDeclaration::new(
++                cx,
++                self.global().as_window(),
++                CSSStyleOwner::CSSRule(
++                    Dom::from_ref(self.upcast()),
++                    RefCell::new(self.margin_rule.borrow().block.clone()),
++                ),
++                None,
++                CSSModificationAccess::ReadWrite,
++            )
++        })
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/csspagedescriptors.rs b/servo-script/dom/css/csspagedescriptors.rs
+--- a/servo-script/dom/css/csspagedescriptors.rs
++++ b/servo-script/dom/css/csspagedescriptors.rs
+@@ -0,0 +1,92 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::reflect_dom_object;
++
++use crate::dom::bindings::codegen::Bindings::CSSPageDescriptorsBinding::CSSPageDescriptorsMethods;
++use crate::dom::bindings::codegen::Bindings::CSSStyleDeclarationBinding::CSSStyleDeclarationMethods;
++use crate::dom::bindings::error::ErrorResult;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::css::cssstyledeclaration::{
++    CSSModificationAccess, CSSStyleDeclaration, CSSStyleOwner,
++};
++use crate::dom::window::Window;
++
++/// <https://drafts.csswg.org/cssom/#csspagedescriptors>
++///
++/// (kweb) The declarations of an `@page` rule: a style declaration with the two
++/// properties that only such a rule has, `size` and `page-orientation`.
++#[dom_struct]
++pub(crate) struct CSSPageDescriptors {
++    style_declaration: CSSStyleDeclaration,
++}
++
++impl CSSPageDescriptors {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        owner: CSSStyleOwner,
++    ) -> DomRoot<CSSPageDescriptors> {
++        reflect_dom_object(
++            cx,
++            Box::new(CSSPageDescriptors {
++                style_declaration: CSSStyleDeclaration::new_inherited(
++                    owner,
++                    None,
++                    CSSModificationAccess::ReadWrite,
++                ),
++            }),
++            window,
++        )
++    }
++
++    fn get(&self, name: &'static str) -> DOMString {
++        self.style_declaration
++            .GetPropertyValue(DOMString::from(name))
++    }
++
++    fn set(&self, cx: &mut JSContext, name: &'static str, value: DOMString) -> ErrorResult {
++        self.style_declaration
++            .SetProperty(cx, DOMString::from(name), value, DOMString::new())
++    }
++}
++
++impl CSSPageDescriptorsMethods<crate::DomTypeHolder> for CSSPageDescriptors {
++    /// <https://drafts.csswg.org/cssom/#dom-csspagedescriptors-size>
++    fn Size(&self) -> DOMString {
++        self.get("size")
++    }
++
++    fn SetSize(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "size", value)
++    }
++
++    /// <https://drafts.csswg.org/cssom/#dom-csspagedescriptors-pageorientation>
++    fn PageOrientation(&self) -> DOMString {
++        self.get("page-orientation")
++    }
++
++    fn SetPageOrientation(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "page-orientation", value)
++    }
++
++    fn Page_orientation(&self) -> DOMString {
++        self.get("page-orientation")
++    }
++
++    fn SetPage_orientation(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "page-orientation", value)
++    }
++
++    fn IndexedGetter(&self, index: u32) -> Option<DOMString> {
++        self.style_declaration.IndexedGetter(index)
++    }
++
++    fn Length(&self, _cx: &JSContext) -> u32 {
++        self.style_declaration.Length()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/csspagerule.rs b/servo-script/dom/css/csspagerule.rs
+--- a/servo-script/dom/css/csspagerule.rs
++++ b/servo-script/dom/css/csspagerule.rs
+@@ -0,0 +1,150 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::cell::RefCell;
++
++use cssparser::Parser;
++use dom_struct::dom_struct;
++use js::context::{JSContext, NoGC};
++use script_bindings::reflector::reflect_dom_object;
++use servo_arc::Arc;
++use style::parser::Parse;
++use style::shared_lock::{Locked, ToCssWithGuard};
++use style::stylesheets::{CssRuleType, CssRules, PageRule};
++use style::stylesheets::PageSelectors;
++use style_traits::{ParsingMode, ToCss};
++
++use super::cssrule::{CSSRule, SpecificCSSRule};
++use super::cssstylesheet::CSSStyleSheet;
++use crate::css::css::parser_context_for_document;
++use crate::dom::bindings::codegen::Bindings::CSSPageRuleBinding::CSSPageRuleMethods;
++use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::css::csspagedescriptors::CSSPageDescriptors;
++use crate::dom::css::cssstyledeclaration::{CSSStyleDeclaration, CSSStyleOwner};
++use crate::dom::cssgroupingrule::CSSGroupingRule;
++use crate::dom::window::Window;
++
++/// <https://drafts.csswg.org/cssom/#the-csspagerule-interface>
++///
++/// (kweb) An `@page` rule as an object. The rule says how a printed page is to look,
++/// and nothing is printed here: it is read, kept and shown to scripts.
++#[dom_struct]
++pub(crate) struct CSSPageRule {
++    css_grouping_rule: CSSGroupingRule,
++    #[ignore_malloc_size_of = "Stylo"]
++    #[no_trace]
++    page_rule: RefCell<Arc<Locked<PageRule>>>,
++    style_declaration: MutNullableDom<CSSPageDescriptors>,
++}
++
++impl CSSPageRule {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        parent_rule: Option<&CSSGroupingRule>,
++        parent_stylesheet: &CSSStyleSheet,
++        page_rule: Arc<Locked<PageRule>>,
++    ) -> DomRoot<CSSPageRule> {
++        reflect_dom_object(
++            cx,
++            Box::new(CSSPageRule {
++                css_grouping_rule: CSSGroupingRule::new_inherited(parent_rule, parent_stylesheet),
++                page_rule: RefCell::new(page_rule),
++                style_declaration: Default::default(),
++            }),
++            window,
++        )
++    }
++
++    /// The rules for the margins of a page that are in this rule.
++    pub(crate) fn clone_rules(&self) -> Arc<Locked<CssRules>> {
++        let guard = self.css_grouping_rule.shared_lock().read();
++        self.page_rule.borrow().read_with(&guard).rules.clone()
++    }
++
++    pub(crate) fn update_rule(
++        &self,
++        page_rule: Arc<Locked<PageRule>>,
++        guard: &style::shared_lock::SharedRwLockReadGuard,
++    ) {
++        if let Some(ref style_declaration) = self.style_declaration.get() {
++            style_declaration
++                .upcast::<CSSStyleDeclaration>()
++                .update_property_declaration_block(&page_rule.read_with(guard).block);
++        }
++        *self.page_rule.borrow_mut() = page_rule;
++    }
++}
++
++impl SpecificCSSRule for CSSPageRule {
++    fn ty(&self) -> CssRuleType {
++        CssRuleType::Page
++    }
++
++    fn get_css(&self) -> DOMString {
++        let guard = self.css_grouping_rule.shared_lock().read();
++        self.page_rule
++            .borrow()
++            .read_with(&guard)
++            .to_css_string(&guard)
++            .into()
++    }
++}
++
++impl CSSPageRuleMethods<crate::DomTypeHolder> for CSSPageRule {
++    /// <https://drafts.csswg.org/cssom/#dom-csspagerule-selectortext>
++    fn SelectorText(&self) -> DOMString {
++        let guard = self.css_grouping_rule.shared_lock().read();
++        self.page_rule
++            .borrow()
++            .read_with(&guard)
++            .selectors
++            .to_css_string()
++            .into()
++    }
++
++    /// <https://drafts.csswg.org/cssom/#dom-csspagerule-selectortext>
++    fn SetSelectorText(&self, no_gc: &NoGC, value: DOMString) {
++        let rule = self.upcast::<CSSRule>();
++        let document = rule.global().as_window().Document();
++        let url_data = document.url().into_url().into();
++        let context = parser_context_for_document(
++            &document,
++            CssRuleType::Page,
++            ParsingMode::DEFAULT,
++            &url_data,
++        );
++        let value = value.str().to_owned();
++        let mut parser = Parser::new(&value);
++        let Ok(selectors) = parser.parse_entirely(|input| PageSelectors::parse(&context, input))
++        else {
++            return;
++        };
++        rule.parent_stylesheet().will_modify(no_gc);
++        {
++            let mut guard = self.css_grouping_rule.shared_lock().write();
++            self.page_rule.borrow().write_with(&mut guard).selectors = selectors;
++        }
++        rule.parent_stylesheet().notify_invalidations(no_gc);
++    }
++
++    /// <https://drafts.csswg.org/cssom/#dom-csspagerule-style>
++    fn Style(&self, cx: &mut JSContext) -> DomRoot<CSSPageDescriptors> {
++        self.style_declaration.or_init(|| {
++            let guard = self.css_grouping_rule.shared_lock().read();
++            CSSPageDescriptors::new(
++                cx,
++                self.global().as_window(),
++                CSSStyleOwner::CSSRule(
++                    Dom::from_ref(self.upcast()),
++                    RefCell::new(self.page_rule.borrow().read_with(&guard).block.clone()),
++                ),
++            )
++        })
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssrule.rs b/servo-script/dom/css/cssrule.rs
 --- a/servo-script/dom/css/cssrule.rs
 +++ b/servo-script/dom/css/cssrule.rs
-@@ -15,7 +15,10 @@
+@@ -10,12 +10,18 @@
+ use style::shared_lock::{SharedRwLock, SharedRwLockReadGuard};
+ use style::stylesheets::{CssRule as StyleCssRule, CssRuleType};
+ 
++use super::csscounterstylerule::CSSCounterStyleRule;
+ use super::cssfontfacerule::CSSFontFaceRule;
++use super::cssmarginrule::CSSMarginRule;
++use super::csspagerule::CSSPageRule;
+ use super::cssfontfeaturevaluesrule::CSSFontFeatureValuesRule;
  use super::cssimportrule::CSSImportRule;
  use super::csskeyframerule::CSSKeyframeRule;
  use super::csskeyframesrule::CSSKeyframesRule;
@@ -1757,7 +2434,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use super::csslayerstatementrule::CSSLayerStatementRule;
  use super::cssmediarule::CSSMediaRule;
  use super::cssnamespacerule::CSSNamespaceRule;
-@@ -75,6 +78,12 @@
+@@ -61,6 +67,12 @@
+             rule as &dyn SpecificCSSRule
+         } else if let Some(rule) = self.downcast::<CSSFontFaceRule>() {
+             rule as &dyn SpecificCSSRule
++        } else if let Some(rule) = self.downcast::<CSSCounterStyleRule>() {
++            rule as &dyn SpecificCSSRule
++        } else if let Some(rule) = self.downcast::<CSSPageRule>() {
++            rule as &dyn SpecificCSSRule
++        } else if let Some(rule) = self.downcast::<CSSMarginRule>() {
++            rule as &dyn SpecificCSSRule
+         } else if let Some(rule) = self.downcast::<CSSKeyframesRule>() {
+             rule as &dyn SpecificCSSRule
+         } else if let Some(rule) = self.downcast::<CSSMediaRule>() {
+@@ -75,6 +87,12 @@
              rule as &dyn SpecificCSSRule
          } else if let Some(rule) = self.downcast::<CSSLayerBlockRule>() {
              rule as &dyn SpecificCSSRule
@@ -1770,11 +2460,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          } else if let Some(rule) = self.downcast::<CSSLayerStatementRule>() {
              rule as &dyn SpecificCSSRule
          } else if let Some(rule) = self.downcast::<CSSNestedDeclarations>() {
-@@ -153,7 +162,13 @@
+@@ -123,7 +141,13 @@
+             StyleCssRule::FontFeatureValues(rule) => DomRoot::upcast(
+                 CSSFontFeatureValuesRule::new(cx, window, parent_rule, parent_stylesheet, rule),
+             ),
+-            StyleCssRule::CounterStyle(_) => unimplemented!(),
++            StyleCssRule::CounterStyle(s) => DomRoot::upcast(CSSCounterStyleRule::new(
++                cx,
++                window,
++                parent_rule,
++                parent_stylesheet,
++                s,
++            )),
+             StyleCssRule::Keyframes(s) => DomRoot::upcast(CSSKeyframesRule::new(
+                 cx,
+                 window,
+@@ -152,8 +176,20 @@
+                 parent_stylesheet,
                  s,
              )),
-             StyleCssRule::Page(_) => unreachable!(),
+-            StyleCssRule::Page(_) => unreachable!(),
 -            StyleCssRule::Container(_) => unimplemented!(), // TODO
++            StyleCssRule::Page(s) => DomRoot::upcast(CSSPageRule::new(
++                cx,
++                window,
++                parent_rule,
++                parent_stylesheet,
++                s,
++            )),
 +            StyleCssRule::Container(s) => DomRoot::upcast(CSSContainerRule::new(
 +                cx,
 +                window,
@@ -1785,12 +2498,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              StyleCssRule::Document(_) => unimplemented!(),  // TODO
              StyleCssRule::LayerBlock(s) => DomRoot::upcast(CSSLayerBlockRule::new(
                  cx,
-@@ -178,8 +193,20 @@
+@@ -177,9 +213,27 @@
+                 parent_stylesheet,
                  s,
              )),
-             StyleCssRule::Margin(_) => unimplemented!(), // TODO
+-            StyleCssRule::Margin(_) => unimplemented!(), // TODO
 -            StyleCssRule::Scope(_) => unimplemented!(),  // TODO
 -            StyleCssRule::StartingStyle(_) => unimplemented!(), // TODO
++            StyleCssRule::Margin(s) => DomRoot::upcast(CSSMarginRule::new(
++                cx,
++                window,
++                parent_rule,
++                parent_stylesheet,
++                s,
++            )),
 +            StyleCssRule::Scope(s) => DomRoot::upcast(CSSScopeRule::new(
 +                cx,
 +                window,
@@ -1808,11 +2529,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              StyleCssRule::PositionTry(_) => unimplemented!(), // TODO
              StyleCssRule::CustomMedia(_) => unimplemented!(), // TODO
              StyleCssRule::NestedDeclarations(s) => DomRoot::upcast(CSSNestedDeclarations::new(
-@@ -265,7 +292,11 @@
+@@ -243,7 +297,11 @@
                  }
              },
-             StyleCssRule::Page(_) => unreachable!(),
+             StyleCssRule::FontFeatureValues(_) => unimplemented!(),
+-            StyleCssRule::CounterStyle(_) => unimplemented!(),
++            StyleCssRule::CounterStyle(s) => {
++                if let Some(rule) = self.downcast::<CSSCounterStyleRule>() {
++                    rule.update_rule(s.clone());
++                }
++            },
+             StyleCssRule::Keyframes(s) => {
+                 if let Some(rule) = self.downcast::<CSSKeyframesRule>() {
+                     rule.update_rule(s.clone(), guard);
+@@ -264,8 +322,16 @@
+                     rule.update_rule(s.clone(), guard);
+                 }
+             },
+-            StyleCssRule::Page(_) => unreachable!(),
 -            StyleCssRule::Container(_) => unimplemented!(), // TODO
++            StyleCssRule::Page(s) => {
++                if let Some(rule) = self.downcast::<CSSPageRule>() {
++                    rule.update_rule(s.clone(), guard);
++                }
++            },
 +            StyleCssRule::Container(s) => {
 +                if let Some(rule) = self.downcast::<CSSContainerRule>() {
 +                    rule.update_rule(s.clone(), guard);
@@ -1821,12 +2561,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              StyleCssRule::Document(_) => unimplemented!(),  // TODO
              StyleCssRule::LayerBlock(s) => {
                  if let Some(rule) = self.downcast::<CSSLayerBlockRule>() {
-@@ -284,8 +315,16 @@
+@@ -283,9 +349,21 @@
+                     rule.update_rule(s.clone());
                  }
              },
-             StyleCssRule::Margin(_) => unimplemented!(), // TODO
+-            StyleCssRule::Margin(_) => unimplemented!(), // TODO
 -            StyleCssRule::Scope(_) => unimplemented!(),  // TODO
 -            StyleCssRule::StartingStyle(_) => unimplemented!(), // TODO
++            StyleCssRule::Margin(s) => {
++                if let Some(rule) = self.downcast::<CSSMarginRule>() {
++                    rule.update_rule(s.clone());
++                }
++            },
 +            StyleCssRule::Scope(s) => {
 +                if let Some(rule) = self.downcast::<CSSScopeRule>() {
 +                    rule.update_rule(s.clone(), guard);
@@ -2025,6 +2771,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +}
 +
 +impl CSSStartingStyleRuleMethods<crate::DomTypeHolder> for CSSStartingStyleRule {}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssstyledeclaration.rs b/servo-script/dom/css/cssstyledeclaration.rs
+--- a/servo-script/dom/css/cssstyledeclaration.rs
++++ b/servo-script/dom/css/cssstyledeclaration.rs
+@@ -272,6 +272,19 @@
+         )
+     }
+ 
++    /// (kweb) The kind of rule the declarations are of, for what they may hold: those
++    /// of an `@page` rule and of a rule for a page's margin have properties of their
++    /// own. All others are read as a style rule's, as before.
++    fn rule_type(&self) -> CssRuleType {
++        match &self.owner {
++            CSSStyleOwner::CSSRule(rule, _) => match rule.as_specific().ty() {
++                ty @ (CssRuleType::Page | CssRuleType::Margin) => ty,
++                _ => CssRuleType::Style,
++            },
++            _ => CssRuleType::Style,
++        }
++    }
++
+     pub(crate) fn update_property_declaration_block(
+         &self,
+         pdb: &Arc<Locked<PropertyDeclarationBlock>>,
+@@ -397,7 +410,7 @@
+                 Some(window.css_error_reporter()),
+                 ParsingMode::DEFAULT,
+                 quirks_mode,
+-                CssRuleType::Style,
++                self.rule_type(),
+             );
+ 
+             // Step 6
+@@ -630,7 +643,7 @@
+                 &base_url,
+                 Some(window.css_error_reporter()),
+                 quirks_mode,
+-                CssRuleType::Style,
++                self.rule_type(),
+             );
+         });
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/mod.rs b/servo-script/dom/css/mod.rs
 --- a/servo-script/dom/css/mod.rs
 +++ b/servo-script/dom/css/mod.rs
@@ -2036,7 +2823,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod cssfontfacedescriptors;
  pub(crate) mod cssfontfacerule;
  pub(crate) mod cssfontfeaturevaluesmap;
-@@ -21,6 +22,8 @@
+@@ -12,7 +13,11 @@
+ pub(crate) mod cssgroupingrule;
+ pub(crate) mod cssimportrule;
+ pub(crate) mod csskeyframerule;
++pub(crate) mod csscounterstylerule;
+ pub(crate) mod csskeyframesrule;
++pub(crate) mod cssmarginrule;
++pub(crate) mod csspagedescriptors;
++pub(crate) mod csspagerule;
+ pub(crate) mod csslayerblockrule;
+ pub(crate) mod csslayerstatementrule;
+ pub(crate) mod cssmediarule;
+@@ -21,6 +26,8 @@
  pub(crate) mod csspropertyrule;
  pub(crate) mod cssrule;
  pub(crate) mod cssrulelist;
@@ -2175,7 +2974,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document.rs b/servo-script/dom/document/document.rs
 --- a/servo-script/dom/document/document.rs
 +++ b/servo-script/dom/document/document.rs
-@@ -737,6 +737,14 @@
+@@ -582,6 +582,8 @@
+     throw_on_dynamic_markup_insertion_counter: Cell<u64>,
+     /// <https://html.spec.whatwg.org/multipage/#page-showing>
+     page_showing: Cell<bool>,
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#has-been-revealed>
++    has_been_revealed: Cell<bool>,
+     /// Whether the document is salvageable.
+     salvageable: Cell<bool>,
+     /// Whether the document was aborted with an active parser
+@@ -737,6 +739,14 @@
      /// All websockets created that are associated with this document.
      websockets: DOMTracker<WebSocket>,
  
@@ -2190,7 +2998,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#playing-the-media-resource>
      /// Active media elements that are kept alive while playing or eligible for autoplay.
      active_media_elements: DomRefCell<FxHashSet<Dom<HTMLMediaElement>>>,
-@@ -2832,7 +2840,11 @@
+@@ -2832,7 +2842,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -2202,7 +3010,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -4366,6 +4378,8 @@
+@@ -4318,6 +4332,7 @@
+             tti_window: DomRefCell::new(InteractiveWindow::default()),
+             throw_on_dynamic_markup_insertion_counter: Cell::new(0),
+             page_showing: Cell::new(false),
++            has_been_revealed: Cell::new(false),
+             salvageable: Cell::new(true),
+             active_parser_was_aborted: Cell::new(false),
+             fired_unload: Cell::new(false),
+@@ -4366,6 +4381,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -2211,7 +3027,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4807,6 +4821,25 @@
+@@ -4807,6 +4824,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -2237,7 +3053,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +4858,9 @@
+@@ -4825,6 +4861,9 @@
              return;
          }
  
@@ -2247,7 +3063,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5188,14 @@
+@@ -5152,6 +5191,14 @@
              .current_time_in_seconds()
      }
  
@@ -2262,7 +3078,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -6045,7 +6089,9 @@
+@@ -5490,6 +5537,29 @@
+             .expect("We should always have a ScrollingBox for the Viewport")
+     }
+ 
++    /// <https://html.spec.whatwg.org/multipage/#reveal>
++    ///
++    /// (kweb) The first time a document is drawn, `pagereveal` goes to its window.
++    /// (Not sent again for a document that is shown from the history: Servo keeps no
++    /// documents there to show again.)
++    pub(crate) fn reveal(&self, cx: &mut JSContext) {
++        if self.has_been_revealed.replace(true) {
++            return;
++        }
++        let window = self.window();
++        let event = crate::dom::event::pagerevealevent::PageRevealEvent::new(
++            cx,
++            window,
++            None,
++            atom!("pagereveal"),
++            false,
++            false,
++        );
++        let event = event.upcast::<Event>();
++        event.set_trusted(true);
++        window.dispatch_event_with_target_override(cx, event);
++    }
++
+     pub(crate) fn notify_embedder_favicon(&self) {
+         if let Some(ref image) = *self.favicon.borrow() {
+             self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
+@@ -6045,7 +6115,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -2273,7 +3119,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -7469,6 +7515,12 @@
+@@ -7469,6 +7541,12 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -2308,10 +3154,58 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if !is_valid_doctype_name(&qualified_name) {
              return Err(Error::InvalidCharacter(Some(
                  "Doctype name contains ASCII whitespace".into(),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/element/create.rs b/servo-script/dom/element/create.rs
+--- a/servo-script/dom/element/create.rs
++++ b/servo-script/dom/element/create.rs
+@@ -104,6 +104,7 @@
+ use crate::dom::svg::svgradialgradientelement::SVGRadialGradientElement;
+ use crate::dom::svg::svgrectelement::SVGRectElement;
+ use crate::dom::svg::svgstopelement::SVGStopElement;
++use crate::dom::svg::svgstyleelement::SVGStyleElement;
+ use crate::dom::svg::svgsvgelement::SVGSVGElement;
+ use crate::dom::svg::svgsymbolelement::SVGSymbolElement;
+ use crate::dom::svg::svgtextelement::SVGTextElement;
+@@ -117,6 +118,7 @@
+     name: QualName,
+     prefix: Option<Prefix>,
+     document: &Document,
++    creator: ElementCreator,
+     proto: Option<HandleObject>,
+ ) -> DomRoot<Element> {
+     assert_eq!(name.ns, ns!(svg));
+@@ -143,6 +145,11 @@
+         local_name!("polyline") => make!(SVGPolylineElement),
+         local_name!("radialGradient") => make!(SVGRadialGradientElement),
+         local_name!("stop") => make!(SVGStopElement),
++        // (kweb)
++        local_name!("style") => {
++            let obj = SVGStyleElement::new(cx, name.local, prefix, document, proto, creator);
++            DomRoot::upcast(obj)
++        },
+         local_name!("rect") => make!(SVGRectElement),
+         local_name!("svg") => make!(SVGSVGElement),
+         local_name!("symbol") => make!(SVGSymbolElement),
+@@ -506,7 +513,7 @@
+     let prefix = name.prefix.clone();
+     match name.ns {
+         ns!(html) => create_html_element(cx, name, prefix, is, document, creator, mode, proto),
+-        ns!(svg) => create_svg_element(cx, name, prefix, document, proto),
++        ns!(svg) => create_svg_element(cx, name, prefix, document, creator, proto),
+         ns!(mathml) => create_mathml_element(cx, name, prefix, document, proto),
+         _ => Element::new(cx, name.local, name.ns, prefix, document, proto),
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/element/element.rs b/servo-script/dom/element/element.rs
 --- a/servo-script/dom/element/element.rs
 +++ b/servo-script/dom/element/element.rs
-@@ -200,6 +200,16 @@
+@@ -158,6 +158,7 @@
+ use crate::dom::html::htmlselectelement::HTMLSelectElement;
+ use crate::dom::html::htmlslotelement::{HTMLSlotElement, Slottable};
+ use crate::dom::html::htmlstyleelement::HTMLStyleElement;
++use crate::dom::svg::svgstyleelement::SVGStyleElement;
+ use crate::dom::html::htmltablecellelement::HTMLTableCellElement;
+ use crate::dom::html::htmltablecolelement::HTMLTableColElement;
+ use crate::dom::html::htmltableelement::HTMLTableElement;
+@@ -200,6 +201,16 @@
  // https://html.spec.whatwg.org/multipage/#selector-focus
  
  /// <https://dom.spec.whatwg.org/#element>
@@ -2328,7 +3222,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[dom_struct]
  pub struct Element {
      node: Node,
-@@ -410,6 +420,76 @@
+@@ -410,6 +421,76 @@
          }
      }
  
@@ -2405,7 +3299,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn has_dirty_descendants(&self) -> bool {
          self.upcast::<Node>()
              .get_flag(NodeFlags::HAS_DIRTY_DESCENDANTS)
-@@ -916,7 +996,18 @@
+@@ -916,7 +997,18 @@
          inner_target_rect: Option<Rect<Au, CSSPixel>>,
      ) {
          let get_target_rect = |cx: &mut JSContext| match inner_target_rect {
@@ -2425,7 +3319,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(inner_target_rect) => inner_target_rect.translate(
                  self.upcast::<Node>()
                      .content_box(cx)
-@@ -2942,6 +3033,10 @@
+@@ -2942,6 +3034,10 @@
      fn insert_selector_flags(&self, flags: ElementSelectorFlags) {
          self.selector_flags
              .fetch_or(flags.bits(), Ordering::Relaxed);
@@ -2436,7 +3330,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -4780,11 +4875,13 @@
+@@ -4780,11 +4876,13 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -2450,7 +3344,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent)
              },
          };
-@@ -4802,14 +4899,39 @@
+@@ -4802,14 +4900,39 @@
              Some(Some(&timeline)),
          );
  
@@ -2492,7 +3386,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +4960,18 @@
+@@ -4838,6 +4961,18 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -2511,7 +3405,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -5075,17 +5209,66 @@
+@@ -5075,17 +5210,66 @@
              s.children_changed(cx, mutation);
          }
  
@@ -2579,7 +3473,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5276,9 @@
+@@ -5093,6 +5277,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -2589,7 +3483,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5320,6 +5506,9 @@
+@@ -5208,6 +5395,11 @@
+             return Some(l as &dyn StylesheetOwner);
+         }
+ 
++        // (kweb)
++        if let Some(s) = self.downcast::<SVGStyleElement>() {
++            return Some(s as &dyn StylesheetOwner);
++        }
++
+         None
+     }
+ 
+@@ -5320,6 +5512,9 @@
              return;
          }
  
@@ -2599,6 +3505,197 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Add a pending restyle for this node which captures a snapshot of the state
          // before the change.
          {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/contentvisibilityautostatechangeevent.rs b/servo-script/dom/event/contentvisibilityautostatechangeevent.rs
+--- a/servo-script/dom/event/contentvisibilityautostatechangeevent.rs
++++ b/servo-script/dom/event/contentvisibilityautostatechangeevent.rs
+@@ -0,0 +1,84 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
++use crate::dom::bindings::codegen::Bindings::ContentVisibilityAutoStateChangeEventBinding;
++use crate::dom::bindings::codegen::Bindings::ContentVisibilityAutoStateChangeEventBinding::ContentVisibilityAutoStateChangeEventMethods;
++use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::event::Event;
++use crate::dom::window::Window;
++
++/// <https://drafts.csswg.org/css-contain-2/#content-visibility-auto-state-change>
++///
++/// (kweb) The event that says a box with `content-visibility: auto` began or ceased
++/// to leave out its contents. kweb never leaves them out (the standard lets a
++/// browser choose), so it sends none; a page can make one.
++#[dom_struct]
++pub(crate) struct ContentVisibilityAutoStateChangeEvent {
++    event: Event,
++    skipped: bool,
++}
++
++impl ContentVisibilityAutoStateChangeEvent {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        type_: Atom,
++        bubbles: bool,
++        cancelable: bool,
++        skipped: bool,
++    ) -> DomRoot<ContentVisibilityAutoStateChangeEvent> {
++        let event = reflect_dom_object_with_proto(
++            cx,
++            Box::new(ContentVisibilityAutoStateChangeEvent {
++                event: Event::new_inherited(),
++                skipped,
++            }),
++            window,
++            proto,
++        );
++        event.upcast::<Event>().init_event(type_, bubbles, cancelable);
++        event
++    }
++}
++
++impl ContentVisibilityAutoStateChangeEventMethods<crate::DomTypeHolder> for ContentVisibilityAutoStateChangeEvent {
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        type_: DOMString,
++        init: &ContentVisibilityAutoStateChangeEventBinding::ContentVisibilityAutoStateChangeEventInit,
++    ) -> Fallible<DomRoot<ContentVisibilityAutoStateChangeEvent>> {
++        Ok(ContentVisibilityAutoStateChangeEvent::new(
++            cx,
++            window,
++            proto,
++            Atom::from(type_),
++            init.parent.bubbles,
++            init.parent.cancelable,
++            init.skipped,
++        ))
++    }
++
++    /// <https://drafts.csswg.org/css-contain-2/#dom-contentvisibilityautostatechangeevent-skipped>
++    fn Skipped(&self) -> bool {
++        self.skipped
++    }
++
++    /// <https://dom.spec.whatwg.org/#dom-event-istrusted>
++    fn IsTrusted(&self) -> bool {
++        self.event.IsTrusted()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/mod.rs b/servo-script/dom/event/mod.rs
+--- a/servo-script/dom/event/mod.rs
++++ b/servo-script/dom/event/mod.rs
+@@ -8,6 +8,7 @@
+ pub(crate) mod closeevent;
+ pub(crate) mod commandevent;
+ pub(crate) mod compositionevent;
++pub(crate) mod contentvisibilityautostatechangeevent;
+ pub(crate) mod customevent;
+ pub(crate) mod errorevent;
+ #[expect(clippy::module_inception, reason = "The interface name is Event")]
+@@ -20,6 +21,7 @@
+ pub(crate) mod keyboardevent;
+ pub(crate) mod messageevent;
+ pub(crate) mod mouseevent;
++pub(crate) mod pagerevealevent;
+ pub(crate) mod pagetransitionevent;
+ pub(crate) mod pointerevent;
+ pub(crate) mod popstateevent;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/pagerevealevent.rs b/servo-script/dom/event/pagerevealevent.rs
+--- a/servo-script/dom/event/pagerevealevent.rs
++++ b/servo-script/dom/event/pagerevealevent.rs
+@@ -0,0 +1,80 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
++use crate::dom::bindings::codegen::Bindings::PageRevealEventBinding;
++use crate::dom::bindings::codegen::Bindings::PageRevealEventBinding::PageRevealEventMethods;
++use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::event::Event;
++use crate::dom::window::Window;
++
++/// <https://html.spec.whatwg.org/multipage/#the-pagerevealevent-interface>
++///
++/// (kweb) `pagereveal`: sent to the window when a document is first drawn, and again
++/// when it is shown from the history. Its `viewTransition` is the transition from the
++/// page before; kweb has no view transitions, and so it is always null.
++#[dom_struct]
++pub(crate) struct PageRevealEvent {
++    event: Event,
++}
++
++impl PageRevealEvent {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        type_: Atom,
++        bubbles: bool,
++        cancelable: bool,
++    ) -> DomRoot<PageRevealEvent> {
++        let event = reflect_dom_object_with_proto(
++            cx,
++            Box::new(PageRevealEvent {
++                event: Event::new_inherited(),
++            }),
++            window,
++            proto,
++        );
++        event.upcast::<Event>().init_event(type_, bubbles, cancelable);
++        event
++    }
++}
++
++impl PageRevealEventMethods<crate::DomTypeHolder> for PageRevealEvent {
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        type_: DOMString,
++        init: &PageRevealEventBinding::PageRevealEventInit,
++    ) -> Fallible<DomRoot<PageRevealEvent>> {
++        Ok(PageRevealEvent::new(
++            cx,
++            window,
++            proto,
++            Atom::from(type_),
++            init.parent.bubbles,
++            init.parent.cancelable,
++        ))
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-pagerevealevent-viewtransition>
++    fn ViewTransition(&self, mut retval: js::rust::MutableHandleValue) {
++        retval.set(js::jsval::NullValue())
++    }
++
++    /// <https://dom.spec.whatwg.org/#dom-event-istrusted>
++    fn IsTrusted(&self) -> bool {
++        self.event.IsTrusted()
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/form/validitystate.rs b/servo-script/dom/form/validitystate.rs
 --- a/servo-script/dom/form/validitystate.rs
 +++ b/servo-script/dom/form/validitystate.rs
@@ -2682,6 +3779,324 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(form_control) = self.element.as_maybe_form_control() &&
              let Some(form_owner) = form_control.form_owner()
          {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/geometry/domrectreadonly.rs b/servo-script/dom/geometry/domrectreadonly.rs
+--- a/servo-script/dom/geometry/domrectreadonly.rs
++++ b/servo-script/dom/geometry/domrectreadonly.rs
+@@ -5,6 +5,7 @@
+ use std::cell::Cell;
+ 
+ use dom_struct::dom_struct;
++use html5ever::{LocalName, ns};
+ use js::context::{JSContext, NoGC};
+ use js::rust::HandleObject;
+ use rustc_hash::FxHashMap;
+@@ -18,8 +19,10 @@
+     DOMRectInit, DOMRectReadOnlyMethods,
+ };
+ use crate::dom::bindings::error::Fallible;
+-use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::element::Element;
+ use crate::dom::globalscope::GlobalScope;
++use crate::dom::svg::svganimatedrect::{parse_view_box, write_view_box};
+ 
+ #[dom_struct]
+ pub(crate) struct DOMRectReadOnly {
+@@ -28,6 +31,13 @@
+     y: Cell<f64>,
+     width: Cell<f64>,
+     height: Cell<f64>,
++    /// (kweb) Where this rectangle is an attribute of an SVG element as an object (its
++    /// `viewBox`, <https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedRect>):
++    /// the element and the attribute. The four numbers are then read from the attribute
++    /// each time, and setting one writes the attribute.
++    reflects: Option<Dom<Element>>,
++    #[no_trace]
++    attribute: Option<LocalName>,
+ }
+ 
+ impl DOMRectReadOnly {
+@@ -37,10 +47,80 @@
+             y: Cell::new(y),
+             width: Cell::new(width),
+             height: Cell::new(height),
++            reflects: None,
++            attribute: None,
+             reflector_: Reflector::new(),
+         }
+     }
+ 
++    /// (kweb) A rectangle that is an attribute of an element.
++    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
++    pub(crate) fn new_inherited_reflecting(element: &Element, attribute: LocalName) -> DOMRectReadOnly {
++        DOMRectReadOnly {
++            x: Cell::new(0.),
++            y: Cell::new(0.),
++            width: Cell::new(0.),
++            height: Cell::new(0.),
++            reflects: Some(Dom::from_ref(element)),
++            attribute: Some(attribute),
++            reflector_: Reflector::new(),
++        }
++    }
++
++    /// (kweb) The same, as an object of its own: an `animVal`.
++    pub(crate) fn new_reflecting(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        element: &Element,
++        attribute: LocalName,
++    ) -> DomRoot<DOMRectReadOnly> {
++        reflect_dom_object(
++            cx,
++            Box::new(DOMRectReadOnly::new_inherited_reflecting(element, attribute)),
++            global,
++        )
++    }
++
++    /// x, y, width and height. (kweb: of an attribute where this reflects one. An
++    /// attribute that is missing or is not four numbers counts as four zeros.)
++    fn numbers(&self) -> [f64; 4] {
++        match (&self.reflects, &self.attribute) {
++            (Some(element), Some(attribute)) => element
++                .get_attribute_string_value_with_namespace(&ns!(), attribute)
++                .and_then(|text| parse_view_box(&text))
++                .unwrap_or_default(),
++            _ => [
++                self.x.get(),
++                self.y.get(),
++                self.width.get(),
++                self.height.get(),
++            ],
++        }
++    }
++
++    /// (kweb) Sets x, y, width or height (0 to 3), in the attribute where this reflects
++    /// one. A number that an attribute cannot hold (infinity, not a number) is not
++    /// written.
++    pub(crate) fn set_number(&self, cx: &mut JSContext, which: usize, value: f64) {
++        let (Some(element), Some(attribute)) = (&self.reflects, &self.attribute) else {
++            [&self.x, &self.y, &self.width, &self.height][which].set(value);
++            return;
++        };
++        if !value.is_finite() {
++            return;
++        }
++        let mut numbers = self.numbers();
++        numbers[which] = value;
++        element.set_attribute_with_namespace(
++            cx,
++            attribute.clone(),
++            write_view_box(numbers).into(),
++            attribute.clone(),
++            ns!(),
++            None,
++        );
++    }
++
+     pub(crate) fn new(
+         cx: &mut JSContext,
+         global: &GlobalScope,
+@@ -71,22 +151,6 @@
+             proto,
+         )
+     }
+-
+-    pub(crate) fn set_x(&self, value: f64) {
+-        self.x.set(value);
+-    }
+-
+-    pub(crate) fn set_y(&self, value: f64) {
+-        self.y.set(value);
+-    }
+-
+-    pub(crate) fn set_width(&self, value: f64) {
+-        self.width.set(value);
+-    }
+-
+-    pub(crate) fn set_height(&self, value: f64) {
+-        self.height.set(value);
+-    }
+ }
+ 
+ impl DOMRectReadOnlyMethods<crate::DomTypeHolder> for DOMRectReadOnly {
+@@ -117,62 +181,46 @@
+ 
+     /// <https://drafts.csswg.org/geometry/#dom-domrectreadonly-x>
+     fn X(&self) -> f64 {
+-        self.x.get()
++        self.numbers()[0]
+     }
+ 
+     /// <https://drafts.csswg.org/geometry/#dom-domrectreadonly-y>
+     fn Y(&self) -> f64 {
+-        self.y.get()
++        self.numbers()[1]
+     }
+ 
+     /// <https://drafts.csswg.org/geometry/#dom-domrectreadonly-width>
+     fn Width(&self) -> f64 {
+-        self.width.get()
++        self.numbers()[2]
+     }
+ 
+     /// <https://drafts.csswg.org/geometry/#dom-domrectreadonly-height>
+     fn Height(&self) -> f64 {
+-        self.height.get()
++        self.numbers()[3]
+     }
+ 
+     /// <https://drafts.csswg.org/geometry/#dom-domrectreadonly-top>
+     fn Top(&self) -> f64 {
+-        let height = self.height.get();
+-        if height >= 0f64 {
+-            self.y.get()
+-        } else {
+-            self.y.get() + height
+-        }
++        let [_, y, _, height] = self.numbers();
++        if height >= 0f64 { y } else { y + height }
+     }
+ 
+     /// <https://drafts.csswg.org/geometry/#dom-domrectreadonly-right>
+     fn Right(&self) -> f64 {
+-        let width = self.width.get();
+-        if width < 0f64 {
+-            self.x.get()
+-        } else {
+-            self.x.get() + width
+-        }
++        let [x, _, width, _] = self.numbers();
++        if width < 0f64 { x } else { x + width }
+     }
+ 
+     /// <https://drafts.csswg.org/geometry/#dom-domrectreadonly-bottom>
+     fn Bottom(&self) -> f64 {
+-        let height = self.height.get();
+-        if height < 0f64 {
+-            self.y.get()
+-        } else {
+-            self.y.get() + height
+-        }
++        let [_, y, _, height] = self.numbers();
++        if height < 0f64 { y } else { y + height }
+     }
+ 
+     /// <https://drafts.csswg.org/geometry/#dom-domrectreadonly-left>
+     fn Left(&self) -> f64 {
+-        let width = self.width.get();
+-        if width >= 0f64 {
+-            self.x.get()
+-        } else {
+-            self.x.get() + width
+-        }
++        let [x, _, width, _] = self.numbers();
++        if width >= 0f64 { x } else { x + width }
+     }
+ }
+ 
+@@ -188,13 +236,7 @@
+ 
+     // Step 3. Return rect.
+ 
+-    DOMRectReadOnly {
+-        reflector_: Reflector::new(),
+-        x: Cell::new(other.x),
+-        y: Cell::new(other.y),
+-        width: Cell::new(other.width),
+-        height: Cell::new(other.height),
+-    }
++    DOMRectReadOnly::new_inherited(other.x, other.y, other.width, other.height)
+ }
+ 
+ type Type = DomRectId;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/geometry/domrect.rs b/servo-script/dom/geometry/domrect.rs
+--- a/servo-script/dom/geometry/domrect.rs
++++ b/servo-script/dom/geometry/domrect.rs
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use dom_struct::dom_struct;
++use html5ever::LocalName;
+ use js::context::{JSContext, NoGC};
+ use js::rust::HandleObject;
+ use rustc_hash::FxHashMap;
+@@ -19,6 +20,7 @@
+ use crate::dom::bindings::error::Fallible;
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::domrectreadonly::{DOMRectReadOnly, create_a_domrectreadonly_from_the_dictionary};
++use crate::dom::element::Element;
+ use crate::dom::globalscope::GlobalScope;
+ 
+ #[dom_struct]
+@@ -44,6 +46,23 @@
+         Self::new_with_proto(cx, global, None, x, y, width, height)
+     }
+ 
++    /// (kweb) A rectangle that is an attribute of an SVG element (its `viewBox`): read
++    /// from the attribute each time, and setting a number of it writes the attribute.
++    pub(crate) fn new_reflecting(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        element: &Element,
++        attribute: LocalName,
++    ) -> DomRoot<DOMRect> {
++        reflect_dom_object(
++            cx,
++            Box::new(DOMRect {
++                rect: DOMRectReadOnly::new_inherited_reflecting(element, attribute),
++            }),
++            global,
++        )
++    }
++
+     fn new_with_proto(
+         cx: &mut JSContext,
+         global: &GlobalScope,
+@@ -92,8 +111,8 @@
+     }
+ 
+     /// <https://drafts.csswg.org/geometry/#dom-domrect-x>
+-    fn SetX(&self, value: f64) {
+-        self.rect.set_x(value);
++    fn SetX(&self, cx: &mut JSContext, value: f64) {
++        self.rect.set_number(cx, 0, value);
+     }
+ 
+     /// <https://drafts.csswg.org/geometry/#dom-domrect-y>
+@@ -102,8 +121,8 @@
+     }
+ 
+     /// <https://drafts.csswg.org/geometry/#dom-domrect-y>
+-    fn SetY(&self, value: f64) {
+-        self.rect.set_y(value);
++    fn SetY(&self, cx: &mut JSContext, value: f64) {
++        self.rect.set_number(cx, 1, value);
+     }
+ 
+     /// <https://drafts.csswg.org/geometry/#dom-domrect-width>
+@@ -112,8 +131,8 @@
+     }
+ 
+     /// <https://drafts.csswg.org/geometry/#dom-domrect-width>
+-    fn SetWidth(&self, value: f64) {
+-        self.rect.set_width(value);
++    fn SetWidth(&self, cx: &mut JSContext, value: f64) {
++        self.rect.set_number(cx, 2, value);
+     }
+ 
+     /// <https://drafts.csswg.org/geometry/#dom-domrect-height>
+@@ -122,8 +141,8 @@
+     }
+ 
+     /// <https://drafts.csswg.org/geometry/#dom-domrect-height>
+-    fn SetHeight(&self, value: f64) {
+-        self.rect.set_height(value);
++    fn SetHeight(&self, cx: &mut JSContext, value: f64) {
++        self.rect.set_number(cx, 3, value);
+     }
+ }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/globalscope/globalscope.rs b/servo-script/dom/globalscope/globalscope.rs
 --- a/servo-script/dom/globalscope/globalscope.rs
 +++ b/servo-script/dom/globalscope/globalscope.rs
@@ -5533,7 +6948,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/node.rs b/servo-script/dom/node/node.rs
 --- a/servo-script/dom/node/node.rs
 +++ b/servo-script/dom/node/node.rs
-@@ -3111,7 +3111,10 @@
+@@ -102,6 +102,7 @@
+ use crate::dom::html::htmllinkelement::HTMLLinkElement;
+ use crate::dom::html::htmlslotelement::{HTMLSlotElement, Slottable};
+ use crate::dom::html::htmlstyleelement::HTMLStyleElement;
++use crate::dom::svg::svgstyleelement::SVGStyleElement;
+ use crate::dom::iterators::{
+     ShadowIncluding, UnrootedAncestorIterator, UnrootedFollowingFlatTreeNodesTraversal,
+     UnrootedFollowingNodeIterator, UnrootedPrecedingNodeIterator,
+@@ -2077,6 +2078,9 @@
+             node.get_cssom_stylesheet(cx)
+         } else if let Some(node) = self.downcast::<HTMLLinkElement>() {
+             node.get_cssom_stylesheet(cx)
++        } else if let Some(node) = self.downcast::<SVGStyleElement>() {
++            // (kweb)
++            node.get_cssom_stylesheet(cx)
+         } else {
+             None
+         }
+@@ -3111,7 +3115,10 @@
              document.live_range_pre_remove_steps(cx.no_gc(), node, parent, &mut lazy_index);
          }
  
@@ -5545,6 +6978,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5.
          let old_previous_sibling = node.GetPreviousSibling();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/virtualmethods.rs b/servo-script/dom/node/virtualmethods.rs
+--- a/servo-script/dom/node/virtualmethods.rs
++++ b/servo-script/dom/node/virtualmethods.rs
+@@ -86,6 +86,7 @@
+ use crate::dom::svg::svgradialgradientelement::SVGRadialGradientElement;
+ use crate::dom::svg::svgrectelement::SVGRectElement;
+ use crate::dom::svg::svgstopelement::SVGStopElement;
++use crate::dom::svg::svgstyleelement::SVGStyleElement;
+ use crate::dom::svg::svgsvgelement::SVGSVGElement;
+ use crate::dom::svg::svgsymbolelement::SVGSymbolElement;
+ use crate::dom::svg::svgtextelement::SVGTextElement;
+@@ -442,6 +443,9 @@
+         NodeTypeId::Element(ElementTypeId::SVGElement(SVGElementTypeId::SVGPatternElement)) => {
+             node.downcast::<SVGPatternElement>().unwrap() as &dyn VirtualMethods
+         },
++        NodeTypeId::Element(ElementTypeId::SVGElement(SVGElementTypeId::SVGStyleElement)) => {
++            node.downcast::<SVGStyleElement>().unwrap() as &dyn VirtualMethods
++        },
+         NodeTypeId::Element(ElementTypeId::SVGElement(SVGElementTypeId::SVGGraphicsElement(
+             SVGGraphicsElementTypeId::SVGAElement,
+         ))) => node.downcast::<SVGAElement>().unwrap() as &dyn VirtualMethods,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/range/range.rs b/servo-script/dom/range/range.rs
 --- a/servo-script/dom/range/range.rs
 +++ b/servo-script/dom/range/range.rs
@@ -6008,15 +7462,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/mod.rs b/servo-script/dom/svg/mod.rs
 --- a/servo-script/dom/svg/mod.rs
 +++ b/servo-script/dom/svg/mod.rs
-@@ -3,6 +3,7 @@
+@@ -3,6 +3,8 @@
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
  pub(crate) mod svgaelement;
 +pub(crate) mod svganimatedlength;
++pub(crate) mod svganimatedrect;
  pub(crate) mod svgcircleelement;
  pub(crate) mod svgdefselement;
  pub(crate) mod svgelement;
-@@ -12,6 +13,7 @@
+@@ -12,6 +14,7 @@
  pub(crate) mod svggradientelement;
  pub(crate) mod svggraphicselement;
  pub(crate) mod svgimageelement;
@@ -6024,6 +7479,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod svglineargradientelement;
  pub(crate) mod svglineelement;
  pub(crate) mod svgpathelement;
+@@ -21,6 +24,7 @@
+ pub(crate) mod svgradialgradientelement;
+ pub(crate) mod svgrectelement;
+ pub(crate) mod svgstopelement;
++pub(crate) mod svgstyleelement;
+ pub(crate) mod svgsvgelement;
+ pub(crate) mod svgsymbolelement;
+ pub(crate) mod svgtextcontentelement;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svganimatedlength.rs b/servo-script/dom/svg/svganimatedlength.rs
 --- a/servo-script/dom/svg/svganimatedlength.rs
 +++ b/servo-script/dom/svg/svganimatedlength.rs
@@ -6094,6 +7557,149 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.anim_val
 +            .or_init(|| SVGLength::new(cx, &self.element, self.attribute.clone(), true))
 +    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svganimatedrect.rs b/servo-script/dom/svg/svganimatedrect.rs
+--- a/servo-script/dom/svg/svganimatedrect.rs
++++ b/servo-script/dom/svg/svganimatedrect.rs
+@@ -0,0 +1,139 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use html5ever::LocalName;
++use js::context::JSContext;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::SVGAnimatedRectBinding::SVGAnimatedRectMethods;
++use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
++use crate::dom::domrect::DOMRect;
++use crate::dom::domrectreadonly::DOMRectReadOnly;
++use crate::dom::element::Element;
++use crate::dom::node::NodeTraits;
++
++/// <https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedRect>
++///
++/// (kweb) The `viewBox` attribute of an SVG element as an object. Both of its
++/// rectangles reflect the attribute (there are no animations of attributes that
++/// `animVal` could differ by): they are read from it each time, and setting a number
++/// of `baseVal` writes it.
++#[dom_struct]
++pub(crate) struct SVGAnimatedRect {
++    reflector_: Reflector,
++    element: Dom<Element>,
++    #[no_trace]
++    attribute: LocalName,
++    base_val: MutNullableDom<DOMRect>,
++    anim_val: MutNullableDom<DOMRectReadOnly>,
++}
++
++impl SVGAnimatedRect {
++    fn new_inherited(element: &Element, attribute: LocalName) -> SVGAnimatedRect {
++        SVGAnimatedRect {
++            reflector_: Reflector::new(),
++            element: Dom::from_ref(element),
++            attribute,
++            base_val: Default::default(),
++            anim_val: Default::default(),
++        }
++    }
++
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        element: &Element,
++        attribute: LocalName,
++    ) -> DomRoot<SVGAnimatedRect> {
++        let document = element.owner_document();
++        reflect_dom_object(
++            cx,
++            Box::new(SVGAnimatedRect::new_inherited(element, attribute)),
++            document.window(),
++        )
++    }
++}
++
++impl SVGAnimatedRectMethods<crate::DomTypeHolder> for SVGAnimatedRect {
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGAnimatedRect__baseVal>
++    fn BaseVal(&self, cx: &mut JSContext) -> DomRoot<DOMRect> {
++        self.base_val.or_init(|| {
++            let global = self.element.owner_global();
++            DOMRect::new_reflecting(cx, &global, &self.element, self.attribute.clone())
++        })
++    }
++
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGAnimatedRect__animVal>
++    fn AnimVal(&self, cx: &mut JSContext) -> DomRoot<DOMRectReadOnly> {
++        self.anim_val.or_init(|| {
++            let global = self.element.owner_global();
++            DOMRectReadOnly::new_reflecting(cx, &global, &self.element, self.attribute.clone())
++        })
++    }
++}
++
++/// The four numbers of a `viewBox` attribute: min-x, min-y, width and height, with
++/// white space, a comma or nothing but a sign between them
++/// (<https://svgwg.org/svg2-draft/coords.html#ViewBoxAttribute>). `None` for what is not
++/// four numbers, and for a negative width or height, which the standard calls an error.
++pub(crate) fn parse_view_box(text: &str) -> Option<[f64; 4]> {
++    let bytes = text.as_bytes();
++    let mut at = 0;
++    let mut numbers = [0f64; 4];
++    let white = |byte: u8| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c');
++    for (index, number) in numbers.iter_mut().enumerate() {
++        while at < bytes.len() && white(bytes[at]) {
++            at += 1;
++        }
++        if index > 0 && at < bytes.len() && bytes[at] == b',' {
++            at += 1;
++            while at < bytes.len() && white(bytes[at]) {
++                at += 1;
++            }
++        }
++        let start = at;
++        if at < bytes.len() && matches!(bytes[at], b'+' | b'-') {
++            at += 1;
++        }
++        let digits = |at: &mut usize| {
++            let from = *at;
++            while *at < bytes.len() && bytes[*at].is_ascii_digit() {
++                *at += 1;
++            }
++            *at - from
++        };
++        let mut count = digits(&mut at);
++        if at < bytes.len() && bytes[at] == b'.' {
++            at += 1;
++            count += digits(&mut at);
++        }
++        if count == 0 {
++            return None;
++        }
++        // An exponent, where one is whole: "1e3", and not the "e" of "1em".
++        if at < bytes.len() && matches!(bytes[at], b'e' | b'E') {
++            let mut end = at + 1;
++            if end < bytes.len() && matches!(bytes[end], b'+' | b'-') {
++                end += 1;
++            }
++            if digits(&mut end) > 0 {
++                at = end;
++            }
++        }
++        *number = text[start..at].trim_start_matches('+').parse().ok()?;
++    }
++    if !text[at..].trim_matches(|c: char| c.is_ascii_whitespace()).is_empty() {
++        return None;
++    }
++    if !numbers.iter().all(|number| number.is_finite()) || numbers[2] < 0. || numbers[3] < 0. {
++        return None;
++    }
++    Some(numbers)
++}
++
++/// Four numbers as the value of a `viewBox` attribute.
++pub(crate) fn write_view_box(numbers: [f64; 4]) -> String {
++    let [x, y, width, height] = numbers;
++    format!("{x} {y} {width} {height}")
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgelement.rs b/servo-script/dom/svg/svgelement.rs
 --- a/servo-script/dom/svg/svgelement.rs
@@ -6510,6 +8116,62 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.set(cx, value * from / to, unit_type)
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgpatternelement.rs b/servo-script/dom/svg/svgpatternelement.rs
+--- a/servo-script/dom/svg/svgpatternelement.rs
++++ b/servo-script/dom/svg/svgpatternelement.rs
+@@ -3,20 +3,26 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use dom_struct::dom_struct;
+-use html5ever::{LocalName, Prefix};
++use html5ever::{LocalName, Prefix, local_name};
++use js::context::JSContext;
+ use js::rust::HandleObject;
+ use stylo_dom::ElementState;
+ 
++use crate::dom::bindings::codegen::Bindings::SVGPatternElementBinding::SVGPatternElementMethods;
+ use crate::dom::bindings::inheritance::Castable;
+-use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
+ use crate::dom::document::Document;
++use crate::dom::element::Element;
+ use crate::dom::node::Node;
+ use crate::dom::node::virtualmethods::VirtualMethods;
++use crate::dom::svg::svganimatedrect::SVGAnimatedRect;
+ use crate::dom::svg::svgelement::SVGElement;
+ 
+ #[dom_struct]
+ pub(crate) struct SVGPatternElement {
+     svgelement: SVGElement,
++    /// (kweb) The `viewBox` attribute as an object.
++    view_box: MutNullableDom<SVGAnimatedRect>,
+ }
+ 
+ impl SVGPatternElement {
+@@ -32,6 +38,7 @@
+                 prefix,
+                 document,
+             ),
++            view_box: Default::default(),
+         }
+     }
+ 
+@@ -53,6 +60,15 @@
+     }
+ }
+ 
++impl SVGPatternElementMethods<crate::DomTypeHolder> for SVGPatternElement {
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGFitToViewBox__viewBox>
++    fn ViewBox(&self, cx: &mut JSContext) -> DomRoot<SVGAnimatedRect> {
++        let element = self.upcast::<Element>();
++        self.view_box
++            .or_init(|| SVGAnimatedRect::new(cx, element, local_name!("viewBox")))
++    }
++}
++
+ impl VirtualMethods for SVGPatternElement {
+     fn super_type(&self) -> Option<&dyn VirtualMethods> {
+         Some(self.upcast::<SVGElement>() as &dyn VirtualMethods)
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgrectelement.rs b/servo-script/dom/svg/svgrectelement.rs
 --- a/servo-script/dom/svg/svgrectelement.rs
 +++ b/servo-script/dom/svg/svgrectelement.rs
@@ -6605,10 +8267,373 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .or_init(|| SVGAnimatedLength::new(cx, element, local_name!("ry")))
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgstyleelement.rs b/servo-script/dom/svg/svgstyleelement.rs
+--- a/servo-script/dom/svg/svgstyleelement.rs
++++ b/servo-script/dom/svg/svgstyleelement.rs
+@@ -0,0 +1,321 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::cell::Cell;
++use std::sync::atomic::AtomicBool;
++
++use dom_struct::dom_struct;
++use html5ever::{LocalName, Prefix};
++use js::context::{JSContext, NoGC};
++use js::rust::HandleObject;
++use net_traits::ReferrerPolicy;
++use script_bindings::cell::DomRefCell;
++use script_bindings::root::Dom;
++use servo_arc::Arc;
++use style::media_queries::MediaList as StyleMediaList;
++use style::stylesheets::{
++    AllowImportRules, Origin, Stylesheet, StylesheetContents, UrlExtraData,
++};
++use stylo_dom::ElementState;
++
++use crate::css::stylesheet_loader::StylesheetOwner;
++use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
++use crate::dom::bindings::codegen::Bindings::SVGStyleElementBinding::SVGStyleElementMethods;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::csp::{CspReporting, InlineCheckType};
++use crate::dom::css::cssstylesheet::CSSStyleSheet;
++use crate::dom::css::stylesheet::StyleSheet as DOMStyleSheet;
++use crate::dom::document::Document;
++use crate::dom::documentorshadowroot::StylesheetSource;
++use crate::dom::element::attributes::storage::AttrRef;
++use crate::dom::element::{AttributeMutation, Element, ElementCreator};
++use crate::dom::medialist::MediaList;
++use crate::dom::node::virtualmethods::VirtualMethods;
++use crate::dom::node::{BindContext, ChildrenMutation, Node, NodeTraits, UnbindContext};
++use crate::dom::svg::svgelement::SVGElement;
++
++/// <https://svgwg.org/svg2-draft/styling.html#StyleElement>
++///
++/// (kweb) A `<style>` in an `<svg>`. Servo had no such element: the rules in it were
++/// not followed, and what they coloured was black.
++///
++/// It is the HTML `<style>` (`htmlstyleelement.rs`) with less around it: its text
++/// becomes a style sheet of the document (or of the shadow tree it is in), at the
++/// moment it is in the document and whenever its text changes. (The HTML one waits
++/// until the parser has closed the element. The HTML parser does not say when it
++/// closes an element of SVG, so this one cannot wait: a sheet that arrives in pieces is
++/// parsed once for each piece.) Not done: `@import` in it (Servo's loader of style
++/// sheets takes an HTML element), and `title` naming a set of style sheets to choose
++/// from.
++#[dom_struct]
++pub(crate) struct SVGStyleElement {
++    svgelement: SVGElement,
++    #[conditional_malloc_size_of]
++    #[no_trace]
++    stylesheet: DomRefCell<Option<Arc<Stylesheet>>>,
++    cssom_stylesheet: MutNullableDom<CSSStyleSheet>,
++    parser_inserted: Cell<bool>,
++}
++
++impl SVGStyleElement {
++    fn new_inherited(
++        local_name: LocalName,
++        prefix: Option<Prefix>,
++        document: &Document,
++        creator: ElementCreator,
++    ) -> SVGStyleElement {
++        SVGStyleElement {
++            svgelement: SVGElement::new_inherited_with_state(
++                ElementState::empty(),
++                local_name,
++                prefix,
++                document,
++            ),
++            stylesheet: DomRefCell::new(None),
++            cssom_stylesheet: MutNullableDom::new(None),
++            parser_inserted: Cell::new(creator.is_parser_created()),
++        }
++    }
++
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        local_name: LocalName,
++        prefix: Option<Prefix>,
++        document: &Document,
++        proto: Option<HandleObject>,
++        creator: ElementCreator,
++    ) -> DomRoot<SVGStyleElement> {
++        Node::reflect_node_with_proto(
++            cx,
++            Box::new(SVGStyleElement::new_inherited(
++                local_name, prefix, document, creator,
++            )),
++            document,
++            proto,
++        )
++    }
++
++    fn create_media_list(&self, text: &str) -> StyleMediaList {
++        MediaList::parse_media_list(text, &self.owner_window())
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#update-a-style-block>, which SVG takes
++    /// over for its own `<style>`.
++    fn update_a_style_block(&self, cx: &mut JSContext) {
++        self.remove_stylesheet(cx.no_gc());
++
++        let node = self.upcast::<Node>();
++        if !node.is_connected() {
++            return;
++        }
++
++        let mut type_attribute = self.Type();
++        type_attribute.make_ascii_lowercase();
++        if !type_attribute.is_empty() && type_attribute != "text/css" {
++            return;
++        }
++
++        let document = self.owner_document();
++        let global = &self.owner_global();
++        if global
++            .get_csp_list()
++            .should_elements_inline_type_behavior_be_blocked(
++                cx,
++                global,
++                self.upcast(),
++                InlineCheckType::Style,
++                &node.child_text_content().str(),
++                document.get_current_parser_line(),
++            )
++        {
++            return;
++        }
++
++        let text = node
++            .GetTextContent()
++            .expect("Element.textContent must be a string");
++        let shared_lock = document.style_shared_author_lock().clone();
++        let media = Arc::new(shared_lock.wrap(self.create_media_list(&self.Media().str())));
++        let contents = StylesheetContents::from_str(
++            &text.str(),
++            UrlExtraData(document.base_url().get_arc()),
++            Origin::Author,
++            &shared_lock,
++            None,
++            Some(self.owner_window().css_error_reporter()),
++            document.quirks_mode(),
++            AllowImportRules::Yes,
++            /* sanitized_output = */ None,
++        );
++        let sheet = Arc::new(Stylesheet {
++            contents: shared_lock.wrap(contents),
++            shared_lock,
++            media,
++            disabled: AtomicBool::new(false),
++        });
++
++        *self.stylesheet.safe_borrow_mut(cx.no_gc()) = Some(sheet.clone());
++        self.stylesheet_list_owner()
++            .add_owned_stylesheet(cx.no_gc(), self.upcast(), sheet);
++    }
++
++    pub(crate) fn get_stylesheet(&self) -> Option<Arc<Stylesheet>> {
++        self.stylesheet.borrow().clone()
++    }
++
++    pub(crate) fn get_cssom_stylesheet(
++        &self,
++        cx: &mut JSContext,
++    ) -> Option<DomRoot<CSSStyleSheet>> {
++        let element = self.upcast::<Element>();
++        self.get_stylesheet().map(|sheet| {
++            self.cssom_stylesheet.or_init(|| {
++                CSSStyleSheet::new(
++                    cx,
++                    &self.owner_window(),
++                    Some(element),
++                    DOMString::from_static("text/css"),
++                    None,
++                    sheet,
++                    None, // constructor_document
++                )
++            })
++        })
++    }
++
++    fn remove_stylesheet(&self, no_gc: &NoGC) {
++        if let Some(cssom_stylesheet) = self.cssom_stylesheet.get() {
++            cssom_stylesheet.set_owner_node(None);
++        }
++        self.cssom_stylesheet.set(None);
++        if let Some(sheet) = self.stylesheet.safe_borrow_mut(no_gc).take() {
++            self.stylesheet_list_owner().remove_stylesheet(
++                StylesheetSource::Element(Dom::from_ref(self.upcast())),
++                &sheet,
++            );
++        }
++    }
++}
++
++impl VirtualMethods for SVGStyleElement {
++    fn super_type(&self) -> Option<&dyn VirtualMethods> {
++        Some(self.upcast::<SVGElement>() as &dyn VirtualMethods)
++    }
++
++    fn children_changed(&self, cx: &mut JSContext, mutation: &ChildrenMutation) {
++        self.super_type().unwrap().children_changed(cx, mutation);
++        self.update_a_style_block(cx);
++    }
++
++    fn bind_to_tree(&self, cx: &mut JSContext, context: &BindContext) {
++        self.super_type().unwrap().bind_to_tree(cx, context);
++        self.update_a_style_block(cx);
++    }
++
++    fn unbind_from_tree(&self, cx: &mut JSContext, context: &UnbindContext) {
++        if let Some(s) = self.super_type() {
++            s.unbind_from_tree(cx, context);
++        }
++        self.update_a_style_block(cx);
++    }
++
++    fn attribute_mutated(
++        &self,
++        cx: &mut JSContext,
++        attr: AttrRef<'_>,
++        mutation: AttributeMutation,
++    ) {
++        if let Some(s) = self.super_type() {
++            s.attribute_mutated(cx, attr, mutation);
++        }
++
++        let node = self.upcast::<Node>();
++        if !(node.is_in_a_document_tree() || node.is_in_a_shadow_tree()) {
++            return;
++        }
++
++        if attr.name() == "type" {
++            if let AttributeMutation::Set(Some(old_value)) = mutation &&
++                **old_value == **attr.value()
++            {
++                return;
++            }
++            self.update_a_style_block(cx);
++        } else if attr.name() == "media" &&
++            let Some(ref stylesheet) = *self.stylesheet.safe_borrow_mut(cx.no_gc())
++        {
++            let shared_lock = node.owner_doc().style_shared_author_lock().clone();
++            let mut guard = shared_lock.write();
++            let media = stylesheet.media.write_with(&mut guard);
++            match mutation {
++                AttributeMutation::Set(_) => *media = self.create_media_list(&attr.value()),
++                AttributeMutation::Removed => *media = StyleMediaList::empty(),
++            };
++            self.owner_document().invalidate_stylesheets(cx.no_gc());
++        }
++    }
++}
++
++/// (What a loader of imported style sheets asks its element. Nothing is loaded for this
++/// element; it is here so that the document counts the element as the owner of its
++/// style sheet.)
++impl StylesheetOwner for SVGStyleElement {
++    fn increment_pending_loads_count(&self) {}
++
++    fn load_finished(&self, _succeeded: bool) -> Option<bool> {
++        None
++    }
++
++    fn parser_inserted(&self) -> bool {
++        self.parser_inserted.get()
++    }
++
++    fn potentially_render_blocking(&self) -> bool {
++        false
++    }
++
++    fn referrer_policy(&self, _cx: &mut JSContext) -> ReferrerPolicy {
++        ReferrerPolicy::EmptyString
++    }
++
++    fn set_origin_clean(&self, cx: &mut JSContext, origin_clean: bool) {
++        if let Some(stylesheet) = self.get_cssom_stylesheet(cx) {
++            stylesheet.set_origin_clean(origin_clean);
++        }
++    }
++}
++
++impl SVGStyleElementMethods<crate::DomTypeHolder> for SVGStyleElement {
++    /// <https://drafts.csswg.org/cssom/#dom-linkstyle-sheet>
++    fn GetSheet(&self, cx: &mut JSContext) -> Option<DomRoot<DOMStyleSheet>> {
++        self.get_cssom_stylesheet(cx).map(DomRoot::upcast)
++    }
++
++    /// <https://svgwg.org/svg2-draft/styling.html#__svg__SVGStyleElement__disabled>
++    fn Disabled(&self, cx: &mut JSContext) -> bool {
++        self.get_cssom_stylesheet(cx)
++            .is_some_and(|sheet| sheet.disabled())
++    }
++
++    /// <https://svgwg.org/svg2-draft/styling.html#__svg__SVGStyleElement__disabled>
++    fn SetDisabled(&self, cx: &mut JSContext, value: bool) {
++        if let Some(sheet) = self.get_cssom_stylesheet(cx) {
++            sheet.set_disabled(cx.no_gc(), value);
++        }
++    }
++
++    // <https://svgwg.org/svg2-draft/styling.html#__svg__SVGStyleElement__type>
++    make_getter!(Type, "type");
++    make_setter!(SetType, "type");
++
++    // <https://svgwg.org/svg2-draft/styling.html#__svg__SVGStyleElement__media>
++    make_getter!(Media, "media");
++    make_setter!(SetMedia, "media");
++
++    // <https://svgwg.org/svg2-draft/styling.html#__svg__SVGStyleElement__title>
++    make_getter!(Title, "title");
++    make_setter!(SetTitle, "title");
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgsvgelement.rs b/servo-script/dom/svg/svgsvgelement.rs
 --- a/servo-script/dom/svg/svgsvgelement.rs
 +++ b/servo-script/dom/svg/svgsvgelement.rs
-@@ -75,7 +75,9 @@
+@@ -21,8 +21,9 @@
+ 
+ use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
+ use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
++use crate::dom::bindings::codegen::Bindings::SVGSVGElementBinding::SVGSVGElementMethods;
+ use crate::dom::bindings::inheritance::Castable;
+-use crate::dom::bindings::root::{DomRoot, LayoutDom};
++use crate::dom::bindings::root::{DomRoot, LayoutDom, MutNullableDom};
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::document::Document;
+ use crate::dom::element::attributes::storage::AttrRef;
+@@ -32,7 +33,9 @@
+ use crate::dom::node::{
+     ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
+ };
++use crate::dom::svg::svganimatedrect::{SVGAnimatedRect, parse_view_box};
+ use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
++use crate::dom::svg::svgstyleelement::SVGStyleElement;
+ 
+ #[dom_struct]
+ pub(crate) struct SVGSVGElement {
+@@ -44,6 +47,8 @@
+     // on each layout and must be invalidated when the subtree changes.
+     #[no_trace]
+     cached_serialized_data_url: AtomicRefCell<Option<Result<ServoUrl, ()>>>,
++    /// (kweb) The `viewBox` attribute as an object.
++    view_box: MutNullableDom<SVGAnimatedRect>,
+ }
+ 
+ impl SVGSVGElement {
+@@ -56,6 +61,7 @@
+             svggraphicselement: SVGGraphicsElement::new_inherited(local_name, prefix, document),
+             uuid: Uuid::new_v4(),
+             cached_serialized_data_url: Default::default(),
++            view_box: Default::default(),
+         }
+     }
+ 
+@@ -75,7 +81,9 @@
          )
      }
  
@@ -6619,7 +8644,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document_fragment = self.owner_document().CreateDocumentFragment(cx);
          let cloned_node = Node::clone(
              cx,
-@@ -91,23 +93,264 @@
+@@ -91,23 +99,417 @@
          {
              error!("Unable to clone SVG tree");
              *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
@@ -6629,6 +8654,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
 +        self.write_styles_into_copy(cx, &cloned_node);
          self.process_use_elements(cx, &cloned_node);
++        // (kweb) The rules of a `<style>` in here are followed by the page's style
++        // engine and are in what was just written. The renderer would read them once
++        // more with a CSS of its own that knows no nested rules, `var()` or `calc()`:
++        // it took `display: none` of a nested rule for the whole picture's.
++        let style_elements: Vec<DomRoot<Node>> = cloned_node
++            .traverse_preorder(ShadowIncluding::No)
++            .filter(|node| node.is::<SVGStyleElement>())
++            .collect();
++        for style_element in style_elements {
++            style_element.remove_self(cx);
++        }
  
          let Ok(xml_source) = cloned_node.xml_serialize(TraversalScope::IncludeNode) else {
              *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
@@ -6678,8 +8714,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// property) came out black. The colours are written as sRGB, which is all the
 +    /// renderer reads.
 +    ///
-+    /// Not carried: `transform` and the like as CSS has them, and a paint or a marker
-+    /// that is a `url()` to another document.
++    /// Not carried: a paint or a marker that is a `url()` to another document.
 +    fn write_styles_into_copy(&self, cx: &mut JSContext, copy: &Node) {
 +        use std::fmt::Write;
 +
@@ -6875,6 +8910,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                }
 +            }
 +
++            // A transform that CSS gives something in the picture, as the attribute
++            // the renderer reads. (The `<svg>` itself is turned as a box of the page.)
++            if !is_root &&
++                let Some(transform) = self.transform_for_the_renderer(original, style)
++            {
++                copy.set_string_attribute(cx, &local_name!("transform"), DOMString::from(transform));
++            }
++
 +            // After what the markup has, so that this is what counts.
 +            let before = String::from(copy.get_string_attribute(&local_name!("style")));
 +            let whole = if before.trim().is_empty() {
@@ -6884,9 +8927,215 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            };
 +            copy.set_string_attribute(cx, &local_name!("style"), DOMString::from(whole));
 +        }
++    }
++
++    /// (kweb) What `transform`, `translate`, `rotate` and `scale` of CSS do to an
++    /// element in this `<svg>`, as the value of a `transform` attribute; `None` where
++    /// CSS sets none of them (what the markup has then stands), and for a transform in
++    /// three dimensions.
++    ///
++    /// The origin and percentages are of the box `transform-box` names: the view box
++    /// of this `<svg>` (`view-box`, the initial value, and `border-box`, `stroke-box`),
++    /// or the shape's own box (`fill-box`, `content-box`), which is known here for
++    /// `<circle>`, `<ellipse>`, `<rect>` and `<line>` with plain numbers; for another
++    /// element with `fill-box` nothing is written.
++    fn transform_for_the_renderer(
++        &self,
++        element: &Element,
++        style: &style::properties::ComputedValues,
++    ) -> Option<String> {
++        use app_units::Au;
++        use euclid::default::{Point2D, Rect, Size2D};
++        use style::values::computed::{Length, TransformBox};
++        use style::values::generics::transform::{
++            GenericRotate, GenericScale, GenericTranslate,
++        };
++
++        let box_style = style.get_box();
++        let list = &box_style.transform;
++        let rotate = style.get_rotate();
++        let scale = style.get_scale();
++        let translate = style.get_translate();
++        if list.0.is_empty() &&
++            matches!(rotate, GenericRotate::None) &&
++            matches!(scale, GenericScale::None) &&
++            matches!(translate, GenericTranslate::None)
++        {
++            return None;
++        }
++
++        let number = |of: &Element, name: LocalName| -> f32 {
++            of.get_attribute_string_value_with_namespace(&ns!(), &name)
++                .and_then(|text| text.trim().trim_end_matches("px").parse().ok())
++                .unwrap_or(0.)
++        };
++        // (x, y, width, height)
++        let (x, y, width, height) = match box_style.transform_box {
++            TransformBox::FillBox | TransformBox::ContentBox => match &**element.local_name() {
++                "circle" => {
++                    let r = number(element, local_name!("r"));
++                    (
++                        number(element, local_name!("cx")) - r,
++                        number(element, local_name!("cy")) - r,
++                        2. * r,
++                        2. * r,
++                    )
++                },
++                "ellipse" => {
++                    let rx = number(element, local_name!("rx"));
++                    let ry = number(element, local_name!("ry"));
++                    (
++                        number(element, local_name!("cx")) - rx,
++                        number(element, local_name!("cy")) - ry,
++                        2. * rx,
++                        2. * ry,
++                    )
++                },
++                "rect" => (
++                    number(element, local_name!("x")),
++                    number(element, local_name!("y")),
++                    number(element, local_name!("width")),
++                    number(element, local_name!("height")),
++                ),
++                "line" => {
++                    let (x1, y1) = (number(element, local_name!("x1")), number(element, local_name!("y1")));
++                    let (x2, y2) = (number(element, local_name!("x2")), number(element, local_name!("y2")));
++                    (x1.min(x2), y1.min(y2), (x1 - x2).abs(), (y1 - y2).abs())
++                },
++                _ => return None,
++            },
++            _ => {
++                let svg = self.upcast::<Element>();
++                match svg
++                    .get_attribute_string_value_with_namespace(&ns!(), &local_name!("viewBox"))
++                    .and_then(|text| parse_view_box(&text))
++                {
++                    Some([x, y, width, height]) => (x as f32, y as f32, width as f32, height as f32),
++                    None => (
++                        0.,
++                        0.,
++                        number(svg, local_name!("width")),
++                        number(svg, local_name!("height")),
++                    ),
++                }
++            },
++        };
++
++        let reference = Rect::new(
++            Point2D::new(Length::new(0.), Length::new(0.)),
++            Size2D::new(Length::new(width), Length::new(height)),
++        );
++        let (matrix, _) = list.to_transform_3d_matrix(Some(&reference)).ok()?;
++        if !matrix.is_2d() {
++            return None;
++        }
++        let origin = &box_style.transform_origin;
++        let origin_x = x + origin.horizontal.to_used_value(Au::from_f32_px(width)).to_f32_px();
++        let origin_y = y + origin.vertical.to_used_value(Au::from_f32_px(height)).to_f32_px();
++
++        let mut text = format!("translate({origin_x} {origin_y})");
++        match translate {
++            GenericTranslate::Translate(by_x, by_y, _) => {
++                text.push_str(&format!(
++                    " translate({} {})",
++                    by_x.resolve(Length::new(width)).px(),
++                    by_y.resolve(Length::new(height)).px()
++                ));
++            },
++            GenericTranslate::None => {},
++        }
++        match rotate {
++            GenericRotate::Rotate(angle) => {
++                text.push_str(&format!(" rotate({})", angle.degrees()));
++            },
++            GenericRotate::Rotate3D(..) => return None,
++            GenericRotate::None => {},
++        }
++        match scale {
++            GenericScale::Scale(by_x, by_y, _) => {
++                text.push_str(&format!(" scale({by_x} {by_y})"));
++            },
++            GenericScale::None => {},
++        }
++        text.push_str(&format!(
++            " matrix({} {} {} {} {} {}) translate({} {})",
++            matrix.m11, matrix.m12, matrix.m21, matrix.m22, matrix.m41, matrix.m42, -origin_x, -origin_y
++        ));
++        Some(text)
      }
  
      fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
+@@ -203,6 +605,15 @@
+     }
+ }
+ 
++impl SVGSVGElementMethods<crate::DomTypeHolder> for SVGSVGElement {
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGFitToViewBox__viewBox>
++    fn ViewBox(&self, cx: &mut JSContext) -> DomRoot<SVGAnimatedRect> {
++        let element = self.upcast::<Element>();
++        self.view_box
++            .or_init(|| SVGAnimatedRect::new(cx, element, local_name!("viewBox")))
++    }
++}
++
+ impl VirtualMethods for SVGSVGElement {
+     fn super_type(&self) -> Option<&dyn VirtualMethods> {
+         Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgsymbolelement.rs b/servo-script/dom/svg/svgsymbolelement.rs
+--- a/servo-script/dom/svg/svgsymbolelement.rs
++++ b/servo-script/dom/svg/svgsymbolelement.rs
+@@ -3,19 +3,25 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use dom_struct::dom_struct;
+-use html5ever::{LocalName, Prefix};
++use html5ever::{LocalName, Prefix, local_name};
++use js::context::JSContext;
+ use js::rust::HandleObject;
+ 
++use crate::dom::bindings::codegen::Bindings::SVGSymbolElementBinding::SVGSymbolElementMethods;
+ use crate::dom::bindings::inheritance::Castable;
+-use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
+ use crate::dom::document::Document;
++use crate::dom::element::Element;
+ use crate::dom::node::Node;
+ use crate::dom::node::virtualmethods::VirtualMethods;
++use crate::dom::svg::svganimatedrect::SVGAnimatedRect;
+ use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
+ 
+ #[dom_struct]
+ pub(crate) struct SVGSymbolElement {
+     svggraphicselement: SVGGraphicsElement,
++    /// (kweb) The `viewBox` attribute as an object.
++    view_box: MutNullableDom<SVGAnimatedRect>,
+ }
+ 
+ impl SVGSymbolElement {
+@@ -26,6 +32,7 @@
+     ) -> SVGSymbolElement {
+         SVGSymbolElement {
+             svggraphicselement: SVGGraphicsElement::new_inherited(local_name, prefix, document),
++            view_box: Default::default(),
+         }
+     }
+ 
+@@ -47,6 +54,15 @@
+     }
+ }
+ 
++impl SVGSymbolElementMethods<crate::DomTypeHolder> for SVGSymbolElement {
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGFitToViewBox__viewBox>
++    fn ViewBox(&self, cx: &mut JSContext) -> DomRoot<SVGAnimatedRect> {
++        let element = self.upcast::<Element>();
++        self.view_box
++            .or_init(|| SVGAnimatedRect::new(cx, element, local_name!("viewBox")))
++    }
++}
++
+ impl VirtualMethods for SVGSymbolElement {
+     fn super_type(&self) -> Option<&dyn VirtualMethods> {
+         Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgtextcontentelement.rs b/servo-script/dom/svg/svgtextcontentelement.rs
 --- a/servo-script/dom/svg/svgtextcontentelement.rs
 +++ b/servo-script/dom/svg/svgtextcontentelement.rs
@@ -7001,14 +9250,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/mod.rs b/servo-script/dom/window/mod.rs
 --- a/servo-script/dom/window/mod.rs
 +++ b/servo-script/dom/window/mod.rs
-@@ -8,6 +8,7 @@
+@@ -8,8 +8,10 @@
  mod layout_image;
  pub(crate) mod location;
  pub(crate) mod screen;
 +pub(crate) mod scroll_snap;
  pub(crate) mod scrolling_box;
  pub(crate) mod useractivation;
++pub(crate) mod viewport;
  #[allow(clippy::module_inception, reason = "The interface name is Window")]
+ pub(crate) mod window;
+ pub(crate) mod windowproxy;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/scrolling_box.rs b/servo-script/dom/window/scrolling_box.rs
 --- a/servo-script/dom/window/scrolling_box.rs
 +++ b/servo-script/dom/window/scrolling_box.rs
@@ -7424,6 +9676,52 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/viewport.rs b/servo-script/dom/window/viewport.rs
+--- a/servo-script/dom/window/viewport.rs
++++ b/servo-script/dom/window/viewport.rs
+@@ -0,0 +1,42 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::jsval::NullValue;
++use js::rust::MutableHandleValue;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::ViewportBinding::ViewportMethods;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::window::Window;
++
++/// <https://drafts.csswg.org/css-viewport-1/#the-viewport-interface>
++///
++/// (kweb) `window.viewport`: how a window is divided where a screen folds or is two.
++/// A window of Kite is on one screen in one piece, which this says by having no
++/// segments.
++#[dom_struct]
++pub(crate) struct Viewport {
++    reflector_: Reflector,
++}
++
++impl Viewport {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window) -> DomRoot<Viewport> {
++        reflect_dom_object(
++            cx,
++            Box::new(Viewport {
++                reflector_: Reflector::new(),
++            }),
++            window,
++        )
++    }
++}
++
++impl ViewportMethods<crate::DomTypeHolder> for Viewport {
++    /// <https://drafts.csswg.org/css-viewport-1/#dom-viewport-segments>
++    fn Segments(&self, mut retval: MutableHandleValue) {
++        retval.set(NullValue())
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/window.rs b/servo-script/dom/window/window.rs
 --- a/servo-script/dom/window/window.rs
 +++ b/servo-script/dom/window/window.rs
@@ -7528,7 +9826,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -863,6 +917,23 @@
+@@ -492,6 +546,9 @@
+     /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
+     visual_viewport: MutNullableDom<VisualViewport>,
+ 
++    /// (kweb) <https://drafts.csswg.org/css-viewport-1/#dom-window-viewport>
++    viewport: MutNullableDom<crate::dom::window::viewport::Viewport>,
++
+     /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
+     has_changed_visual_viewport_dimension: Cell<bool>,
+ 
+@@ -863,6 +920,23 @@
          &self.paint_api
      }
  
@@ -7552,7 +9860,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -1692,7 +1763,15 @@
+@@ -1692,7 +1766,15 @@
              return None;
          }
          // Step 7.
@@ -7569,7 +9877,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -2631,11 +2710,218 @@
+@@ -1897,6 +1979,12 @@
+         Some(self.get_or_init_visual_viewport(cx))
+     }
+ 
++    /// (kweb) <https://drafts.csswg.org/css-viewport-1/#dom-window-viewport>
++    fn Viewport(&self, cx: &mut JSContext) -> DomRoot<crate::dom::window::viewport::Viewport> {
++        self.viewport
++            .or_init(|| crate::dom::window::viewport::Viewport::new(cx, self))
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
+     fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
+         base64_btoa(btoa)
+@@ -2631,11 +2719,218 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -7790,7 +10111,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2827,6 +3113,7 @@
+@@ -2827,6 +3122,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -7798,7 +10119,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2888,6 +3175,34 @@
+@@ -2888,6 +3184,34 @@
  
          document.update_animations_post_reflow();
  
@@ -7833,7 +10154,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3382,25 @@
+@@ -3067,6 +3391,25 @@
          );
      }
  
@@ -7859,7 +10180,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3162,6 +3496,41 @@
+@@ -3162,6 +3505,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -7901,7 +10222,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3991,9 +4360,14 @@
+@@ -3991,9 +4369,14 @@
  
          for node in pending_svg_element_for_serialization.into_iter() {
              let node = unsafe { from_untrusted_node_address(node) };
@@ -7919,7 +10240,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -4211,8 +4585,13 @@
+@@ -4211,8 +4594,13 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -7933,7 +10254,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4224,6 +4603,9 @@
+@@ -4224,6 +4612,9 @@
              exists_mut_observer: Cell::new(false),
              paint_api,
              user_scripts,
@@ -7943,6 +10264,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              player_context,
              throttled: Cell::new(false),
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
+@@ -4235,6 +4626,7 @@
+             script_window_proxies: ScriptThread::window_proxies(),
+             has_pending_screenshot_readiness_request: Default::default(),
+             visual_viewport: Default::default(),
++            viewport: Default::default(),
+             weak_script_thread,
+             has_changed_visual_viewport_dimension: Default::default(),
+             pending_media_query_evaluation: Default::default(),
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worlds.rs b/servo-script/dom/worlds.rs
 --- a/servo-script/dom/worlds.rs
 +++ b/servo-script/dom/worlds.rs
@@ -8269,7 +10598,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::mime::{APPLICATION, CHARSET, MimeExt, TEXT, XML};
  use crate::navigation::{InProgressLoad, NavigationListener};
  use crate::realms::enter_auto_realm;
-@@ -2022,6 +2023,10 @@
+@@ -1166,7 +1167,11 @@
+             // trigger new reasons for updating the rendering don't get lost.
+             document.clear_rendering_update_reasons();
+ 
+-            // TODO(#31581): The steps in the "Revealing the document" section need to be implemented
++            // (kweb) "Revealing the document": `pagereveal`, the first time.
++            document.reveal(cx);
++
++            // TODO(#31581): The rest of the steps in the "Revealing the document" section
++            // need to be implemented
+             // `process_pending_input_events` handles the focusing steps as well as other events
+             // from `Paint`.
+ 
+@@ -2022,6 +2027,10 @@
              return;
          };
  
@@ -8280,7 +10622,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.profile_event(
              ScriptThreadEventCategory::SetScrollState,
              Some(pipeline_id),
-@@ -2032,6 +2037,9 @@
+@@ -2032,6 +2041,9 @@
              },
          );
  
@@ -8290,7 +10632,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          window
              .Document()
              .event_handler()
-@@ -3638,6 +3646,14 @@
+@@ -3638,6 +3650,14 @@
              Some(final_url.clone()),
          );
  
@@ -8305,7 +10647,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +3672,12 @@
+@@ -3656,6 +3676,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -8318,7 +10660,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -4616,18 +4638,53 @@
+@@ -4616,18 +4642,53 @@
              return;
          };
  

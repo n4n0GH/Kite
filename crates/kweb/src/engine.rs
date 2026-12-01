@@ -146,6 +146,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // mode, and nothing reads the text that `content` gives for its pictures aloud.
     stylo_static_prefs::set_pref!("layout.css.forced-color-adjust.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.content.alt-text.enabled", true);
+    // (The rules in an `@page` rule for a page's margins: read like the rule itself.
+    // Nothing is printed here.)
+    stylo_static_prefs::set_pref!("layout.css.margin-rules.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.starting-style-at-rules.enabled", true);
 

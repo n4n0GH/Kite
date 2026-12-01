@@ -160,6 +160,19 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   by rules, `currentColor`, custom properties, `display: none`, also when a class or a
   state changes them. Servo draws only what is written as attributes: GitHub's icons
   and logo were black or missing.
+- A `<style>` inside an `<svg>` in a page is followed (`svgstyle2.html`), a
+  `transform` that CSS gives a shape in an `<svg>` turns it (`svgtransform.html`), and
+  an SVG picture keeps its shape in a box of another shape, as its
+  `preserveAspectRatio` says (`svgfit.html`): Servo stretched it. browserscore.dev's
+  rings are round and start at the top.
+- `@counter-style` (`counterstyle.html`): a page's own ways of numbering, for list
+  markers and `counter()`, with every system, `range`, `pad`, `negative`, `prefix`,
+  `suffix`, `fallback`, and `CSSCounterStyleRule`.
+- `1lh` is the height of a line also where no `line-height` is set (`lh2.html`; it
+  was 0), `Animation.commitStyles()`, the `pagereveal` event, `window.viewport`.
+- `viewBox` of an `<svg>`, a `<symbol>` and a `<pattern>` as an object
+  (`viewbox.html`): `svg.viewBox.baseVal` is a rectangle that is read from the
+  attribute and writes it. browserscore.dev makes its tab icon with it.
 - A flex container's own width is worked out as Chrome and Firefox do it (the
   standard's "Web-compatible" algorithm; `flexmin.html`), and a `console.log` of a
   large object is cut short: the two things that kept browserscore.dev from working.
@@ -394,7 +407,7 @@ kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 wit
 |---|---|---|---|
 | [css3test.com](https://css3test.com) | Whether a property, value, selector or at-rule is *read*, for 1,262 features of 140 specifications of the W3C's CSS working group, drafts no browser has among them. Nothing about whether it is drawn right | 48 % (47 % before that day's work) | — |
 | The HTML standard's own interface test, `html/dom/idlharness` of the Web Platform Tests (the test suite kept with the WHATWG's and W3C's standards) | Whether every interface, property and method the HTML standard defines is there, of the right kind: 6,154 checks | 5,339 (87 %); before that day's work 5,056 (82 %) | Servo's nightly as published on wpt.fyi: 5,287 (86 %). Chrome 158: 5,885 (96 %) |
-| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 55 % (901 features) on 2026-12-01; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
+| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 58 % (943 of 1,630 features) on 2026-12-01; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
 | [html5test.com](https://html5test.com) | 555 points for a list of features drawn up until 2016, standards of then and proposals that have since been dropped among them (HTML imports, `registerElement`, Web SQL, the application cache) | 395 | Not kept up: not a measure of today's standard |
 
 The whole of the Web Platform Tests was not run on kweb. What wpt.fyi publishes for
@@ -438,6 +451,15 @@ What is missing, of what pages meet:
   `text-wrap: balance`; hyphenation; `::first-line`; `@counter-style`; the typed object
   model (`attributeStyleMap`); `overscroll-behavior`; `background-clip: text`;
   `text-emphasis`; `appearance` and `accent-color`; `resize`.
+- **SVG:** a picture that is an SVG file (`<img>`, a background, a tab icon) is
+  drawn by the SVG renderer, which follows simple rules in the file's `<style>` and
+  neither nested rules nor `var()` nor `calc()`: what such rules colour is black.
+  browserscore.dev's tab icon, a ring with the score, is a black disc for that reason
+  (`favring.html`). An `<svg>` in a page has none of this trouble: its `<style>` is
+  followed by the page's own style engine. `@import` in such a `<style>` is not
+  followed. An `<svg>` in a page without a `viewBox` is stretched to its box where it
+  should not be scaled at all. Of the SVG object model there is little: lengths of a
+  `<rect>`, `viewBox`, no `preserveAspectRatio`, no transforms.
 
 One rule kweb keeps: a property, selector or interface is switched on when the engine
 does what it says, not to score. A page that asks "can you do this" (`@supports`,
@@ -449,7 +471,8 @@ of forced colours, hints the browser may pass over): those are read and do nothi
 
 Of the 1,404 features it tests one by one, kweb passed 655 and Chromium (QtWebEngine)
 882; 272 passed in Chromium and not in kweb. After the work of 2026-11-29 to 12-01
-kweb passes 739, with none lost, and 190 are left that Chromium has. What was added
+kweb passed 739, with none lost; after a second round on 2026-12-01 it passes 755,
+and 174 are left that Chromium has. What was added
 (`crates/kweb/servo-patches/README.md` has each with its files):
 
 | | What | Left out |
@@ -458,6 +481,9 @@ kweb passes 739, with none lost, and 190 are left that Chromium has. What was ad
 | Scroll snap | `scroll-snap-type`, `-align`, `-stop`, `scroll-margin`, `scroll-padding`: scrolls by scripts, the wheel and the keyboard come to rest at snap positions | Snapping again when content changes; vertical writing modes |
 | Smooth scrolling | `scroll-behavior: smooth` and `behavior: "smooth"`, switched by Kite's "Smooth scrolling" | Scroll promises |
 | Containment | `contain`, `content-visibility`, `contain-intrinsic-size`; query containers have their own formatting context | `content-visibility: auto` skips nothing (it may); overflow of a box with layout containment |
+| Counter styles | `@counter-style` and `CSSCounterStyleRule` | `speak-as`; symbols that are pictures |
+| Second round | `Animation.commitStyles()`, `AnimationTimeline.duration`, `window.viewport`, `pagereveal` and `PageRevealEvent`, `ContentVisibilityAutoStateChangeEvent`; read with no effect: `orphans`, `widows`, `overflow-anchor`, `color-rendering`, `break-before`/`-after` with `column`, `avoid-column`, `avoid-page`, `recto`, `verso`, `forced-color-adjust: preserve-parent-color`, `pointer-events: bounding-box` | Paint worklets (Servo loads them and draws nothing: left off); snap events |
+| Page rules | `@page` with its selectors, `size`, `page-orientation`, the rules for a page's margins (`@top-left` and the like), the `page` property, `CSSPageRule`, `CSSPageDescriptors`, `CSSMarginRule`: read, kept and shown to scripts, with no effect, since nothing is printed | `marks`, `bleed` |
 | Counters | `counter()`, `counters()`, `counter-reset`, `counter-increment`, `counter-set` | `@counter-style` |
 | SVG in a page | `paint-order`, `clip-rule`, markers, `text-anchor`, `vector-effect`, `stop-color` and their like, as CSS and as attributes | `transform` set by CSS on what is in an `<svg>` |
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |

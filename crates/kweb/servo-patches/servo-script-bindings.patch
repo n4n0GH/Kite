@@ -1,12 +1,30 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/Bindings.conf b/servo-script-bindings/codegen/Bindings.conf
 --- a/servo-script-bindings/codegen/Bindings.conf
 +++ b/servo-script-bindings/codegen/Bindings.conf
-@@ -183,8 +183,12 @@
+@@ -183,8 +183,30 @@
      'cx': ['Style'],
  },
  
 +'CSSImportRule': {
 +    'cx': ['Media', 'GetStyleSheet'],
++},
++
++'CSSCounterStyleRule': {
++    'no_gc': ['SetName', 'SetSystem', 'SetSymbols', 'SetAdditiveSymbols', 'SetNegative', 'SetPrefix', 'SetSuffix', 'SetRange', 'SetPad', 'SetSpeakAs', 'SetFallback'],
++},
++
++'CSSMarginRule': {
++    'cx': ['Style'],
++},
++
++'CSSPageDescriptors': {
++    'implicitCxSetters': True,
++    'cx': ['Length'],
++},
++
++'CSSPageRule': {
++    'cx': ['Style'],
++    'no_gc': ['SetSelectorText'],
 +},
 +
  'CSSKeyframesRule': {
@@ -15,7 +33,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['AppendRule', 'SetName'],
  },
  
-@@ -730,7 +734,7 @@
+@@ -380,7 +402,7 @@
+     'cx': ['FromRect', 'FromQuad', 'GetBounds'],
+ },
+ 'DOMRect': {
+-    'cx': ['FromRect'],
++    'cx': ['FromRect', 'SetX', 'SetY', 'SetWidth', 'SetHeight'],
+ },
+ 'DOMRectReadOnly': {
+     'cx': ['FromRect'],
+@@ -730,7 +752,7 @@
  },
  
  'HTMLImageElement': {
@@ -24,19 +51,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'HTMLInputElement': {
-@@ -900,6 +904,11 @@
+@@ -900,6 +922,11 @@
      'cx': ['GetKeyframes', 'SetKeyframes']
  },
  
 +'Animation': {
-+    'cx': ['SetEffect', 'SetStartTime', 'SetCurrentTime', 'SetPlaybackRate', 'UpdatePlaybackRate', 'Cancel', 'Finish', 'Play', 'Pause', 'Reverse'],
++    'cx': ['SetEffect', 'SetStartTime', 'SetCurrentTime', 'SetPlaybackRate', 'UpdatePlaybackRate', 'Cancel', 'Finish', 'Play', 'Pause', 'Reverse', 'CommitStyles'],
 +    'cx_no_gc': ['Ready', 'Finished'],
 +},
 +
  'LargestContentfulPaint': {
      'cx': ['PaintTime', 'GetPresentationTime', 'LoadTime', 'RenderTime'],
      'no_gc': ['GetElement', 'Id'],
-@@ -935,6 +944,10 @@
+@@ -935,6 +962,10 @@
      'cx': ['GetMetadata'],
  },
  
@@ -47,12 +74,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -989,7 +1002,20 @@
+@@ -989,7 +1020,40 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
 +'SVGAnimatedLength': {
 +    'cx': ['BaseVal', 'AnimVal'],
++},
++
++'SVGAnimatedRect': {
++    'cx': ['BaseVal', 'AnimVal'],
++},
++
++'SVGPatternElement': {
++    'cx': ['ViewBox'],
++},
++
++'SVGSVGElement': {
++    'cx': ['ViewBox'],
++},
++
++'SVGStyleElement': {
++    'cx': ['GetSheet', 'Disabled'],
++},
++
++'SVGSymbolElement': {
++    'cx': ['ViewBox'],
 +},
 +
 +'SVGLength': {
@@ -68,7 +115,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1204,6 +1230,10 @@
+@@ -1204,6 +1268,10 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -79,6 +126,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'SVGElement': {
      'cx': ['Blur', 'Focus', 'Style'],
  },
+@@ -1472,6 +1540,7 @@
+         'GetSelection',
+         'GetSessionStorage',
+         'GetVisualViewport',
++        'Viewport',
+         'History',
+         'Location',
+         'MatchMedia',
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/interface.rs b/servo-script-bindings/interface.rs
 --- a/servo-script-bindings/interface.rs
 +++ b/servo-script-bindings/interface.rs
@@ -171,6 +226,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  double? currentTime = null;
 +  double? timelineTime = null;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AnimationTimeline.webidl b/servo-script-bindings/webidls/AnimationTimeline.webidl
+--- a/servo-script-bindings/webidls/AnimationTimeline.webidl
++++ b/servo-script-bindings/webidls/AnimationTimeline.webidl
+@@ -6,4 +6,6 @@
+ [Exposed=Window]
+ interface AnimationTimeline {
+   readonly attribute double? currentTime;
++  // (kweb) https://drafts.csswg.org/web-animations-2/#dom-animationtimeline-duration
++  readonly attribute double? duration;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Animation.webidl b/servo-script-bindings/webidls/Animation.webidl
 --- a/servo-script-bindings/webidls/Animation.webidl
 +++ b/servo-script-bindings/webidls/Animation.webidl
@@ -221,12 +286,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  undefined reverse();
 +  undefined persist();
    // [CEReactions]
-   // undefined commitStyles();
+-  // undefined commitStyles();
++  [Throws] undefined commitStyles(); // (kweb)
  };
 +
 +enum AnimationPlayState { "idle", "running", "paused", "finished" };
 +enum AnimationReplaceState { "active", "removed", "persisted" };
 +
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ContentVisibilityAutoStateChangeEvent.webidl b/servo-script-bindings/webidls/ContentVisibilityAutoStateChangeEvent.webidl
+--- a/servo-script-bindings/webidls/ContentVisibilityAutoStateChangeEvent.webidl
++++ b/servo-script-bindings/webidls/ContentVisibilityAutoStateChangeEvent.webidl
+@@ -0,0 +1,15 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.csswg.org/css-contain-2/#content-visibility-auto-state-change
++// (kweb)
++[Exposed=Window]
++interface ContentVisibilityAutoStateChangeEvent : Event {
++  [Throws] constructor(DOMString type, optional ContentVisibilityAutoStateChangeEventInit eventInitDict = {});
++  readonly attribute boolean skipped;
++};
++
++dictionary ContentVisibilityAutoStateChangeEventInit : EventInit {
++  boolean skipped = false;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSContainerRule.webidl b/servo-script-bindings/webidls/CSSContainerRule.webidl
 --- a/servo-script-bindings/webidls/CSSContainerRule.webidl
 +++ b/servo-script-bindings/webidls/CSSContainerRule.webidl
@@ -240,6 +325,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +interface CSSContainerRule : CSSConditionRule {
 +    readonly attribute DOMString containerName;
 +    readonly attribute DOMString containerQuery;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSCounterStyleRule.webidl b/servo-script-bindings/webidls/CSSCounterStyleRule.webidl
+--- a/servo-script-bindings/webidls/CSSCounterStyleRule.webidl
++++ b/servo-script-bindings/webidls/CSSCounterStyleRule.webidl
+@@ -0,0 +1,25 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.csswg.org/css-counter-styles-3/#the-csscounterstylerule-interface
++// (kweb)
++[Exposed=Window]
++interface CSSCounterStyleRule : CSSRule {
++  attribute CSSOMString name;
++  attribute CSSOMString system;
++  attribute CSSOMString symbols;
++  attribute CSSOMString additiveSymbols;
++  attribute CSSOMString negative;
++  attribute CSSOMString prefix;
++  attribute CSSOMString suffix;
++  attribute CSSOMString range;
++  attribute CSSOMString pad;
++  attribute CSSOMString speakAs;
++  attribute CSSOMString fallback;
++};
++
++// https://drafts.csswg.org/css-counter-styles-3/#extensions-to-cssrule-interface
++partial interface CSSRule {
++  const unsigned short COUNTER_STYLE_RULE = 11;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSImportRule.webidl b/servo-script-bindings/webidls/CSSImportRule.webidl
 --- a/servo-script-bindings/webidls/CSSImportRule.webidl
@@ -282,6 +396,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
    undefined            appendRule(DOMString rule);
    undefined            deleteRule(DOMString select);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSMarginRule.webidl b/servo-script-bindings/webidls/CSSMarginRule.webidl
+--- a/servo-script-bindings/webidls/CSSMarginRule.webidl
++++ b/servo-script-bindings/webidls/CSSMarginRule.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.csswg.org/cssom/#the-cssmarginrule-interface
++// (kweb)
++[Exposed=Window]
++interface CSSMarginRule : CSSRule {
++  readonly attribute CSSOMString name;
++  [SameObject, PutForwards=cssText] readonly attribute CSSStyleDeclaration style;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSPageDescriptors.webidl b/servo-script-bindings/webidls/CSSPageDescriptors.webidl
+--- a/servo-script-bindings/webidls/CSSPageDescriptors.webidl
++++ b/servo-script-bindings/webidls/CSSPageDescriptors.webidl
+@@ -0,0 +1,13 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.csswg.org/cssom/#csspagedescriptors
++// (kweb) What an `@page` rule has beside the properties every rule has. (`marks` and
++// `bleed` are not read.)
++[Exposed=Window]
++interface CSSPageDescriptors : CSSStyleDeclaration {
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString size;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString pageOrientation;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString page-orientation;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSPageRule.webidl b/servo-script-bindings/webidls/CSSPageRule.webidl
+--- a/servo-script-bindings/webidls/CSSPageRule.webidl
++++ b/servo-script-bindings/webidls/CSSPageRule.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.csswg.org/cssom/#the-csspagerule-interface
++// (kweb)
++[Exposed=Window]
++interface CSSPageRule : CSSGroupingRule {
++  attribute CSSOMString selectorText;
++  [SameObject, PutForwards=cssText] readonly attribute CSSPageDescriptors style;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSScopeRule.webidl b/servo-script-bindings/webidls/CSSScopeRule.webidl
 --- a/servo-script-bindings/webidls/CSSScopeRule.webidl
 +++ b/servo-script-bindings/webidls/CSSScopeRule.webidl
@@ -943,6 +1104,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Throws] undefined clearLiveSeekableRange();
 +  static boolean isTypeSupported(DOMString type);
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PageRevealEvent.webidl b/servo-script-bindings/webidls/PageRevealEvent.webidl
+--- a/servo-script-bindings/webidls/PageRevealEvent.webidl
++++ b/servo-script-bindings/webidls/PageRevealEvent.webidl
+@@ -0,0 +1,15 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://html.spec.whatwg.org/multipage/#the-pagerevealevent-interface
++// (kweb)
++[Exposed=Window]
++interface PageRevealEvent : Event {
++  [Throws] constructor(DOMString type, optional PageRevealEventInit eventInitDict = {});
++  readonly attribute /* ViewTransition? */ any viewTransition;
++};
++
++dictionary PageRevealEventInit : EventInit {
++  /* ViewTransition? */ any viewTransition = null;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SourceBufferList.webidl b/servo-script-bindings/webidls/SourceBufferList.webidl
 --- a/servo-script-bindings/webidls/SourceBufferList.webidl
 +++ b/servo-script-bindings/webidls/SourceBufferList.webidl
@@ -1022,6 +1202,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [SameObject] readonly attribute SVGLength baseVal;
 +  [SameObject] readonly attribute SVGLength animVal;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedRect.webidl b/servo-script-bindings/webidls/SVGAnimatedRect.webidl
+--- a/servo-script-bindings/webidls/SVGAnimatedRect.webidl
++++ b/servo-script-bindings/webidls/SVGAnimatedRect.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedRect
++// (kweb)
++[Exposed=Window]
++interface SVGAnimatedRect {
++  [SameObject] readonly attribute DOMRect baseVal;
++  [SameObject] readonly attribute DOMRectReadOnly animVal;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFitToViewBox.webidl b/servo-script-bindings/webidls/SVGFitToViewBox.webidl
+--- a/servo-script-bindings/webidls/SVGFitToViewBox.webidl
++++ b/servo-script-bindings/webidls/SVGFitToViewBox.webidl
+@@ -0,0 +1,10 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGFitToViewBox
++// (kweb)
++interface mixin SVGFitToViewBox {
++  [SameObject] readonly attribute SVGAnimatedRect viewBox;
++  //[SameObject] readonly attribute SVGAnimatedPreserveAspectRatio preserveAspectRatio;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGLength.webidl b/servo-script-bindings/webidls/SVGLength.webidl
 --- a/servo-script-bindings/webidls/SVGLength.webidl
 +++ b/servo-script-bindings/webidls/SVGLength.webidl
@@ -1054,6 +1263,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Throws] undefined newValueSpecifiedUnits(unsigned short unitType, float valueInSpecifiedUnits);
 +  [Throws] undefined convertToSpecifiedUnits(unsigned short unitType);
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGPatternElement.webidl b/servo-script-bindings/webidls/SVGPatternElement.webidl
+--- a/servo-script-bindings/webidls/SVGPatternElement.webidl
++++ b/servo-script-bindings/webidls/SVGPatternElement.webidl
+@@ -14,5 +14,5 @@
+   //[SameObject] readonly attribute SVGAnimatedLength height;
+ };
+ 
+-// SVGPatternElement includes SVGFitToViewBox;
++SVGPatternElement includes SVGFitToViewBox; // (kweb: the viewBox of it)
+ // SVGPatternElement includes SVGURIReference;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGRectElement.webidl b/servo-script-bindings/webidls/SVGRectElement.webidl
 --- a/servo-script-bindings/webidls/SVGRectElement.webidl
 +++ b/servo-script-bindings/webidls/SVGRectElement.webidl
@@ -1074,6 +1293,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [SameObject] readonly attribute SVGAnimatedLength rx;
 +  [SameObject] readonly attribute SVGAnimatedLength ry;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGStyleElement.webidl b/servo-script-bindings/webidls/SVGStyleElement.webidl
+--- a/servo-script-bindings/webidls/SVGStyleElement.webidl
++++ b/servo-script-bindings/webidls/SVGStyleElement.webidl
+@@ -0,0 +1,15 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/styling.html#InterfaceSVGStyleElement
++// (kweb)
++[Exposed=Window]
++interface SVGStyleElement : SVGElement {
++  attribute DOMString type;
++  attribute DOMString media;
++  attribute DOMString title;
++  attribute boolean disabled;
++};
++
++SVGStyleElement includes LinkStyle;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGSVGElement.webidl b/servo-script-bindings/webidls/SVGSVGElement.webidl
+--- a/servo-script-bindings/webidls/SVGSVGElement.webidl
++++ b/servo-script-bindings/webidls/SVGSVGElement.webidl
+@@ -40,6 +40,6 @@
+   //void forceRedraw();
+ };
+ 
+-//SVGSVGElement includes SVGFitToViewBox;
++SVGSVGElement includes SVGFitToViewBox; // (kweb: the viewBox of it)
+ //SVGSVGElement includes SVGZoomAndPan;
+ //SVGSVGElement includes WindowEventHandlers;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGSymbolElement.webidl b/servo-script-bindings/webidls/SVGSymbolElement.webidl
+--- a/servo-script-bindings/webidls/SVGSymbolElement.webidl
++++ b/servo-script-bindings/webidls/SVGSymbolElement.webidl
+@@ -7,4 +7,4 @@
+ interface SVGSymbolElement : SVGGraphicsElement {
+ };
+ 
+-//SVGSymbolElement includes SVGFitToViewBox;
++SVGSymbolElement includes SVGFitToViewBox; // (kweb: the viewBox of it)
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGTextContentElement.webidl b/servo-script-bindings/webidls/SVGTextContentElement.webidl
 --- a/servo-script-bindings/webidls/SVGTextContentElement.webidl
 +++ b/servo-script-bindings/webidls/SVGTextContentElement.webidl
@@ -1099,3 +1357,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    static undefined revokeObjectURL(DOMString url);
  
    USVString toJSON();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Viewport.webidl b/servo-script-bindings/webidls/Viewport.webidl
+--- a/servo-script-bindings/webidls/Viewport.webidl
++++ b/servo-script-bindings/webidls/Viewport.webidl
+@@ -0,0 +1,10 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.csswg.org/css-viewport-1/#the-viewport-interface
++// (kweb)
++[Exposed=Window]
++interface Viewport {
++  readonly attribute /* FrozenArray<DOMRect>? */ any segments;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Window.webidl b/servo-script-bindings/webidls/Window.webidl
+--- a/servo-script-bindings/webidls/Window.webidl
++++ b/servo-script-bindings/webidls/Window.webidl
+@@ -101,6 +101,8 @@
+   [Exposed=(Window), NewObject] MediaQueryList matchMedia(DOMString query);
+   [SameObject, Replaceable] readonly attribute Screen screen;
+   [Pref="dom_visual_viewport_enabled", SameObject, Replaceable] readonly attribute VisualViewport? visualViewport;
++  // (kweb) https://drafts.csswg.org/css-viewport-1/#dom-window-viewport
++  [SameObject, Replaceable] readonly attribute Viewport viewport;
+ 
+   // browsing context
+   undefined moveTo(long x, long y);

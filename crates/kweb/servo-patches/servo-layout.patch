@@ -270,6 +270,290 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        }
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/counter_styles.rs b/servo-layout/counter_styles.rs
+--- a/servo-layout/counter_styles.rs
++++ b/servo-layout/counter_styles.rs
+@@ -0,0 +1,280 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `@counter-style`: the ways of numbering a page makes for itself
++//! (<https://drafts.csswg.org/css-counter-styles-3/>), for the markers of lists and
++//! for `counter()` and `counters()`.
++//!
++//! The style engine reads the rules (it did so for Firefox only) and keeps them by
++//! name. This writes a number as a rule says: its system (cyclic, fixed, symbolic,
++//! alphabetic, numeric, additive, or `extends` another style, one of the built-in ones
++//! as well), its range, `pad`, `negative` and `fallback`, and for a marker `prefix`
++//! and `suffix`.
++//!
++//! Not done: `speak-as` (nothing reads a page aloud here), and a symbol that is a
++//! picture (no browser has those).
++
++use style::counter_style::{CounterBound, CounterStyleRule, Symbol, System};
++use style::shared_lock::Locked;
++use stylo_atoms::Atom;
++
++use crate::context::LayoutContext;
++
++/// How deep `extends` and `fallback` are followed: a ring of them ends in decimal.
++const DEPTH: u32 = 8;
++
++fn rule(context: &LayoutContext, name: &Atom) -> Option<servo_arc::Arc<Locked<CounterStyleRule>>> {
++    let guard = context.style_context.guards.author;
++    context
++        .style_context
++        .stylist
++        .iter_extra_data_origins_rev()
++        .find_map(|(data, _)| data.counter_styles.get(name).cloned())
++        // (One without the symbols its system needs defines no counter style.)
++        .filter(|rule| rule.read_with(guard).defines_a_counter_style())
++}
++
++/// Whether the page has a rule for a counter style of this name.
++pub(crate) fn is_defined(context: &LayoutContext, name: &Atom) -> bool {
++    rule(context, name).is_some()
++}
++
++fn text(symbol: &Symbol) -> String {
++    match symbol {
++        Symbol::String(string) => string.to_string(),
++        Symbol::Ident(ident) => ident.0.to_string(),
++    }
++}
++
++/// A counter style with what it takes over from the one it extends filled in.
++struct Style {
++    /// What writes the number: a system of the rule's own, or a built-in style.
++    system: Base,
++    symbols: Vec<String>,
++    additive: Vec<(i32, String)>,
++    negative: (String, String),
++    prefix: String,
++    suffix: String,
++    /// The ranges it can write; `None` for `auto`, which goes by the system.
++    range: Option<Vec<(Option<i32>, Option<i32>)>>,
++    pad: (i32, String),
++    fallback: Atom,
++}
++
++enum Base {
++    Own(System),
++    BuiltIn(Atom),
++}
++
++fn resolve(context: &LayoutContext, name: &Atom, depth: u32) -> Style {
++    let built_in = |name: &Atom| Style {
++        system: Base::BuiltIn(name.clone()),
++        symbols: vec![],
++        additive: vec![],
++        negative: ("-".into(), String::new()),
++        prefix: String::new(),
++        suffix: crate::lists::built_in_suffix(name).to_owned(),
++        range: None,
++        pad: (0, String::new()),
++        fallback: Atom::from("decimal"),
++    };
++    let Some(rule) = rule(context, name).filter(|_| depth < DEPTH) else {
++        return built_in(name);
++    };
++    let guard = context.style_context.guards.author;
++    let rule = rule.read_with(guard);
++    let descriptors = rule.descriptors();
++    let mut style = match rule.resolved_system() {
++        System::Extends(other) => resolve(context, &other.0, depth + 1),
++        system => Style {
++            system: Base::Own(system.clone()),
++            symbols: descriptors
++                .symbols
++                .as_ref()
++                .map(|symbols| symbols.0.iter().map(text).collect())
++                .unwrap_or_default(),
++            additive: descriptors
++                .additive_symbols
++                .as_ref()
++                .map(|tuples| {
++                    tuples
++                        .0
++                        .iter()
++                        .map(|tuple| (tuple.weight.resolve().unwrap_or(0), text(&tuple.symbol)))
++                        .collect()
++                })
++                .unwrap_or_default(),
++            negative: ("-".into(), String::new()),
++            prefix: String::new(),
++            suffix: ". ".into(),
++            range: None,
++            pad: (0, String::new()),
++            fallback: Atom::from("decimal"),
++        },
++    };
++    if let Some(negative) = &descriptors.negative {
++        style.negative = (
++            text(&negative.0),
++            negative.1.as_ref().map(text).unwrap_or_default(),
++        );
++    }
++    if let Some(prefix) = &descriptors.prefix {
++        style.prefix = text(prefix);
++    }
++    if let Some(suffix) = &descriptors.suffix {
++        style.suffix = text(suffix);
++    }
++    if let Some(ranges) = &descriptors.range {
++        let bound = |bound: &CounterBound| match bound {
++            CounterBound::Integer(integer) => Some(integer.resolve().unwrap_or(0)),
++            CounterBound::Infinite => None,
++        };
++        style.range = (!ranges.0.is_empty()).then(|| {
++            ranges
++                .0
++                .iter()
++                .map(|range| (bound(&range.start), bound(&range.end)))
++                .collect()
++        });
++    }
++    if let Some(pad) = &descriptors.pad {
++        style.pad = (pad.0.resolve().unwrap_or(0), text(&pad.1));
++    }
++    if let Some(fallback) = &descriptors.fallback {
++        style.fallback = fallback.0.0.clone();
++    }
++    style
++}
++
++/// A number as the counter style of this name writes it, without `prefix` and
++/// `suffix`.
++pub(crate) fn write(context: &LayoutContext, name: &Atom, value: i32) -> String {
++    write_at(context, name, value, 0)
++}
++
++fn write_at(context: &LayoutContext, name: &Atom, value: i32, depth: u32) -> String {
++    if depth >= DEPTH || !is_defined(context, name) {
++        return crate::lists::built_in_text(name, value);
++    }
++    let style = resolve(context, name, 0);
++    let fallback = || write_at(context, &style.fallback, value, depth + 1);
++
++    let count = style.symbols.len() as i64;
++    let wide = value as i64;
++    // What the system can write, where the rule does not say.
++    let (in_range, signed) = match &style.system {
++        Base::BuiltIn(_) => (true, true),
++        Base::Own(System::Cyclic) | Base::Own(System::Fixed { .. }) => (true, false),
++        Base::Own(System::Numeric) => (true, true),
++        Base::Own(System::Alphabetic) | Base::Own(System::Symbolic) => (wide >= 1, true),
++        Base::Own(System::Additive) => (wide >= 0, true),
++        Base::Own(System::Extends(_)) => (true, true),
++    };
++    let in_range = match &style.range {
++        Some(ranges) => ranges.iter().any(|(start, end)| {
++            start.is_none_or(|start| value >= start) && end.is_none_or(|end| value <= end)
++        }),
++        None => in_range,
++    };
++    if !in_range {
++        return fallback();
++    }
++
++    let negative = signed && value < 0;
++    let size = if signed { wide.abs() } else { wide };
++    let written = match &style.system {
++        Base::BuiltIn(name) => Some(crate::lists::built_in_text(name, size as i32)),
++        Base::Own(_) if count == 0 && style.additive.is_empty() => None,
++        Base::Own(System::Cyclic) => {
++            Some(style.symbols[(size - 1).rem_euclid(count) as usize].clone())
++        },
++        Base::Own(System::Fixed { first_symbol_value }) => {
++            let first = first_symbol_value.as_ref().map_or(1, |first| first.resolve().unwrap_or(1)) as i64;
++            (size >= first && size < first + count)
++                .then(|| style.symbols[(size - first) as usize].clone())
++        },
++        Base::Own(System::Symbolic) => (size >= 1 && size <= 60 * count).then(|| {
++            style.symbols[((size - 1) % count) as usize].repeat(((size - 1) / count + 1) as usize)
++        }),
++        Base::Own(System::Alphabetic) => (count >= 2 && size >= 1).then(|| {
++            let mut parts = vec![];
++            let mut rest = size;
++            while rest > 0 {
++                rest -= 1;
++                parts.push(style.symbols[(rest % count) as usize].as_str());
++                rest /= count;
++            }
++            parts.reverse();
++            parts.concat()
++        }),
++        Base::Own(System::Numeric) => (count >= 2).then(|| {
++            if size == 0 {
++                return style.symbols[0].clone();
++            }
++            let mut parts = vec![];
++            let mut rest = size;
++            while rest > 0 {
++                parts.push(style.symbols[(rest % count) as usize].as_str());
++                rest /= count;
++            }
++            parts.reverse();
++            parts.concat()
++        }),
++        Base::Own(System::Additive) => {
++            let mut tuples = style.additive.clone();
++            tuples.sort_by(|a, b| b.0.cmp(&a.0));
++            if size == 0 {
++                tuples
++                    .iter()
++                    .find(|(weight, _)| *weight == 0)
++                    .map(|(_, symbol)| symbol.clone())
++            } else {
++                let mut rest = size;
++                let mut text = String::new();
++                for (weight, symbol) in &tuples {
++                    let weight = *weight as i64;
++                    if weight <= 0 || weight > rest {
++                        continue;
++                    }
++                    let times = rest / weight;
++                    // (A number that would take thousands of symbols is not written.)
++                    if times > 1000 {
++                        break;
++                    }
++                    text.push_str(&symbol.repeat(times as usize));
++                    rest -= times * weight;
++                    if rest == 0 {
++                        break;
++                    }
++                }
++                (rest == 0).then_some(text)
++            }
++        },
++        Base::Own(System::Extends(_)) => None,
++    };
++    let Some(mut written) = written else {
++        return fallback();
++    };
++
++    // `pad`: filled up from the front to so many symbols, the sign counted in.
++    let sign = if negative {
++        style.negative.0.chars().count() + style.negative.1.chars().count()
++    } else {
++        0
++    };
++    let short = (style.pad.0.max(0) as usize).saturating_sub(written.chars().count() + sign);
++    if short > 0 && short <= 1000 {
++        written = style.pad.1.repeat(short) + &written;
++    }
++    if negative {
++        written = format!("{}{written}{}", style.negative.0, style.negative.1);
++    }
++    written
++}
++
++/// What a marker has before and after its number in the counter style of this name.
++pub(crate) fn affixes(context: &LayoutContext, name: &Atom) -> (String, String) {
++    let style = resolve(context, name, 0);
++    (style.prefix, style.suffix)
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/background.rs b/servo-layout/display_list/background.rs
 --- a/servo-layout/display_list/background.rs
 +++ b/servo-layout/display_list/background.rs
@@ -1069,7 +1353,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  .filter_map(|item| {
                      match item {
                          ContentItem::String(s) => {
-@@ -385,11 +412,24 @@
+@@ -385,11 +412,25 @@
                              };
                              maybe_quote.map(PseudoElementContentItem::Text)
                          },
@@ -1082,6 +1366,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                        ContentItem::Counter(name, style) => {
 +                            let values = counter_values(pseudo_element_info, context, &name.0);
 +                            Some(PseudoElementContentItem::Text(counter_text(
++                                context,
 +                                style,
 +                                values.last().copied().unwrap_or(0),
 +                            )))
@@ -1093,7 +1378,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                            }
 +                            let texts: Vec<String> = values
 +                                .into_iter()
-+                                .map(|value| counter_text(style, value))
++                                .map(|value| counter_text(context, style, value))
 +                                .collect();
 +                            Some(PseudoElementContentItem::Text(texts.join(separator)))
                          },
@@ -1869,13 +2154,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if damage.contains(LayoutDamage::RebuildStackingContextTree) {
              self.need_new_stacking_context_tree.set(true);
          }
+@@ -2002,6 +2174,16 @@
+         }
+     }
+ 
++    /// (kweb) What a line of this font is high with `line-height: normal`
++    /// (`flow/inline/mod.rs`, `line_height`).
++    fn normal_line_height(&self, font: &Font, base_size: CSSPixelLength) -> Option<CSSPixelLength> {
++        let font_group = self
++            .0
++            .font_group_with_size(ServoArc::new(font.clone()), base_size.into());
++        let metrics = font_group.first(&self.0)?.metrics().clone();
++        Some(CSSPixelLength::from(metrics.line_gap))
++    }
++
+     fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length {
+         Length::new(match generic {
+             GenericFontFamily::Monospace => pref!(fonts_default_monospace_size),
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/lib.rs b/servo-layout/lib.rs
 --- a/servo-layout/lib.rs
 +++ b/servo-layout/lib.rs
-@@ -10,6 +10,7 @@
+@@ -10,6 +10,8 @@
  mod accessibility;
  mod cell;
  mod context;
++mod counter_styles;
 +mod counters;
  mod display_list;
  mod dom;
@@ -1894,35 +2197,83 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
  use crate::context::LayoutContext;
  use crate::dom_traversal::{
-@@ -50,6 +53,7 @@
+@@ -49,7 +52,9 @@
+         Content::None => return None,
          Content::Normal => marker_image().or_else(|| {
              Some(vec![PseudoElementContentItem::Text(marker_string(
++                context,
                  &list_style.list_style_type,
 +                || list_item_ordinal(info.node),
              )?)])
          })?,
      };
-@@ -129,7 +133,10 @@
+@@ -129,10 +134,47 @@
  }
  
  /// <https://drafts.csswg.org/css-lists/#marker-string>
 -pub(crate) fn marker_string(list_style_type: &ListStyleType) -> Option<String> {
 +pub(crate) fn marker_string(
++    context: &LayoutContext,
 +    list_style_type: &ListStyleType,
 +    ordinal: impl FnOnce() -> i32,
 +) -> Option<String> {
++    // (kweb) A counter style the page made (`@counter-style`), with what it has
++    // before and after its numbers.
++    if let CounterStyle::Name(name) = &list_style_type.0 &&
++        crate::counter_styles::is_defined(context, &name.0)
++    {
++        let (prefix, suffix) = crate::counter_styles::affixes(context, &name.0);
++        return Some(format!(
++            "{prefix}{}{suffix}",
++            crate::counter_styles::write(context, &name.0, ordinal())
++        ));
++    }
      let suffix = match &list_style_type.0 {
          CounterStyle::None => return None,
          CounterStyle::String(string) => return Some(string.to_string()),
-@@ -163,7 +170,225 @@
-     };
-     Some(format!(
-         "{}{}",
--        generate_counter_representation(&list_style_type.0),
++        CounterStyle::Name(name) => built_in_suffix(&name.0),
++        CounterStyle::Symbols { .. } => " ",
++    };
++    Some(format!(
++        "{}{}",
 +        counter_representation(&list_style_type.0, ordinal),
-         suffix
-     ))
- }
++        suffix
++    ))
++}
++
++/// (kweb) A number in one of the counter styles that are built in.
++pub(crate) fn built_in_text(name: &stylo_atoms::Atom, value: i32) -> String {
++    counter_representation(
++        &CounterStyle::Name(style::values::CustomIdent(name.clone())),
++        || value,
++    )
++}
++
++/// What follows the number in a marker of a built-in counter style.
++pub(crate) fn built_in_suffix(name: &stylo_atoms::Atom) -> &'static str {
++    #[allow(clippy::match_single_binding)]
++    let suffix = match &list_style_type_of(name).0 {
+         CounterStyle::Name(name) => match name.0 {
+             atom!("disc") |
+             atom!("circle") |
+@@ -159,11 +201,233 @@
+             atom!("ethiopic-numeric") => "/ ",
+             _ => ". ",
+         },
+-        CounterStyle::Symbols { .. } => " ",
++        _ => ". ",
+     };
+-    Some(format!(
+-        "{}{}",
+-        generate_counter_representation(&list_style_type.0),
+-        suffix
+-    ))
++    suffix
++}
++
++fn list_style_type_of(name: &stylo_atoms::Atom) -> ListStyleType {
++    ListStyleType(CounterStyle::Name(style::values::CustomIdent(name.clone())))
++}
 +
 +/// (kweb) The number of a list item: its "ordinal value", as the HTML standard has it
 +/// (<https://html.spec.whatwg.org/multipage/#ordinal-value>). A list counts from its
@@ -1999,10 +2350,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +}
 +
 +/// (kweb) What `counter()` writes for a value in a style.
-+pub(crate) fn counter_text(counter_style: &CounterStyle, value: i32) -> String {
++pub(crate) fn counter_text(context: &LayoutContext, counter_style: &CounterStyle, value: i32) -> String {
 +    match counter_style {
 +        CounterStyle::None => String::new(),
 +        CounterStyle::String(string) => string.to_string(),
++        // (A counter style the page made.)
++        CounterStyle::Name(name) if crate::counter_styles::is_defined(context, &name.0) => {
++            crate::counter_styles::write(context, &name.0, value)
++        },
 +        _ => counter_representation(counter_style, || value),
 +    }
 +}
@@ -2140,7 +2495,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            written.unwrap_or_else(|| decimal(value, '0'))
 +        },
 +    }
-+}
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/query.rs b/servo-layout/query.rs
 --- a/servo-layout/query.rs
 +++ b/servo-layout/query.rs
@@ -2569,7 +2924,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/stylesheets/servo.css b/servo-layout/stylesheets/servo.css
 --- a/servo-layout/stylesheets/servo.css
 +++ b/servo-layout/stylesheets/servo.css
-@@ -441,13 +441,13 @@
+@@ -1,3 +1,6 @@
++/* (kweb, for the rule on SVG's transform-origin at the end) */
++@namespace svg url(http://www.w3.org/2000/svg);
++
+ :root {
+   color: CanvasText;
+ }
+@@ -441,13 +444,13 @@
  }
  
  /*
@@ -2589,3 +2951,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
  *|*::-servo-anonymous-box {
    unicode-bidi: inherit;
+@@ -564,3 +567,13 @@
+ *::selection {
+   background: rgba(176, 214, 255, 1.0);
+ }
++
++/*
++ * (kweb) https://drafts.csswg.org/css-transforms-1/#transform-origin-property: what is
++ * in an <svg> is turned about the origin of its coordinates, not about its middle,
++ * unless the page says so.
++ */
++svg|*:not(svg|svg),
++svg|*:not(svg|foreignObject) > svg|svg {
++  transform-origin: 0 0;
++}

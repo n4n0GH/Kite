@@ -17,7 +17,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  monospace
  month
  mousedown
-@@ -217,3 +219,5 @@
+@@ -128,6 +130,7 @@
+ orientation
+ outside
+ pagehide
++pagereveal
+ pageshow
+ password
+ pause
+@@ -217,3 +220,5 @@
  webkitTransitionRun
  week
  width
