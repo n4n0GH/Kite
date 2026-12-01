@@ -214,6 +214,14 @@ const SIGNALS: [(libc::c_int, &str); 5] = [(libc::SIGSEGV, "SIGSEGV"), (libc::SI
 static mut PREVIOUS: [Option<libc::sigaction>; 32] = [None; 32];
 static IN_HANDLER: AtomicBool = AtomicBool::new(false);
 
+thread_local! {
+    /// Whether this thread is in the handler from before Kite's, called by Kite's. That
+    /// one may hand the signal on to the handler from before *it*, and where Kite's has
+    /// taken first place again that is Kite's: the two would call each other until the
+    /// stack is used up (SpiderMonkey's handler for WebAssembly traps did, with kweb).
+    static IN_PREVIOUS_HANDLER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 extern "C" {
     // glibc's <execinfo.h>.
     fn backtrace(buffer: *mut *mut libc::c_void, size: libc::c_int) -> libc::c_int;
@@ -277,6 +285,11 @@ fn write_number(fd: libc::c_int, mut n: u64) {
 extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
     // Only async-signal-safe calls from here: open, write, close, sigaction, raise
     // (and backtrace, loaded beforehand).
+    // Called back by the handler Kite's has called: that one is through, and Kite's
+    // goes on below where it called it.
+    if IN_PREVIOUS_HANDLER.with(|flag| flag.get()) {
+        return;
+    }
     if !IN_HANDLER.swap(true, Relaxed) {
         if let Some(path) = CRASH_PATH.get() {
             let fd = unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND | libc::O_CLOEXEC, 0o600) };
@@ -305,6 +318,7 @@ extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, context: *
         if let Some(previous) = (*std::ptr::addr_of!(PREVIOUS))[sig as usize] {
             let h = previous.sa_sigaction;
             if h != libc::SIG_DFL && h != libc::SIG_IGN && h != on_signal as *const () as usize {
+                IN_PREVIOUS_HANDLER.with(|flag| flag.set(true));
                 if previous.sa_flags & libc::SA_SIGINFO != 0 {
                     let f: extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void) = std::mem::transmute(h);
                     f(sig, info, context);
@@ -312,6 +326,7 @@ extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, context: *
                     let f: extern "C" fn(libc::c_int) = std::mem::transmute(h);
                     f(sig);
                 }
+                IN_PREVIOUS_HANDLER.with(|flag| flag.set(false));
             }
         }
         libc::signal(sig, libc::SIG_DFL);

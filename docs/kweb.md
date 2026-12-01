@@ -613,6 +613,14 @@ any build of this workspace, also one without kweb.
   change in Kite takes about as long as before.
 - `kite-core` uses rusqlite 0.38 instead of 0.41: Servo's network code uses that one,
   and only one SQLite can be linked into a program.
+- Servo comes with a HarfBuzz and a FreeType of its own, built into the program. The
+  system's libraries in Kite's process (Qt; Pango, with which GStreamer draws the
+  captions that are in a video file) use the system's, and find functions by name,
+  the program's first: `crates/kite/build.rs` has the linker keep the program's
+  `hb_*`, `FT_*` and `TT_*` to itself. Without that, a video with captions took Kite
+  down in the system's HarfBuzz, which had been handed a font made by the other
+  (`captions.html` with `kwebt/captions.py`; `nm -D target/debug/kite | grep ' T hb_'`
+  is to show nothing).
 - The Flatpak and AppImage builds are not set up for kweb. They build offline, and
   SpiderMonkey's download is one of the things that needs an answer there.
 
