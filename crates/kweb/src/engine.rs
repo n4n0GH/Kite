@@ -149,6 +149,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // (The rules in an `@page` rule for a page's margins: read like the rule itself.
     // Nothing is printed here.)
     stylo_static_prefs::set_pref!("layout.css.margin-rules.enabled", true);
+    // Animations that a scroll moves (`animation-timeline`, `scroll()`, `view()`): script
+    // says where the scroll is, see `scroll_driven.rs` in the patched Servo.
+    stylo_static_prefs::set_pref!("layout.css.scroll-driven-animations.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.starting-style-at-rules.enabled", true);
 

@@ -129,19 +129,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'HTMLInputElement': {
-@@ -900,6 +968,11 @@
+@@ -900,6 +968,23 @@
      'cx': ['GetKeyframes', 'SetKeyframes']
  },
  
++'AnimationTimeline': {
++    'cx': ['GetCurrentTime', 'GetDuration'],
++},
++
++'ScrollTimeline': {
++    'cx': ['GetSource'],
++},
++
++'ViewTimeline': {
++    'cx': ['GetStartOffset', 'GetEndOffset'],
++},
++
 +'Animation': {
-+    'cx': ['SetEffect', 'SetStartTime', 'SetCurrentTime', 'SetPlaybackRate', 'UpdatePlaybackRate', 'Cancel', 'Finish', 'Play', 'Pause', 'Reverse', 'CommitStyles'],
++    'cx': ['GetCurrentTime', 'SetTimeline', 'SetEffect', 'SetStartTime', 'SetCurrentTime', 'SetPlaybackRate', 'UpdatePlaybackRate', 'Cancel', 'Finish', 'Play', 'Pause', 'Reverse', 'CommitStyles'],
 +    'cx_no_gc': ['Ready', 'Finished'],
 +},
 +
  'LargestContentfulPaint': {
      'cx': ['PaintTime', 'GetPresentationTime', 'LoadTime', 'RenderTime'],
      'no_gc': ['GetElement', 'Id'],
-@@ -935,6 +1008,10 @@
+@@ -935,6 +1020,10 @@
      'cx': ['GetMetadata'],
  },
  
@@ -152,7 +164,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -989,7 +1066,40 @@
+@@ -989,7 +1078,40 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -193,7 +205,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1204,8 +1314,12 @@
+@@ -1204,8 +1326,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -207,7 +219,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1472,6 +1586,7 @@
+@@ -1472,6 +1598,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -277,7 +289,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Animatable.webidl b/servo-script-bindings/webidls/Animatable.webidl
 --- a/servo-script-bindings/webidls/Animatable.webidl
 +++ b/servo-script-bindings/webidls/Animatable.webidl
-@@ -8,7 +8,8 @@
+@@ -8,12 +8,17 @@
      [Pref="dom_web_animations_enabled"]
      Animation           animate(object? keyframes ,
                                  optional (unrestricted double or KeyframeAnimationOptions) options = {});
@@ -287,6 +299,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  dictionary KeyframeAnimationOptions : KeyframeEffectOptions {
+     DOMString id = "";
+     AnimationTimeline? timeline;
++    // (kweb) https://drafts.csswg.org/scroll-animations-1/#dom-keyframeanimationoptions-rangestart
++    // As text: `"entry 20%"`, `"cover"`, a length or a percentage.
++    DOMString rangeStart = "normal";
++    DOMString rangeEnd = "normal";
+ };
+ 
+ dictionary GetAnimationsOptions {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AnimationPlaybackEvent.webidl b/servo-script-bindings/webidls/AnimationPlaybackEvent.webidl
 --- a/servo-script-bindings/webidls/AnimationPlaybackEvent.webidl
 +++ b/servo-script-bindings/webidls/AnimationPlaybackEvent.webidl
@@ -310,12 +331,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AnimationTimeline.webidl b/servo-script-bindings/webidls/AnimationTimeline.webidl
 --- a/servo-script-bindings/webidls/AnimationTimeline.webidl
 +++ b/servo-script-bindings/webidls/AnimationTimeline.webidl
-@@ -6,4 +6,6 @@
+@@ -5,5 +5,9 @@
+ // https://drafts.csswg.org/web-animations-1/#animationtimeline
  [Exposed=Window]
  interface AnimationTimeline {
-   readonly attribute double? currentTime;
+-  readonly attribute double? currentTime;
++  // (kweb: a number of milliseconds for a timeline that goes by the clock, a percentage
++  // for one that a scroll moves.)
++  readonly attribute CSSNumberish? currentTime;
 +  // (kweb) https://drafts.csswg.org/web-animations-2/#dom-animationtimeline-duration
-+  readonly attribute double? duration;
++  readonly attribute CSSNumberish? duration;
  };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Animation.webidl b/servo-script-bindings/webidls/Animation.webidl
 --- a/servo-script-bindings/webidls/Animation.webidl
@@ -349,7 +374,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -  // undefined persist();
 +              attribute double?                  startTime;
 +  [SetterThrows]
-+              attribute double?                  currentTime;
++              attribute CSSNumberish?            currentTime;
 +              attribute double                   playbackRate;
 +  readonly    attribute AnimationPlayState       playState;
 +  readonly    attribute AnimationReplaceState    replaceState;
@@ -1763,6 +1788,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +dictionary PageRevealEventInit : EventInit {
 +  /* ViewTransition? */ any viewTransition = null;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ScrollTimeline.webidl b/servo-script-bindings/webidls/ScrollTimeline.webidl
+--- a/servo-script-bindings/webidls/ScrollTimeline.webidl
++++ b/servo-script-bindings/webidls/ScrollTimeline.webidl
+@@ -0,0 +1,24 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.csswg.org/scroll-animations-1/#scrolltimeline-interface
++// (kweb)
++enum ScrollAxis {
++  "block",
++  "inline",
++  "x",
++  "y"
++};
++
++dictionary ScrollTimelineOptions {
++  Element? source;
++  ScrollAxis axis = "block";
++};
++
++[Exposed=Window]
++interface ScrollTimeline : AnimationTimeline {
++  [Throws] constructor(optional ScrollTimelineOptions options = {});
++  readonly attribute Element? source;
++  readonly attribute ScrollAxis axis;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SourceBufferList.webidl b/servo-script-bindings/webidls/SourceBufferList.webidl
 --- a/servo-script-bindings/webidls/SourceBufferList.webidl
 +++ b/servo-script-bindings/webidls/SourceBufferList.webidl
@@ -2060,6 +2113,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +[Exposed=Window]
 +interface Viewport {
 +  readonly attribute /* FrozenArray<DOMRect>? */ any segments;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ViewTimeline.webidl b/servo-script-bindings/webidls/ViewTimeline.webidl
+--- a/servo-script-bindings/webidls/ViewTimeline.webidl
++++ b/servo-script-bindings/webidls/ViewTimeline.webidl
+@@ -0,0 +1,20 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.csswg.org/scroll-animations-1/#viewtimeline-interface
++// (kweb)
++dictionary ViewTimelineOptions {
++  Element subject;
++  ScrollAxis axis = "block";
++  // (DOMString or sequence<(CSSNumericValue or CSSKeywordValue)>): the text form.
++  DOMString inset = "auto";
++};
++
++[Exposed=Window]
++interface ViewTimeline : ScrollTimeline {
++  [Throws] constructor(optional ViewTimelineOptions options = {});
++  readonly attribute Element subject;
++  readonly attribute CSSNumericValue? startOffset;
++  readonly attribute CSSNumericValue? endOffset;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Window.webidl b/servo-script-bindings/webidls/Window.webidl
 --- a/servo-script-bindings/webidls/Window.webidl

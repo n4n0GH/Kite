@@ -506,7 +506,57 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-transforms/#transform-box"
  animation_type = "discrete"
  affects = "overflow"
-@@ -2340,7 +2349,7 @@
+@@ -2262,7 +2271,8 @@
+ type = "ScrollAxis"
+ initial = "computed::ScrollAxis::default()"
+ struct = "ui"
+-engine = "gecko"
++# (kweb: also for Servo, with the rest of scroll-driven animations.)
++servo_pref = "layout.css.scroll-driven-animations.enabled"
+ vector = { need_index = true }
+ animation_type = "none"
+ gecko_pref = "layout.css.scroll-driven-animations.enabled"
+@@ -2274,7 +2284,8 @@
+ type = "TimelineName"
+ initial = "computed::TimelineName::none()"
+ struct = "ui"
+-engine = "gecko"
++# (kweb: also for Servo, with the rest of scroll-driven animations.)
++servo_pref = "layout.css.scroll-driven-animations.enabled"
+ vector = { need_index = true }
+ animation_type = "none"
+ gecko_pref = "layout.css.scroll-driven-animations.enabled"
+@@ -2286,7 +2297,8 @@
+ type = "ScrollAxis"
+ initial = "computed::ScrollAxis::default()"
+ struct = "ui"
+-engine = "gecko"
++# (kweb: also for Servo, with the rest of scroll-driven animations.)
++servo_pref = "layout.css.scroll-driven-animations.enabled"
+ vector = { need_index = true }
+ animation_type = "none"
+ gecko_pref = "layout.css.scroll-driven-animations.enabled"
+@@ -2298,7 +2310,8 @@
+ type = "ViewTimelineInset"
+ initial = "computed::ViewTimelineInset::default()"
+ struct = "ui"
+-engine = "gecko"
++# (kweb: also for Servo, with the rest of scroll-driven animations.)
++servo_pref = "layout.css.scroll-driven-animations.enabled"
+ vector = { need_index = true }
+ animation_type = "none"
+ gecko_pref = "layout.css.scroll-driven-animations.enabled"
+@@ -2310,7 +2323,8 @@
+ type = "TimelineName"
+ initial = "computed::TimelineName::none()"
+ struct = "ui"
+-engine = "gecko"
++# (kweb: also for Servo, with the rest of scroll-driven animations.)
++servo_pref = "layout.css.scroll-driven-animations.enabled"
+ vector = { need_index = true }
+ animation_type = "none"
+ gecko_pref = "layout.css.scroll-driven-animations.enabled"
+@@ -2340,7 +2354,7 @@
  type = "VectorEffect"
  initial = "computed::VectorEffect::none()"
  struct = "svg"
@@ -515,7 +565,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/coords.html#VectorEffects"
  affects = "layout"
-@@ -2525,6 +2534,36 @@
+@@ -2525,6 +2539,36 @@
  animation_type = "discrete"
  affects = "overflow"
  
@@ -552,7 +602,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [forced-color-adjust]
  type = "ForcedColorAdjust"
  initial = "computed::ForcedColorAdjust::Auto"
-@@ -2615,7 +2654,7 @@
+@@ -2615,7 +2659,7 @@
  type = "TextDecorationSkipInk"
  initial = "computed::TextDecorationSkipInk::Auto"
  struct = "inherited_text"
@@ -561,7 +611,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-skip-ink-property"
  affects = "overflow"
-@@ -3374,7 +3413,7 @@
+@@ -3374,7 +3418,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -570,7 +620,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-top"
-@@ -3384,7 +3423,7 @@
+@@ -3384,7 +3428,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -579,7 +629,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-right"
-@@ -3394,7 +3433,7 @@
+@@ -3394,7 +3438,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -588,7 +638,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-bottom"
-@@ -3404,7 +3443,7 @@
+@@ -3404,7 +3448,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -597,7 +647,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-left"
-@@ -3414,7 +3453,7 @@
+@@ -3414,7 +3458,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -606,7 +656,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.4"
-@@ -3425,7 +3464,7 @@
+@@ -3425,7 +3469,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -615,7 +665,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.5"
-@@ -3436,7 +3475,7 @@
+@@ -3436,7 +3480,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -624,7 +674,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.6"
-@@ -3447,7 +3486,7 @@
+@@ -3447,7 +3491,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -633,7 +683,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.7"
-@@ -3548,7 +3587,7 @@
+@@ -3548,7 +3592,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -642,7 +692,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-top"
-@@ -3558,7 +3597,7 @@
+@@ -3558,7 +3602,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -651,7 +701,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-right"
-@@ -3568,7 +3607,7 @@
+@@ -3568,7 +3612,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -660,7 +710,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-bottom"
-@@ -3578,7 +3617,7 @@
+@@ -3578,7 +3622,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -669,7 +719,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-left"
-@@ -3588,7 +3627,7 @@
+@@ -3588,7 +3632,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -678,7 +728,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.4"
-@@ -3599,7 +3638,7 @@
+@@ -3599,7 +3643,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -687,7 +737,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.5"
-@@ -3610,7 +3649,7 @@
+@@ -3610,7 +3654,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -696,7 +746,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.6"
-@@ -3621,7 +3660,7 @@
+@@ -3621,7 +3665,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -705,7 +755,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.7"
-@@ -3884,7 +3923,7 @@
+@@ -3884,7 +3928,7 @@
  
  [image-orientation]
  struct = "inherited_box"
@@ -714,7 +764,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-images/#propdef-image-orientation"
  animation_type = "discrete"
  affects = "layout"
-@@ -3893,7 +3932,7 @@
+@@ -3893,7 +3937,7 @@
  
  [text-anchor]
  struct = "inherited_svg"
@@ -723,7 +773,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/text.html#TextAnchorProperty"
  animation_type = "discrete"
  affects = "layout"
-@@ -3902,7 +3941,7 @@
+@@ -3902,7 +3946,7 @@
  
  [color-interpolation]
  struct = "inherited_svg"
@@ -732,7 +782,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3911,7 +3950,7 @@
+@@ -3911,7 +3955,7 @@
  
  [color-interpolation-filters]
  struct = "inherited_svg"
@@ -741,7 +791,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationFiltersProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3920,7 +3959,7 @@
+@@ -3920,7 +3964,7 @@
  
  [shape-rendering]
  struct = "inherited_svg"
@@ -750,6 +800,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ShapeRenderingProperty"
  animation_type = "discrete"
  affects = "paint"
+@@ -4325,7 +4369,8 @@
+ type = "ScopedName"
+ initial = "computed::ScopedName::none()"
+ struct = "ui"
+-engine = "gecko"
++# (kweb: also for Servo, with the rest of scroll-driven animations.)
++servo_pref = "layout.css.scroll-driven-animations.enabled"
+ animation_type = "none"
+ gecko_pref = "layout.css.scroll-driven-animations.enabled"
+ spec = "https://drafts.csswg.org/scroll-animations-1/#timeline-scope"
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/properties.mako.rs b/stylo/properties/properties.mako.rs
 --- a/stylo/properties/properties.mako.rs
 +++ b/stylo/properties/properties.mako.rs
@@ -768,7 +828,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
          debug_assert!(
              rule_types.contains(CssRuleType::Keyframe) ||
              rule_types.contains(CssRuleType::Page) ||
-@@ -2839,7 +2847,8 @@
+@@ -1563,7 +1571,12 @@
+                 self.animation_fill_mode_iter().eq(other.animation_fill_mode_iter()) &&
+                 self.animation_iteration_count_iter().eq(other.animation_iteration_count_iter()) &&
+                 self.animation_play_state_iter().eq(other.animation_play_state_iter()) &&
+-                self.animation_timing_function_iter().eq(other.animation_timing_function_iter())
++                self.animation_timing_function_iter().eq(other.animation_timing_function_iter()) &&
++                // (kweb) What moves an animation and over which range are of its
++                // making here, as the times are: a change of them alone is a change.
++                self.animation_timeline_iter().eq(other.animation_timeline_iter()) &&
++                self.animation_range_start_iter().eq(other.animation_range_start_iter()) &&
++                self.animation_range_end_iter().eq(other.animation_range_end_iter())
+             }
+ 
+         % elif style_struct.name == "Column":
+@@ -2839,7 +2852,8 @@
          $macro_name! {
              % for kind, props in [("Longhand", data.longhands), ("Shorthand", data.shorthands)]:
                  % for property in props:
@@ -798,6 +872,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 +// (kweb) Also for Servo.
  pub mod marker {
      pub use crate::properties::generated::shorthands::marker::*;
+ 
+@@ -1654,7 +1654,7 @@
+     }
+ }
+ 
+-#[cfg(feature = "gecko")]
++// (kweb: also for Servo.)
+ pub mod scroll_timeline {
+     pub use crate::properties::generated::shorthands::scroll_timeline::*;
+ 
+@@ -1711,7 +1711,7 @@
+     }
+ }
+ 
+-#[cfg(feature = "gecko")]
++// (kweb: also for Servo.)
+ pub mod view_timeline {
+     pub use crate::properties::generated::shorthands::view_timeline::*;
+ 
+@@ -1798,7 +1798,7 @@
+     }
+ }
+ 
+-#[cfg(feature = "gecko")]
++// (kweb: also for Servo.)
+ pub mod animation_range {
+     pub use crate::properties::generated::shorthands::animation_range::*;
  
 @@ -2456,6 +2456,28 @@
          let mut variant_caps = None;
@@ -927,7 +1028,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  sub_properties = ["marker-start", "marker-end", "marker-mid"]
  spec = "https://svgwg.org/svg2-draft/painting.html#MarkerShorthand"
  
-@@ -556,7 +556,6 @@
+@@ -361,19 +361,22 @@
+ rule_types_allowed = ["style"]
+ 
+ [scroll-timeline]
+-engine = "gecko"
++# (kweb: also for Servo.)
++servo_pref = "layout.css.scroll-driven-animations.enabled"
+ sub_properties = ["scroll-timeline-name", "scroll-timeline-axis"]
+ spec = "https://drafts.csswg.org/scroll-animations-1/#scroll-timeline-shorthand"
+ gecko_pref = "layout.css.scroll-driven-animations.enabled"
+ 
+ [view-timeline]
+-engine = "gecko"
++# (kweb: also for Servo.)
++servo_pref = "layout.css.scroll-driven-animations.enabled"
+ sub_properties = ["view-timeline-name", "view-timeline-axis", "view-timeline-inset"]
+ spec = "https://drafts.csswg.org/scroll-animations-1/#view-timeline-shorthand"
+ gecko_pref = "layout.css.scroll-driven-animations.enabled"
+ 
+ [animation-range]
+-engine = "gecko"
++# (kweb: also for Servo.)
++servo_pref = "layout.css.scroll-driven-animations.enabled"
+ sub_properties = ["animation-range-start", "animation-range-end"]
+ spec = "https://drafts.csswg.org/scroll-animations-1/#animation-range"
+ gecko_pref = "layout.css.scroll-driven-animations.enabled"
+@@ -556,7 +559,6 @@
  derive_serialize = true
  
  [-webkit-line-clamp]
@@ -938,7 +1065,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/animation.rs b/stylo/servo/animation.rs
 --- a/stylo/servo/animation.rs
 +++ b/stylo/servo/animation.rs
-@@ -599,11 +599,50 @@
+@@ -599,11 +599,138 @@
      /// Whether or not this animation is new and or has already been tracked
      /// by the script thread.
      pub is_new: bool,
@@ -947,6 +1074,91 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +    /// Animations interface) and not an `animation-name` of the style: it is not
 +    /// started, stopped or told of by what the style says.
 +    pub from_script: bool,
++
++    /// (kweb) What moves the animation, where that is not the clock but how far
++    /// something is scrolled (`animation-timeline`).
++    pub scroll: Option<ScrollDriven>,
++}
++
++/// (kweb) A scroll-driven animation (<https://drafts.csswg.org/scroll-animations-1/>):
++/// its keyframes are gone through as a box is scrolled, or as the element comes
++/// through a box's view, and back again when scrolled back.
++///
++/// Where the scroll is has to do with the layout, which the style engine does not
++/// know: script works it out before each frame and writes it here (`progress`), and
++/// the style engine draws the keyframe that goes with it. Such an animation has no
++/// duration, never iterates by itself and never ends.
++#[derive(Clone, Debug, MallocSizeOf)]
++pub struct ScrollDriven {
++    /// The timeline as the element's style has it (`scroll()`, `view()`, a name, or
++    /// `none`). `None` for a timeline that a script gave an animation: script finds
++    /// that one by the animation's name.
++    pub timeline: Option<crate::values::computed::AnimationTimeline>,
++    /// `animation-range-start`
++    pub range_start: crate::values::computed::AnimationRangeStart,
++    /// `animation-range-end`
++    pub range_end: crate::values::computed::AnimationRangeEnd,
++    /// How often the keyframes are gone through over the range.
++    pub iterations: f64,
++    /// Where the scroll is in the animation's range: 0 at its start, 1 at its end,
++    /// less and more before and after. `None` while there is nothing that scrolls.
++    pub progress: Option<f64>,
++    /// Whether the timeline itself is at its end: the animation is then still at
++    /// work at the end of its range, where it would otherwise be over.
++    pub at_end: bool,
++}
++
++#[derive(Clone, Copy, PartialEq)]
++enum ScrollPhase {
++    Before,
++    Active,
++    After,
++}
++
++impl ScrollDriven {
++    /// The phase, how far the current run through the keyframes is, and which way
++    /// it runs. `None` while the timeline is not active.
++    fn position(
++        &self,
++        direction: AnimationDirection,
++    ) -> Option<(ScrollPhase, f64, AnimationDirection)> {
++        let overall = self.progress?;
++        let iterations = if self.iterations.is_finite() && self.iterations > 0. {
++            self.iterations
++        } else {
++            1.
++        };
++        let phase = if overall < 0. {
++            ScrollPhase::Before
++        } else if overall > 1. || (overall == 1. && !self.at_end) {
++            ScrollPhase::After
++        } else {
++            ScrollPhase::Active
++        };
++        let scaled = overall.clamp(0., 1.) * iterations;
++        // The run it is in; at the very end, the last one.
++        let index = if scaled >= iterations {
++            (iterations.ceil() - 1.).max(0.)
++        } else {
++            scaled.floor()
++        };
++        let within = (scaled - index).clamp(0., 1.);
++        let reversed = match direction {
++            AnimationDirection::Normal => false,
++            AnimationDirection::Reverse => true,
++            AnimationDirection::Alternate => index % 2. == 1.,
++            AnimationDirection::AlternateReverse => index % 2. == 0.,
++        };
++        Some((
++            phase,
++            within,
++            if reversed {
++                AnimationDirection::Reverse
++            } else {
++                AnimationDirection::Normal
++            },
++        ))
++    }
 +}
 +
 +/// (kweb) An animation script asks for, to be turned into an [`Animation`] the next time
@@ -970,6 +1182,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +    pub at: f64,
 +    /// Whether it stands still there.
 +    pub paused: bool,
++    /// (kweb) Where a scroll moves the animation and not the clock: see
++    /// [`ScrollDriven`]. The times above then say nothing.
++    pub scroll: Option<ScrollDriven>,
  }
  
  impl Animation {
@@ -989,7 +1204,169 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          let new_ui = new_style.get_ui();
          let index = new_ui
              .animation_name_iter()
-@@ -1187,6 +1226,9 @@
+@@ -613,13 +740,22 @@
+             None => return true,
+         };
+ 
+-        new_ui.animation_duration_mod(index).seconds() == 0.
++        // (kweb: one that a scroll moves has no duration to be without.)
++        new_ui.animation_duration_mod(index).seconds() == 0. &&
++            matches!(
++                new_ui.animation_timeline_mod(index),
++                crate::values::computed::AnimationTimeline::Auto
++            )
+     }
+ 
+     /// Given the current time, advances this animation to the next iteration,
+     /// updates times, and then toggles the direction if appropriate. Otherwise
+     /// does nothing. Returns true if this animation has iterated.
+     pub fn iterate_if_necessary(&mut self, time: f64) -> bool {
++        // (kweb: where a scroll is, it says which iteration this is.)
++        if self.scroll.is_some() {
++            return false;
++        }
+         if !self.iteration_over(time) {
+             return false;
+         }
+@@ -636,6 +772,9 @@
+     /// the last iteration, and doesn't perform fractional iterations.
+     /// Returns the actual number of iterations that happened.
+     fn iterate_by(&mut self, n: f64) -> f64 {
++        if self.scroll.is_some() {
++            return 0.;
++        }
+         let n = n.trunc().min(self.remaining_iterations().ceil() - 1.0);
+         if n < 1. {
+             return 0.;
+@@ -711,6 +850,10 @@
+     /// not take into account canceling i.e. when an animation or transition is
+     /// canceled due to changes in the style.
+     pub fn has_ended(&self, time: f64) -> bool {
++        // (kweb: what a scroll moves can always be scrolled back.)
++        if self.scroll.is_some() {
++            return false;
++        }
+         if !self.on_last_iteration() {
+             return false;
+         }
+@@ -749,8 +892,14 @@
+         let old_state = self.state.clone();
+         let old_iteration_state = self.iteration_state.clone();
+ 
++        let old_scroll = self.scroll.take();
+         *self = other.clone();
+         self.current_direction = old_direction;
++        // (kweb) Where the scroll is stays known over a change of style.
++        if let (Some(scroll), Some(old)) = (&mut self.scroll, old_scroll) {
++            scroll.progress = old.progress;
++            scroll.at_end = old.at_end;
++        }
+ 
+         if self.delay != old_delay {
+             // `started_at` incorporates the delay, so changing the delay necessarily changes `started_at`.
+@@ -848,12 +997,37 @@
+ 
+         // Raw progress ratio of the animation: can be negative (before start) or
+         // >1.0 (after end or during multiple iterations).
+-        let progress = match self.state {
+-            AnimationState::Running | AnimationState::Pending | AnimationState::Finished => {
+-                (now - self.started_at) / self.duration
++        //
++        // (kweb) With it, whether the animation is over, which way the keyframes are
++        // gone through, and how much of them the current iteration has: from the clock
++        // and what the animation has counted, or from where a scroll is.
++        let (progress, ended, current_direction, end_progress) = match &self.scroll {
++            Some(scroll) => {
++                if self.state == AnimationState::Canceled {
++                    return;
++                }
++                let Some((phase, within, direction)) = scroll.position(self.direction) else {
++                    return;
++                };
++                (
++                    if phase == ScrollPhase::Before { -1. } else { within },
++                    phase == ScrollPhase::After,
++                    direction,
++                    1.,
++                )
+             },
+-            AnimationState::Paused(progress) => progress,
+-            AnimationState::Canceled => return,
++            None => (
++                match self.state {
++                    AnimationState::Running |
++                    AnimationState::Pending |
++                    AnimationState::Finished => (now - self.started_at) / self.duration,
++                    AnimationState::Paused(progress) => progress,
++                    AnimationState::Canceled => return,
++                },
++                self.has_ended(now),
++                self.current_direction,
++                self.current_iteration_end_progress(),
++            ),
+         };
+ 
+         if progress < 0.
+@@ -862,7 +1036,7 @@
+         {
+             return;
+         }
+-        if self.has_ended(now)
++        if ended
+             && self.fill_mode != AnimationFillMode::Forwards
+             && self.fill_mode != AnimationFillMode::Both
+         {
+@@ -882,7 +1056,7 @@
+ 
+         // Handle negative progress (before animation start) with backwards/both fill mode
+         if progress < 0.0 {
+-            if let Some(keyframe) = match self.current_direction {
++            if let Some(keyframe) = match current_direction {
+                 AnimationDirection::Normal => self.computed_steps.first(),
+                 AnimationDirection::Reverse => self.computed_steps.last(),
+                 _ => unreachable!("Current animation direction can only be `normal` or `reverse`."),
+@@ -893,11 +1067,11 @@
+         }
+ 
+         // Progress clamped to the current iteration [0.0, 1.0].
+-        let total_progress = progress.min(self.current_iteration_end_progress()).max(0.0);
++        let total_progress = progress.min(end_progress).max(0.0);
+ 
+         // At 1.0 there is nothing left to interpolate. Return end keyframe.
+         if total_progress == 1.0 {
+-            let keyframe = match self.current_direction {
++            let keyframe = match current_direction {
+                 AnimationDirection::Normal => self.computed_steps.last().unwrap(),
+                 AnimationDirection::Reverse => self.computed_steps.first().unwrap(),
+                 _ => unreachable!("Current animation direction can only be `normal` or `reverse`."),
+@@ -910,7 +1084,7 @@
+         let next_keyframe_index;
+         let prev_keyframe_index;
+         let num_steps = self.computed_steps.len();
+-        match self.current_direction {
++        match current_direction {
+             AnimationDirection::Normal => {
+                 next_keyframe_index = self
+                     .computed_steps
+@@ -965,7 +1139,7 @@
+         }
+ 
+         // Interpolate a new value for each animating property
+-        let reversed = self.current_direction != AnimationDirection::Normal;
++        let reversed = current_direction != AnimationDirection::Normal;
+         for property_index in 0..self.number_of_animating_properties {
+             let Some(previous_keyframe) = self.next_relevant_keyframe_for_property_in_direction(
+                 property_index,
+@@ -992,7 +1166,7 @@
+             let percentage_between_keyframes =
+                 (next_keyframe.start_percentage - previous_keyframe.start_percentage).abs();
+             let duration_between_keyframes = percentage_between_keyframes * self.duration;
+-            let direction_aware_prev_keyframe_start_percentage = match self.current_direction {
++            let direction_aware_prev_keyframe_start_percentage = match current_direction {
+                 AnimationDirection::Normal => previous_keyframe.start_percentage,
+                 AnimationDirection::Reverse => 1. - previous_keyframe.start_percentage,
+                 _ => unreachable!(),
+@@ -1187,6 +1361,9 @@
      /// Whether or not this ElementAnimationSet has had animations or transitions
      /// which have been added, removed, or had their state changed.
      pub dirty: bool,
@@ -999,7 +1376,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  }
  
  impl ElementAnimationSet {
-@@ -1241,7 +1283,7 @@
+@@ -1241,7 +1418,7 @@
      /// Whether this `ElementAnimationSet` is empty, which means it doesn't
      /// hold any animations in any state.
      pub fn is_empty(&self) -> bool {
@@ -1008,7 +1385,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      }
  
      /// Whether or not this state needs animation ticks for its transitions
-@@ -1807,6 +1849,96 @@
+@@ -1249,7 +1426,7 @@
+     pub fn needs_animation_ticks(&self) -> bool {
+         self.animations
+             .iter()
+-            .any(|animation| animation.state.needs_to_be_ticked())
++            .any(|animation| animation.scroll.is_none() && animation.state.needs_to_be_ticked())
+             || self
+                 .transitions
+                 .iter()
+@@ -1260,7 +1437,7 @@
+     pub fn running_animation_and_transition_count(&self) -> usize {
+         self.animations
+             .iter()
+-            .filter(|animation| animation.state.needs_to_be_ticked())
++            .filter(|animation| animation.scroll.is_none() && animation.state.needs_to_be_ticked())
+             .count()
+             + self
+                 .transitions
+@@ -1296,6 +1473,13 @@
+     {
+         for animation in self.animations.iter_mut() {
+             if animation.is_cancelled_in_new_style(new_style) {
++                // (kweb) The element's style is worked out again without it: the
++                // style at hand was made while the animation still counted, and an
++                // animation that nothing ticks (one that a scroll moves) kept its last
++                // values on the element for good.
++                if animation.state != AnimationState::Canceled && animation.scroll.is_some() {
++                    self.dirty = true;
++                }
+                 animation.state = AnimationState::Canceled;
+             }
+         }
+@@ -1807,6 +1991,97 @@
      properties_that_transition
  }
  
@@ -1091,6 +1500,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +            number_of_animating_properties,
 +            is_new: true,
 +            from_script: true,
++            scroll: request.scroll.clone(),
 +        };
 +        if starting_progress > 0. {
 +            let done = animation.iterate_by(starting_progress);
@@ -1105,11 +1515,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  /// Triggers animations for a given node looking at the animation property
  /// values.
  pub fn maybe_start_animations<E>(
-@@ -1907,6 +2039,7 @@
+@@ -1826,7 +2101,16 @@
+         };
+ 
+         debug!("maybe_start_animations: name={}", name);
+-        let duration = style.animation_duration_mod(i).seconds() as f64;
++        // (kweb) `animation-timeline`: with anything but `auto`, a scroll moves the
++        // animation and its times say nothing.
++        let timeline = style.animation_timeline_mod(i);
++        let scroll_driven =
++            !matches!(timeline, crate::values::computed::AnimationTimeline::Auto);
++        let duration = if scroll_driven {
++            1.
++        } else {
++            style.animation_duration_mod(i).seconds() as f64
++        };
+         if duration == 0. {
+             continue;
+         }
+@@ -1840,7 +2124,11 @@
+         // NB: This delay may be negative, meaning that the animation may be created
+         // in a state where we have advanced one or more iterations or even that the
+         // animation begins in a finished state.
+-        let delay = style.animation_delay_mod(i).seconds() as f64;
++        let delay = if scroll_driven {
++            0.
++        } else {
++            style.animation_delay_mod(i).seconds() as f64
++        };
+ 
+         let iteration_count = style.animation_iteration_count_mod(i);
+         let iteration_state = if iteration_count.0.is_infinite() {
+@@ -1864,9 +2152,19 @@
+         let started_at = now + delay;
+         let starting_progress = (now - started_at) / duration;
+         let state = match style.animation_play_state_mod(i) {
+-            AnimationPlayState::Paused => AnimationState::Paused(starting_progress),
+-            AnimationPlayState::Running => AnimationState::Pending,
++            AnimationPlayState::Paused if !scroll_driven => {
++                AnimationState::Paused(starting_progress)
++            },
++            _ => AnimationState::Pending,
+         };
++        let scroll = scroll_driven.then(|| ScrollDriven {
++            timeline: Some(timeline.clone()),
++            range_start: style.animation_range_start_mod(i).clone(),
++            range_end: style.animation_range_end_mod(i).clone(),
++            iterations: iteration_count.0 as f64,
++            progress: None,
++            at_end: false,
++        });
+ 
+         // Determine the set of animating properties. This is not equivalent to the set of changed properties
+         // when one changed property overrides another. (For example, "block-size" with writing-mode: initial
+@@ -1907,6 +2205,8 @@
              current_direction: initial_direction,
              number_of_animating_properties,
              is_new: true,
 +            from_script: false,
++            scroll,
          };
  
          // If we started with a negative delay, make sure we iterate the animation if

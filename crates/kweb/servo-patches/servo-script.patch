@@ -196,7 +196,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/animation.rs b/servo-script/dom/animations/animation.rs
 --- a/servo-script/dom/animations/animation.rs
 +++ b/servo-script/dom/animations/animation.rs
-@@ -2,40 +2,113 @@
+@@ -2,40 +2,123 @@
   * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
@@ -241,6 +241,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -use crate::dom::bindings::codegen::Bindings::AnimationBinding::AnimationMethods;
 +use crate::dom::animations::animationplaybackevent::AnimationPlaybackEvent;
 +use crate::dom::animations::keyframeeffect::KeyframeEffect;
++use crate::dom::animations::scroll_driven::{self, Range};
++use crate::dom::animations::scrolltimeline::ScrollTimeline;
++use crate::dom::bindings::codegen::UnionTypes::DoubleOrCSSNumericValue;
++use crate::dom::css::cssunitvalue::CSSUnitValue;
 +use script_bindings::cell::DomRefCell;
 +use script_bindings::num::Finite;
 +use crate::dom::bindings::codegen::Bindings::AnimationBinding::{
@@ -269,6 +273,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#timeline>
      timeline: MutNullableDom<AnimationTimeline>,
 -
++    /// (kweb) Where in a timeline that a scroll moves the animation starts and ends
++    /// (`rangeStart` and `rangeEnd` of `animate()`'s options).
++    #[no_trace]
++    #[ignore_malloc_size_of = "small"]
++    range: DomRefCell<(Range, Range)>,
      /// <https://drafts.csswg.org/web-animations-1/#animation-associated-effect>
      associated_effect: MutNullableDom<AnimationEffect>,
 +
@@ -300,6 +309,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          Self {
              event_target: EventTarget::new_inherited(),
              timeline: Default::default(),
++            range: DomRefCell::new((Range::normal(), Range::normal())),
              associated_effect: Default::default(),
 +            id: Default::default(),
 +            name: Atom::from(format!("-kweb-animation-{}", NEXT.fetch_add(1, Ordering::Relaxed))),
@@ -315,7 +325,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -44,13 +117,23 @@
+@@ -44,13 +127,23 @@
          global: &GlobalScope,
          proto: Option<HandleObject>,
      ) -> DomRoot<Self> {
@@ -340,7 +350,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#animation-set-the-timeline-of-an-animation>
      fn set_the_timeline(&self, timeline: Option<&AnimationTimeline>) {
          // FIXME: Implement this fully
-@@ -62,6 +145,275 @@
+@@ -62,6 +155,341 @@
          // FIXME: Implement this fully
          self.associated_effect.set(effect);
      }
@@ -353,6 +363,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .Document()
 +            .fresh_animation_timeline_value() *
 +            1000.0
++    }
++
++    pub(crate) fn name(&self) -> &Atom {
++        &self.name
++    }
++
++    /// (kweb) The timeline, where it is one that a scroll moves.
++    fn scroll_timeline(&self) -> Option<DomRoot<ScrollTimeline>> {
++        self.timeline
++            .get()
++            .and_then(DomRoot::downcast::<ScrollTimeline>)
++    }
++
++    pub(crate) fn set_range(&self, start: Range, end: Range) {
++        *self.range.borrow_mut() = (start, end);
++    }
++
++    /// (kweb) For an animation that a scroll moves: how far the scroll is through its
++    /// range, and whether its timeline is at its end. `None` for any other animation,
++    /// and while the timeline does not run.
++    pub(crate) fn scroll_position(&self, cx: &mut JSContext) -> Option<(f64, bool)> {
++        let offsets = self.scroll_timeline()?.offsets(cx)?;
++        let range = self.range.borrow().clone();
++        Some(offsets.position(&range.0, &range.1))
 +    }
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#animation-current-time>
@@ -387,6 +421,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            AnimationPlayState::Idle
 +        } else if self.paused.get() {
 +            AnimationPlayState::Paused
++        } else if self.scroll_timeline().is_some() {
++            // (kweb) What a scroll moves has no end to reach by itself.
++            AnimationPlayState::Running
 +        } else if self.is_at_its_end() {
 +            AnimationPlayState::Finished
 +        } else {
@@ -510,6 +547,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let limit = if self.playback_rate.get() > 0.0 { self.effect_end() } else { 0.0 };
 +        self.hold_time.set(Some(limit));
 +        self.finish_told.set(true);
++        // (kweb) Drawn at its very end before anyone is told: the style engine goes by
++        // the time of the last frame, which is a moment short of it.
++        self.draw(cx);
 +        self.finished.borrow().resolve_native(cx, self);
 +        self.fire(cx, atom!("finish"));
 +        self.global()
@@ -566,6 +606,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let effect = self.associated_effect.get()?;
 +        let timing = effect.timing();
 +        let keyframes = effect.downcast::<KeyframeEffect>()?.style_keyframes()?;
++        // (kweb) With a timeline that a scroll moves, the times say nothing: the style
++        // engine is told how far the scroll is (`scroll_driven.rs`).
++        if self.scroll_timeline().is_some() {
++            if self.paused.get() || !(timing.iterations > 0.0) {
++                return None;
++            }
++            let backwards = self.playback_rate.get() < 0.0;
++            return Some(ScriptAnimationRequest {
++                name: self.name.clone(),
++                keyframes,
++                duration: 1.0,
++                iterations: timing.iterations,
++                direction: match (timing.direction, backwards) {
++                    (PlaybackDirection::Normal, false) | (PlaybackDirection::Reverse, true) => {
++                        StyleDirection::Normal
++                    },
++                    (PlaybackDirection::Reverse, false) | (PlaybackDirection::Normal, true) => {
++                        StyleDirection::Reverse
++                    },
++                    (PlaybackDirection::Alternate, false) |
++                    (PlaybackDirection::Alternate_reverse, true) => StyleDirection::Alternate,
++                    (PlaybackDirection::Alternate_reverse, false) |
++                    (PlaybackDirection::Alternate, true) => StyleDirection::AlternateReverse,
++                },
++                fill_mode: match timing.fill {
++                    FillMode::None | FillMode::Auto => StyleFillMode::None,
++                    FillMode::Both => StyleFillMode::Both,
++                    FillMode::Forwards => StyleFillMode::Forwards,
++                    FillMode::Backwards => StyleFillMode::Backwards,
++                },
++                at: 0.0,
++                paused: false,
++                scroll: Some(scroll_driven::of_script(timing.iterations)),
++            });
++        }
 +        if !(timing.duration > 0.0) || !(timing.iterations > 0.0) {
 +            return None;
 +        }
@@ -611,12 +686,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            },
 +            at: at / pace / 1000.0,
 +            paused: self.hold_time.get().is_some() || rate == 0.0,
++            scroll: None,
 +        })
 +    }
  }
  
  impl AnimationMethods<crate::DomTypeHolder> for Animation {
-@@ -69,12 +421,12 @@
+@@ -69,12 +497,12 @@
      fn Constructor(
          cx: &mut JSContext,
          window: &Window,
@@ -631,7 +707,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Run the procedure to set the timeline of an animation on animation passing timeline
          // as the new timeline; or, if the timeline argument is missing, passing the default document
-@@ -94,16 +446,29 @@
+@@ -94,16 +522,29 @@
          animation
      }
  
@@ -662,10 +738,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/web-animations-1/#dom-animation-animation-effect-timeline-timeline>
-@@ -117,4 +482,236 @@
+@@ -112,9 +553,280 @@
+     }
+ 
+     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-animation-effect-timeline-timeline>
+-    fn SetTimeline(&self, timeline: Option<&AnimationTimeline>) {
++    fn SetTimeline(&self, cx: &mut JSContext, timeline: Option<&AnimationTimeline>) {
+         // > Setting this attribute updates the object’s timeline using the procedure
          // > to set the timeline of an animation.
          self.set_the_timeline(timeline);
-     }
++        // (kweb) What moves the animation may be another thing now: the clock, or a
++        // scroll.
++        if self.current_time().is_some() {
++            self.changed(cx);
++        }
++    }
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-starttime>
 +    fn GetStartTime(&self) -> Option<Finite<f64>> {
@@ -690,13 +777,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-currenttime>
-+    fn GetCurrentTime(&self) -> Option<Finite<f64>> {
-+        self.current_time().and_then(Finite::new)
++    ///
++    /// (kweb) Milliseconds; for an animation that a scroll moves, how far the scroll
++    /// is through its range as a percentage.
++    fn GetCurrentTime(&self, cx: &mut JSContext) -> Option<DoubleOrCSSNumericValue> {
++        if self.scroll_timeline().is_some() {
++            self.current_time()?;
++            let (progress, _) = self.scroll_position(cx)?;
++            let global = self.global();
++            return Some(DoubleOrCSSNumericValue::CSSNumericValue(DomRoot::upcast(
++                CSSUnitValue::new(cx, &global, progress.clamp(0.0, 1.0) * 100.0, "percent"),
++            )));
++        }
++        self.current_time()
++            .and_then(Finite::new)
++            .map(DoubleOrCSSNumericValue::Double)
 +    }
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-currenttime>
-+    fn SetCurrentTime(&self, cx: &mut JSContext, time: Option<Finite<f64>>) -> ErrorResult {
-+        let Some(time) = time.map(|time| *time) else {
++    fn SetCurrentTime(
++        &self,
++        cx: &mut JSContext,
++        time: Option<DoubleOrCSSNumericValue>,
++    ) -> ErrorResult {
++        let time = match time {
++            Some(DoubleOrCSSNumericValue::Double(time)) => Some(*time),
++            // (kweb) A time as an object: milliseconds or seconds are taken; a
++            // percentage would be a place in a timeline that a scroll moves, and the
++            // scroll says where that is.
++            Some(DoubleOrCSSNumericValue::CSSNumericValue(value)) => {
++                match crate::dom::css::typed_om::resolved(&value.to_num(), "s") {
++                    Some(seconds) => Some(seconds * 1000.0),
++                    None => {
++                        return Err(Error::NotSupported(Some(
++                            "The time of an animation is set in milliseconds".into(),
++                        )));
++                    },
++                }
++            },
++            None => None,
++        };
++        let Some(time) = time else {
 +            // > If the current time is resolved, then throw a TypeError.
 +            return match self.current_time() {
 +                Some(_) => Err(Error::Type(c"currentTime may not be set to null".to_owned())),
@@ -745,7 +866,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-playstate>
 +    fn PlayState(&self) -> AnimationPlayState {
 +        self.play_state()
-+    }
+     }
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-replacestate>
 +    fn ReplaceState(&self) -> AnimationReplaceState {
@@ -902,16 +1023,55 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/animationtimeline.rs b/servo-script/dom/animations/animationtimeline.rs
 --- a/servo-script/dom/animations/animationtimeline.rs
 +++ b/servo-script/dom/animations/animationtimeline.rs
-@@ -49,4 +49,10 @@
-     fn GetCurrentTime(&self) -> Option<Finite<f64>> {
+@@ -5,11 +5,18 @@
+ use std::cell::Cell;
+ 
+ use dom_struct::dom_struct;
++use js::context::JSContext;
+ use script_bindings::num::Finite;
+ use script_bindings::reflector::Reflector;
+ use time::Duration;
+ 
++use crate::dom::animations::scrolltimeline::ScrollTimeline;
+ use crate::dom::bindings::codegen::Bindings::AnimationTimelineBinding::AnimationTimelineMethods;
++use crate::dom::bindings::codegen::UnionTypes::DoubleOrCSSNumericValue;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssunitvalue::CSSUnitValue;
+ 
+ /// <https://drafts.csswg.org/web-animations-1/#animationtimeline>
+ #[dom_struct]
+@@ -46,7 +53,29 @@
+ 
+ impl AnimationTimelineMethods<crate::DomTypeHolder> for AnimationTimeline {
+     /// <https://drafts.csswg.org/web-animations-1/#dom-animationtimeline-currenttime>
+-    fn GetCurrentTime(&self) -> Option<Finite<f64>> {
++    ///
++    /// (kweb) Milliseconds for a timeline that goes by the clock. For one that a scroll
++    /// moves, how far it is as a percentage, and null while it does not run.
++    fn GetCurrentTime(&self, cx: &mut JSContext) -> Option<DoubleOrCSSNumericValue> {
++        if let Some(scroll_timeline) = self.downcast::<ScrollTimeline>() {
++            let progress = scroll_timeline.offsets(cx)?.progress();
++            let global = self.global();
++            return Some(DoubleOrCSSNumericValue::CSSNumericValue(DomRoot::upcast(
++                CSSUnitValue::new(cx, &global, progress * 100.0, "percent"),
++            )));
++        }
          Finite::new(self.current_time.get().as_seconds_f64() * 1000.0)
-     }
++            .map(DoubleOrCSSNumericValue::Double)
++    }
 +
 +    /// <https://drafts.csswg.org/web-animations-2/#dom-animationtimeline-duration>
-+    /// (kweb) A timeline that goes by the clock, which is the only kind here, has no end.
-+    fn GetDuration(&self) -> Option<Finite<f64>> {
-+        None
-+    }
++    /// (kweb) A timeline that goes by the clock has no end; one that a scroll moves is
++    /// 100% long.
++    fn GetDuration(&self, cx: &mut JSContext) -> Option<DoubleOrCSSNumericValue> {
++        self.downcast::<ScrollTimeline>()?;
++        let global = self.global();
++        Some(DoubleOrCSSNumericValue::CSSNumericValue(DomRoot::upcast(
++            CSSUnitValue::new(cx, &global, 100.0, "percent"),
++        )))
+     }
  }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/keyframeeffect.rs b/servo-script/dom/animations/keyframeeffect.rs
 --- a/servo-script/dom/animations/keyframeeffect.rs
@@ -1288,7 +1448,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/mod.rs b/servo-script/dom/animations/mod.rs
 --- a/servo-script/dom/animations/mod.rs
 +++ b/servo-script/dom/animations/mod.rs
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,10 @@
  
  pub(crate) mod animation;
  pub(crate) mod animationeffect;
@@ -1296,6 +1456,837 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod animationtimeline;
  pub(crate) mod documenttimeline;
  pub(crate) mod keyframeeffect;
++pub(crate) mod scroll_driven;
++pub(crate) mod scrolltimeline;
++pub(crate) mod viewtimeline;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/scroll_driven.rs b/servo-script/dom/animations/scroll_driven.rs
+--- a/servo-script/dom/animations/scroll_driven.rs
++++ b/servo-script/dom/animations/scroll_driven.rs
+@@ -0,0 +1,540 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Scroll-driven animations (<https://drafts.csswg.org/scroll-animations-1/>):
++//! where the scroll is, for the animations that a scroll moves.
++//!
++//! The style engine draws such an animation from a number that says how far the
++//! scroll is through the animation's range (`ScrollDriven` in stylo's
++//! `servo/animation.rs`). That number has to do with the layout: how far a box is
++//! scrolled and can be, and for a view timeline where an element is in the box. So it
++//! is worked out here, before each frame is drawn, for every animation that has a
++//! timeline other than the clock, and the element is restyled when it has changed.
++//!
++//! A timeline is found from the element's style (`scroll()`, `view()`, or a name that
++//! an ancestor gives a `scroll-timeline-name` or `view-timeline-name`, or that a
++//! `timeline-scope` reaches), or from the `ScrollTimeline` or `ViewTimeline` object a
++//! script gave its animation.
++//!
++//! Not done: `animation-play-state: paused` on such an animation (it follows the
++//! scroll regardless), and `animationstart`, `animationend` and `animationiteration`
++//! events for them.
++
++use js::context::JSContext;
++use style::properties::ComputedValues;
++use style::animation::{AnimationSetKey, ScrollDriven};
++use style::values::computed::{
++    AnimationRangeEnd, AnimationRangeStart, AnimationTimeline as StyleTimeline, Length,
++    LengthPercentage,
++};
++use style::values::generics::length::GenericLengthPercentageOrAuto;
++use style::values::specified::animation::{ScrollAxis as StyleAxis, Scroller, TimelineRangeName};
++use style_traits::ToCss;
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
++use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::document::Document;
++use crate::dom::element::Element;
++use crate::dom::iterators::ShadowIncluding;
++use crate::dom::node::Node;
++use crate::dom::window::Window;
++use crate::dom::window::scrolling_box::ScrollingBoxSource;
++
++/// A length that is known, or that is so much of a size.
++#[derive(Clone)]
++pub(crate) enum Offset {
++    Style(LengthPercentage),
++    Px(f32),
++    Percent(f32),
++}
++
++impl Offset {
++    fn resolve(&self, basis: f32) -> f32 {
++        match self {
++            Offset::Style(value) => value.resolve(Length::new(basis)).px(),
++            Offset::Px(value) => *value,
++            Offset::Percent(value) => basis * value / 100.0,
++        }
++    }
++
++    /// `20%`, `100px` or a plain number of pixels, as text.
++    fn parse(text: &str) -> Option<Offset> {
++        let text = text.trim();
++        if let Some(number) = text.strip_suffix('%') {
++            return number.trim().parse().ok().map(Offset::Percent);
++        }
++        text.strip_suffix("px")
++            .unwrap_or(text)
++            .trim()
++            .parse()
++            .ok()
++            .map(Offset::Px)
++    }
++}
++
++#[derive(Clone, Copy, PartialEq)]
++pub(crate) enum RangeName {
++    /// The start or the end of the timeline, whichever is asked for.
++    Normal,
++    /// No name: a length or a percentage of the whole timeline.
++    Whole,
++    Cover,
++    Contain,
++    Entry,
++    Exit,
++    EntryCrossing,
++    ExitCrossing,
++    Scroll,
++}
++
++/// One end of an animation's range: `animation-range-start` or `-end`.
++#[derive(Clone)]
++pub(crate) struct Range {
++    name: RangeName,
++    /// How far into the named range; `None` for its start (of a range's start) or its
++    /// end (of a range's end).
++    offset: Option<Offset>,
++}
++
++impl Range {
++    pub(crate) fn normal() -> Range {
++        Range {
++            name: RangeName::Normal,
++            offset: None,
++        }
++    }
++
++    fn of_style(name: TimelineRangeName, offset: &LengthPercentage) -> Range {
++        let name = match name {
++            TimelineRangeName::Normal => return Range::normal(),
++            TimelineRangeName::None => RangeName::Whole,
++            TimelineRangeName::Cover => RangeName::Cover,
++            TimelineRangeName::Contain => RangeName::Contain,
++            TimelineRangeName::Entry => RangeName::Entry,
++            TimelineRangeName::Exit => RangeName::Exit,
++            TimelineRangeName::EntryCrossing => RangeName::EntryCrossing,
++            TimelineRangeName::ExitCrossing => RangeName::ExitCrossing,
++            TimelineRangeName::Scroll => RangeName::Scroll,
++        };
++        Range {
++            name,
++            offset: Some(Offset::Style(offset.clone())),
++        }
++    }
++
++    pub(crate) fn of_start(range: &AnimationRangeStart) -> Range {
++        Range::of_style(range.0.name, &range.0.lp)
++    }
++
++    pub(crate) fn of_end(range: &AnimationRangeEnd) -> Range {
++        Range::of_style(range.0.name, &range.0.lp)
++    }
++
++    /// A range as a script writes it: `"normal"`, `"entry 20%"`, `"cover"`, `"50%"`.
++    /// `None` for what is none of these.
++    pub(crate) fn parse(text: &str) -> Option<Range> {
++        let mut words = text.split_ascii_whitespace();
++        let first = words.next()?;
++        let name = match first.to_ascii_lowercase().as_str() {
++            "normal" => return words.next().is_none().then(Range::normal),
++            "cover" => Some(RangeName::Cover),
++            "contain" => Some(RangeName::Contain),
++            "entry" => Some(RangeName::Entry),
++            "exit" => Some(RangeName::Exit),
++            "entry-crossing" => Some(RangeName::EntryCrossing),
++            "exit-crossing" => Some(RangeName::ExitCrossing),
++            "scroll" => Some(RangeName::Scroll),
++            _ => None,
++        };
++        let offset = match name {
++            Some(_) => words.next(),
++            None => Some(first),
++        };
++        if words.next().is_some() {
++            return None;
++        }
++        Some(Range {
++            name: name.unwrap_or(RangeName::Whole),
++            offset: match offset {
++                Some(offset) => Some(Offset::parse(offset)?),
++                None => None,
++            },
++        })
++    }
++}
++
++/// A timeline that a scroll moves, found: what scrolls, along which way, and for a
++/// view timeline what comes through the view.
++pub(crate) struct Timeline {
++    /// The element whose box scrolls; `None` for the viewport.
++    pub(crate) source: Option<DomRoot<Element>>,
++    pub(crate) horizontal: bool,
++    /// The element that comes through the view, with what the view is drawn in by at
++    /// its start and its end (`None` for `auto`).
++    pub(crate) subject: Option<(DomRoot<Element>, [Option<Offset>; 2])>,
++}
++
++/// Where a timeline is: the scroll position along its way, and the positions it
++/// starts and ends at.
++pub(crate) struct Offsets {
++    scroll: f32,
++    start: f32,
++    end: f32,
++    /// How far the box can be scrolled.
++    most: f32,
++    /// For a view timeline: the element's two edges in what the box scrolls, and the
++    /// view's two edges in the box.
++    view: Option<[f32; 4]>,
++}
++
++impl Offsets {
++    /// The scroll positions a named range starts and ends at.
++    fn named(&self, name: RangeName) -> (f32, f32) {
++        let whole = (self.start, self.end);
++        let Some([near, far, view_start, view_end]) = self.view else {
++            return match name {
++                RangeName::Scroll => (0.0, self.most),
++                _ => whole,
++            };
++        };
++        // The element is wholly in view from `fits.0`, and begins to leave at `fits.1`
++        // (the other way round where it is larger than the view).
++        let fits = (far - view_end, near - view_start);
++        let contain = (fits.0.min(fits.1), fits.0.max(fits.1));
++        match name {
++            RangeName::Normal | RangeName::Whole | RangeName::Cover => whole,
++            RangeName::Contain => contain,
++            RangeName::Entry => (whole.0, contain.0),
++            RangeName::Exit => (contain.1, whole.1),
++            RangeName::EntryCrossing => (near - view_end, far - view_end),
++            RangeName::ExitCrossing => (near - view_start, far - view_start),
++            RangeName::Scroll => (0.0, self.most),
++        }
++    }
++
++    fn at(&self, range: &Range, end: bool) -> f32 {
++        let (from, to) = self.named(range.name);
++        match &range.offset {
++            Some(offset) if range.name != RangeName::Normal => from + offset.resolve(to - from),
++            _ => {
++                if end {
++                    to
++                } else {
++                    from
++                }
++            },
++        }
++    }
++
++    /// How far the timeline itself is, from 0 to 1.
++    pub(crate) fn progress(&self) -> f64 {
++        (((self.scroll - self.start) / (self.end - self.start)) as f64).clamp(0.0, 1.0)
++    }
++
++    /// How far the scroll is through an animation's range (0 at its start, 1 at its
++    /// end, less and more outside), and whether the timeline is at its own end.
++    pub(crate) fn position(&self, start: &Range, end: &Range) -> (f64, bool) {
++        let from = self.at(start, false);
++        let to = self.at(end, true);
++        let at_end = self.scroll >= self.end - 0.5 || self.scroll >= self.most - 0.5;
++        let progress = if to - from <= 0.0 {
++            // A range of no length: before it or past it.
++            if self.scroll < from { -1.0 } else { 2.0 }
++        } else {
++            ((self.scroll - from) / (to - from)) as f64
++        };
++        (progress, at_end)
++    }
++
++    /// (For `ViewTimeline.startOffset` and `.endOffset`.)
++    pub(crate) fn ends(&self) -> (f32, f32) {
++        (self.start, self.end)
++    }
++}
++
++/// The box that scrolls an element: an element, or `None` for the viewport.
++pub(crate) fn nearest_scroller(element: &Element) -> Option<DomRoot<Element>> {
++    let scrolling_box = element.scrolling_box(layout_api::ScrollContainerQueryFlags::empty())?;
++    match scrolling_box.target() {
++        ScrollingBoxSource::Element(element) => Some(element.clone()),
++        ScrollingBoxSource::Viewport(_) => None,
++    }
++}
++
++fn style_of(window: &Window, element: Option<&Element>) -> Option<servo_arc::Arc<ComputedValues>> {
++    match element {
++        Some(element) => element.style_without_reflow(),
++        None => window
++            .Document()
++            .GetDocumentElement()
++            .and_then(|root| root.style_without_reflow()),
++    }
++}
++
++/// Whether an axis is the horizontal one in the box that scrolls.
++pub(crate) fn is_horizontal(window: &Window, axis: StyleAxis, source: Option<&Element>) -> bool {
++    let horizontal_text = style_of(window, source)
++        .map(|style| style.writing_mode.is_horizontal())
++        .unwrap_or(true);
++    match axis {
++        StyleAxis::X => true,
++        StyleAxis::Y => false,
++        StyleAxis::Block => !horizontal_text,
++        StyleAxis::Inline => horizontal_text,
++    }
++}
++
++fn insets_of<T>(start: &GenericLengthPercentageOrAuto<T>, end: &GenericLengthPercentageOrAuto<T>) -> [Option<Offset>; 2]
++where
++    T: Clone + Into<LengthPercentage>,
++{
++    let one = |value: &GenericLengthPercentageOrAuto<T>| match value {
++        GenericLengthPercentageOrAuto::Auto => None,
++        GenericLengthPercentageOrAuto::LengthPercentage(value) => {
++            Some(Offset::Style(value.clone().into()))
++        },
++    };
++    [one(start), one(end)]
++}
++
++/// An element that gives a timeline this name, as the timeline it gives.
++fn declared(window: &Window, element: &Element, name: &str) -> Option<Timeline> {
++    let style = element.style_without_reflow()?;
++    let ui = style.get_ui();
++    let names = ui.slow_clone_scroll_timeline_name();
++    let axes = ui.slow_clone_scroll_timeline_axis();
++    for (index, of) in names.0.iter().enumerate() {
++        if of.to_css_string() == name {
++            let axis = if axes.0.is_empty() { StyleAxis::Block } else { axes.0[index % axes.0.len()] };
++            return Some(Timeline {
++                source: Some(DomRoot::from_ref(element)),
++                horizontal: is_horizontal(window, axis, Some(element)),
++                subject: None,
++            });
++        }
++    }
++    let names = ui.slow_clone_view_timeline_name();
++    let axes = ui.slow_clone_view_timeline_axis();
++    let insets = ui.slow_clone_view_timeline_inset();
++    for (index, of) in names.0.iter().enumerate() {
++        if of.to_css_string() == name {
++            let axis = if axes.0.is_empty() { StyleAxis::Block } else { axes.0[index % axes.0.len()] };
++            let inset = if insets.0.is_empty() {
++                [None, None]
++            } else {
++                let inset = &insets.0[index % insets.0.len()];
++                insets_of(&inset.start, &inset.end)
++            };
++            let source = nearest_scroller(element);
++            return Some(Timeline {
++                horizontal: is_horizontal(window, axis, source.as_deref()),
++                source,
++                subject: Some((DomRoot::from_ref(element), inset)),
++            });
++        }
++    }
++    None
++}
++
++/// The timeline a name stands for at an element: the one the element or an ancestor
++/// gives the name, or one that a `timeline-scope` of an ancestor reaches down to.
++fn named(window: &Window, element: &Element, name: &str) -> Option<Timeline> {
++    let ancestors: Vec<DomRoot<Element>> = element
++        .upcast::<Node>()
++        .inclusive_ancestors(ShadowIncluding::Yes)
++        .filter_map(DomRoot::downcast::<Element>)
++        .collect();
++    for ancestor in &ancestors {
++        if let Some(timeline) = declared(window, ancestor, name) {
++            return Some(timeline);
++        }
++    }
++    for ancestor in &ancestors {
++        let Some(style) = ancestor.style_without_reflow() else {
++            continue;
++        };
++        let scope = style.get_ui().slow_clone_timeline_scope().to_css_string();
++        if scope != "all" && !scope.split(',').any(|of| of.trim() == name) {
++            continue;
++        }
++        // The one element below that gives the name; with two the name stands for
++        // nothing.
++        let mut found = ancestor
++            .upcast::<Node>()
++            .traverse_preorder(ShadowIncluding::Yes)
++            .filter_map(DomRoot::downcast::<Element>)
++            .filter_map(|below| declared(window, &below, name));
++        let first = found.next();
++        return if found.next().is_none() { first } else { None };
++    }
++    None
++}
++
++/// The timeline an element's `animation-timeline` says.
++pub(crate) fn of_style(window: &Window, element: &Element, timeline: &StyleTimeline) -> Option<Timeline> {
++    match timeline {
++        StyleTimeline::Auto => None,
++        StyleTimeline::Timeline(name) => {
++            let name = name.to_css_string();
++            if name == "none" {
++                return None;
++            }
++            named(window, element, &name)
++        },
++        StyleTimeline::Scroll(function) => {
++            let source = match function.scroller {
++                Scroller::Nearest => nearest_scroller(element),
++                Scroller::Root => None,
++                Scroller::SelfElement => Some(DomRoot::from_ref(element)),
++            };
++            Some(Timeline {
++                horizontal: is_horizontal(window, function.axis, source.as_deref()),
++                source,
++                subject: None,
++            })
++        },
++        StyleTimeline::View(function) => {
++            let source = nearest_scroller(element);
++            Some(Timeline {
++                horizontal: is_horizontal(window, function.axis, source.as_deref()),
++                source,
++                subject: Some((
++                    DomRoot::from_ref(element),
++                    insets_of(&function.inset.start, &function.inset.end),
++                )),
++            })
++        },
++    }
++}
++
++impl Window {
++    /// Where a timeline is now; `None` while it is not active (nothing to scroll,
++    /// or its element has no box).
++    pub(crate) fn timeline_offsets(&self, cx: &mut JSContext, timeline: &Timeline) -> Option<Offsets> {
++        let pick = |x: f32, y: f32| if timeline.horizontal { x } else { y };
++        let (offset, area, port, origin) = match &timeline.source {
++            Some(source) => {
++                let node = source.upcast::<Node>();
++                let padding_box = node.padding_box(cx)?;
++                let port = source.client_rect(cx.no_gc()).size.to_f32();
++                let area = self.scrolling_area_query(Some(node)).size.to_f32();
++                let offset = self.scroll_offset_query(node);
++                (
++                    pick(offset.x, offset.y),
++                    pick(area.width, area.height),
++                    pick(port.width, port.height),
++                    pick(
++                        padding_box.origin.x.to_f32_px(),
++                        padding_box.origin.y.to_f32_px(),
++                    ),
++                )
++            },
++            None => {
++                let area = self.scrolling_area_query(None).size.to_f32();
++                let port = self.viewport_details().size;
++                let offset = self.scroll_offset();
++                (
++                    pick(offset.x, offset.y),
++                    pick(area.width, area.height),
++                    pick(port.width, port.height),
++                    0.0,
++                )
++            },
++        };
++        // (A box whose text runs leftwards scrolls to less than nothing.)
++        let scroll = offset.abs();
++        let most = (area - port).max(0.0);
++        let Some((subject, insets)) = &timeline.subject else {
++            return (most > 0.0).then_some(Offsets {
++                scroll,
++                start: 0.0,
++                end: most,
++                most,
++                view: None,
++            });
++        };
++
++        let border_box = subject.upcast::<Node>().border_box(cx)?;
++        let (place, size) = (
++            pick(border_box.origin.x.to_f32_px(), border_box.origin.y.to_f32_px()),
++            pick(border_box.size.width.to_f32_px(), border_box.size.height.to_f32_px()),
++        );
++        // In what the box scrolls, and not where it is on the screen now.
++        let near = place - origin + scroll;
++        let far = near + size;
++        // `auto`: the box's scroll padding.
++        let padding = style_of(self, timeline.source.as_deref())
++            .map(|style| {
++                let padding = crate::dom::window::scroll_snap::scroll_padding(&style, port, port);
++                if timeline.horizontal {
++                    [padding[3], padding[1]]
++                } else {
++                    [padding[0], padding[2]]
++                }
++            })
++            .unwrap_or([0.0, 0.0]);
++        let inset = |index: usize| match &insets[index] {
++            Some(offset) => offset.resolve(port),
++            None => padding[index],
++        };
++        let (view_start, view_end) = (inset(0), port - inset(1));
++        Some(Offsets {
++            scroll,
++            start: near - view_end,
++            end: far - view_start,
++            most,
++            view: Some([near, far, view_start, view_end]),
++        })
++    }
++}
++
++impl Document {
++    /// Works out where the scroll is for each animation that a scroll moves, and has
++    /// the elements restyled for which that has changed. Returns whether any has.
++    pub(crate) fn update_scroll_driven_animations(&self, cx: &mut JSContext) -> bool {
++        let pending = self.animation_manager().scroll_driven();
++        if pending.is_empty() {
++            return false;
++        }
++        let window = self.window();
++        let script_animations = self.animation_manager().script_animations();
++        let mut results: Vec<(AnimationSetKey, Atom, Option<(f64, bool)>)> = vec![];
++        for (key, name, scroll, node) in pending {
++            let Some(element) = node.downcast::<Element>() else {
++                continue;
++            };
++            let position = match &scroll.timeline {
++                Some(timeline) => of_style(window, element, timeline).and_then(|timeline| {
++                    let offsets = window.timeline_offsets(cx, &timeline)?;
++                    Some(offsets.position(
++                        &Range::of_start(&scroll.range_start),
++                        &Range::of_end(&scroll.range_end),
++                    ))
++                }),
++                // One that a script made: its object knows.
++                None => script_animations
++                    .iter()
++                    .find(|animation| *animation.name() == name)
++                    .and_then(|animation| animation.scroll_position(cx)),
++            };
++            results.push((key, name, position));
++        }
++        self.animation_manager().set_scroll_positions(cx.no_gc(), results)
++    }
++}
++
++/// (What the style engine keeps of a scroll-driven animation that a script made.)
++pub(crate) fn of_script(iterations: f64) -> ScrollDriven {
++    ScrollDriven {
++        timeline: None,
++        range_start: AnimationRangeStart::normal(),
++        range_end: AnimationRangeEnd::normal(),
++        iterations,
++        progress: None,
++        at_end: false,
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/scrolltimeline.rs b/servo-script/dom/animations/scrolltimeline.rs
+--- a/servo-script/dom/animations/scrolltimeline.rs
++++ b/servo-script/dom/animations/scrolltimeline.rs
+@@ -0,0 +1,162 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++use style::values::specified::animation::ScrollAxis as StyleAxis;
++
++use crate::dom::animations::scroll_driven::{self, Offset, Offsets, Timeline};
++use crate::dom::animationtimeline::AnimationTimeline;
++use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
++use crate::dom::bindings::codegen::Bindings::ScrollTimelineBinding::{
++    ScrollAxis, ScrollTimelineMethods, ScrollTimelineOptions,
++};
++use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
++use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::element::Element;
++use crate::dom::viewtimeline::ViewTimeline;
++use crate::dom::window::Window;
++
++/// <https://drafts.csswg.org/scroll-animations-1/#scrolltimeline-interface>
++///
++/// (kweb) A timeline that is as far as a box is scrolled: at 0% where the box is at
++/// its start, at 100% where it is scrolled to its end. Given to an animation
++/// (`element.animate(keyframes, { timeline })`), it moves that animation as the box
++/// is scrolled. A [`ViewTimeline`] is one of these with a subject.
++#[dom_struct]
++pub(crate) struct ScrollTimeline {
++    animation_timeline: AnimationTimeline,
++    /// The element whose box scrolls. `None` for no element at all, which makes a
++    /// timeline that never runs; the document's root element stands for the viewport.
++    source: Option<Dom<Element>>,
++    axis: ScrollAxis,
++}
++
++impl ScrollTimeline {
++    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
++    pub(crate) fn new_inherited(source: Option<&Element>, axis: ScrollAxis) -> ScrollTimeline {
++        ScrollTimeline {
++            animation_timeline: AnimationTimeline::new_inherited(time::Duration::ZERO),
++            source: source.map(Dom::from_ref),
++            axis,
++        }
++    }
++
++    pub(crate) fn style_axis(&self) -> StyleAxis {
++        match self.axis {
++            ScrollAxis::Block => StyleAxis::Block,
++            ScrollAxis::Inline => StyleAxis::Inline,
++            ScrollAxis::X => StyleAxis::X,
++            ScrollAxis::Y => StyleAxis::Y,
++        }
++    }
++
++    /// What scrolls and along which way, and for a view timeline what comes through
++    /// the view. `None` for a timeline of no element.
++    pub(crate) fn resolved(&self) -> Option<Timeline> {
++        let global = self.global();
++        let window = global.as_window();
++        if let Some(view) = self.downcast::<ViewTimeline>() {
++            let subject = view.subject();
++            let source = scroll_driven::nearest_scroller(&subject);
++            return Some(Timeline {
++                horizontal: scroll_driven::is_horizontal(
++                    window,
++                    self.style_axis(),
++                    source.as_deref(),
++                ),
++                source,
++                subject: Some((subject, view.insets())),
++            });
++        }
++        let source = DomRoot::from_ref(&**self.source.as_ref()?);
++        // The root element stands for the viewport.
++        let is_root = window
++            .Document()
++            .GetDocumentElement()
++            .is_some_and(|root| *root == *source);
++        let source = (!is_root).then_some(source);
++        Some(Timeline {
++            horizontal: scroll_driven::is_horizontal(window, self.style_axis(), source.as_deref()),
++            source,
++            subject: None,
++        })
++    }
++
++    /// Where the timeline is now; `None` while it does not run.
++    pub(crate) fn offsets(&self, cx: &mut JSContext) -> Option<Offsets> {
++        let timeline = self.resolved()?;
++        self.global().as_window().timeline_offsets(cx, &timeline)
++    }
++}
++
++/// (For [`ViewTimeline`]: an inset as a script writes it, `auto`, a length or a
++/// percentage, once for both ends or once for each.)
++pub(crate) fn parse_insets(text: &str) -> Option<[Option<Offset>; 2]> {
++    let one = |word: &str| -> Option<Option<Offset>> {
++        if word.eq_ignore_ascii_case("auto") {
++            return Some(None);
++        }
++        if let Some(number) = word.strip_suffix('%') {
++            return number.parse().ok().map(Offset::Percent).map(Some);
++        }
++        word.strip_suffix("px")
++            .unwrap_or(word)
++            .parse()
++            .ok()
++            .map(Offset::Px)
++            .map(Some)
++    };
++    let words: Vec<&str> = text.split_ascii_whitespace().collect();
++    match words[..] {
++        [both] => {
++            let both = one(both)?;
++            Some([both.clone(), both])
++        },
++        [start, end] => Some([one(start)?, one(end)?]),
++        _ => None,
++    }
++}
++
++impl ScrollTimelineMethods<crate::DomTypeHolder> for ScrollTimeline {
++    /// <https://drafts.csswg.org/scroll-animations-1/#dom-scrolltimeline-scrolltimeline>
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        options: &ScrollTimelineOptions,
++    ) -> Fallible<DomRoot<ScrollTimeline>> {
++        // Without a source: the document's scrolling element.
++        let source = match &options.source {
++            Some(source) => source.clone(),
++            None => window.Document().GetDocumentElement(),
++        };
++        Ok(reflect_dom_object_with_proto(
++            cx,
++            Box::new(ScrollTimeline::new_inherited(source.as_deref(), options.axis)),
++            window,
++            proto,
++        ))
++    }
++
++    /// <https://drafts.csswg.org/scroll-animations-1/#dom-scrolltimeline-source>
++    fn GetSource(&self, _cx: &mut JSContext) -> Option<DomRoot<Element>> {
++        if let Some(view) = self.downcast::<ViewTimeline>() {
++            let subject = view.subject();
++            return scroll_driven::nearest_scroller(&subject)
++                .or_else(|| self.global().as_window().Document().GetDocumentElement());
++        }
++        self.source.as_deref().map(DomRoot::from_ref)
++    }
++
++    /// <https://drafts.csswg.org/scroll-animations-1/#dom-scrolltimeline-axis>
++    fn Axis(&self) -> ScrollAxis {
++        self.axis
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/viewtimeline.rs b/servo-script/dom/animations/viewtimeline.rs
+--- a/servo-script/dom/animations/viewtimeline.rs
++++ b/servo-script/dom/animations/viewtimeline.rs
+@@ -0,0 +1,114 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++
++use crate::dom::animations::scroll_driven::Offset;
++use crate::dom::animations::scrolltimeline::{ScrollTimeline, parse_insets};
++use crate::dom::bindings::codegen::Bindings::ViewTimelineBinding::{
++    ViewTimelineMethods, ViewTimelineOptions,
++};
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::css::cssnumericvalue::CSSNumericValue;
++use crate::dom::css::cssunitvalue::CSSUnitValue;
++use crate::dom::element::Element;
++use crate::dom::window::Window;
++
++/// <https://drafts.csswg.org/scroll-animations-1/#viewtimeline-interface>
++///
++/// (kweb) A timeline that is as far as an element has come through the view of the
++/// box that scrolls it: at 0% where it is about to come in at one end, at 100% where
++/// it has just gone out at the other.
++#[dom_struct]
++pub(crate) struct ViewTimeline {
++    scroll_timeline: ScrollTimeline,
++    subject: Dom<Element>,
++    /// What the view is drawn in by at its start and its end, as it was written:
++    /// `auto`, a length or a percentage for each.
++    start_inset: Option<f32>,
++    start_inset_is_percent: bool,
++    end_inset: Option<f32>,
++    end_inset_is_percent: bool,
++}
++
++impl ViewTimeline {
++    pub(crate) fn subject(&self) -> DomRoot<Element> {
++        DomRoot::from_ref(&*self.subject)
++    }
++
++    pub(crate) fn insets(&self) -> [Option<Offset>; 2] {
++        let one = |inset: Option<f32>, percent: bool| {
++            inset.map(|value| if percent { Offset::Percent(value) } else { Offset::Px(value) })
++        };
++        [
++            one(self.start_inset, self.start_inset_is_percent),
++            one(self.end_inset, self.end_inset_is_percent),
++        ]
++    }
++
++    fn offset(&self, cx: &mut JSContext, end: bool) -> Option<DomRoot<CSSNumericValue>> {
++        let (start, finish) = self.upcast::<ScrollTimeline>().offsets(cx)?.ends();
++        let value = if end { finish } else { start };
++        let global = self.upcast::<ScrollTimeline>().global();
++        Some(DomRoot::upcast(CSSUnitValue::new(cx, &global, value as f64, "px")))
++    }
++}
++
++impl ViewTimelineMethods<crate::DomTypeHolder> for ViewTimeline {
++    /// <https://drafts.csswg.org/scroll-animations-1/#dom-viewtimeline-viewtimeline>
++    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        options: &ViewTimelineOptions,
++    ) -> Fallible<DomRoot<ViewTimeline>> {
++        let Some(subject) = &options.subject else {
++            return Err(Error::Type(c"A view timeline needs a subject".to_owned()));
++        };
++        let Some(insets) = parse_insets(&options.inset.str()) else {
++            return Err(Error::Type(c"Not an inset".to_owned()));
++        };
++        let stored = |inset: &Option<Offset>| match inset {
++            Some(Offset::Px(value)) => (Some(*value), false),
++            Some(Offset::Percent(value)) => (Some(*value), true),
++            _ => (None, false),
++        };
++        let (start, end) = (stored(&insets[0]), stored(&insets[1]));
++        Ok(reflect_dom_object_with_proto(
++            cx,
++            Box::new(ViewTimeline {
++                scroll_timeline: ScrollTimeline::new_inherited(Some(subject), options.axis),
++                subject: Dom::from_ref(&**subject),
++                start_inset: start.0,
++                start_inset_is_percent: start.1,
++                end_inset: end.0,
++                end_inset_is_percent: end.1,
++            }),
++            window,
++            proto,
++        ))
++    }
++
++    /// <https://drafts.csswg.org/scroll-animations-1/#dom-viewtimeline-subject>
++    fn Subject(&self) -> DomRoot<Element> {
++        self.subject()
++    }
++
++    /// <https://drafts.csswg.org/scroll-animations-1/#dom-viewtimeline-startoffset>
++    fn GetStartOffset(&self, cx: &mut JSContext) -> Option<DomRoot<CSSNumericValue>> {
++        self.offset(cx, false)
++    }
++
++    /// <https://drafts.csswg.org/scroll-animations-1/#dom-viewtimeline-endoffset>
++    fn GetEndOffset(&self, cx: &mut JSContext) -> Option<DomRoot<CSSNumericValue>> {
++        self.offset(cx, true)
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/bindings/domname.rs b/servo-script/dom/bindings/domname.rs
 --- a/servo-script/dom/bindings/domname.rs
 +++ b/servo-script/dom/bindings/domname.rs
@@ -7187,7 +8178,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/animation_manager.rs b/servo-script/dom/document/animation_manager.rs
 --- a/servo-script/dom/document/animation_manager.rs
 +++ b/servo-script/dom/document/animation_manager.rs
-@@ -39,6 +39,7 @@
+@@ -29,6 +29,7 @@
+     KeyframesIterationState, Transition,
+ };
+ use style::dom::OpaqueNode;
++use stylo_atoms::Atom;
+ use style::selector_parser::PseudoElement;
+ use timers::TimerId;
+ 
+@@ -39,6 +40,7 @@
  use crate::dom::bindings::codegen::Bindings::TransitionEventBinding::TransitionEventInit;
  use crate::dom::bindings::inheritance::Castable;
  use crate::dom::bindings::num::Finite;
@@ -7195,7 +8194,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::bindings::root::{Dom, DomRoot};
  use crate::dom::bindings::str::DOMString;
  use crate::dom::bindings::trace::NoTrace;
-@@ -83,6 +84,10 @@
+@@ -83,6 +85,10 @@
      /// The [`TimerId`] of the currently scheduled animated image update callback.
      #[no_trace]
      image_callback_timer_id: Cell<Option<TimerId>>,
@@ -7206,7 +8205,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl AnimationManager {
-@@ -96,9 +101,32 @@
+@@ -96,9 +102,97 @@
              pending_events: Default::default(),
              timeline_value_at_last_dirty: Cell::new(0.0),
              image_callback_timer_id: Default::default(),
@@ -7236,10 +8235,75 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .collect()
 +    }
 +
++    /// (kweb) The animations that a scroll moves, each with its element: see
++    /// `dom/animations/scroll_driven.rs`.
++    pub(crate) fn scroll_driven(
++        &self,
++    ) -> Vec<(AnimationSetKey, Atom, style::animation::ScrollDriven, DomRoot<Node>)> {
++        let sets = self.sets.sets.read();
++        let rooted_nodes = self.rooted_animation_nodes.borrow();
++        let mut found = vec![];
++        for (key, set) in sets.iter() {
++            let Some(node) = rooted_nodes.get(&NoTrace(key.node)) else {
++                continue;
++            };
++            for animation in &set.animations {
++                if animation.state == AnimationState::Canceled {
++                    continue;
++                }
++                if let Some(scroll) = &animation.scroll {
++                    found.push((
++                        key.clone(),
++                        animation.name.clone(),
++                        scroll.clone(),
++                        DomRoot::from_ref(&**node),
++                    ));
++                }
++            }
++        }
++        found
++    }
++
++    /// (kweb) Writes where the scroll is into the animations it moves, and has the
++    /// elements restyled for which it has changed. Returns whether any has.
++    pub(crate) fn set_scroll_positions(
++        &self,
++        no_gc: &NoGC,
++        positions: Vec<(AnimationSetKey, Atom, Option<(f64, bool)>)>,
++    ) -> bool {
++        let mut changed = false;
++        let mut sets = self.sets.sets.write();
++        let rooted_nodes = self.rooted_animation_nodes.borrow();
++        for (key, name, position) in positions {
++            let Some(set) = sets.get_mut(&key) else {
++                continue;
++            };
++            for animation in set.animations.iter_mut() {
++                if animation.name != name {
++                    continue;
++                }
++                let Some(scroll) = &mut animation.scroll else {
++                    continue;
++                };
++                let progress = position.map(|(progress, _)| progress);
++                let at_end = position.is_some_and(|(_, at_end)| at_end);
++                if scroll.progress != progress || scroll.at_end != at_end {
++                    scroll.progress = progress;
++                    scroll.at_end = at_end;
++                    changed = true;
++                    if let Some(node) = rooted_nodes.get(&NoTrace(key.node)) {
++                        node.dirty(no_gc, NodeDamage::Style);
++                    }
++                }
++            }
++        }
++        changed
++    }
++
      pub(crate) fn animating_images(&self) -> Arc<RwLock<AnimatingImages>> {
          self.animating_images.clone()
      }
-@@ -571,6 +599,10 @@
+@@ -571,6 +665,10 @@
          now: f64,
          pipeline_id: PipelineId,
      ) {
@@ -7267,7 +8331,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document.rs b/servo-script/dom/document/document.rs
 --- a/servo-script/dom/document/document.rs
 +++ b/servo-script/dom/document/document.rs
-@@ -582,6 +582,8 @@
+@@ -409,6 +409,9 @@
+         /// one more rendering update possibility after this happens, so that any potential screenshot
+         /// reflects the up-to-date contents.
+         const FontReadyPromiseFulfilled = 1 << 2;
++        /// (kweb) An animation that a scroll moves has come to be, or is at another
++        /// place now that the page is laid out: it is to be drawn there.
++        const ScrollDrivenAnimationMoved = 1 << 3;
+     }
+ }
+ 
+@@ -582,6 +585,8 @@
      throw_on_dynamic_markup_insertion_counter: Cell<u64>,
      /// <https://html.spec.whatwg.org/multipage/#page-showing>
      page_showing: Cell<bool>,
@@ -7276,7 +8350,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Whether the document is salvageable.
      salvageable: Cell<bool>,
      /// Whether the document was aborted with an active parser
-@@ -737,6 +739,14 @@
+@@ -737,6 +742,14 @@
      /// All websockets created that are associated with this document.
      websockets: DOMTracker<WebSocket>,
  
@@ -7291,7 +8365,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#playing-the-media-resource>
      /// Active media elements that are kept alive while playing or eligible for autoplay.
      active_media_elements: DomRefCell<FxHashSet<Dom<HTMLMediaElement>>>,
-@@ -2832,7 +2842,11 @@
+@@ -2832,7 +2845,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -7303,7 +8377,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -4318,6 +4332,7 @@
+@@ -4318,6 +4335,7 @@
              tti_window: DomRefCell::new(InteractiveWindow::default()),
              throw_on_dynamic_markup_insertion_counter: Cell::new(0),
              page_showing: Cell::new(false),
@@ -7311,7 +8385,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              salvageable: Cell::new(true),
              active_parser_was_aborted: Cell::new(false),
              fired_unload: Cell::new(false),
-@@ -4366,6 +4381,8 @@
+@@ -4366,6 +4384,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -7320,7 +8394,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4807,6 +4824,25 @@
+@@ -4807,6 +4827,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -7346,7 +8420,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +4861,9 @@
+@@ -4825,6 +4864,9 @@
              return;
          }
  
@@ -7356,7 +8430,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5191,14 @@
+@@ -5152,6 +5194,14 @@
              .current_time_in_seconds()
      }
  
@@ -7371,7 +8445,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5490,6 +5537,29 @@
+@@ -5215,6 +5265,9 @@
+         self.animation_manager
+             .update_for_new_timeline_value(&self.window, current_timeline_value);
+         self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
++        // (kweb) The timelines that are no clock: where the scroll is, for the
++        // animations it moves.
++        self.update_scroll_driven_animations(cx);
+ 
+         // > 3. Perform a microtask checkpoint.
+         self.window().perform_a_microtask_checkpoint(cx);
+@@ -5490,6 +5543,29 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -7401,7 +8485,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6115,9 @@
+@@ -6045,7 +6121,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -7412,7 +8496,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -7469,6 +7541,12 @@
+@@ -7469,6 +7547,12 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -7645,21 +8729,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4780,11 +4891,13 @@
+@@ -4780,11 +4891,19 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
 +        let mut id = None;
++        // (kweb) Where in a timeline that a scroll moves the animation starts and ends.
++        let mut range = None;
          let parent_options = match options {
              UnrestrictedDoubleOrKeyframeAnimationOptions::UnrestrictedDouble(value) => {
                  UnrestrictedDoubleOrKeyframeEffectOptions::UnrestrictedDouble(value)
              },
              UnrestrictedDoubleOrKeyframeAnimationOptions::KeyframeAnimationOptions(options) => {
 +                id = Some(options.id.clone());
++                range = Some((
++                    options.rangeStart.str().to_owned(),
++                    options.rangeEnd.str().to_owned(),
++                ));
                  UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent)
              },
          };
-@@ -4802,14 +4915,39 @@
+@@ -4802,14 +4921,46 @@
              Some(Some(&timeline)),
          );
  
@@ -7668,6 +8758,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // to animation’s id attribute.
 +        if let Some(id) = id {
 +            animation.set_id(id);
++        }
++        if let Some((start, end)) = range {
++            use crate::dom::animations::scroll_driven::Range;
++            animation.set_range(
++                Range::parse(&start).unwrap_or_else(Range::normal),
++                Range::parse(&end).unwrap_or_else(Range::normal),
++            );
 +        }
  
 -        // TODO: Step 6. Run the procedure to play an animation for animation with the auto-rewind flag set to true.
@@ -7701,7 +8798,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +4976,18 @@
+@@ -4838,6 +4989,18 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -7720,7 +8817,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -5075,17 +5225,66 @@
+@@ -5075,17 +5238,66 @@
              s.children_changed(cx, mutation);
          }
  
@@ -7788,7 +8885,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5292,9 @@
+@@ -5093,6 +5305,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -7798,7 +8895,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +5410,11 @@
+@@ -5208,6 +5423,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -7810,7 +8907,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +5527,9 @@
+@@ -5320,6 +5540,9 @@
              return;
          }
  
@@ -15001,7 +16098,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // `process_pending_input_events` handles the focusing steps as well as other events
              // from `Paint`.
  
-@@ -2022,6 +2027,10 @@
+@@ -1268,6 +1273,15 @@
+                 painters_generating_frames.insert(document.webview_id().into());
+             }
+ 
++            // (kweb) Now that the page is laid out: an animation that a scroll moves and
++            // that came to be in this frame, or whose range has moved with the layout,
++            // is drawn at its place in one more turn.
++            if document.update_scroll_driven_animations(cx) {
++                document.add_rendering_update_reason(
++                    RenderingUpdateReason::ScrollDrivenAnimationMoved,
++                );
++            }
++
+             // TODO: Process top layer removals according to
+             // https://drafts.csswg.org/css-position-4/#process-top-layer-removals.
+         }
+@@ -2022,6 +2036,10 @@
              return;
          };
  
@@ -15012,7 +16125,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.profile_event(
              ScriptThreadEventCategory::SetScrollState,
              Some(pipeline_id),
-@@ -2032,6 +2041,9 @@
+@@ -2032,6 +2050,9 @@
              },
          );
  
@@ -15022,7 +16135,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          window
              .Document()
              .event_handler()
-@@ -3638,6 +3650,14 @@
+@@ -3638,6 +3659,14 @@
              Some(final_url.clone()),
          );
  
@@ -15037,7 +16150,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +3676,12 @@
+@@ -3656,6 +3685,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -15050,7 +16163,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -4616,18 +4642,53 @@
+@@ -4616,18 +4651,53 @@
              return;
          };
  
