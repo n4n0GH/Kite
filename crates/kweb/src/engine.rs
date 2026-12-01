@@ -155,6 +155,10 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // `view-transition-name`: the parts of a page that a view transition moves from
     // where they were to where they are (`dom/viewtransition.rs` in the patched Servo).
     stylo_static_prefs::set_pref!("layout.css.view-transitions.enabled", true);
+    // Anchor positioning: a positioned box that is placed and sized by another box
+    // (`anchor-name`, `anchor()`, `position-area`, `@position-try`; `positioned/anchor.rs`
+    // in the patched layout).
+    stylo_static_prefs::set_pref!("layout.css.anchor-positioning.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.starting-style-at-rules.enabled", true);
 

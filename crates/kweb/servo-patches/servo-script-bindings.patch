@@ -54,7 +54,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'CSSFontFaceDescriptors':  {
-@@ -183,8 +227,30 @@
+@@ -183,8 +227,39 @@
      'cx': ['Style'],
  },
  
@@ -75,6 +75,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    'cx': ['Length'],
 +},
 +
++'CSSPositionTryDescriptors': {
++    'implicitCxSetters': True,
++    'cx': ['Length'],
++},
++
++'CSSPositionTryRule': {
++    'cx': ['Style'],
++},
++
 +'CSSPageRule': {
 +    'cx': ['Style'],
 +    'no_gc': ['SetSelectorText'],
@@ -86,7 +95,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['AppendRule', 'SetName'],
  },
  
-@@ -205,7 +271,7 @@
+@@ -205,7 +280,7 @@
  },
  
  'CSSStyleRule': {
@@ -95,7 +104,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['SetSelectorText'],
  },
  
-@@ -262,6 +328,7 @@
+@@ -262,6 +337,7 @@
  'Document': {
      'additionalTraits': ["crate::interfaces::DocumentHelpers"],
      'cx': [
@@ -103,7 +112,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AdoptNode',
          'Anchors',
          'Append',
-@@ -380,7 +447,7 @@
+@@ -380,7 +456,7 @@
      'cx': ['FromRect', 'FromQuad', 'GetBounds'],
  },
  'DOMRect': {
@@ -112,7 +121,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  'DOMRectReadOnly': {
      'cx': ['FromRect'],
-@@ -396,6 +463,7 @@
+@@ -396,6 +472,7 @@
  
  'Element': {
      'cx': [
@@ -120,7 +129,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'After',
          'Animate',
          'Append',
-@@ -694,6 +762,7 @@
+@@ -694,6 +771,7 @@
  
  'HTMLElement': {
      'cx': [
@@ -128,7 +137,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -730,7 +799,7 @@
+@@ -730,7 +808,7 @@
  },
  
  'HTMLImageElement': {
@@ -137,7 +146,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'HTMLInputElement': {
-@@ -897,7 +966,29 @@
+@@ -897,7 +975,29 @@
  },
  
  'KeyframeEffect': {
@@ -168,7 +177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -935,6 +1026,10 @@
+@@ -935,6 +1035,10 @@
      'cx': ['GetMetadata'],
  },
  
@@ -179,7 +188,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -989,7 +1084,40 @@
+@@ -989,7 +1093,40 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -220,7 +229,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1204,8 +1332,12 @@
+@@ -1204,8 +1341,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -234,7 +243,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1472,6 +1604,7 @@
+@@ -1472,6 +1613,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -824,6 +833,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +interface CSSPerspective : CSSTransformComponent {
 +    [Throws] constructor(CSSPerspectiveValue length);
 +    [SetterThrows] attribute CSSPerspectiveValue length;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSPositionTryDescriptors.webidl b/servo-script-bindings/webidls/CSSPositionTryDescriptors.webidl
+--- a/servo-script-bindings/webidls/CSSPositionTryDescriptors.webidl
++++ b/servo-script-bindings/webidls/CSSPositionTryDescriptors.webidl
+@@ -0,0 +1,15 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.csswg.org/css-anchor-position-1/#csspositiontrydescriptors
++// (kweb) The declarations of an `@position-try` rule. The properties such a rule may
++// have are properties every style declaration has, so that only the two of anchor
++// positioning itself are named here, of those the standard lists.
++[Exposed=Window]
++interface CSSPositionTryDescriptors : CSSStyleDeclaration {
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString positionAnchor;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString position-anchor;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString positionArea;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString position-area;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSPositionTryRule.webidl b/servo-script-bindings/webidls/CSSPositionTryRule.webidl
+--- a/servo-script-bindings/webidls/CSSPositionTryRule.webidl
++++ b/servo-script-bindings/webidls/CSSPositionTryRule.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.csswg.org/css-anchor-position-1/#interfaces
++// (kweb)
++[Exposed=Window]
++interface CSSPositionTryRule : CSSRule {
++  readonly attribute CSSOMString name;
++  [SameObject, PutForwards=cssText] readonly attribute CSSPositionTryDescriptors style;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSRotate.webidl b/servo-script-bindings/webidls/CSSRotate.webidl
 --- a/servo-script-bindings/webidls/CSSRotate.webidl

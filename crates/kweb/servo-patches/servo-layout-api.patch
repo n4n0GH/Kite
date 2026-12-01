@@ -69,7 +69,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub trait LayoutFactory: Send + Sync {
      fn create(&self, config: LayoutConfig) -> Box<dyn Layout>;
  }
-@@ -369,6 +415,18 @@
+@@ -369,6 +415,23 @@
      /// Marks that this layout needs to produce a new display list for rendering updates.
      fn set_needs_new_display_list(&self);
  
@@ -77,6 +77,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// page the renderer takes pictures of, and which pictures are drawn over the page.
 +    /// `None` when no transition is at work.
 +    fn set_view_transition(&self, transition: Option<ViewTransitionPaint>);
++
++    /// (kweb) Whether something has scrolled since the last layout that moves an anchor
++    /// (CSS anchor positioning) against a box that is placed by it: the page is to be
++    /// laid out again, which the next reflow that styles anything does.
++    fn anchors_scrolled(&self) -> bool;
 +
 +    /// (kweb) The style sheet a view transition gives its pseudo-elements, as the
 +    /// user agent's (<https://drafts.csswg.org/css-view-transitions-1/#document-dynamic-view-transition-style-sheet>):
@@ -88,7 +93,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Returns the [`NodeRenderingType`] for this node and pseudo. This is used to determine
      /// if a node is being rendered, delegating its rendering, or not being rendered at all.
      fn node_rendering_type(
-@@ -391,6 +449,14 @@
+@@ -391,6 +454,14 @@
          exclude_transform_and_inline: bool,
      ) -> Option<Rect<Au, CSSPixel>>;
      fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec;
@@ -103,7 +108,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel>;
      fn query_current_css_zoom(&self, node: TrustedNodeAddress) -> f32;
      fn query_element_inner_outer_text(&self, node: TrustedNodeAddress) -> String;
-@@ -411,6 +477,16 @@
+@@ -411,6 +482,16 @@
          animation_timeline_value: f64,
      ) -> String;
  
@@ -120,7 +125,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_accesskit_node(&self, node: TrustedNodeAddress) -> Option<accesskit::Node>;
  
      fn query_resolved_font_style(
-@@ -584,7 +660,8 @@
+@@ -584,7 +665,8 @@
      Element(UntrustedNodeAddress, AxesOverflow),
  }
  
@@ -130,7 +135,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum QueryMsg {
      BoxArea,
      BoxAreas,
-@@ -614,7 +691,8 @@
+@@ -614,7 +696,8 @@
  /// Please do not add any other types of reflows. In general, all reflow should
  /// go through the *update the rendering* step of the HTML specification. Exceptions
  /// should have careful review.
@@ -140,7 +145,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum ReflowGoal {
      /// A reflow has been requesting by the *update the rendering* step of the HTML
      /// event loop. This nominally driven by the display's VSync.
-@@ -662,9 +740,77 @@
+@@ -662,9 +745,77 @@
      }
  }
  

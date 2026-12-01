@@ -240,7 +240,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/longhands.toml b/stylo/properties/longhands.toml
 --- a/stylo/properties/longhands.toml
 +++ b/stylo/properties/longhands.toml
-@@ -474,7 +474,7 @@
+@@ -181,7 +181,8 @@
+ type = "AnchorName"
+ initial = "computed::AnchorName::none()"
+ struct = "box"
+-engine = "gecko"
++# (kweb: for Servo too, behind the switch the rest of anchor positioning is behind.)
++servo_pref = "layout.css.anchor-positioning.enabled"
+ animation_type = "discrete"
+ spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-anchor-name"
+ affects = ""
+@@ -190,7 +191,8 @@
+ type = "ScopedName"
+ initial = "computed::ScopedName::none()"
+ struct = "box"
+-engine = "gecko"
++# (kweb: for Servo too, behind the switch the rest of anchor positioning is behind.)
++servo_pref = "layout.css.anchor-positioning.enabled"
+ animation_type = "discrete"
+ spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-scope"
+ affects = ""
+@@ -474,7 +476,7 @@
  type = "BreakBetween"
  initial = "computed::BreakBetween::Auto"
  struct = "box"
@@ -249,7 +269,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-break/#propdef-break-after"
  animation_type = "discrete"
  affects = "layout"
-@@ -483,7 +483,7 @@
+@@ -483,7 +485,7 @@
  type = "BreakBetween"
  initial = "computed::BreakBetween::Auto"
  struct = "box"
@@ -258,7 +278,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-break/#propdef-break-before"
  animation_type = "discrete"
  affects = "layout"
-@@ -492,7 +492,7 @@
+@@ -492,7 +494,7 @@
  type = "BreakWithin"
  initial = "computed::BreakWithin::Auto"
  struct = "box"
@@ -267,7 +287,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-break/#propdef-break-inside"
  animation_type = "discrete"
  affects = "layout"
-@@ -546,7 +546,7 @@
+@@ -546,7 +548,7 @@
  type = "FillRule"
  initial = "Default::default()"
  struct = "inherited_svg"
@@ -276,7 +296,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/masking.html#ClipRuleProperty"
  affects = "paint"
-@@ -637,7 +637,7 @@
+@@ -637,7 +639,7 @@
  type = "ContainIntrinsicSize"
  initial = "computed::ContainIntrinsicSize::None"
  struct = "position"
@@ -285,7 +305,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "contain-intrinsic-size"
  logical = true
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
-@@ -647,7 +647,7 @@
+@@ -647,7 +649,7 @@
  type = "ContainIntrinsicSize"
  initial = "computed::ContainIntrinsicSize::None"
  struct = "position"
@@ -294,7 +314,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "contain-intrinsic-size"
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
  affects = "layout"
-@@ -656,7 +656,7 @@
+@@ -656,7 +658,7 @@
  type = "ContainIntrinsicSize"
  initial = "computed::ContainIntrinsicSize::None"
  struct = "position"
@@ -303,7 +323,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "contain-intrinsic-size"
  logical = true
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
-@@ -666,7 +666,7 @@
+@@ -666,7 +668,7 @@
  type = "ContainIntrinsicSize"
  initial = "computed::ContainIntrinsicSize::None"
  struct = "position"
@@ -312,7 +332,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "contain-intrinsic-size"
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
  affects = "layout"
-@@ -702,9 +702,11 @@
+@@ -702,9 +704,11 @@
  type = "ContentVisibility"
  initial = "computed::ContentVisibility::Visible"
  struct = "box"
@@ -325,7 +345,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  
  [counter-increment]
  type = "CounterIncrement"
-@@ -730,7 +732,7 @@
+@@ -730,7 +734,7 @@
  type = "CounterSet"
  initial = "Default::default()"
  struct = "counters"
@@ -334,7 +354,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-lists-3/#propdef-counter-set"
  servo_restyle_damage = "rebuild_box"
-@@ -845,7 +847,7 @@
+@@ -845,7 +849,7 @@
  type = "Color"
  initial = "computed::Color::BLACK"
  struct = "svg"
@@ -343,7 +363,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.fxtf.org/filter-effects-1/#FloodColorProperty"
  affects = "paint"
  
-@@ -853,7 +855,7 @@
+@@ -853,7 +857,7 @@
  type = "Opacity"
  initial = "1.0"
  struct = "svg"
@@ -352,7 +372,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.fxtf.org/filter-effects-1/#FloodOpacityProperty"
  affects = "paint"
  
-@@ -1245,7 +1247,7 @@
+@@ -1245,7 +1249,7 @@
  type = "Color"
  initial = "computed::Color::WHITE"
  struct = "svg"
@@ -361,7 +381,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.fxtf.org/filter-effects-1#LightingColorProperty"
  affects = "paint"
  
-@@ -1290,7 +1292,7 @@
+@@ -1290,7 +1294,7 @@
  type = "url::UrlOrNone"
  initial = "computed::url::UrlOrNone::none()"
  struct = "inherited_svg"
@@ -370,7 +390,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
  affects = "layout"
-@@ -1299,7 +1301,7 @@
+@@ -1299,7 +1303,7 @@
  type = "url::UrlOrNone"
  initial = "computed::url::UrlOrNone::none()"
  struct = "inherited_svg"
@@ -379,7 +399,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
  affects = "layout"
-@@ -1308,7 +1310,7 @@
+@@ -1308,7 +1312,7 @@
  type = "url::UrlOrNone"
  initial = "computed::url::UrlOrNone::none()"
  struct = "inherited_svg"
@@ -388,7 +408,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
  affects = "layout"
-@@ -1526,7 +1528,8 @@
+@@ -1526,7 +1530,8 @@
  type = "OverflowAnchor"
  initial = "computed::OverflowAnchor::Auto"
  struct = "box"
@@ -398,7 +418,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  gecko_pref = "layout.css.scroll-anchoring.enabled"
  spec = "https://drafts.csswg.org/css-scroll-anchoring/#exclusion-api"
  animation_type = "discrete"
-@@ -1636,8 +1639,10 @@
+@@ -1636,8 +1641,10 @@
  [page]
  type = "PageName"
  initial = "computed::PageName::auto()"
@@ -411,7 +431,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-page-3/#using-named-pages"
  animation_type = "discrete"
  affects = "layout"
-@@ -1645,8 +1650,10 @@
+@@ -1645,8 +1652,10 @@
  [page-orientation]
  type = "PageOrientation"
  initial = "computed::PageOrientation::Upright"
@@ -424,7 +444,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-page-3/#page-orientation-prop"
  animation_type = "none"
  rule_types_allowed = ["page"]
-@@ -1656,7 +1663,7 @@
+@@ -1656,7 +1665,7 @@
  type = "SVGPaintOrder"
  initial = "computed::SVGPaintOrder::normal()"
  struct = "inherited_svg"
@@ -433,7 +453,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#PaintOrder"
  affects = "paint"
-@@ -1762,7 +1769,7 @@
+@@ -1715,7 +1724,8 @@
+ type = "PositionAnchor"
+ initial = "computed::PositionAnchor::normal()"
+ struct = "position"
+-engine = "gecko"
++# (kweb: for Servo too, behind the switch the rest of anchor positioning is behind.)
++servo_pref = "layout.css.anchor-positioning.enabled"
+ animation_type = "discrete"
+ rule_types_allowed = ["style", "keyframe", "scope", "position-try"]
+ spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-position-anchor"
+@@ -1744,7 +1754,8 @@
+ type = "PositionTryOrder"
+ initial = "computed::PositionTryOrder::normal()"
+ struct = "position"
+-engine = "gecko"
++# (kweb: for Servo too, behind the switch the rest of anchor positioning is behind.)
++servo_pref = "layout.css.anchor-positioning.enabled"
+ animation_type = "discrete"
+ spec = "https://drafts.csswg.org/css-anchor-position-1/#position-try-order-property"
+ affects = "layout"
+@@ -1753,7 +1764,8 @@
+ type = "PositionVisibility"
+ initial = "computed::PositionVisibility::ANCHORS_VISIBLE"
+ struct = "position"
+-engine = "gecko"
++# (kweb: for Servo too, behind the switch the rest of anchor positioning is behind.)
++servo_pref = "layout.css.anchor-positioning.enabled"
+ animation_type = "discrete"
+ spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-position-visibility"
+ affects = "layout"
+@@ -1762,7 +1774,7 @@
  type = "PrintColorAdjust"
  initial = "computed::PrintColorAdjust::Economy"
  struct = "inherited_box"
@@ -442,7 +492,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  aliases = ["color-adjust"]
  spec = "https://drafts.csswg.org/css-color-adjust/#print-color-adjust"
  animation_type = "discrete"
-@@ -1833,7 +1840,7 @@
+@@ -1833,7 +1845,7 @@
  type = "ScrollSnapAlign"
  initial = "computed::ScrollSnapAlign::none()"
  struct = "box"
@@ -451,7 +501,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-align"
  animation_type = "discrete"
  affects = "paint"
-@@ -1842,7 +1849,7 @@
+@@ -1842,7 +1854,7 @@
  type = "ScrollSnapStop"
  initial = "computed::ScrollSnapStop::Normal"
  struct = "box"
@@ -460,7 +510,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-stop"
  animation_type = "discrete"
  affects = "paint"
-@@ -1851,7 +1858,7 @@
+@@ -1851,7 +1863,7 @@
  type = "ScrollSnapType"
  initial = "computed::ScrollSnapType::none()"
  struct = "box"
@@ -469,7 +519,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-type"
  animation_type = "discrete"
  affects = "paint"
-@@ -1922,7 +1929,7 @@
+@@ -1922,7 +1934,7 @@
  type = "ScrollbarGutter"
  initial = "computed::ScrollbarGutter::AUTO"
  struct = "box"
@@ -478,7 +528,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-overflow-3/#scrollbar-gutter-property"
  affects = "layout"
-@@ -1954,8 +1961,10 @@
+@@ -1954,8 +1966,10 @@
  [size]
  type = "PageSize"
  initial = "computed::PageSize::auto()"
@@ -491,7 +541,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-page-3/#page-size-prop"
  animation_type = "none"
  rule_types_allowed = ["page"]
-@@ -1965,7 +1974,7 @@
+@@ -1965,7 +1979,7 @@
  type = "Color"
  initial = "computed::Color::BLACK"
  struct = "svg"
@@ -500,7 +550,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/pservers.html#StopColorProperties"
  affects = "paint"
  
-@@ -1973,7 +1982,7 @@
+@@ -1973,7 +1987,7 @@
  type = "Opacity"
  initial = "1.0"
  struct = "svg"
@@ -509,7 +559,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/pservers.html#StopOpacityProperty"
  affects = "paint"
  
-@@ -2107,7 +2116,7 @@
+@@ -2107,7 +2121,7 @@
  type = "TransformBox"
  initial = "computed::TransformBox::ViewBox"
  struct = "box"
@@ -518,7 +568,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-transforms/#transform-box"
  animation_type = "discrete"
  affects = "overflow"
-@@ -2262,7 +2271,8 @@
+@@ -2262,7 +2276,8 @@
  type = "ScrollAxis"
  initial = "computed::ScrollAxis::default()"
  struct = "ui"
@@ -528,7 +578,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2274,7 +2284,8 @@
+@@ -2274,7 +2289,8 @@
  type = "TimelineName"
  initial = "computed::TimelineName::none()"
  struct = "ui"
@@ -538,7 +588,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2286,7 +2297,8 @@
+@@ -2286,7 +2302,8 @@
  type = "ScrollAxis"
  initial = "computed::ScrollAxis::default()"
  struct = "ui"
@@ -548,7 +598,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2298,7 +2310,8 @@
+@@ -2298,7 +2315,8 @@
  type = "ViewTimelineInset"
  initial = "computed::ViewTimelineInset::default()"
  struct = "ui"
@@ -558,7 +608,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2310,7 +2323,8 @@
+@@ -2310,7 +2328,8 @@
  type = "TimelineName"
  initial = "computed::TimelineName::none()"
  struct = "ui"
@@ -568,7 +618,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2340,7 +2354,7 @@
+@@ -2340,7 +2359,7 @@
  type = "VectorEffect"
  initial = "computed::VectorEffect::none()"
  struct = "svg"
@@ -577,7 +627,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/coords.html#VectorEffects"
  affects = "layout"
-@@ -2525,6 +2539,36 @@
+@@ -2525,6 +2544,36 @@
  animation_type = "discrete"
  affects = "overflow"
  
@@ -614,7 +664,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [forced-color-adjust]
  type = "ForcedColorAdjust"
  initial = "computed::ForcedColorAdjust::Auto"
-@@ -2615,7 +2659,7 @@
+@@ -2615,7 +2664,7 @@
  type = "TextDecorationSkipInk"
  initial = "computed::TextDecorationSkipInk::Auto"
  struct = "inherited_text"
@@ -623,7 +673,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-skip-ink-property"
  affects = "overflow"
-@@ -3374,7 +3418,7 @@
+@@ -3374,7 +3423,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -632,7 +682,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-top"
-@@ -3384,7 +3428,7 @@
+@@ -3384,7 +3433,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -641,7 +691,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-right"
-@@ -3394,7 +3438,7 @@
+@@ -3394,7 +3443,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -650,7 +700,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-bottom"
-@@ -3404,7 +3448,7 @@
+@@ -3404,7 +3453,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -659,7 +709,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-left"
-@@ -3414,7 +3458,7 @@
+@@ -3414,7 +3463,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -668,7 +718,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.4"
-@@ -3425,7 +3469,7 @@
+@@ -3425,7 +3474,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -677,7 +727,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.5"
-@@ -3436,7 +3480,7 @@
+@@ -3436,7 +3485,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -686,7 +736,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.6"
-@@ -3447,7 +3491,7 @@
+@@ -3447,7 +3496,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -695,7 +745,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.7"
-@@ -3548,7 +3592,7 @@
+@@ -3548,7 +3597,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -704,7 +754,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-top"
-@@ -3558,7 +3602,7 @@
+@@ -3558,7 +3607,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -713,7 +763,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-right"
-@@ -3568,7 +3612,7 @@
+@@ -3568,7 +3617,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -722,7 +772,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-bottom"
-@@ -3578,7 +3622,7 @@
+@@ -3578,7 +3627,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -731,7 +781,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-left"
-@@ -3588,7 +3632,7 @@
+@@ -3588,7 +3637,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -740,7 +790,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.4"
-@@ -3599,7 +3643,7 @@
+@@ -3599,7 +3648,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -749,7 +799,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.5"
-@@ -3610,7 +3654,7 @@
+@@ -3610,7 +3659,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -758,7 +808,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.6"
-@@ -3621,7 +3665,7 @@
+@@ -3621,7 +3670,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -767,7 +817,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.7"
-@@ -3884,7 +3928,7 @@
+@@ -3884,7 +3933,7 @@
  
  [image-orientation]
  struct = "inherited_box"
@@ -776,7 +826,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-images/#propdef-image-orientation"
  animation_type = "discrete"
  affects = "layout"
-@@ -3893,7 +3937,7 @@
+@@ -3893,7 +3942,7 @@
  
  [text-anchor]
  struct = "inherited_svg"
@@ -785,7 +835,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/text.html#TextAnchorProperty"
  animation_type = "discrete"
  affects = "layout"
-@@ -3902,7 +3946,7 @@
+@@ -3902,7 +3951,7 @@
  
  [color-interpolation]
  struct = "inherited_svg"
@@ -794,7 +844,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3911,7 +3955,7 @@
+@@ -3911,7 +3960,7 @@
  
  [color-interpolation-filters]
  struct = "inherited_svg"
@@ -803,7 +853,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationFiltersProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3920,7 +3964,7 @@
+@@ -3920,7 +3969,7 @@
  
  [shape-rendering]
  struct = "inherited_svg"
@@ -812,7 +862,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ShapeRenderingProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -4325,7 +4369,8 @@
+@@ -4325,7 +4374,8 @@
  type = "ScopedName"
  initial = "computed::ScopedName::none()"
  struct = "ui"
@@ -884,6 +934,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 +// (kweb) Also for Servo.
  pub mod marker {
      pub use crate::properties::generated::shorthands::marker::*;
+ 
+@@ -1621,7 +1621,7 @@
+     }
+ }
+ 
+-#[cfg(feature = "gecko")]
++// (kweb: for Servo too.)
+ pub mod position_try {
+     pub use crate::properties::generated::shorthands::position_try::*;
  
 @@ -1654,7 +1654,7 @@
      }
@@ -1031,7 +1090,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  sub_properties = ["contain-intrinsic-width", "contain-intrinsic-height"]
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
  kind = "two_properties"
-@@ -345,7 +345,7 @@
+@@ -340,12 +340,13 @@
+ spec = "https://drafts.csswg.org/css-align/#place-items-property"
+ 
+ [position-try]
+-engine = "gecko"
++# (kweb: for Servo too.)
++servo_pref = "layout.css.anchor-positioning.enabled"
+ sub_properties = ["position-try-order", "position-try-fallbacks"]
  spec = "https://drafts.csswg.org/css-anchor-position-1/#position-try-prop"
  
  [marker]
@@ -1040,7 +1106,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  sub_properties = ["marker-start", "marker-end", "marker-mid"]
  spec = "https://svgwg.org/svg2-draft/painting.html#MarkerShorthand"
  
-@@ -361,19 +361,22 @@
+@@ -361,19 +362,22 @@
  rule_types_allowed = ["style"]
  
  [scroll-timeline]
@@ -1066,7 +1132,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  sub_properties = ["animation-range-start", "animation-range-end"]
  spec = "https://drafts.csswg.org/scroll-animations-1/#animation-range"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -556,7 +559,6 @@
+@@ -556,7 +560,6 @@
  derive_serialize = true
  
  [-webkit-line-clamp]
@@ -1074,6 +1140,273 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  flags = "IS_LEGACY_SHORTHAND ALLOWS_DISABLED_SUBPROPERTIES"
  sub_properties = ["line-clamp"]
  spec = "https://drafts.csswg.org/css-overflow-4/#webkit-line-clamp"
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/anchor.rs b/stylo/servo/anchor.rs
+--- a/stylo/servo/anchor.rs
++++ b/stylo/servo/anchor.rs
+@@ -0,0 +1,263 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Anchor positioning for Servo (<https://drafts.csswg.org/css-anchor-position-1/>):
++//! the step between a computed style and the layout of an absolutely positioned box.
++//!
++//! The computed values of the inset, sizing and margin properties keep `anchor()` and
++//! `anchor-size()` as they were written: what they come to depends on where another
++//! box is. The layout of a positioned box, which knows that, has them resolved here
++//! ([`resolve_anchor_functions`]) into a style that has plain lengths in their place,
++//! and lays the box out by that style. A function that names no anchor that is there
++//! takes its fallback value, and without one its property is as if not set, as the
++//! standard has it ("invalid at computed-value time").
++
++use crate::logical_geometry::{PhysicalAxis, PhysicalSide};
++use crate::device::Device;
++use crate::properties::{ComputedValues, StyleBuilder, style_structs};
++use crate::stylist::Stylist;
++pub use crate::values::computed::length_percentage::AnchorResolver;
++use crate::values::computed::length_percentage::{
++    AllowAnchorPosResolutionInCalcPercentage, Unpacked,
++};
++use crate::values::computed::position::Inset;
++use crate::values::computed::{Length, LengthPercentage, Margin, MaxSize, Size};
++use crate::values::generics::NonNegative;
++use crate::values::generics::length::AnchorSizeKeyword;
++use crate::values::computed::position::AnchorSide;
++use crate::values::generics::position::TreeScoped;
++use crate::values::DashedIdent;
++use crate::Zero;
++use servo_arc::Arc;
++
++/// No anchors at all: for the style of a box that is not absolutely positioned, where
++/// the functions are not valid and only their fallbacks count.
++pub struct NoAnchors;
++
++impl AnchorResolver for NoAnchors {
++    fn anchor(&self, _: &TreeScoped<DashedIdent>, _: &AnchorSide, _: PhysicalSide) -> Option<Length> {
++        None
++    }
++
++    fn anchor_size(
++        &self,
++        _: &TreeScoped<DashedIdent>,
++        _: PhysicalAxis,
++        _: AnchorSizeKeyword,
++    ) -> Option<Length> {
++        None
++    }
++}
++
++fn axis_of(side: PhysicalSide) -> PhysicalAxis {
++    match side {
++        PhysicalSide::Top | PhysicalSide::Bottom => PhysicalAxis::Vertical,
++        PhysicalSide::Left | PhysicalSide::Right => PhysicalAxis::Horizontal,
++    }
++}
++
++/// An inset without anchor functions.
++pub fn resolve_inset(value: &Inset, side: PhysicalSide, resolver: &dyn AnchorResolver) -> Inset {
++    match value {
++        Inset::LengthPercentage(_) | Inset::Auto => value.clone(),
++        Inset::AnchorFunction(function) => {
++            let resolved = function
++                .side
++                .valid_for(side)
++                .then(|| resolver.anchor(&function.target_element, &function.side, side))
++                .flatten();
++            match (resolved, function.fallback.as_ref()) {
++                (Some(resolved), _) => Inset::LengthPercentage(LengthPercentage::new_length(resolved)),
++                (None, Some(fallback)) => resolve_inset(fallback, side, resolver),
++                (None, None) => Inset::Auto,
++            }
++        },
++        Inset::AnchorSizeFunction(function) => {
++            let resolved =
++                resolver.anchor_size(&function.target_element, axis_of(side), function.size);
++            match (resolved, function.fallback.as_ref()) {
++                (Some(resolved), _) => Inset::LengthPercentage(LengthPercentage::new_length(resolved)),
++                (None, Some(fallback)) => resolve_inset(fallback, side, resolver),
++                (None, None) => Inset::Auto,
++            }
++        },
++        Inset::AnchorContainingCalcFunction(value) => match value.unpack() {
++            Unpacked::Calc(calc) => calc
++                .resolve_anchors(AllowAnchorPosResolutionInCalcPercentage::Both(side), resolver)
++                .map_or(Inset::Auto, Inset::LengthPercentage),
++            _ => Inset::LengthPercentage(value.clone()),
++        },
++    }
++}
++
++fn in_calc(
++    value: &LengthPercentage,
++    axis: PhysicalAxis,
++    resolver: &dyn AnchorResolver,
++) -> Option<LengthPercentage> {
++    match value.unpack() {
++        Unpacked::Calc(calc) => calc
++            .resolve_anchors(
++                AllowAnchorPosResolutionInCalcPercentage::AnchorSizeOnly(axis),
++                resolver,
++            )
++            .ok(),
++        _ => Some(value.clone()),
++    }
++}
++
++/// A size without anchor functions.
++pub fn resolve_size(value: &Size, axis: PhysicalAxis, resolver: &dyn AnchorResolver) -> Size {
++    match value {
++        Size::AnchorSizeFunction(function) => {
++            let resolved = resolver.anchor_size(&function.target_element, axis, function.size);
++            match (resolved, function.fallback.as_ref()) {
++                (Some(resolved), _) => {
++                    Size::LengthPercentage(NonNegative(LengthPercentage::new_length(resolved)))
++                },
++                (None, Some(fallback)) => resolve_size(fallback, axis, resolver),
++                (None, None) => Size::Auto,
++            }
++        },
++        Size::AnchorContainingCalcFunction(value) => in_calc(&value.0, axis, resolver)
++            .map_or(Size::Auto, |value| Size::LengthPercentage(NonNegative(value))),
++        _ => value.clone(),
++    }
++}
++
++/// A greatest size without anchor functions.
++pub fn resolve_max_size(
++    value: &MaxSize,
++    axis: PhysicalAxis,
++    resolver: &dyn AnchorResolver,
++) -> MaxSize {
++    match value {
++        MaxSize::AnchorSizeFunction(function) => {
++            let resolved = resolver.anchor_size(&function.target_element, axis, function.size);
++            match (resolved, function.fallback.as_ref()) {
++                (Some(resolved), _) => {
++                    MaxSize::LengthPercentage(NonNegative(LengthPercentage::new_length(resolved)))
++                },
++                (None, Some(fallback)) => resolve_max_size(fallback, axis, resolver),
++                (None, None) => MaxSize::None,
++            }
++        },
++        MaxSize::AnchorContainingCalcFunction(value) => in_calc(&value.0, axis, resolver)
++            .map_or(MaxSize::None, |value| MaxSize::LengthPercentage(NonNegative(value))),
++        _ => value.clone(),
++    }
++}
++
++/// A margin without anchor functions.
++pub fn resolve_margin(value: &Margin, axis: PhysicalAxis, resolver: &dyn AnchorResolver) -> Margin {
++    match value {
++        Margin::LengthPercentage(_) | Margin::Auto => value.clone(),
++        Margin::AnchorSizeFunction(function) => {
++            let resolved = resolver.anchor_size(&function.target_element, axis, function.size);
++            match (resolved, function.fallback.as_ref()) {
++                (Some(resolved), _) => Margin::LengthPercentage(LengthPercentage::new_length(resolved)),
++                (None, Some(fallback)) => resolve_margin(fallback, axis, resolver),
++                (None, None) => Margin::LengthPercentage(LengthPercentage::zero()),
++            }
++        },
++        Margin::AnchorContainingCalcFunction(value) => Margin::LengthPercentage(
++            in_calc(value, axis, resolver).unwrap_or_else(LengthPercentage::zero),
++        ),
++    }
++}
++
++fn inset_has_functions(value: &Inset) -> bool {
++    !matches!(value, Inset::LengthPercentage(_) | Inset::Auto)
++}
++
++fn size_has_functions(value: &Size) -> bool {
++    matches!(
++        value,
++        Size::AnchorSizeFunction(_) | Size::AnchorContainingCalcFunction(_)
++    )
++}
++
++fn max_size_has_functions(value: &MaxSize) -> bool {
++    matches!(
++        value,
++        MaxSize::AnchorSizeFunction(_) | MaxSize::AnchorContainingCalcFunction(_)
++    )
++}
++
++fn margin_has_functions(value: &Margin) -> bool {
++    !matches!(value, Margin::LengthPercentage(_) | Margin::Auto)
++}
++
++/// Whether these have `anchor()` or `anchor-size()` in one of their properties.
++fn structs_have_functions(position: &style_structs::Position, margin: &style_structs::Margin) -> bool {
++    inset_has_functions(&position.top) ||
++        inset_has_functions(&position.right) ||
++        inset_has_functions(&position.bottom) ||
++        inset_has_functions(&position.left) ||
++        size_has_functions(&position.width) ||
++        size_has_functions(&position.height) ||
++        size_has_functions(&position.min_width) ||
++        size_has_functions(&position.min_height) ||
++        max_size_has_functions(&position.max_width) ||
++        max_size_has_functions(&position.max_height) ||
++        margin_has_functions(&margin.margin_top) ||
++        margin_has_functions(&margin.margin_right) ||
++        margin_has_functions(&margin.margin_bottom) ||
++        margin_has_functions(&margin.margin_left)
++}
++
++/// Whether a style has `anchor()` or `anchor-size()` in one of its properties.
++pub fn has_anchor_functions(style: &ComputedValues) -> bool {
++    structs_have_functions(style.get_position(), style.get_margin())
++}
++
++/// Replaces every `anchor()` and `anchor-size()` of the inset, sizing and margin
++/// properties of the style that is being built by what it resolves to. Says whether
++/// there was any.
++pub fn resolve_in_builder(builder: &mut StyleBuilder, resolver: &dyn AnchorResolver) -> bool {
++    if !structs_have_functions(builder.get_position(), builder.get_margin()) {
++        return false;
++    }
++    use PhysicalAxis::{Horizontal, Vertical};
++    let position = builder.get_position().clone();
++    let margin = builder.get_margin().clone();
++    {
++        let new = builder.mutate_position();
++        new.set_top(resolve_inset(&position.top, PhysicalSide::Top, resolver));
++        new.set_right(resolve_inset(&position.right, PhysicalSide::Right, resolver));
++        new.set_bottom(resolve_inset(&position.bottom, PhysicalSide::Bottom, resolver));
++        new.set_left(resolve_inset(&position.left, PhysicalSide::Left, resolver));
++        new.set_width(resolve_size(&position.width, Horizontal, resolver));
++        new.set_height(resolve_size(&position.height, Vertical, resolver));
++        new.set_min_width(resolve_size(&position.min_width, Horizontal, resolver));
++        new.set_min_height(resolve_size(&position.min_height, Vertical, resolver));
++        new.set_max_width(resolve_max_size(&position.max_width, Horizontal, resolver));
++        new.set_max_height(resolve_max_size(&position.max_height, Vertical, resolver));
++    }
++    {
++        let new = builder.mutate_margin();
++        new.set_margin_top(resolve_margin(&margin.margin_top, Vertical, resolver));
++        new.set_margin_right(resolve_margin(&margin.margin_right, Horizontal, resolver));
++        new.set_margin_bottom(resolve_margin(&margin.margin_bottom, Vertical, resolver));
++        new.set_margin_left(resolve_margin(&margin.margin_left, Horizontal, resolver));
++    }
++    true
++}
++
++/// The style with every `anchor()` and `anchor-size()` of its inset, sizing and margin
++/// properties replaced by what it resolves to. None for a style that has none.
++pub fn resolve_anchor_functions(
++    style: &ComputedValues,
++    device: &Device,
++    stylist: Option<&Stylist>,
++    resolver: &dyn AnchorResolver,
++) -> Option<Arc<ComputedValues>> {
++    if !has_anchor_functions(style) {
++        return None;
++    }
++    let mut builder = StyleBuilder::for_derived_style(device, stylist, style, None);
++    builder.rules = style.rules.clone();
++    resolve_in_builder(&mut builder, resolver);
++    Some(builder.build())
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/animation.rs b/stylo/servo/animation.rs
 --- a/stylo/servo/animation.rs
 +++ b/stylo/servo/animation.rs
@@ -1665,7 +1998,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/mod.rs b/stylo/servo/mod.rs
 --- a/stylo/servo/mod.rs
 +++ b/stylo/servo/mod.rs
-@@ -12,5 +12,6 @@
+@@ -6,11 +6,13 @@
+ //!
+ //! These get compiled out on a Gecko build.
+ 
++pub mod anchor;
+ pub mod animation;
+ #[allow(missing_docs)] // TODO.
+ pub mod attr;
  mod encoding_support;
  pub mod media_features;
  pub mod restyle_damage;
@@ -2328,6 +2668,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sha
      /// Access the data for reading.
      pub fn read_with<'a>(&'a self, guard: &'a SharedRwLockReadGuard) -> &'a T {
          assert!(
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/style_adjuster.rs b/stylo/style_adjuster.rs
+--- a/stylo/style_adjuster.rs
++++ b/stylo/style_adjuster.rs
+@@ -1072,6 +1072,15 @@
+         if !try_tactic.is_empty() {
+             self.adjust_for_try_tactic(try_tactic);
+         }
++        // (kweb) `anchor()` and `anchor-size()` are for absolutely positioned boxes.
++        // On any other box they are not valid, and what counts is their fallback
++        // value, or nothing: such a style is given plain values here, so that only a
++        // positioned box, whose layout resolves the functions, ever comes to layout
++        // with them.
++        #[cfg(feature = "servo")]
++        if !self.style.get_box().position.is_absolutely_positioned() {
++            crate::servo::anchor::resolve_in_builder(self.style, &crate::servo::anchor::NoAnchors);
++        }
+         self.set_bits();
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/style_resolver.rs b/stylo/style_resolver.rs
 --- a/stylo/style_resolver.rs
 +++ b/stylo/style_resolver.rs
@@ -2400,7 +2759,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/stylist.rs b/stylo/stylist.rs
 --- a/stylo/stylist.rs
 +++ b/stylo/stylist.rs
-@@ -1781,6 +1781,19 @@
+@@ -17,7 +17,6 @@
+ use crate::derives::*;
+ use crate::device::Device;
+ use crate::dom::TElement;
+-#[cfg(feature = "gecko")]
+ use crate::dom::TShadowRoot;
+ #[cfg(feature = "gecko")]
+ use crate::gecko_bindings::structs::{ServoStyleSetSizes, StyleRuleInclusion};
+@@ -29,7 +28,6 @@
+     EffectiveMediaQueryResults, MediaListKey, ToMediaListKey,
+ };
+ use crate::invalidation::stylesheets::{RuleChangeKind, StylesheetInvalidationSet};
+-#[cfg(feature = "gecko")]
+ use crate::properties::StyleBuilder;
+ use crate::properties::{
+     self, AnimationDeclarations, CascadeMode, ComputedValues, FirstLineReparenting,
+@@ -71,7 +69,6 @@
+     ViewTransitionRule,
+ };
+ use crate::stylesheets::{CustomMediaEvaluator, CustomMediaMap};
+-#[cfg(feature = "gecko")]
+ use crate::values::specified::position::PositionTryFallbacksItem;
+ use crate::values::specified::position::PositionTryFallbacksTryTactic;
+ use crate::values::{AtomIdent, Parser, SourceLocation, computed};
+@@ -1372,7 +1369,7 @@
+     }
+ 
+     /// Computes a fallback style lazily given the current and parent styles, and name.
+-    #[cfg(feature = "gecko")]
++    /// (kweb: for Servo too.)
+     pub fn resolve_position_try<E>(
+         &self,
+         style: &ComputedValues,
+@@ -1781,6 +1778,19 @@
              };
          }
  
@@ -2420,6 +2812,125 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
          let mut result = None;
          let doc_rules_apply =
              element.each_applicable_non_document_style_rule_data(|data, _host| {
+@@ -1828,7 +1838,6 @@
+ 
+     /// Returns the registered `@position-try-rule` animation for the specified name.
+     #[inline]
+-    #[cfg(feature = "gecko")]
+     fn lookup_position_try<'a, E>(
+         &'a self,
+         name: &Atom,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/length_percentage.rs b/stylo/values/computed/length_percentage.rs
+--- a/stylo/values/computed/length_percentage.rs
++++ b/stylo/values/computed/length_percentage.rs
+@@ -608,7 +608,6 @@
+ }
+ 
+ impl AllowAnchorPosResolutionInCalcPercentage {
+-    #[cfg(feature = "gecko")]
+     /// Get the `anchor-size()` resolution axis.
+     pub fn to_axis(&self) -> PhysicalAxis {
+         match self {
+@@ -786,6 +785,99 @@
+     }
+ }
+ 
++/// (kweb) What `anchor()` and `anchor-size()` are resolved by: the layout, which knows
++/// where the anchors of a positioned box are. (Firefox asks its layout through
++/// functions of its own; Servo had no way to ask.)
++#[cfg(feature = "servo")]
++pub trait AnchorResolver {
++    /// `anchor()`: how far the given side (or point between two sides) of the named
++    /// anchor is from the side `property_side` of the positioned box's containing
++    /// block, as an inset from that side. None if there is no such anchor.
++    fn anchor(
++        &self,
++        name: &crate::values::generics::position::TreeScoped<crate::values::DashedIdent>,
++        side: &AnchorSide,
++        property_side: PhysicalSide,
++    ) -> Option<Length>;
++
++    /// `anchor-size()`: a size of the named anchor; with no keyword, the one along
++    /// `axis`. None if there is no such anchor.
++    fn anchor_size(
++        &self,
++        name: &crate::values::generics::position::TreeScoped<crate::values::DashedIdent>,
++        axis: PhysicalAxis,
++        keyword: crate::values::generics::length::AnchorSizeKeyword,
++    ) -> Option<Length>;
++}
++
++#[cfg(feature = "servo")]
++impl CalcLengthPercentage {
++    /// (kweb) This value with its `anchor()` and `anchor-size()` functions replaced by
++    /// what they resolve to, or by their fallbacks; an error if one resolves to nothing
++    /// and has no fallback.
++    pub fn resolve_anchors(
++        &self,
++        allowed: AllowAnchorPosResolutionInCalcPercentage,
++        resolver: &dyn AnchorResolver,
++    ) -> Result<LengthPercentage, ()> {
++        fn of_the_fallback(
++            fallback: Option<&Box<GenericAnchorFunctionFallback<ComputedLeaf>>>,
++            allowed: AllowAnchorPosResolutionInCalcPercentage,
++            resolver: &dyn AnchorResolver,
++        ) -> Result<CalcNode, ()> {
++            let mut node = fallback.ok_or(())?.node.clone();
++            node.map_node(|node| resolve(node, allowed, resolver))?;
++            Ok(node)
++        }
++
++        fn resolve(
++            node: &CalcNode,
++            allowed: AllowAnchorPosResolutionInCalcPercentage,
++            resolver: &dyn AnchorResolver,
++        ) -> Result<Option<CalcNode>, ()> {
++            let length = |length: Length| CalcNode::Leaf(ComputedLeaf::Length(length));
++            match node {
++                CalcNode::Anchor(function) => {
++                    let AllowAnchorPosResolutionInCalcPercentage::Both(side) = allowed else {
++                        return Err(());
++                    };
++                    let anchor_side: &CalcAnchorSide = &function.side;
++                    let resolved = anchor_side
++                        .valid_for(side)
++                        .then(|| {
++                            resolver.anchor(&function.target_element, &anchor_side.into(), side)
++                        })
++                        .flatten();
++                    Ok(Some(match resolved {
++                        Some(resolved) => length(resolved),
++                        None => of_the_fallback(
++                            function.fallback.as_ref(),
++                            AllowAnchorPosResolutionInCalcPercentage::Both(side),
++                            resolver,
++                        )?,
++                    }))
++                },
++                CalcNode::AnchorSize(function) => {
++                    let resolved = resolver.anchor_size(
++                        &function.target_element,
++                        allowed.to_axis(),
++                        function.size,
++                    );
++                    Ok(Some(match resolved {
++                        Some(resolved) => length(resolved),
++                        None => of_the_fallback(function.fallback.as_ref(), allowed, resolver)?,
++                    }))
++                },
++                _ => Ok(None),
++            }
++        }
++
++        let mut node = self.node.clone();
++        node.map_node(|node| resolve(node, allowed, resolver))?;
++        Ok(LengthPercentage::new_calc(node, self.clamping_mode))
++    }
++}
++
+ // NOTE(emilio): We don't compare `clamping_mode` since we want to preserve the
+ // invariant that `from_computed_value(length).to_computed_value(..) == length`.
+ //
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/mod.rs b/stylo/values/computed/mod.rs
 --- a/stylo/values/computed/mod.rs
 +++ b/stylo/values/computed/mod.rs
@@ -2447,6 +2958,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      StrokeLinejoin, TextAnchor,
  };
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/align.rs b/stylo/values/specified/align.rs
+--- a/stylo/values/specified/align.rs
++++ b/stylo/values/specified/align.rs
+@@ -482,7 +482,10 @@
+         let overflow = input
+             .try_parse(parse_overflow_position)
+             .unwrap_or(AlignFlags::empty());
+-        let self_position = parse_self_position(input, axis, AllowAnchorCenter::No)?;
++        // (kweb: `anchor-center` is one of `<self-position>`, which this is: allowed, as
++        // other engines have it. An item that is not absolutely positioned takes it
++        // for `center`.)
++        let self_position = parse_self_position(input, axis, AllowAnchorCenter::Yes)?;
+         Ok(ItemPlacement(self_position | overflow))
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/box.rs b/stylo/values/specified/box.rs
 --- a/stylo/values/specified/box.rs
 +++ b/stylo/values/specified/box.rs
@@ -2597,6 +3123,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  };
  pub use self::svg::{SVGLength, SVGOpacity, SVGPaint};
  pub use self::svg::{SVGPaintOrder, SVGStrokeDashArray, SVGWidth, VectorEffect};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/position.rs b/stylo/values/specified/position.rs
+--- a/stylo/values/specified/position.rs
++++ b/stylo/values/specified/position.rs
+@@ -1081,18 +1081,27 @@
+     SpanSelfStart = SELF_WM | (Self::SpanStart as u8),
+     SpanSelfEnd = SELF_WM | (Self::SpanEnd as u8),
+ 
++    // (kweb: the spelling of an earlier draft, which Chromium has and pages use.)
++    #[parse(aliases = "x-self-start")]
+     SelfXStart = SELF_WM | (Self::XStart as u8),
++    #[parse(aliases = "x-self-end")]
+     SelfXEnd = SELF_WM | (Self::XEnd as u8),
++    #[parse(aliases = "y-self-start")]
+     SelfYStart = SELF_WM | (Self::YStart as u8),
++    #[parse(aliases = "y-self-end")]
+     SelfYEnd = SELF_WM | (Self::YEnd as u8),
+     SelfBlockStart = SELF_WM | (Self::BlockStart as u8),
+     SelfBlockEnd = SELF_WM | (Self::BlockEnd as u8),
+     SelfInlineStart = SELF_WM | (Self::InlineStart as u8),
+     SelfInlineEnd = SELF_WM | (Self::InlineEnd as u8),
+ 
++    #[parse(aliases = "span-x-self-start")]
+     SpanSelfXStart = SELF_WM | (Self::SpanXStart as u8),
++    #[parse(aliases = "span-x-self-end")]
+     SpanSelfXEnd = SELF_WM | (Self::SpanXEnd as u8),
++    #[parse(aliases = "span-y-self-start")]
+     SpanSelfYStart = SELF_WM | (Self::SpanYStart as u8),
++    #[parse(aliases = "span-y-self-end")]
+     SpanSelfYEnd = SELF_WM | (Self::SpanYEnd as u8),
+     SpanSelfBlockStart = SELF_WM | (Self::SpanBlockStart as u8),
+     SpanSelfBlockEnd = SELF_WM | (Self::SpanBlockEnd as u8),
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/svg.rs b/stylo/values/specified/svg.rs
 --- a/stylo/values/specified/svg.rs
 +++ b/stylo/values/specified/svg.rs

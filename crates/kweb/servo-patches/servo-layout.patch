@@ -1,13 +1,722 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/anchor.rs b/servo-layout/anchor.rs
+--- a/servo-layout/anchor.rs
++++ b/servo-layout/anchor.rs
+@@ -0,0 +1,686 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Anchor positioning (<https://drafts.csswg.org/css-anchor-position-1/>): an
++//! absolutely positioned box that is placed, and sized, by where another box is.
++//!
++//! A box with an `anchor-name` is an anchor. A positioned box refers to anchors in
++//! its insets, sizes and margins (`top: anchor(--menu bottom)`,
++//! `width: anchor-size(--menu width)`), with `position-area`, and with the alignment
++//! `anchor-center`.
++//!
++//! Where it is done: Servo lays out the positioned boxes of a containing block when
++//! that block's own content is laid out, with the content's fragments at hand
++//! (`PositioningContext::layout_collected_children`). The anchors are found there
++//! ([`Anchors`]: a walk over those fragments), and each positioned box that uses
++//! anchors is laid out by a style in which the functions have been replaced by the
++//! lengths they come to ([`AnchorsOfBox::resolved_style`], through
++//! `style::servo::anchor`). Such boxes are laid out one after the other, in the
++//! order of the tree, so that a positioned box can be the anchor of a later one.
++//!
++//! `position-area` puts the box into one part of a grid of three by three, which the
++//! edges of its default anchor draw in its containing block: that part becomes the
++//! box's containing block, and says where in it the box goes by default.
++//!
++//! A box with `position-try-fallbacks` that does not fit where its style puts it is
++//! laid out by the styles of its fallbacks, one after the other, and takes the first
++//! by which it fits ([`note_position_try_styles`] has those styles ready: they are
++//! worked out when the element is styled, where the style engine has the element at
++//! hand). `position-visibility` hides a box that fits nowhere, or whose anchor is not
++//! there. `anchor-scope` keeps anchor names within an element.
++//!
++//! Scrolling: an anchor in a box that scrolls is where the scroll has taken it, so
++//! that a box outside follows it (the layout is run again when something scrolls
++//! that a placed box depends on, `LayoutContext::anchors_depend_on_scroll`), and a box
++//! whose anchor has been scrolled out of sight is hidden, by the `anchors-visible` of
++//! `position-visibility`, which is its initial value. A `position: fixed` box is held
++//! by the viewport while its anchor goes with the page.
++//!
++//! What can be an anchor of a box: a box with the name that is in the box's containing
++//! block and laid out before it; of several, the last in the order of the tree.
++
++use std::cell::Cell;
++use std::sync::atomic::{AtomicBool, Ordering};
++
++use app_units::Au;
++use servo_arc::Arc as ServoArc;
++use rustc_hash::FxHashMap;
++use style::{Atom, Zero};
++use style::context::SharedStyleContext;
++use style::dom::{OpaqueNode, TElement, TNode};
++use style::logical_geometry::{LogicalAxis, PhysicalAxis, PhysicalSide, WritingMode};
++use style::properties::ComputedValues;
++use style::servo::anchor::{AnchorResolver, NoAnchors, has_anchor_functions};
++use style::values::DashedIdent;
++use style::values::computed::Length;
++use style::values::computed::position::AnchorSide;
++use style::values::generics::length::AnchorSizeKeyword;
++use style::values::generics::position::{AnchorSideKeyword, TreeScoped};
++use style::values::specified::align::AlignFlags;
++use style::values::specified::position::{
++    PositionAnchorKeyword, PositionAreaAxis, PositionAreaTrack, PositionTryOrder, ScopedNameList,
++};
++
++use style_traits::ToCss;
++
++use crate::cell::ArcRefCell;
++use crate::context::LayoutContext;
++use crate::fragment_tree::{Fragment, HoistedSharedFragment};
++use crate::geom::LengthPercentageOrAuto;
++use crate::style_ext::ComputedValuesExt;
++use crate::geom::{LogicalVec2, PhysicalPoint, PhysicalRect, PhysicalSize, PhysicalVec};
++
++/// The styles of the `position-try-fallbacks` of elements, in the order of the
++/// property's value.
++pub(crate) type PositionTryStyles =
++    std::sync::Arc<parking_lot::Mutex<FxHashMap<OpaqueNode, Vec<ServoArc<ComputedValues>>>>>;
++
++/// Keeps the styles of an element's `position-try-fallbacks` for its layout, when the
++/// element has been styled: the style engine works them out from the element (which
++/// `@position-try` rules there are for it, what it inherits), and the layout of a
++/// positioned box has only the box. Says whether the element has such styles.
++pub(crate) fn note_position_try_styles<E: TElement>(
++    layout_context: &LayoutContext,
++    shared: &SharedStyleContext,
++    element: E,
++    style: Option<&ServoArc<ComputedValues>>,
++) -> bool {
++    let fallbacks = style
++        .filter(|style| style.get_box().position.is_absolutely_positioned())
++        .map(|style| (style, style.slow_clone_position_try_fallbacks()))
++        .filter(|(_, fallbacks)| !fallbacks.value.0.is_empty());
++    let node = element.as_node().opaque();
++    let Some((style, fallbacks)) = fallbacks else {
++        // (No element has such styles in nearly every document: no lock then.)
++        if layout_context.anchors_in_use.load(Ordering::Relaxed) {
++            layout_context.position_try_styles.lock().remove(&node);
++        }
++        return false;
++    };
++    layout_context.anchors_in_use.store(true, Ordering::Relaxed);
++    let styles = fallbacks
++        .value
++        .0
++        .iter()
++        .filter_map(|item| {
++            shared
++                .stylist
++                .resolve_position_try(style, &shared.guards, fallbacks.scope, element, item)
++        })
++        .collect();
++    layout_context.position_try_styles.lock().insert(node, styles);
++    true
++}
++
++/// An element with `anchor-scope`, above an anchor or a positioned box
++/// (<https://drafts.csswg.org/css-anchor-position-1/#anchor-scope>).
++#[derive(Clone, Debug)]
++struct Scope {
++    node: OpaqueNode,
++    /// The names it keeps to itself; none for `all`.
++    names: Option<Vec<Atom>>,
++}
++
++/// The element that keeps this name to itself, of those above: the nearest.
++fn scope_of(scopes: &[Scope], name: &Atom) -> Option<OpaqueNode> {
++    scopes
++        .iter()
++        .rev()
++        .find(|scope| scope.names.as_ref().is_none_or(|names| names.contains(name)))
++        .map(|scope| scope.node)
++}
++
++/// A box with an `anchor-name`.
++#[derive(Clone, Debug)]
++pub(crate) struct Anchor {
++    names: Vec<Atom>,
++    node: OpaqueNode,
++    /// Its border box, relative to the content box of the fragment whose positioned
++    /// boxes are being laid out.
++    rect: PhysicalRect<Au>,
++    /// The elements with `anchor-scope` it is in, the outermost first.
++    scopes: Vec<Scope>,
++    /// Whether it is in a box that scrolls, under the containing block.
++    scrolls: bool,
++    /// Whether any of it shows in the boxes that scroll it.
++    in_sight: bool,
++}
++
++/// What a walk over fragments carries down: whether a box that scrolls has been
++/// entered, and what it leaves to be seen of its content.
++#[derive(Clone, Copy, Default)]
++struct Scrolling {
++    scrolls: bool,
++    clip: Option<PhysicalRect<Au>>,
++}
++
++/// The anchors under a containing block, in the order of the tree.
++#[derive(Default)]
++pub(crate) struct Anchors {
++    list: Vec<Anchor>,
++    /// Where in the tree the positioned boxes are that are laid out elsewhere: for
++    /// each, the elements with `anchor-scope` it is in.
++    positioned: Vec<(ArcRefCell<HoistedSharedFragment>, Vec<Scope>)>,
++}
++
++impl Anchors {
++    /// The anchors among these fragments, which are the children of the fragment that
++    /// is the containing block, and all that is in them.
++    pub(crate) fn among(layout_context: &LayoutContext, fragments: &[Fragment]) -> Self {
++        let mut anchors = Self::default();
++        for fragment in fragments {
++            anchors.walk(
++                layout_context,
++                fragment,
++                PhysicalVec::zero(),
++                &mut vec![],
++                Scrolling::default(),
++            );
++        }
++        anchors
++    }
++
++    /// One more child of the containing block's fragment: a positioned box that has
++    /// just been laid out.
++    pub(crate) fn add(
++        &mut self,
++        layout_context: &LayoutContext,
++        fragment: &Fragment,
++        placeholder: &ArcRefCell<HoistedSharedFragment>,
++    ) {
++        let mut scopes = self.scopes_of(placeholder);
++        self.walk(
++            layout_context,
++            fragment,
++            PhysicalVec::zero(),
++            &mut scopes,
++            Scrolling::default(),
++        );
++    }
++
++    /// The elements with `anchor-scope` that a positioned box is in.
++    fn scopes_of(&self, placeholder: &ArcRefCell<HoistedSharedFragment>) -> Vec<Scope> {
++        self.positioned
++            .iter()
++            .find(|(other, _)| other.ptr_eq(placeholder))
++            .map(|(_, scopes)| scopes.clone())
++            .unwrap_or_default()
++    }
++
++    fn walk(
++        &mut self,
++        layout_context: &LayoutContext,
++        fragment: &Fragment,
++        origin: PhysicalVec<Au>,
++        scopes: &mut Vec<Scope>,
++        mut scrolling: Scrolling,
++    ) {
++        match fragment {
++            Fragment::LayoutRoot(layout_root) => self.walk(
++                layout_context,
++                &layout_root.inner(),
++                origin,
++                scopes,
++                scrolling,
++            ),
++            Fragment::AbsoluteOrFixedPositionedPlaceholder(placeholder) => {
++                self.positioned.push((placeholder.clone(), scopes.clone()));
++            },
++            Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
++                // (Only the box of the element itself: not one of its pseudo-elements.)
++                let tag = box_fragment
++                    .base
++                    .tag
++                    .filter(|tag| tag.pseudo_element_chain.is_empty());
++                let mut scoped = false;
++                if let Some(tag) = tag {
++                    let style = box_fragment.style();
++                    let scope = style.slow_clone_anchor_scope().value;
++                    if !scope.is_none() {
++                        // (The list's names are the style engine's own: as text.)
++                        let names: Vec<Atom> = scope
++                            .to_css_string()
++                            .split(',')
++                            .map(|name| Atom::from(name.trim()))
++                            .collect();
++                        scopes.push(Scope {
++                            node: tag.node,
++                            names: (scope != ScopedNameList::all()).then_some(names),
++                        });
++                        scoped = true;
++                    }
++                    let names: Vec<Atom> = style
++                        .slow_clone_anchor_name()
++                        .value
++                        .0
++                        .iter()
++                        .map(|name| name.0.clone())
++                        .collect();
++                    // A box in several pieces (an inline box over two lines) is where
++                    // its first piece is.
++                    if !names.is_empty() && !self.list.iter().any(|anchor| anchor.node == tag.node)
++                    {
++                        let rect = box_fragment.border_rect().translate(origin);
++                        self.list.push(Anchor {
++                            names,
++                            node: tag.node,
++                            rect,
++                            scopes: scopes.clone(),
++                            scrolls: scrolling.scrolls,
++                            in_sight: scrolling.clip.is_none_or(|clip| clip.intersects(&rect)),
++                        });
++                    }
++                }
++                let mut origin = origin + box_fragment.content_rect().origin.to_vector();
++                // A box that scrolls: its content is where the scroll has taken it, and
++                // shows within the box's padding box only.
++                let scrolls = box_fragment
++                    .style()
++                    .establishes_scroll_container(box_fragment.base.flags);
++                if scrolls {
++                    let port = box_fragment.padding_rect().translate(origin);
++                    scrolling.scrolls = true;
++                    scrolling.clip = Some(match scrolling.clip {
++                        Some(clip) => clip.intersection(&port).unwrap_or_default(),
++                        None => port,
++                    });
++                    if let Some(offset) = box_fragment.base.tag.and_then(|tag| {
++                        layout_context
++                            .scroll_offsets
++                            .get(&tag.to_display_list_fragment_id())
++                    }) {
++                        origin -= *offset;
++                    }
++                }
++                for child in &box_fragment.children {
++                    self.walk(layout_context, child, origin, scopes, scrolling);
++                }
++                if scoped {
++                    scopes.pop();
++                }
++            },
++            Fragment::Positioning(positioning_fragment) => {
++                let origin = origin + positioning_fragment.base.rect().origin.to_vector();
++                for child in &positioning_fragment.children {
++                    self.walk(layout_context, child, origin, scopes, scrolling);
++                }
++            },
++            _ => {},
++        }
++    }
++
++    /// <https://drafts.csswg.org/css-anchor-position-1/#target>: of the anchors with
++    /// this name that a box within these scopes can see, the last in the order of the
++    /// tree.
++    fn named(&self, name: &Atom, scopes: &[Scope]) -> Option<&Anchor> {
++        let scope = scope_of(scopes, name);
++        self.list.iter().rev().find(|anchor| {
++            anchor.names.contains(name) && scope_of(&anchor.scopes, name) == scope
++        })
++    }
++}
++
++/// Whether the layout of a positioned box with this style looks at anchors.
++pub(crate) fn uses_anchors(style: &ComputedValues) -> bool {
++    has_anchor_functions(style) ||
++        !style.slow_clone_position_area().is_none() ||
++        !style.slow_clone_position_try_fallbacks().value.0.is_empty() ||
++        style.get_justify_self().0.value() == AlignFlags::ANCHOR_CENTER ||
++        style.get_align_self().0.value() == AlignFlags::ANCHOR_CENTER
++}
++
++/// The style of a box that is laid out with no anchors to be had, without anchor
++/// functions; none if it has no such functions.
++pub(crate) fn style_without_anchors(
++    layout_context: &LayoutContext,
++    style: &ComputedValues,
++) -> Option<ServoArc<ComputedValues>> {
++    let stylist = layout_context.style_context.stylist;
++    style::servo::anchor::resolve_anchor_functions(style, stylist.device(), Some(stylist), &NoAnchors)
++}
++
++/// The anchors as one positioned box sees them.
++pub(crate) struct AnchorsOfBox<'a> {
++    anchors: &'a Anchors,
++    /// The box's containing block (the padding box of the fragment, or the area of a
++    /// grid), relative to what the anchors' boxes are relative to.
++    containing_block: PhysicalRect<Au>,
++    containing_block_writing_mode: WritingMode,
++    writing_mode: WritingMode,
++    /// <https://drafts.csswg.org/css-anchor-position-1/#default-anchor-element>
++    default: Option<&'a Anchor>,
++    /// The elements with `anchor-scope` that the box is in.
++    scopes: Vec<Scope>,
++    /// For a `position: fixed` box that the viewport holds: how far the page, and its
++    /// anchors with it, is scrolled.
++    viewport_scroll: Option<PhysicalVec<Au>>,
++    viewport_size: PhysicalSize<Au>,
++    depends_on_scroll: std::sync::Arc<AtomicBool>,
++    /// Whether an anchor the box's style names was not there.
++    missed: Cell<bool>,
++    /// With a `position-area`: how the box is aligned in its part of the grid where
++    /// its own style says nothing
++    /// (<https://drafts.csswg.org/css-anchor-position-1/#position-area-alignment>).
++    pub(crate) area_alignment: Option<LogicalVec2<AlignFlags>>,
++}
++
++impl<'a> AnchorsOfBox<'a> {
++    pub(crate) fn new(
++        layout_context: &LayoutContext,
++        anchors: &'a Anchors,
++        containing_block: PhysicalRect<Au>,
++        containing_block_writing_mode: WritingMode,
++        style: &ComputedValues,
++        placeholder: &ArcRefCell<HoistedSharedFragment>,
++        held_by_the_viewport: bool,
++    ) -> Self {
++        layout_context.anchors_in_use.store(true, Ordering::Relaxed);
++        if held_by_the_viewport {
++            layout_context
++                .anchors_depend_on_scroll
++                .store(true, Ordering::Relaxed);
++        }
++        let scopes = anchors.scopes_of(placeholder);
++        let default = match style.slow_clone_position_anchor().value {
++            PositionAnchorKeyword::Ident(name) => anchors.named(&name.0, &scopes),
++            // (With no name, a box's default anchor is one it has without being
++            // told, as a popover has the button that opens it. kweb knows none.)
++            _ => None,
++        };
++        let mut this = Self {
++            anchors,
++            containing_block,
++            containing_block_writing_mode,
++            writing_mode: style.writing_mode,
++            default,
++            scopes,
++            viewport_scroll: held_by_the_viewport.then_some(layout_context.viewport_scroll_offset),
++            viewport_size: containing_block.size,
++            depends_on_scroll: layout_context.anchors_depend_on_scroll.clone(),
++            missed: Cell::new(false),
++            area_alignment: None,
++        };
++        this.apply_position_area(style);
++        this
++    }
++
++    /// <https://drafts.csswg.org/css-anchor-position-1/#position-area>: with a default
++    /// anchor, the containing block of the box is a part of the grid whose lines are
++    /// the edges of the containing block and of the anchor.
++    fn apply_position_area(&mut self, style: &ComputedValues) {
++        let area = style.slow_clone_position_area();
++        let Some(anchor) = self.default.filter(|_| !area.is_none()) else {
++            return;
++        };
++        let area = area.to_physical(self.containing_block_writing_mode, self.writing_mode);
++        // The first is of the horizontal axis and the second of the vertical one,
++        // unless they say otherwise themselves.
++        let (mut horizontal, mut vertical) = (area.first, area.second);
++        if horizontal.axis() == PositionAreaAxis::Vertical ||
++            vertical.axis() == PositionAreaAxis::Horizontal
++        {
++            std::mem::swap(&mut horizontal, &mut vertical);
++        }
++        let (Some(horizontal_track), Some(vertical_track)) = (horizontal.track(), vertical.track())
++        else {
++            return;
++        };
++        let block = self.containing_block;
++        let anchor_rect = anchor
++            .rect
++            .translate(-self.viewport_scroll.unwrap_or_default());
++        // (An anchor that reaches out of the containing block takes the grid's edge
++        // with it.)
++        let span = |track: PositionAreaTrack, lines: [Au; 4]| {
++            let lines = [lines[0].min(lines[1]), lines[1], lines[2], lines[3].max(lines[2])];
++            match track {
++                PositionAreaTrack::Start => (lines[0], lines[1]),
++                PositionAreaTrack::SpanStart => (lines[0], lines[2]),
++                PositionAreaTrack::Center => (lines[1], lines[2]),
++                PositionAreaTrack::SpanEnd => (lines[1], lines[3]),
++                PositionAreaTrack::End => (lines[2], lines[3]),
++                PositionAreaTrack::SpanAll => (lines[0], lines[3]),
++            }
++        };
++        let (left, right) = span(
++            horizontal_track,
++            [block.min_x(), anchor_rect.min_x(), anchor_rect.max_x(), block.max_x()],
++        );
++        let (top, bottom) = span(
++            vertical_track,
++            [block.min_y(), anchor_rect.min_y(), anchor_rect.max_y(), block.max_y()],
++        );
++        self.containing_block = PhysicalRect::new(
++            PhysicalPoint::new(left, top),
++            PhysicalSize::new(right - left, bottom - top),
++        );
++        let writing_mode = self.containing_block_writing_mode;
++        let (inline, block) = if writing_mode.is_horizontal() {
++            (horizontal, vertical)
++        } else {
++            (vertical, horizontal)
++        };
++        self.area_alignment = Some(LogicalVec2 {
++            inline: inline
++                .to_self_alignment(LogicalAxis::Inline, &writing_mode)
++                .unwrap_or(AlignFlags::START),
++            block: block
++                .to_self_alignment(LogicalAxis::Block, &writing_mode)
++                .unwrap_or(AlignFlags::START),
++        });
++    }
++
++    /// The box's containing block: of its `position-area`, if it has one.
++    pub(crate) fn containing_block(&self) -> PhysicalRect<Au> {
++        self.containing_block
++    }
++
++    /// The default anchor's border box, relative to the containing block.
++    pub(crate) fn default_anchor_rect(&self) -> Option<PhysicalRect<Au>> {
++        self.default.map(|anchor| self.rect_of(anchor))
++    }
++
++    fn anchor(&self, name: &TreeScoped<DashedIdent>) -> Option<&'a Anchor> {
++        let anchor = if name.value.0.is_empty() {
++            self.default
++        } else {
++            self.anchors.named(&name.value.0, &self.scopes)
++        };
++        match anchor {
++            Some(anchor) if anchor.scrolls => self.depends_on_scroll.store(true, Ordering::Relaxed),
++            Some(_) => {},
++            None => self.missed.set(true),
++        }
++        anchor
++    }
++
++    /// Whether `position-visibility: anchors-visible` hides the box: its default anchor
++    /// has been scrolled out of sight.
++    pub(crate) fn default_anchor_is_out_of_sight(&self) -> bool {
++        let Some(anchor) = self.default else {
++            return false;
++        };
++        if anchor.scrolls {
++            self.depends_on_scroll.store(true, Ordering::Relaxed);
++        }
++        if !anchor.in_sight {
++            return true;
++        }
++        // Of a box the viewport holds, the anchor is in sight while it is in the
++        // viewport.
++        self.viewport_scroll.is_some_and(|scroll| {
++            !PhysicalRect::new(PhysicalPoint::zero(), self.viewport_size)
++                .intersects(&anchor.rect.translate(-scroll))
++        })
++    }
++
++    /// Whether `position-visibility: anchors-valid` hides the box: an anchor its style
++    /// asked for was not there. (To be asked after [`Self::resolved_style`].)
++    pub(crate) fn missed_an_anchor(&self) -> bool {
++        self.missed.get()
++    }
++
++    /// How large the containing block is along the axis that `position-try-order`
++    /// goes by, as the insets of this style leave it
++    /// (<https://drafts.csswg.org/css-anchor-position-1/#position-try-order-property>).
++    pub(crate) fn space_for(
++        &self,
++        layout_context: &LayoutContext,
++        style: &ComputedValues,
++        order: PositionTryOrder,
++    ) -> Au {
++        let resolved = self.resolved_style(layout_context, style);
++        let style = resolved.as_deref().unwrap_or(style);
++        let horizontal = match order {
++            PositionTryOrder::Normal => return Au::zero(),
++            PositionTryOrder::MostWidth => true,
++            PositionTryOrder::MostHeight => false,
++            PositionTryOrder::MostInlineSize => self.containing_block_writing_mode.is_horizontal(),
++            PositionTryOrder::MostBlockSize => !self.containing_block_writing_mode.is_horizontal(),
++        };
++        let insets = style.physical_box_offsets();
++        let (extent, start, end) = if horizontal {
++            (self.containing_block.size.width, insets.left, insets.right)
++        } else {
++            (self.containing_block.size.height, insets.top, insets.bottom)
++        };
++        let used = |inset: LengthPercentageOrAuto| {
++            inset
++                .non_auto()
++                .map_or(Au::zero(), |inset| inset.to_used_value(extent))
++        };
++        extent - used(start) - used(end)
++    }
++
++    /// An anchor's border box relative to the containing block.
++    fn rect_of(&self, anchor: &Anchor) -> PhysicalRect<Au> {
++        anchor
++            .rect
++            .translate(-self.containing_block.origin.to_vector())
++            .translate(-self.viewport_scroll.unwrap_or_default())
++    }
++
++    /// The style of the box with its anchor functions replaced by what they come to
++    /// here; none if it has no such functions.
++    pub(crate) fn resolved_style(
++        &self,
++        layout_context: &LayoutContext,
++        style: &ComputedValues,
++    ) -> Option<ServoArc<ComputedValues>> {
++        let stylist = layout_context.style_context.stylist;
++        style::servo::anchor::resolve_anchor_functions(style, stylist.device(), Some(stylist), self)
++    }
++}
++
++/// Whether the side at which this writing mode starts, along the axis, is the left
++/// one or the upper one.
++fn starts_at_the_lower_coordinate(writing_mode: WritingMode, axis: PhysicalAxis) -> bool {
++    match (axis, writing_mode.is_horizontal()) {
++        // Along the lines of a horizontal mode.
++        (PhysicalAxis::Horizontal, true) => writing_mode.is_bidi_ltr(),
++        // From line to line of a horizontal mode.
++        (PhysicalAxis::Vertical, true) => true,
++        // From line to line of a vertical mode.
++        (PhysicalAxis::Horizontal, false) => writing_mode.is_vertical_lr(),
++        // Along the lines of a vertical mode.
++        (PhysicalAxis::Vertical, false) => writing_mode.is_inline_tb(),
++    }
++}
++
++impl AnchorResolver for AnchorsOfBox<'_> {
++    /// <https://drafts.csswg.org/css-anchor-position-1/#anchor-pos>
++    fn anchor(
++        &self,
++        name: &TreeScoped<DashedIdent>,
++        side: &AnchorSide,
++        property_side: PhysicalSide,
++    ) -> Option<Length> {
++        let rect = self.rect_of(self.anchor(name)?);
++        let (axis, low, high, extent) = match property_side {
++            PhysicalSide::Top | PhysicalSide::Bottom => (
++                PhysicalAxis::Vertical,
++                rect.min_y(),
++                rect.max_y(),
++                self.containing_block.size.height,
++            ),
++            PhysicalSide::Left | PhysicalSide::Right => (
++                PhysicalAxis::Horizontal,
++                rect.min_x(),
++                rect.max_x(),
++                self.containing_block.size.width,
++            ),
++        };
++        let property_is_low = matches!(property_side, PhysicalSide::Top | PhysicalSide::Left);
++        let from_start = |writing_mode: WritingMode, percentage: f32| {
++            let (start, end) = if starts_at_the_lower_coordinate(writing_mode, axis) {
++                (low, high)
++            } else {
++                (high, low)
++            };
++            start + (end - start).scale_by(percentage)
++        };
++        let (keyword, percentage) = side.keyword_and_percentage();
++        let coordinate = match keyword {
++            AnchorSideKeyword::Top | AnchorSideKeyword::Left => low,
++            AnchorSideKeyword::Bottom | AnchorSideKeyword::Right => high,
++            AnchorSideKeyword::Inside => {
++                if property_is_low {
++                    low
++                } else {
++                    high
++                }
++            },
++            AnchorSideKeyword::Outside => {
++                if property_is_low {
++                    high
++                } else {
++                    low
++                }
++            },
++            // (A percentage, and `center`, come as `start` with a percentage.)
++            AnchorSideKeyword::Start => from_start(self.containing_block_writing_mode, percentage.0),
++            AnchorSideKeyword::End => from_start(self.containing_block_writing_mode, 1.0),
++            AnchorSideKeyword::SelfStart => from_start(self.writing_mode, 0.0),
++            AnchorSideKeyword::SelfEnd => from_start(self.writing_mode, 1.0),
++            AnchorSideKeyword::Center => (low + high).scale_by(0.5),
++        };
++        // An inset is the way inwards from its own side of the containing block.
++        let inset = if property_is_low {
++            coordinate
++        } else {
++            extent - coordinate
++        };
++        Some(Length::new(inset.to_f32_px()))
++    }
++
++    /// <https://drafts.csswg.org/css-anchor-position-1/#anchor-size-fn>
++    fn anchor_size(
++        &self,
++        name: &TreeScoped<DashedIdent>,
++        axis: PhysicalAxis,
++        keyword: AnchorSizeKeyword,
++    ) -> Option<Length> {
++        let size = self.anchor(name)?.rect.size;
++        let along = |writing_mode: WritingMode, inline: bool| {
++            if writing_mode.is_horizontal() == inline {
++                size.width
++            } else {
++                size.height
++            }
++        };
++        let size = match keyword {
++            AnchorSizeKeyword::None => match axis {
++                PhysicalAxis::Horizontal => size.width,
++                PhysicalAxis::Vertical => size.height,
++            },
++            AnchorSizeKeyword::Width => size.width,
++            AnchorSizeKeyword::Height => size.height,
++            AnchorSizeKeyword::Block => along(self.containing_block_writing_mode, false),
++            AnchorSizeKeyword::Inline => along(self.containing_block_writing_mode, true),
++            AnchorSizeKeyword::SelfBlock => along(self.writing_mode, false),
++            AnchorSizeKeyword::SelfInline => along(self.writing_mode, true),
++        };
++        Some(Length::new(size.to_f32_px()))
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/context.rs b/servo-layout/context.rs
 --- a/servo-layout/context.rs
 +++ b/servo-layout/context.rs
-@@ -63,6 +63,9 @@
+@@ -63,6 +63,28 @@
  
      /// The device dimensions on which this layout is running, in device pixels.
      pub device_size: Size2D<f32, DevicePixel>,
 +
 +    /// (kweb) The values of CSS counters, worked out when first asked for.
 +    pub counters: crate::counters::Counters,
++
++    /// (kweb) Whether a positioned box of the document has been laid out by anchors
++    /// (`anchor.rs`). Such a box is where another box is, so that a part of the page
++    /// can no longer be laid out anew by itself, apart from the rest.
++    pub anchors_in_use: std::sync::Arc<std::sync::atomic::AtomicBool>,
++
++    /// (kweb) The styles of `position-try-fallbacks`, by element: see
++    /// [`crate::anchor::note_position_try_styles`].
++    pub position_try_styles: crate::anchor::PositionTryStyles,
++
++    /// (kweb) How far each scrolling box is scrolled (by the number of its scroll
++    /// node), and the viewport: an anchor in a box that scrolls is where the scroll
++    /// has taken it.
++    pub scroll_offsets: rustc_hash::FxHashMap<u64, crate::geom::PhysicalVec<app_units::Au>>,
++    pub viewport_scroll_offset: crate::geom::PhysicalVec<app_units::Au>,
++
++    /// (kweb) Whether a box of the document is where it is by an anchor that scrolls
++    /// otherwise than the box does: a scroll then calls for a new layout.
++    pub anchors_depend_on_scroll: std::sync::Arc<std::sync::atomic::AtomicBool>,
  }
  
  impl LayoutContext<'_> {
@@ -1199,18 +1908,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/paint_traversal.rs b/servo-layout/display_list/paint_traversal.rs
 --- a/servo-layout/display_list/paint_traversal.rs
 +++ b/servo-layout/display_list/paint_traversal.rs
-@@ -42,6 +42,10 @@
+@@ -42,6 +42,15 @@
          state: &TraversalState,
          stacking_context: &StackingContext,
      ) {
-+        // (kweb)
-+        if self.handler.skips_stacking_context(stacking_context) {
++        // (kweb) A view transition's layer is painted apart from the page, and a box
++        // that `position-visibility` hides is not there for the eye or the pointer.
++        if self.handler.skips_stacking_context(stacking_context) ||
++            stacking_context
++                .fragment()
++                .is_some_and(|fragment| fragment.hidden_by_position_visibility())
++        {
 +            return;
 +        }
          let old_outlines_length = self.outlines.len();
          let state = state.push_stacking_context(stacking_context);
          let stacking_context_state = self.handler.visit_stacking_context(stacking_context);
-@@ -125,7 +129,7 @@
+@@ -125,7 +134,7 @@
          // > Step 6: For each of root’s in-flow, non-positioned, block-level descendants, in
          // > tree order, paint a block’s decorations given the descendant and canvas.
          let inner_state = state.push_box_fragment(root);
@@ -1219,7 +1933,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              saw_inline_level_or_replaced |=
                  self.traverse_block_level_descendants_decorations(&inner_state, child);
          }
-@@ -263,7 +267,7 @@
+@@ -263,7 +272,7 @@
                  }
  
                  let state_for_children = state.push_box_fragment(box_fragment);
@@ -1228,7 +1942,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      saw_inline_level_or_replaced |= self
                          .traverse_block_level_descendants_decorations(&state_for_children, child);
                  }
-@@ -328,7 +332,7 @@
+@@ -328,7 +337,7 @@
          }
  
          let inner_state = state.push_box_fragment(fragment);
@@ -1237,7 +1951,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              self.traverse_line_boxes_and_replaced(
                  &inner_state,
                  child,
-@@ -479,7 +483,7 @@
+@@ -479,7 +488,7 @@
          // Note: This is handled via recursion into `paint_a_fragment_in_a_line_box`.
          } else {
              let state = state.push_box_fragment(box_fragment);
@@ -1246,7 +1960,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  self.traverse_fragment_in_a_line_box(&state, child, line_box_rect);
              }
          }
-@@ -532,6 +536,11 @@
+@@ -532,6 +541,11 @@
  pub(crate) trait PaintTraversalHandler {
      type StackingContextState;
  
@@ -1258,7 +1972,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn visit_stacking_context(
          &mut self,
          stacking_context: &StackingContext,
-@@ -628,12 +637,27 @@
+@@ -628,12 +642,27 @@
              &TextDecorationLine::NONE => propagated_text_decorations,
              line => {
                  let mut new_vector = (*propagated_text_decorations).clone();
@@ -2044,6 +2758,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              .map(|font| font.metrics().clone())
              .unwrap_or_else(FontMetrics::empty);
          let mut baseline_offset = Au::zero();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/mod.rs b/servo-layout/flow/mod.rs
+--- a/servo-layout/flow/mod.rs
++++ b/servo-layout/flow/mod.rs
+@@ -1751,6 +1751,8 @@
+     };
+     let is_ltr = |style: &ComputedValues| style.writing_mode.line_left_is_inline_start();
+     let alignment_value = match alignment.value() {
++        // (kweb) For a box that is not absolutely positioned.
++        AlignFlags::ANCHOR_CENTER => AlignFlags::CENTER,
+         AlignFlags::LEFT if is_ltr(containing_block_style) => AlignFlags::START,
+         AlignFlags::LEFT => AlignFlags::END,
+         AlignFlags::RIGHT if is_ltr(containing_block_style) => AlignFlags::END,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/formatting_contexts.rs b/servo-layout/formatting_contexts.rs
 --- a/servo-layout/formatting_contexts.rs
 +++ b/servo-layout/formatting_contexts.rs
@@ -2118,7 +2844,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/fragment_tree/box_fragment.rs b/servo-layout/fragment_tree/box_fragment.rs
 --- a/servo-layout/fragment_tree/box_fragment.rs
 +++ b/servo-layout/fragment_tree/box_fragment.rs
-@@ -194,6 +194,17 @@
+@@ -80,6 +80,10 @@
+     /// scroll container.
+     pub(crate) resolved_sticky_insets: Option<Box<PhysicalSides<AuOrAuto>>>,
+ 
++    /// (kweb) Whether `position-visibility` hides this box, which is placed by an
++    /// anchor: it is neither painted nor hit, with all that is in it.
++    pub(crate) hidden_by_position_visibility: bool,
++
+     /// Information that is specific to a layout system (e.g., grid, table, etc.).
+     pub specific_layout_info: Option<SpecificLayoutInfo>,
+ 
+@@ -100,6 +104,7 @@
+             .map(|info| {
+                 OnceBox::with_value(Box::new(AtomicRefCell::new(BoxFragmentRareData {
+                     resolved_sticky_insets: None,
++                    hidden_by_position_visibility: false,
+                     specific_layout_info: Some(info),
+                     generated_clip_id: None,
+                     generated_scroll_tree_node_id: None,
+@@ -194,6 +199,17 @@
          self.style.borrow()
      }
  
@@ -2136,6 +2881,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn with_style(self: &Arc<Self>) -> BoxFragmentWithStyle<'_> {
          BoxFragmentWithStyle {
              box_fragment: self,
+@@ -280,6 +296,17 @@
+         self.ensure_rare_data().resolved_sticky_insets = Some(sticky_insets.into());
+     }
+ 
++    /// (kweb)
++    pub(crate) fn hidden_by_position_visibility(&self) -> bool {
++        self.rare_data
++            .get()
++            .is_some_and(|rare_data| rare_data.borrow().hidden_by_position_visibility)
++    }
++
++    pub(crate) fn set_hidden_by_position_visibility(&self, hidden: bool) {
++        self.ensure_rare_data().hidden_by_position_visibility = hidden;
++    }
++
+     pub(crate) fn generated_clip_id(&self) -> Option<ClipId> {
+         self.rare_data.get()?.borrow().generated_clip_id
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/layout_impl.rs b/servo-layout/layout_impl.rs
 --- a/servo-layout/layout_impl.rs
 +++ b/servo-layout/layout_impl.rs
@@ -2156,13 +2919,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      process_box_area_request, process_box_areas_request, process_client_rect_request,
      process_containing_block_descendant_query, process_containing_block_query,
      process_current_css_zoom_query, process_effective_overflow_query,
-@@ -182,6 +183,15 @@
+@@ -182,6 +183,22 @@
      /// layout trees remain the same.
      need_new_display_list: Cell<bool>,
  
 +    /// (kweb) What a view transition has the display lists do, see
 +    /// [`layout_api::ViewTransitionPaint`].
 +    view_transition: RefCell<Option<layout_api::ViewTransitionPaint>>,
++    /// (kweb) See [`LayoutContext::anchors_in_use`].
++    anchors_in_use: Arc<std::sync::atomic::AtomicBool>,
++    position_try_styles: crate::anchor::PositionTryStyles,
++    /// (kweb) See [`LayoutContext::anchors_depend_on_scroll`], and whether such a
++    /// scroll has happened since the last layout.
++    anchors_depend_on_scroll: Arc<std::sync::atomic::AtomicBool>,
++    anchors_scrolled: Cell<bool>,
 +    /// (kweb) The style sheet of the view transition at work, as text; whether it was
 +    /// set since the stylist last took it; and the sheet the stylist has.
 +    view_transition_css: RefCell<Option<String>>,
@@ -2172,7 +2942,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether or not cumulative containing blocks offsets have been set into the
      /// [`FragmentTree`]. This typically happens during [`StackingContextTree`]
      /// construction, but if a layout query needs these value beforehand, they are
-@@ -223,6 +233,21 @@
+@@ -223,6 +240,21 @@
      /// If this changed, then we need to create a new display list.
      previously_highlighted_dom_node: Cell<Option<OpaqueNode>>,
  
@@ -2194,7 +2964,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Handler for all Paint Timings
      paint_timing_handler: RefCell<Option<PaintTimingHandler>>,
  
-@@ -263,6 +288,7 @@
+@@ -263,6 +295,7 @@
  
  impl Drop for LayoutThread {
      fn drop(&mut self) {
@@ -2202,7 +2972,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let (keys, instance_keys) = self
              .font_context
              .collect_unused_webrender_resources(true /* all */);
-@@ -442,6 +468,31 @@
+@@ -442,6 +475,31 @@
      /// Get a `Vec` of bounding boxes of this node's `Fragment`s specific area in the coordinate space of
      /// the Document. This is used to implement `getClientRects()`.
      ///
@@ -2234,7 +3004,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// See <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>.
      #[servo_tracing::instrument(skip_all)]
      fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec {
-@@ -563,6 +614,38 @@
+@@ -563,6 +621,38 @@
          })
      }
  
@@ -2273,7 +3043,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[servo_tracing::instrument(skip_all)]
      fn query_resolved_font_style(
          &self,
-@@ -795,6 +878,22 @@
+@@ -765,6 +855,16 @@
+             .scroll_tree
+             .set_all_scroll_offsets(scroll_states);
+ 
++        // (kweb) A box that is where it is by an anchor that scrolls otherwise than
++        // it: the page is laid out again.
++        if self
++            .anchors_depend_on_scroll
++            .load(std::sync::atomic::Ordering::Relaxed)
++        {
++            self.anchors_scrolled.set(true);
++            self.need_new_display_list.set(true);
++        }
++
+         // Accessibility node bounds are relative to the viewport origin, so a renderer scroll
+         // makes every one of them stale without any reflow occurring. Requesting an accessibility
+         // update schedules a rendering update and prevents that update's reflow from being skipped,
+@@ -795,6 +895,26 @@
          self.need_new_display_list.set(true);
      }
  
@@ -2283,6 +3070,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            *current = transition;
 +            self.need_new_display_list.set(true);
 +        }
++    }
++
++    fn anchors_scrolled(&self) -> bool {
++        self.anchors_scrolled.get()
 +    }
 +
 +    fn set_view_transition_style(&self, css: Option<String>) {
@@ -2296,18 +3087,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// <https://drafts.css-houdini.org/css-properties-values-api-1/#the-registerproperty-function>
      fn stylist_mut(&mut self) -> &mut Stylist {
          &mut self.stylist
-@@ -904,6 +1003,10 @@
+@@ -904,6 +1024,14 @@
              device_has_changed: false,
              need_containing_block_calculation: Cell::new(false),
              need_new_display_list: Cell::new(false),
 +            view_transition: Default::default(),
++            anchors_in_use: Default::default(),
++            position_try_styles: Default::default(),
++            anchors_depend_on_scroll: Default::default(),
++            anchors_scrolled: Cell::new(false),
 +            view_transition_css: Default::default(),
 +            view_transition_css_changed: Cell::new(false),
 +            view_transition_stylesheet: None,
              need_new_stacking_context_tree: Cell::new(false),
              box_tree: Default::default(),
              fragment_tree: Default::default(),
-@@ -913,6 +1016,12 @@
+@@ -913,6 +1041,12 @@
              resolved_images_cache: Default::default(),
              debug: opts::get().debug.clone(),
              previously_highlighted_dom_node: Cell::new(None),
@@ -2320,7 +3115,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              paint_timing_handler: Default::default(),
              pending_container_timing_records: Default::default(),
              user_stylesheets: config.user_stylesheets,
-@@ -937,7 +1046,8 @@
+@@ -937,7 +1071,8 @@
              stylist: &self.stylist,
              options: GLOBAL_STYLE_DATA.options.clone(),
              guards,
@@ -2330,7 +3125,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
-@@ -1146,11 +1256,36 @@
+@@ -1146,11 +1281,36 @@
                  accessibility_damage.as_mut(),
              );
  
@@ -2371,7 +3166,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          if self.handle_update_scroll_node_request(&reflow_request) {
              reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
-@@ -1187,6 +1322,8 @@
+@@ -1187,6 +1347,8 @@
              .unwrap_or_default();
  
          Some(ReflowResult {
@@ -2380,7 +3175,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              reflow_phases_run,
              pending_images,
              pending_rasterization_images,
-@@ -1203,6 +1340,48 @@
+@@ -1203,6 +1365,48 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -2429,7 +3224,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
-@@ -1245,6 +1424,33 @@
+@@ -1245,6 +1449,33 @@
              self.have_added_user_agent_stylesheets = true;
          }
  
@@ -2463,15 +3258,79 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if reflow_request.stylesheets_changed() {
              self.stylist
                  .force_stylesheet_origins_dirty(Origin::Author.into());
-@@ -1351,6 +1557,7 @@
+@@ -1326,12 +1557,48 @@
+             .invalidation_set
+             .process_style(dangerous_root_element, Some(&snapshot_map));
+ 
++        // (kweb) A style sheet that changed may have changed an `@position-try` rule,
++        // which no selector tells of. Where boxes have fallbacks, every element is
++        // cascaded anew, so that the styles of the fallbacks are worked out again
++        // (`anchor::note_position_try_styles`).
++        if reflow_request.stylesheets_changed() &&
++            !self.position_try_styles.lock().is_empty() &&
++            let Some(mut data) = dangerous_root_element.mutate_data()
++        {
++            data.hint.insert(RestyleHint::recascade_subtree());
++        }
++
+         if self.previously_highlighted_dom_node.get() != reflow_request.highlighted_dom_node {
+             // Need to manually force layout to build a new display list regardless of whether the box tree
+             // changed or not.
+             self.need_new_display_list.set(true);
+         }
+ 
++        // (kweb) Where the scrolling boxes are scrolled to, for the anchors in them.
++        let (scroll_offsets, viewport_scroll_offset) = {
++            let au = |offset: LayoutVector2D| {
++                crate::geom::PhysicalVec::new(Au::from_f32_px(offset.x), Au::from_f32_px(offset.y))
++            };
++            let viewport = self.id.root_scroll_id();
++            let mut scroll_offsets = rustc_hash::FxHashMap::default();
++            let mut viewport_scroll_offset = crate::geom::PhysicalVec::zero();
++            if self.anchors_in_use.load(std::sync::atomic::Ordering::Relaxed) &&
++                let Some(tree) = self.stacking_context_tree.borrow().as_ref()
++            {
++                for (id, offset) in tree.paint_info.scroll_tree.scroll_offsets() {
++                    if id == viewport {
++                        viewport_scroll_offset = au(offset);
++                    } else if offset != LayoutVector2D::zero() {
++                        scroll_offsets.insert(id.0, au(offset));
++                    }
++                }
++            }
++            (scroll_offsets, viewport_scroll_offset)
++        };
++        // (Whether a box depends on a scroll is not taken back once it is so: a later
++        // layout may keep that box as it is, and would not say so again.)
++        let anchors_scrolled = self.anchors_scrolled.take();
++
+         let layout_context = LayoutContext {
+             style_context: self.build_shared_style_context(
+                 guards,
+@@ -1351,6 +1618,12 @@
              parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
              parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
              device_size: reflow_request.viewport_details.device_size.cast_unit(),
 +            counters: Default::default(),
++            anchors_in_use: self.anchors_in_use.clone(),
++            position_try_styles: self.position_try_styles.clone(),
++            scroll_offsets,
++            viewport_scroll_offset,
++            anchors_depend_on_scroll: self.anchors_depend_on_scroll.clone(),
          };
  
          let restyle = reflow_request
-@@ -1415,6 +1622,27 @@
+@@ -1387,7 +1660,8 @@
+         }
+ 
+         let root_node = root_element.as_node();
+-        let damage_from_environment = if device_has_changed {
++        // (kweb: or a scroll moved an anchor against the box that is placed by it.)
++        let damage_from_environment = if device_has_changed || anchors_scrolled {
+             LayoutDamage::Relayout
+         } else {
+             LayoutDamage::empty()
+@@ -1415,6 +1689,27 @@
              }
          };
  
@@ -2499,7 +3358,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if damage.contains(LayoutDamage::RebuildStackingContextTree) {
              self.need_new_stacking_context_tree.set(true);
          }
-@@ -1643,6 +1871,7 @@
+@@ -1643,6 +1938,7 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
@@ -2507,7 +3366,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
-@@ -2002,6 +2231,16 @@
+@@ -1713,6 +2009,15 @@
+                 external_scroll_id,
+             );
+ 
++            // (kweb) As for a scroll by the user, above.
++            if self
++                .anchors_depend_on_scroll
++                .load(std::sync::atomic::Ordering::Relaxed)
++            {
++                self.anchors_scrolled.set(true);
++                self.need_new_display_list.set(true);
++            }
++
+             if self.accessibility_active() &&
+                 let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
+             {
+@@ -2002,6 +2307,16 @@
          }
      }
  
@@ -2527,8 +3402,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/lib.rs b/servo-layout/lib.rs
 --- a/servo-layout/lib.rs
 +++ b/servo-layout/lib.rs
-@@ -10,6 +10,8 @@
+@@ -8,8 +8,11 @@
+ //! painted.
+ 
  mod accessibility;
++mod anchor;
  mod cell;
  mod context;
 +mod counter_styles;
@@ -2849,6 +3727,483 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        },
 +    }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/positioned.rs b/servo-layout/positioned.rs
+--- a/servo-layout/positioned.rs
++++ b/servo-layout/positioned.rs
+@@ -16,7 +16,9 @@
+ use style::logical_geometry::{LogicalAxis, PhysicalSide, WritingMode};
+ use style::properties::ComputedValues;
+ use style::values::specified::align::AlignFlags;
++use style::values::specified::position::PositionVisibility;
+ 
++use crate::anchor::{self, Anchors, AnchorsOfBox};
+ use crate::cell::{ArcRefCell, RefOrAtomicRef};
+ use crate::context::LayoutContext;
+ use crate::dom_traversal::{Contents, NodeAndStyleInfo};
+@@ -30,7 +32,9 @@
+ };
+ use crate::layout_box_base::{IndependentFormattingContextLayoutResult, LayoutBoxBase};
+ use crate::sizing::{LazySize, Size, SizeConstraint, Sizes};
+-use crate::style_ext::{Clamp, ComputedValuesExt, ContentBoxSizesAndPBM, DisplayInside};
++use crate::style_ext::{
++    Clamp, ComputedValuesExt, ContentBoxSizesAndPBM, DisplayInside, LayoutStyle,
++};
+ use crate::{
+     ConstraintSpace, ContainingBlock, ContainingBlockSize, DefiniteContainingBlock,
+     PropagatedBoxTreeData,
+@@ -418,6 +422,26 @@
+         for_nearest_containing_block_for_all_descendants: &mut Vec<HoistedAbsolutelyPositionedBox>,
+         absolute_containing_block: &AbsoluteContainingBlock,
+     ) {
++        // (kweb) Boxes that are placed by anchors (`anchor.rs`) are laid out one after
++        // the other, each with the anchors there are when its turn comes: those of the
++        // containing block's content, and the positioned boxes before it.
++        if boxes.iter().any(|hoisted_box| {
++            anchor::uses_anchors(hoisted_box.absolutely_positioned_box.borrow().context.style())
++        }) {
++            let mut anchors = Anchors::among(layout_context, fragments);
++            for hoisted_box in boxes.iter_mut() {
++                let fragment = hoisted_box.layout(
++                    layout_context,
++                    for_nearest_containing_block_for_all_descendants,
++                    absolute_containing_block,
++                    Some(&anchors),
++                );
++                anchors.add(layout_context, &fragment, &hoisted_box.fragment);
++                fragments.push(fragment);
++            }
++            return;
++        }
++
+         let job_sizes = boxes.iter().map(|hoisted_box| {
+             hoisted_box
+                 .absolutely_positioned_box
+@@ -437,6 +461,7 @@
+                         layout_context,
+                         &mut new_hoisted_boxes,
+                         absolute_containing_block,
++                        None,
+                     );
+                     (new_fragment, new_hoisted_boxes)
+                 })
+@@ -451,6 +476,7 @@
+                     layout_context,
+                     for_nearest_containing_block_for_all_descendants,
+                     absolute_containing_block,
++                    None,
+                 )
+             }))
+         }
+@@ -461,50 +487,174 @@
+         layout_context: &LayoutContext,
+         hoisted_absolutes_from_children: &mut Vec<HoistedAbsolutelyPositionedBox>,
+         absolute_containing_block: &AbsoluteContainingBlock,
++        anchors: Option<&Anchors>,
+     ) -> Fragment {
+         let absolutely_positioned_box = self.absolutely_positioned_box.borrow();
+         let independent_formatting_context = &absolutely_positioned_box.context;
+ 
+-        let containing_block_rect =
+-            absolute_containing_block.rect_for_item(independent_formatting_context.style());
++        let own_style = independent_formatting_context.style().clone();
++        let own_containing_block_rect = absolute_containing_block.rect_for_item(&own_style);
+         let containing_block_style = absolute_containing_block.style();
++        let anchors = anchors.filter(|_| anchor::uses_anchors(&own_style));
++        // (kweb) A `position: fixed` box whose containing block is the viewport stays
++        // where it is while the page, and its anchors with it, scrolls.
++        let held_by_the_viewport = own_style.get_box().position == Position::Fixed &&
++            matches!(
++                absolute_containing_block,
++                AbsoluteContainingBlock::InitialContainingBlock(..)
++            );
++
++        // (kweb) One layout of the box, by its own style or by that of one of its
++        // `position-try-fallbacks`.
++        struct Attempt {
++            box_fragment: Arc<BoxFragment>,
++            positioning_context: PositioningContext,
++            /// Whether the box is within its containing block, as its insets leave it.
++            fits: bool,
++            /// Whether `position-visibility` hides the box.
++            hidden: bool,
++            containing_block_rect: PhysicalRect<Au>,
++            fully_adjusted_static_position_rect: LogicalRect<Au>,
++        }
++        let attempt = |style: &ServoArc<ComputedValues>| {
++            // The anchors, for a box that is placed by them. With a `position-area`
++            // the box's containing block is a part of the one it has otherwise.
++            let anchors_of_box = anchors.map(|anchors| {
++                AnchorsOfBox::new(
++                    layout_context,
++                    anchors,
++                    own_containing_block_rect,
++                    containing_block_style.writing_mode,
++                    style,
++                    &self.fragment,
++                    held_by_the_viewport,
++                )
++            });
++            let containing_block_rect = anchors_of_box
++                .as_ref()
++                .map_or(own_containing_block_rect, |anchors| anchors.containing_block());
++            let containing_block = DefiniteContainingBlock {
++                size: containing_block_rect
++                    .size
++                    .to_logical(containing_block_style.writing_mode),
++                style: &containing_block_style,
++            };
++
++            // Static position adjustment: content box -> containing block
++            //
++            // The static position rect is in coordinates relative to the content box of some
++            // ancestor. Convert it into coordinates relative to the containing block of the
++            // absolute. For grid containers, we resolve the node's grid area. For all other
++            // containers, the containing block is just the padding box.
++            let containing_block_origin = containing_block_rect.origin.to_vector();
++            let fully_adjusted_static_position_rect = {
++                let mut static_position_rect = self
++                    .static_position_rect()
++                    .translate(-containing_block_origin);
++                static_position_rect.size = static_position_rect.size.max(PhysicalSize::zero());
++                static_position_rect.to_logical(&(&containing_block).into())
++            };
++
++            let (box_fragment, positioning_context, fits) = independent_formatting_context
++                .layout_as_absolute(
++                    layout_context,
++                    style,
++                    &fully_adjusted_static_position_rect,
++                    &containing_block,
++                    containing_block_origin,
++                    self.resolved_alignment,
++                    self.original_parent_writing_mode,
++                    anchors_of_box.as_ref(),
++                );
++            // <https://drafts.csswg.org/css-anchor-position-1/#position-visibility>
++            let visibility = style.slow_clone_position_visibility();
++            let hidden = anchors_of_box.as_ref().is_some_and(|anchors| {
++                (visibility.contains(PositionVisibility::NO_OVERFLOW) && !fits) ||
++                    (visibility.contains(PositionVisibility::ANCHORS_VALID) &&
++                        anchors.missed_an_anchor()) ||
++                    (visibility.contains(PositionVisibility::ANCHORS_VISIBLE) &&
++                        anchors.default_anchor_is_out_of_sight())
++            });
++            Attempt {
++                box_fragment,
++                positioning_context,
++                fits,
++                hidden,
++                containing_block_rect,
++                fully_adjusted_static_position_rect,
++            }
++        };
++
++        // <https://drafts.csswg.org/css-anchor-position-1/#fallback-apply>: the box's
++        // own style, then those of its fallbacks; with a `position-try-order`, those
++        // first that leave it the most room. The first by which the box fits is the
++        // one, and if it fits by none, the first of all.
++        let mut styles = vec![own_style.clone()];
++        if anchors.is_some() &&
++            let Some(tag) = independent_formatting_context.base.base_fragment_info.tag
++        {
++            if let Some(fallbacks) = layout_context.position_try_styles.lock().get(&tag.node) {
++                styles.extend(fallbacks.iter().cloned());
++            }
++            let order = own_style.slow_clone_position_try_order();
++            if styles.len() > 1 && !order.is_normal() {
++                let anchors = anchors.expect("checked above");
++                let mut with_space: Vec<(Au, ServoArc<ComputedValues>)> = styles
++                    .drain(..)
++                    .map(|style| {
++                        let space = AnchorsOfBox::new(
++                            layout_context,
++                            anchors,
++                            own_containing_block_rect,
++                            containing_block_style.writing_mode,
++                            &style,
++                            &self.fragment,
++                            held_by_the_viewport,
++                        )
++                        .space_for(layout_context, &style, order);
++                        (space, style)
++                    })
++                    .collect();
++                with_space.sort_by_key(|(space, _)| std::cmp::Reverse(*space));
++                styles = with_space.into_iter().map(|(_, style)| style).collect();
++            }
++        }
++        let mut first: Option<Attempt> = None;
++        let mut fitting: Option<Attempt> = None;
++        let only_one = styles.len() == 1;
++        for style in &styles {
++            let this = attempt(style);
++            if this.fits || only_one {
++                fitting = Some(this);
++                break;
++            }
++            first.get_or_insert(this);
++        }
++        let Attempt {
++            box_fragment,
++            mut positioning_context,
++            hidden,
++            containing_block_rect,
++            fully_adjusted_static_position_rect,
++            ..
++        } = fitting.or(first).expect("a box has a style");
++        if hidden != box_fragment.hidden_by_position_visibility() {
++            box_fragment.set_hidden_by_position_visibility(hidden);
++        }
+         let containing_block = DefiniteContainingBlock {
+             size: containing_block_rect
+                 .size
+                 .to_logical(containing_block_style.writing_mode),
+             style: &containing_block_style,
+         };
+-
+-        // Static position adjustment: content box -> containing block
+-        //
+-        // The static position rect is in coordinates relative to the content box of some
+-        // ancestor. Convert it into coordinates relative to the containing block of the
+-        // absolute. For grid containers, we resolve the node's grid area. For all other
+-        // containers, the containing block is just the padding box.
+         let containing_block_origin = containing_block_rect.origin.to_vector();
+-        let fully_adjusted_static_position_rect = {
+-            let mut static_position_rect = self
+-                .static_position_rect()
+-                .translate(-containing_block_origin);
+-            static_position_rect.size = static_position_rect.size.max(PhysicalSize::zero());
+-            static_position_rect.to_logical(&(&containing_block).into())
+-        };
+-
+-        let (box_fragment, mut positioning_context) = independent_formatting_context
+-            .layout_as_absolute(
+-                layout_context,
+-                &fully_adjusted_static_position_rect,
+-                &containing_block,
+-                containing_block_origin,
+-                self.resolved_alignment,
+-                self.original_parent_writing_mode,
+-            );
+ 
+         // An absolutely-positioned box can be a layout root if it does not hoist any
+         // fixed positioned boxes out of it. This condition ensures isolation from parent
+         // layout meaning that laying out the absolutely positioned box again, will not
+         // affect ancestor layout.
+-        let is_layout_root = positioning_context.is_empty();
++        // (kweb: and if it is not placed by anchors, which are of that layout.)
++        let is_layout_root = positioning_context.is_empty() && anchors.is_none();
+ 
+         // Any hoisted boxes that remain in this positioning context are going to be hoisted
+         // up above this absolutely positioned box. These will necessarily be fixed position
+@@ -558,20 +708,38 @@
+ }
+ 
+ impl IndependentFormattingContext {
++    /// (kweb: by the given style, which is the box's own or that of one of its
++    /// `position-try-fallbacks`; and says whether the box is within its containing
++    /// block as its insets leave it.)
++    #[expect(clippy::too_many_arguments)]
+     pub(crate) fn layout_as_absolute(
+         &self,
+         layout_context: &LayoutContext,
++        style: &ServoArc<ComputedValues>,
+         static_position_rect: &LogicalRect<Au>,
+         containing_block: &DefiniteContainingBlock,
+         containing_block_origin: PhysicalVec<Au>,
+         resolved_alignment: LogicalVec2<AlignFlags>,
+         original_parent_writing_mode: WritingMode,
+-    ) -> (Arc<BoxFragment>, PositioningContext) {
++        anchors: Option<&AnchorsOfBox>,
++    ) -> (Arc<BoxFragment>, PositioningContext, bool) {
+         let cbis = containing_block.size.inline;
+         let cbbs = containing_block.size.block;
+         let containing_block_writing_mode = containing_block.style.writing_mode;
+-        let style = self.style().clone();
+-        let layout_style = self.layout_style();
++        // (kweb) A box that is placed by anchors is laid out by its style with the
++        // anchor functions resolved: `anchor()` and `anchor-size()` have become the
++        // lengths they come to, from where the anchors are.
++        let style = style.clone();
++        let resolved_style = match anchors {
++            Some(anchors) => anchors.resolved_style(layout_context, &style),
++            None => anchor::style_without_anchors(layout_context, &style),
++        };
++        let has_resolved_style = resolved_style.is_some();
++        let style = resolved_style.unwrap_or(style);
++        let layout_style = match self.layout_style() {
++            LayoutStyle::Default(_) if has_resolved_style => LayoutStyle::Default(&style),
++            layout_style => layout_style,
++        };
+         let ContentBoxSizesAndPBM {
+             content_box_sizes,
+             pbm,
+@@ -583,11 +751,48 @@
+ 
+         let box_offset = style.box_offsets(containing_block.style.writing_mode);
+ 
++        // (kweb) What anchors change of the alignment in one axis: a `position-area`
++        // says where the box goes in its part of the grid when its own style says
++        // nothing (`normal`), and `anchor-center` puts it over the middle of its
++        // default anchor. In both cases an inset that is `auto` counts as zero.
++        let area_alignment = anchors.and_then(|anchors| anchors.area_alignment);
++        let default_anchor = anchors
++            .and_then(|anchors| anchors.default_anchor_rect())
++            .map(|rect| rect.to_logical(&containing_block.into()));
++        let with_anchors = |own: AlignFlags,
++                            of_the_area: Option<AlignFlags>,
++                            offsets: LogicalSides1D<AuOrAuto>,
++                            axis: LogicalAxis| {
++            let own_is_normal = matches!(own.value(), AlignFlags::NORMAL | AlignFlags::AUTO);
++            let alignment = match of_the_area {
++                Some(of_the_area) if own_is_normal => of_the_area,
++                _ => own,
++            };
++            let anchor_center = (alignment.value() == AlignFlags::ANCHOR_CENTER)
++                .then_some(default_anchor)
++                .flatten()
++                .map(|rect| {
++                    let axis = rect.get_axis(axis);
++                    axis.origin + axis.length / 2
++                });
++            if of_the_area.is_none() && anchor_center.is_none() {
++                return (None, offsets, None);
++            }
++            let offsets = offsets.map(|offset| AuOrAuto::LengthPercentage(offset.auto_is(Au::zero)));
++            (Some(alignment), offsets, anchor_center)
++        };
++
+         // When the "static-position rect" doesn't come into play, we do not do any alignment
+         // in the inline axis.
+         let inline_box_offsets = box_offset.inline_sides().percentages_relative_to(cbis);
++        let (inline_anchor_alignment, inline_box_offsets, inline_anchor_center) = with_anchors(
++            style.get_justify_self().0,
++            area_alignment.map(|alignment| alignment.inline),
++            inline_box_offsets,
++            LogicalAxis::Inline,
++        );
+         let inline_alignment = match inline_box_offsets.either_specified() {
+-            true => style.get_justify_self().0,
++            true => inline_anchor_alignment.unwrap_or(style.get_justify_self().0),
+             false => resolved_alignment.inline,
+         };
+ 
+@@ -605,13 +810,20 @@
+             flip_anchor: original_parent_writing_mode.is_bidi_ltr() !=
+                 containing_block_writing_mode.is_bidi_ltr(),
+             is_table_or_replaced,
++            anchor_center: inline_anchor_center,
+         };
+ 
+         // When the "static-position rect" doesn't come into play, we re-resolve "align-self"
+         // against this containing block.
+         let block_box_offsets = box_offset.block_sides().percentages_relative_to(cbbs);
++        let (block_anchor_alignment, block_box_offsets, block_anchor_center) = with_anchors(
++            style.get_align_self().0,
++            area_alignment.map(|alignment| alignment.block),
++            block_box_offsets,
++            LogicalAxis::Block,
++        );
+         let block_alignment = match block_box_offsets.either_specified() {
+-            true => style.get_align_self().0,
++            true => block_anchor_alignment.unwrap_or(style.get_align_self().0),
+             false => resolved_alignment.block,
+         };
+         let block_axis_solver = AbsoluteAxisSolver {
+@@ -627,6 +839,7 @@
+             alignment: block_alignment,
+             flip_anchor: false,
+             is_table_or_replaced,
++            anchor_center: block_anchor_center,
+         };
+ 
+         // The block size can depend on layout results, so we only solve it tentatively,
+@@ -747,6 +960,18 @@
+         .as_physical(Some(containing_block))
+         .translate(containing_block_origin);
+ 
++        // (kweb) <https://drafts.csswg.org/css-anchor-position-1/#fallback-apply>: whether
++        // the box, with its margins, is within the containing block as its insets
++        // leave it. (A third of a pixel is no overflow.)
++        let within = |solver: &AbsoluteAxisSolver, origin: Au, size: Au| {
++            let start = solver.box_offsets.start.non_auto().unwrap_or_default();
++            let end = solver.box_offsets.end.non_auto().unwrap_or_default();
++            let slack = Au(20);
++            origin + slack >= start && origin + size <= solver.containing_size - end + slack
++        };
++        let fits = within(&inline_axis_solver, inline_origin, margin_rect_size.inline) &&
++            within(&block_axis_solver, block_origin, margin_rect_size.block);
++
+         if is_cached &&
+             let Some(old_fragment) = self.base.fragments().first() &&
+             let Some(old_box_fragment) = old_fragment
+@@ -757,7 +982,7 @@
+             // Drain the nested absolutes for which we are a containing block.
+             // However, we are reusing the fragment, so no need to lay them out again.
+             positioning_context.forget_unhoisted_boxes(&old_box_fragment);
+-            return (old_box_fragment, positioning_context);
++            return (old_box_fragment, positioning_context, fits);
+         }
+ 
+         let mut new_box_fragment = BoxFragment::new(
+@@ -775,7 +1000,7 @@
+         // containing block for absolutes. We lay out any absolutely positioned children
+         // here and pass the rest to `hoisted_absolutes_from_children.`
+         positioning_context.layout_collected_children(layout_context, &mut new_box_fragment);
+-        (new_box_fragment.into(), positioning_context)
++        (new_box_fragment.into(), positioning_context, fits)
+     }
+ }
+ 
+@@ -813,6 +1038,9 @@
+     alignment: AlignFlags,
+     flip_anchor: bool,
+     is_table_or_replaced: bool,
++    /// (kweb) For the alignment `anchor-center`: where along this axis the middle of
++    /// the box's default anchor is, from the start of the containing block.
++    anchor_center: Option<Au>,
+ }
+ 
+ impl AbsoluteAxisSolver {
+@@ -904,6 +1132,21 @@
+         original_parent_writing_mode: WritingMode,
+         containing_block_writing_mode: WritingMode,
+     ) -> Au {
++        // (kweb) <https://drafts.csswg.org/css-anchor-position-1/#anchor-center>: the
++        // box's middle is over the middle of its default anchor, as far as that keeps
++        // it within the containing block as its insets leave it.
++        if let Some(center) = self.anchor_center {
++            let start = self.box_offsets.start.non_auto().unwrap_or_default();
++            let end = self.box_offsets.end.non_auto().unwrap_or_default();
++            let origin = center - size / 2;
++            let last = self.containing_size - end - size;
++            return if last >= start {
++                origin.clamp(start, last)
++            } else {
++                origin
++            };
++        }
++
+         let (alignment_container, alignment_container_writing_mode, flip_anchor, offsets) = match (
+             self.box_offsets.start.non_auto(),
+             self.box_offsets.end.non_auto(),
+@@ -1129,13 +1372,15 @@
+             size: self.containing_block_size,
+             style: &self.containing_block_style,
+         };
+-        let (box_fragment, positioning_context) = context.layout_as_absolute(
++        let (box_fragment, positioning_context, _) = context.layout_as_absolute(
+             layout_context,
++            context.style(),
+             &self.fully_adjusted_static_position_rect,
+             &containing_block,
+             self.containing_block_origin,
+             self.resolved_alignment,
+             self.original_parent_writing_mode,
++            None,
+         );
+ 
+         if !positioning_context.is_empty() {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/query.rs b/servo-layout/query.rs
 --- a/servo-layout/query.rs
 +++ b/servo-layout/query.rs
@@ -3111,6 +4466,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          Some(Self {
              base_fragment_info: node.into(),
              kind,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/sizing.rs b/servo-layout/sizing.rs
+--- a/servo-layout/sizing.rs
++++ b/servo-layout/sizing.rs
+@@ -411,8 +411,11 @@
+             StyleSize::FitContent => Size::FitContent,
+             StyleSize::FitContentFunction(lp) => Size::FitContentFunction(lp.0.clone()),
+             StyleSize::Stretch | StyleSize::WebkitFillAvailable => Size::Stretch,
++            // (kweb) Such a size is of a positioned box, whose layout takes a style
++            // with the functions resolved (`anchor.rs`). Where the style as it was is
++            // asked (the box's sizes from its content), the size counts as not set.
+             StyleSize::AnchorSizeFunction(_) | StyleSize::AnchorContainingCalcFunction(_) => {
+-                unreachable!("anchor-size() should be disabled")
++                Size::Initial
+             },
+         }
+     }
+@@ -429,7 +432,7 @@
+             StyleMaxSize::FitContentFunction(lp) => Size::FitContentFunction(lp.0.clone()),
+             StyleMaxSize::Stretch | StyleMaxSize::WebkitFillAvailable => Size::Stretch,
+             StyleMaxSize::AnchorSizeFunction(_) | StyleMaxSize::AnchorContainingCalcFunction(_) => {
+-                unreachable!("anchor-size() should be disabled")
++                Size::Initial
+             },
+         }
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/style_ext.rs b/servo-layout/style_ext.rs
 --- a/servo-layout/style_ext.rs
 +++ b/servo-layout/style_ext.rs
@@ -3132,7 +4512,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn used_transform_style(&self, fragment_flags: FragmentFlags) -> ComputedTransformStyle;
      fn establishes_block_formatting_context(&self, fragment_flags: FragmentFlags) -> bool;
      fn establishes_stacking_context(&self, fragment_flags: FragmentFlags) -> bool;
-@@ -630,6 +634,106 @@
+@@ -395,11 +399,10 @@
+             match inset {
+                 Inset::LengthPercentage(v) => LengthPercentageOrAuto::LengthPercentage(v),
+                 Inset::Auto => LengthPercentageOrAuto::Auto,
+-                Inset::AnchorFunction(_) => unreachable!("anchor() should be disabled"),
+-                Inset::AnchorSizeFunction(_) => unreachable!("anchor-size() should be disabled"),
+-                Inset::AnchorContainingCalcFunction(_) => {
+-                    unreachable!("anchor() and anchor-size() should be disabled")
+-                },
++                // (kweb) See `sizing.rs`: not resolved, an inset counts as not set.
++                Inset::AnchorFunction(_) |
++                Inset::AnchorSizeFunction(_) |
++                Inset::AnchorContainingCalcFunction(_) => LengthPercentageOrAuto::Auto,
+             }
+         }
+         let position = self.get_position();
+@@ -518,7 +521,7 @@
+                 Margin::LengthPercentage(v) => LengthPercentageOrAuto::LengthPercentage(v),
+                 Margin::Auto => LengthPercentageOrAuto::Auto,
+                 Margin::AnchorSizeFunction(_) | Margin::AnchorContainingCalcFunction(_) => {
+-                    unreachable!("anchor-size() should be disabled")
++                    LengthPercentageOrAuto::Auto
+                 },
+             }
+         }
+@@ -630,6 +633,106 @@
      /// Get the effective overflow of this box. The property only applies to block containers,
      /// flex containers, and grid containers. And some box types only accept a few values.
      /// <https://www.w3.org/TR/css-overflow-3/#overflow-control>
@@ -3239,7 +4644,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn effective_overflow(&self, fragment_flags: FragmentFlags) -> AxesOverflow {
          // https://www.w3.org/TR/css-overflow-3/#overflow-propagation
          // The element from which the value is propagated must then have a used overflow value of visible.
-@@ -684,6 +788,17 @@
+@@ -684,6 +787,17 @@
              return AxesOverflow::default();
          }
  
@@ -3257,7 +4662,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          overflow
      }
  
-@@ -759,8 +874,8 @@
+@@ -759,8 +873,8 @@
              return true;
          }
  
@@ -3268,7 +4673,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Whether or not the `overflow` value of this style establishes a scroll container.
-@@ -781,6 +896,14 @@
+@@ -781,6 +895,14 @@
  
      /// Returns true if this fragment establishes a new stacking context and false otherwise.
      fn establishes_stacking_context(&self, fragment_flags: FragmentFlags) -> bool {
@@ -3283,7 +4688,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // From <https://www.w3.org/TR/css-will-change/#valdef-will-change-custom-ident>:
          // > If any non-initial value of a property would create a stacking context on the element,
          // > specifying that property in will-change must create a stacking context on the element.
-@@ -889,8 +1012,8 @@
+@@ -889,8 +1011,8 @@
              return true;
          }
  
@@ -3294,7 +4699,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Returns true if this style establishes a containing block for absolute
-@@ -936,6 +1059,11 @@
+@@ -936,6 +1058,11 @@
          // > must cause the element to generate a containing block for fixed positioned elements.
          let will_change_bits = self.get_will_change().bits;
  
@@ -3306,6 +4711,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // From <https://drafts.csswg.org/css-transforms-1/#transform-rendering>:
          // > any value other than `none` for the `transform` property also causes the element
          // > to establish a containing block for all descendants.
+@@ -1102,10 +1229,17 @@
+         resolved_auto_value: ItemPlacement,
+         resolved_normal_value: AlignFlags,
+     ) -> SelfAlignment {
+-        SelfAlignment(match self.get_align_self().0 {
++        let alignment = match self.get_align_self().0 {
+             AlignFlags::AUTO => resolved_auto_value.0,
+             AlignFlags::NORMAL => resolved_normal_value,
+             value => value,
++        };
++        // (kweb) `anchor-center` is for absolutely positioned boxes, whose layout does
++        // not come here; for any other box it is `center`.
++        SelfAlignment(if alignment.value() == AlignFlags::ANCHOR_CENTER {
++            AlignFlags::CENTER | alignment.flags()
++        } else {
++            alignment
+         })
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/stylesheets/servo.css b/servo-layout/stylesheets/servo.css
 --- a/servo-layout/stylesheets/servo.css
 +++ b/servo-layout/stylesheets/servo.css
@@ -3416,3 +4840,143 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +  from { mix-blend-mode: plus-lighter; }
 +  to { mix-blend-mode: plus-lighter; }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/taffy/stylo_taffy/convert.rs b/servo-layout/taffy/stylo_taffy/convert.rs
+--- a/servo-layout/taffy/stylo_taffy/convert.rs
++++ b/servo-layout/taffy/stylo_taffy/convert.rs
+@@ -48,9 +48,10 @@
+         stylo::Size::FitContentFunction(limit) => fit_content_function(&limit.0),
+         stylo::Size::Stretch | stylo::Size::WebkitFillAvailable => taffy::Dimension::stretch(),
+ 
+-        // Anchor positioning will be flagged off for time being
+-        stylo::Size::AnchorSizeFunction(_) => unreachable!(),
+-        stylo::Size::AnchorContainingCalcFunction(_) => unreachable!(),
++        // (kweb) Anchor functions are for positioned boxes, which are not laid out
++        // here; a style that comes here with one has it count as not set.
++        stylo::Size::AnchorSizeFunction(_) => taffy::Dimension::AUTO,
++        stylo::Size::AnchorContainingCalcFunction(_) => taffy::Dimension::AUTO,
+     }
+ }
+ 
+@@ -69,9 +70,9 @@
+             taffy::LengthPercentageAuto::AUTO
+         },
+ 
+-        // Anchor positioning will be flagged off for time being
++        // (kweb) As above: not set.
+         stylo::Size::AnchorSizeFunction(_) | stylo::Size::AnchorContainingCalcFunction(_) => {
+-            unreachable!("Anchor positioning is disabled in stylo")
++            taffy::LengthPercentageAuto::AUTO
+         },
+     }
+ }
+@@ -91,9 +92,9 @@
+             taffy::LengthPercentageAuto::AUTO
+         },
+ 
+-        // Anchor positioning will be flagged off for time being
++        // (kweb) As above: not set.
+         stylo::MaxSize::AnchorSizeFunction(_) | stylo::MaxSize::AnchorContainingCalcFunction(_) => {
+-            unreachable!("Anchor positioning is disabled in stylo")
++            taffy::LengthPercentageAuto::AUTO
+         },
+     }
+ }
+@@ -104,10 +105,10 @@
+         stylo::MarginVal::Auto => taffy::LengthPercentageAuto::AUTO,
+         stylo::MarginVal::LengthPercentage(val) => length_percentage(val).into(),
+ 
+-        // Anchor positioning will be flagged off for time being
++        // (kweb) As above: not set.
+         stylo::MarginVal::AnchorSizeFunction(_) |
+         stylo::MarginVal::AnchorContainingCalcFunction(_) => {
+-            unreachable!("Anchor positioning is disabled in stylo")
++            taffy::LengthPercentageAuto::AUTO
+         },
+     }
+ }
+@@ -118,11 +119,11 @@
+         stylo::InsetVal::Auto => taffy::LengthPercentageAuto::AUTO,
+         stylo::InsetVal::LengthPercentage(val) => length_percentage(val).into(),
+ 
+-        // Anchor positioning will be flagged off for time being
++        // (kweb) As above: not set.
+         stylo::InsetVal::AnchorSizeFunction(_) |
+         stylo::InsetVal::AnchorFunction(_) |
+         stylo::InsetVal::AnchorContainingCalcFunction(_) => {
+-            unreachable!("Anchor positioning is disabled in stylo")
++            taffy::LengthPercentageAuto::AUTO
+         },
+     }
+ }
+@@ -246,7 +247,10 @@
+         stylo::AlignFlags::END => taffy::AlignItemsKeyword::End,
+         stylo::AlignFlags::LEFT => taffy::AlignItemsKeyword::Start,
+         stylo::AlignFlags::RIGHT => taffy::AlignItemsKeyword::End,
+-        stylo::AlignFlags::CENTER => taffy::AlignItemsKeyword::Center,
++        // (kweb: `anchor-center` is `center` for what is not absolutely positioned.)
++        stylo::AlignFlags::CENTER | stylo::AlignFlags::ANCHOR_CENTER => {
++            taffy::AlignItemsKeyword::Center
++        },
+         stylo::AlignFlags::BASELINE => taffy::AlignItemsKeyword::Baseline,
+         // Should never be hit. But no real reason to panic here.
+         _ => return None,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/traversal.rs b/servo-layout/traversal.rs
+--- a/servo-layout/traversal.rs
++++ b/servo-layout/traversal.rs
+@@ -65,6 +65,24 @@
+             &mut element_data,
+             note_child,
+         );
++
++        // (kweb) The styles a positioned box tries when it does not fit. After a
++        // change of the style sheets they may be other styles while the element's own
++        // is as it was: its box is laid out anew then.
++        let has_fallbacks = crate::anchor::note_position_try_styles(
++            self.context,
++            context.shared,
++            dangerous_style_element,
++            element_data.styles.get_primary(),
++        );
++        if has_fallbacks &&
++            context
++                .shared
++                .traversal_flags
++                .contains(style::traversal_flags::TraversalFlags::ForCSSRuleChanges)
++        {
++            element_data.damage |= RestyleDamage::RELAYOUT;
++        }
+     }
+ 
+     #[inline]
+@@ -335,7 +353,11 @@
+             layout_roots.truncate(self.incoming_layout_root_count);
+         };
+ 
+-        let action = self.box_damage_action();
++        let action = self.box_damage_action(
++            !layout_context
++                .anchors_in_use
++                .load(std::sync::atomic::Ordering::Relaxed),
++        );
+         let will_rebuild_box = action.rebuilds_box();
+         let damage_for_parent = match action {
+             BoxDamageAction::TryRebuild => {
+@@ -459,7 +481,9 @@
+         damage_for_parent
+     }
+ 
+-    fn box_damage_action(&self) -> BoxDamageAction<'a> {
++    /// (kweb: `allow_layout_roots` is false in a document with boxes placed by anchors,
++    /// where what is laid out in one part moves boxes of another.)
++    fn box_damage_action(&self, allow_layout_roots: bool) -> BoxDamageAction<'a> {
+         // When a parent box is going to be reconstructed, that overrides everything else.
+         if self
+             .from_parent
+@@ -477,6 +501,7 @@
+ 
+         if element_and_children_damage.contains(LayoutDamage::Relayout) &&
+             !self.from_parent.contains(LayoutDamage::Relayout) &&
++            allow_layout_roots &&
+             let Ok(layout_root) = LayoutRoot::try_from(self.node)
+         {
+             return BoxDamageAction::CollectLayoutRoot(layout_root);

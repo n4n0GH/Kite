@@ -4786,6 +4786,235 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        Ok(())
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/csspositiontrydescriptors.rs b/servo-script/dom/css/csspositiontrydescriptors.rs
+--- a/servo-script/dom/css/csspositiontrydescriptors.rs
++++ b/servo-script/dom/css/csspositiontrydescriptors.rs
+@@ -0,0 +1,101 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::reflect_dom_object;
++
++use crate::dom::bindings::codegen::Bindings::CSSPositionTryDescriptorsBinding::CSSPositionTryDescriptorsMethods;
++use crate::dom::bindings::codegen::Bindings::CSSStyleDeclarationBinding::CSSStyleDeclarationMethods;
++use crate::dom::bindings::error::ErrorResult;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::css::cssstyledeclaration::{
++    CSSModificationAccess, CSSStyleDeclaration, CSSStyleOwner,
++};
++use crate::dom::window::Window;
++
++/// <https://drafts.csswg.org/css-anchor-position-1/#csspositiontrydescriptors>
++///
++/// (kweb) The declarations of an `@position-try` rule: a style declaration that takes
++/// only the properties such a rule may have (the insets, margins, sizes, alignment,
++/// `position-anchor` and `position-area`).
++#[dom_struct]
++pub(crate) struct CSSPositionTryDescriptors {
++    style_declaration: CSSStyleDeclaration,
++}
++
++impl CSSPositionTryDescriptors {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        owner: CSSStyleOwner,
++    ) -> DomRoot<CSSPositionTryDescriptors> {
++        reflect_dom_object(
++            cx,
++            Box::new(CSSPositionTryDescriptors {
++                style_declaration: CSSStyleDeclaration::new_inherited(
++                    owner,
++                    None,
++                    CSSModificationAccess::ReadWrite,
++                ),
++            }),
++            window,
++        )
++    }
++}
++
++impl CSSPositionTryDescriptors {
++    fn get(&self, name: &'static str) -> DOMString {
++        self.style_declaration
++            .GetPropertyValue(DOMString::from(name))
++    }
++
++    fn set(&self, cx: &mut JSContext, name: &'static str, value: DOMString) -> ErrorResult {
++        self.style_declaration
++            .SetProperty(cx, DOMString::from(name), value, DOMString::new())
++    }
++}
++
++impl CSSPositionTryDescriptorsMethods<crate::DomTypeHolder> for CSSPositionTryDescriptors {
++    fn PositionAnchor(&self) -> DOMString {
++        self.get("position-anchor")
++    }
++
++    fn SetPositionAnchor(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "position-anchor", value)
++    }
++
++    fn Position_anchor(&self) -> DOMString {
++        self.get("position-anchor")
++    }
++
++    fn SetPosition_anchor(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "position-anchor", value)
++    }
++
++    fn PositionArea(&self) -> DOMString {
++        self.get("position-area")
++    }
++
++    fn SetPositionArea(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "position-area", value)
++    }
++
++    fn Position_area(&self) -> DOMString {
++        self.get("position-area")
++    }
++
++    fn SetPosition_area(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "position-area", value)
++    }
++
++    fn IndexedGetter(&self, index: u32) -> Option<DOMString> {
++        self.style_declaration.IndexedGetter(index)
++    }
++
++    fn Length(&self, _cx: &JSContext) -> u32 {
++        self.style_declaration.Length()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/csspositiontryrule.rs b/servo-script/dom/css/csspositiontryrule.rs
+--- a/servo-script/dom/css/csspositiontryrule.rs
++++ b/servo-script/dom/css/csspositiontryrule.rs
+@@ -0,0 +1,120 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::cell::RefCell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::reflect_dom_object;
++use servo_arc::Arc;
++use style::shared_lock::{Locked, SharedRwLockReadGuard, ToCssWithGuard};
++use style::stylesheets::{CssRuleType, PositionTryRule};
++use style_traits::ToCss;
++
++use super::cssrule::{CSSRule, SpecificCSSRule};
++use super::cssstylesheet::CSSStyleSheet;
++use crate::dom::bindings::codegen::Bindings::CSSPositionTryRuleBinding::CSSPositionTryRuleMethods;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::css::csspositiontrydescriptors::CSSPositionTryDescriptors;
++use crate::dom::css::cssstyledeclaration::{CSSStyleDeclaration, CSSStyleOwner};
++use crate::dom::cssgroupingrule::CSSGroupingRule;
++use crate::dom::window::Window;
++
++/// <https://drafts.csswg.org/css-anchor-position-1/#csspositiontryrule>
++///
++/// (kweb) An `@position-try` rule as an object: a named set of declarations that a
++/// positioned box tries when it does not fit where it is (`position-try-fallbacks`).
++#[dom_struct]
++pub(crate) struct CSSPositionTryRule {
++    css_rule: CSSRule,
++    #[ignore_malloc_size_of = "Stylo"]
++    #[no_trace]
++    position_try_rule: RefCell<Arc<Locked<PositionTryRule>>>,
++    style_declaration: MutNullableDom<CSSPositionTryDescriptors>,
++}
++
++impl CSSPositionTryRule {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        parent_rule: Option<&CSSGroupingRule>,
++        parent_stylesheet: &CSSStyleSheet,
++        position_try_rule: Arc<Locked<PositionTryRule>>,
++    ) -> DomRoot<CSSPositionTryRule> {
++        reflect_dom_object(
++            cx,
++            Box::new(CSSPositionTryRule {
++                css_rule: CSSRule::new_inherited(parent_rule, parent_stylesheet),
++                position_try_rule: RefCell::new(position_try_rule),
++                style_declaration: Default::default(),
++            }),
++            window,
++        )
++    }
++
++    pub(crate) fn update_rule(
++        &self,
++        position_try_rule: Arc<Locked<PositionTryRule>>,
++        guard: &SharedRwLockReadGuard,
++    ) {
++        if let Some(ref style_declaration) = self.style_declaration.get() {
++            style_declaration
++                .upcast::<CSSStyleDeclaration>()
++                .update_property_declaration_block(&position_try_rule.read_with(guard).block);
++        }
++        *self.position_try_rule.borrow_mut() = position_try_rule;
++    }
++}
++
++impl SpecificCSSRule for CSSPositionTryRule {
++    fn ty(&self) -> CssRuleType {
++        CssRuleType::PositionTry
++    }
++
++    fn get_css(&self) -> DOMString {
++        let guard = self.css_rule.shared_lock().read();
++        self.position_try_rule
++            .borrow()
++            .read_with(&guard)
++            .to_css_string(&guard)
++            .into()
++    }
++}
++
++impl CSSPositionTryRuleMethods<crate::DomTypeHolder> for CSSPositionTryRule {
++    /// <https://drafts.csswg.org/css-anchor-position-1/#dom-csspositiontryrule-name>
++    fn Name(&self) -> DOMString {
++        let guard = self.css_rule.shared_lock().read();
++        self.position_try_rule
++            .borrow()
++            .read_with(&guard)
++            .name
++            .to_css_string()
++            .into()
++    }
++
++    /// <https://drafts.csswg.org/css-anchor-position-1/#dom-csspositiontryrule-style>
++    fn Style(&self, cx: &mut JSContext) -> DomRoot<CSSPositionTryDescriptors> {
++        self.style_declaration.or_init(|| {
++            let guard = self.css_rule.shared_lock().read();
++            CSSPositionTryDescriptors::new(
++                cx,
++                self.global().as_window(),
++                CSSStyleOwner::CSSRule(
++                    Dom::from_ref(self.upcast()),
++                    RefCell::new(
++                        self.position_try_rule
++                            .borrow()
++                            .read_with(&guard)
++                            .block
++                            .clone(),
++                    ),
++                ),
++            )
++        })
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssrotate.rs b/servo-script/dom/css/cssrotate.rs
 --- a/servo-script/dom/css/cssrotate.rs
 +++ b/servo-script/dom/css/cssrotate.rs
@@ -5026,7 +5255,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssrule.rs b/servo-script/dom/css/cssrule.rs
 --- a/servo-script/dom/css/cssrule.rs
 +++ b/servo-script/dom/css/cssrule.rs
-@@ -10,12 +10,18 @@
+@@ -10,12 +10,19 @@
  use style::shared_lock::{SharedRwLock, SharedRwLockReadGuard};
  use style::stylesheets::{CssRule as StyleCssRule, CssRuleType};
  
@@ -5034,6 +5263,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use super::cssfontfacerule::CSSFontFaceRule;
 +use super::cssmarginrule::CSSMarginRule;
 +use super::csspagerule::CSSPageRule;
++use super::csspositiontryrule::CSSPositionTryRule;
  use super::cssfontfeaturevaluesrule::CSSFontFeatureValuesRule;
  use super::cssimportrule::CSSImportRule;
  use super::csskeyframerule::CSSKeyframeRule;
@@ -5045,11 +5275,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use super::csslayerstatementrule::CSSLayerStatementRule;
  use super::cssmediarule::CSSMediaRule;
  use super::cssnamespacerule::CSSNamespaceRule;
-@@ -61,6 +67,12 @@
+@@ -61,6 +68,14 @@
              rule as &dyn SpecificCSSRule
          } else if let Some(rule) = self.downcast::<CSSFontFaceRule>() {
              rule as &dyn SpecificCSSRule
 +        } else if let Some(rule) = self.downcast::<CSSCounterStyleRule>() {
++            rule as &dyn SpecificCSSRule
++        } else if let Some(rule) = self.downcast::<CSSPositionTryRule>() {
 +            rule as &dyn SpecificCSSRule
 +        } else if let Some(rule) = self.downcast::<CSSPageRule>() {
 +            rule as &dyn SpecificCSSRule
@@ -5058,7 +5290,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          } else if let Some(rule) = self.downcast::<CSSKeyframesRule>() {
              rule as &dyn SpecificCSSRule
          } else if let Some(rule) = self.downcast::<CSSMediaRule>() {
-@@ -75,6 +87,12 @@
+@@ -75,6 +90,12 @@
              rule as &dyn SpecificCSSRule
          } else if let Some(rule) = self.downcast::<CSSLayerBlockRule>() {
              rule as &dyn SpecificCSSRule
@@ -5071,7 +5303,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          } else if let Some(rule) = self.downcast::<CSSLayerStatementRule>() {
              rule as &dyn SpecificCSSRule
          } else if let Some(rule) = self.downcast::<CSSNestedDeclarations>() {
-@@ -123,7 +141,13 @@
+@@ -123,7 +144,13 @@
              StyleCssRule::FontFeatureValues(rule) => DomRoot::upcast(
                  CSSFontFeatureValuesRule::new(cx, window, parent_rule, parent_stylesheet, rule),
              ),
@@ -5086,7 +5318,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              StyleCssRule::Keyframes(s) => DomRoot::upcast(CSSKeyframesRule::new(
                  cx,
                  window,
-@@ -152,8 +176,20 @@
+@@ -152,8 +179,20 @@
                  parent_stylesheet,
                  s,
              )),
@@ -5109,13 +5341,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              StyleCssRule::Document(_) => unimplemented!(),  // TODO
              StyleCssRule::LayerBlock(s) => DomRoot::upcast(CSSLayerBlockRule::new(
                  cx,
-@@ -177,9 +213,27 @@
+@@ -177,10 +216,34 @@
                  parent_stylesheet,
                  s,
              )),
 -            StyleCssRule::Margin(_) => unimplemented!(), // TODO
 -            StyleCssRule::Scope(_) => unimplemented!(),  // TODO
 -            StyleCssRule::StartingStyle(_) => unimplemented!(), // TODO
+-            StyleCssRule::PositionTry(_) => unimplemented!(), // TODO
 +            StyleCssRule::Margin(s) => DomRoot::upcast(CSSMarginRule::new(
 +                cx,
 +                window,
@@ -5137,10 +5370,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                parent_stylesheet,
 +                s.clone(),
 +            )),
-             StyleCssRule::PositionTry(_) => unimplemented!(), // TODO
++            StyleCssRule::PositionTry(s) => DomRoot::upcast(CSSPositionTryRule::new(
++                cx,
++                window,
++                parent_rule,
++                parent_stylesheet,
++                s.clone(),
++            )),
              StyleCssRule::CustomMedia(_) => unimplemented!(), // TODO
              StyleCssRule::NestedDeclarations(s) => DomRoot::upcast(CSSNestedDeclarations::new(
-@@ -243,7 +297,11 @@
+                 cx,
+@@ -243,7 +306,11 @@
                  }
              },
              StyleCssRule::FontFeatureValues(_) => unimplemented!(),
@@ -5153,7 +5393,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              StyleCssRule::Keyframes(s) => {
                  if let Some(rule) = self.downcast::<CSSKeyframesRule>() {
                      rule.update_rule(s.clone(), guard);
-@@ -264,8 +322,16 @@
+@@ -264,8 +331,16 @@
                      rule.update_rule(s.clone(), guard);
                  }
              },
@@ -5172,13 +5412,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              StyleCssRule::Document(_) => unimplemented!(),  // TODO
              StyleCssRule::LayerBlock(s) => {
                  if let Some(rule) = self.downcast::<CSSLayerBlockRule>() {
-@@ -283,9 +349,21 @@
+@@ -283,10 +358,26 @@
                      rule.update_rule(s.clone());
                  }
              },
 -            StyleCssRule::Margin(_) => unimplemented!(), // TODO
 -            StyleCssRule::Scope(_) => unimplemented!(),  // TODO
 -            StyleCssRule::StartingStyle(_) => unimplemented!(), // TODO
+-            StyleCssRule::PositionTry(_) => unimplemented!(), // TODO
 +            StyleCssRule::Margin(s) => {
 +                if let Some(rule) = self.downcast::<CSSMarginRule>() {
 +                    rule.update_rule(s.clone());
@@ -5194,9 +5435,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    rule.update_rule(s.clone(), guard);
 +                }
 +            },
-             StyleCssRule::PositionTry(_) => unimplemented!(), // TODO
++            StyleCssRule::PositionTry(s) => {
++                if let Some(rule) = self.downcast::<CSSPositionTryRule>() {
++                    rule.update_rule(s.clone(), guard);
++                }
++            },
              StyleCssRule::CustomMedia(_) => unimplemented!(), // TODO
              StyleCssRule::NestedDeclarations(s) => {
+                 if let Some(rule) = self.downcast::<CSSNestedDeclarations>() {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssscale.rs b/servo-script/dom/css/cssscale.rs
 --- a/servo-script/dom/css/cssscale.rs
 +++ b/servo-script/dom/css/cssscale.rs
@@ -5724,7 +5970,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    fn rule_type(&self) -> CssRuleType {
 +        match &self.owner {
 +            CSSStyleOwner::CSSRule(rule, _) => match rule.as_specific().ty() {
-+                ty @ (CssRuleType::Page | CssRuleType::Margin) => ty,
++                ty @ (CssRuleType::Page | CssRuleType::Margin | CssRuleType::PositionTry) => ty,
 +                _ => CssRuleType::Style,
 +            },
 +            _ => CssRuleType::Style,
@@ -6852,7 +7098,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod cssfontfacedescriptors;
  pub(crate) mod cssfontfacerule;
  pub(crate) mod cssfontfeaturevaluesmap;
-@@ -12,7 +13,11 @@
+@@ -12,7 +13,13 @@
  pub(crate) mod cssgroupingrule;
  pub(crate) mod cssimportrule;
  pub(crate) mod csskeyframerule;
@@ -6861,10 +7107,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub(crate) mod cssmarginrule;
 +pub(crate) mod csspagedescriptors;
 +pub(crate) mod csspagerule;
++pub(crate) mod csspositiontrydescriptors;
++pub(crate) mod csspositiontryrule;
  pub(crate) mod csslayerblockrule;
  pub(crate) mod csslayerstatementrule;
  pub(crate) mod cssmediarule;
-@@ -21,10 +26,39 @@
+@@ -21,10 +28,39 @@
  pub(crate) mod csspropertyrule;
  pub(crate) mod cssrule;
  pub(crate) mod cssrulelist;
@@ -8453,7 +8701,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -4087,6 +4121,16 @@
+@@ -3390,6 +3424,15 @@
+         // Step 21. For each doc of docs, mark paint timing for doc.
+         self.mark_paint_timing();
+ 
++        // (kweb) CSS anchor positioning: a scroll has moved an anchor against the box
++        // that is placed by it. The layout lays the page out again when it is asked to
++        // style something: the root element, whose style is as it was.
++        if self.window().layout().anchors_scrolled() &&
++            let Some(root) = self.GetDocumentElement()
++        {
++            root.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Style);
++        }
++
+         // Step 22: For each doc of docs, update the rendering or user interface of
+         // doc and its node navigable to reflect the current state.
+         let mut phases = ReflowPhasesRun::empty();
+@@ -4087,6 +4130,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -8470,7 +8734,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4318,6 +4362,11 @@
+@@ -4318,6 +4371,11 @@
              tti_window: DomRefCell::new(InteractiveWindow::default()),
              throw_on_dynamic_markup_insertion_counter: Cell::new(0),
              page_showing: Cell::new(false),
@@ -8482,7 +8746,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              salvageable: Cell::new(true),
              active_parser_was_aborted: Cell::new(false),
              fired_unload: Cell::new(false),
-@@ -4366,6 +4415,8 @@
+@@ -4366,6 +4424,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -8491,7 +8755,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4807,6 +4858,25 @@
+@@ -4807,6 +4867,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -8517,7 +8781,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +4895,9 @@
+@@ -4825,6 +4904,9 @@
              return;
          }
  
@@ -8527,7 +8791,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5225,14 @@
+@@ -5152,6 +5234,14 @@
              .current_time_in_seconds()
      }
  
@@ -8542,7 +8806,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5296,9 @@
+@@ -5215,6 +5305,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -8552,7 +8816,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +5574,149 @@
+@@ -5490,6 +5583,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -8702,7 +8966,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6272,9 @@
+@@ -6045,7 +6281,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -8713,7 +8977,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -7469,6 +7698,53 @@
+@@ -7469,6 +7707,53 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
