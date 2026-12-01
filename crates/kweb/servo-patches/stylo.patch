@@ -109,10 +109,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
          let might_need_transitions_update = self.might_need_transitions_update(
              context,
              old_values.as_deref(),
-@@ -755,6 +779,23 @@
+@@ -747,10 +771,35 @@
+                 PseudoElementResolution::IfApplicable,
              );
-         }
  
++            // (kweb) The keyframes are worked out from the style the element has without
++            // its animations. Servo took the style as it is, which while an animation
++            // runs has that animation's values of the moment in it: when the animations
++            // were looked at again half way (a style sheet had changed), a keyframe
++            // that leaves a property to the element's own style (an animation with
++            // only a `from`, or only a `to`) took that half-way value for it, and the
++            // animation went on from there to somewhere else.
++            let without_animations = resolver.style_without_animations(new_values);
+             animation_set.update_animations_for_new_style::<Self>(
+                 *self,
+                 &shared_context,
++                without_animations.as_ref().unwrap_or(new_values),
++                &mut resolver,
++            );
++        }
++
 +        // (kweb) The animations script has asked for on this element.
 +        if !animation_set.script_requests.is_empty() {
 +            let mut resolver = StyleResolverForElement::new(
@@ -124,16 +140,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
 +            crate::animation::start_script_animations::<Self>(
 +                *self,
 +                &shared_context,
-+                &new_values,
+                 &new_values,
 +                &mut animation_set,
-+                &mut resolver,
-+            );
-+        }
-+
-         animation_set.update_transitions_for_new_style(
-             might_need_transitions_update,
-             &shared_context,
-@@ -768,9 +809,12 @@
+                 &mut resolver,
+             );
+         }
+@@ -768,9 +817,12 @@
              .transitions
              .retain(|transition| transition.state != AnimationState::Finished);
  
@@ -149,7 +161,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
  
          // If the ElementAnimationSet is empty, and don't store it in order to
          // save memory and to avoid extra processing later.
-@@ -806,6 +850,12 @@
+@@ -806,6 +858,12 @@
  
          let difference = self.compute_style_difference(old_values, new_values, pseudo);
  
@@ -556,19 +568,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2322,7 +2336,10 @@
- type = "ViewTransitionClass"
- initial = "computed::ViewTransitionClass::none()"
- struct = "ui"
--servo_pref = "layout.css.view-transitions.enabled"
-+# (kweb: for Firefox only here, where Servo had it behind the switch of
-+# `view-transition-name`, which kweb sets. The classes are for the selectors of a
-+# transition's pseudo-elements, which are not there: read, they would do nothing.)
-+engine = "gecko"
- animation_type = "discrete"
- spec = "https://drafts.csswg.org/css-view-transitions-2/#view-transition-class-prop"
- affects = ""
-@@ -2340,7 +2357,7 @@
+@@ -2340,7 +2354,7 @@
  type = "VectorEffect"
  initial = "computed::VectorEffect::none()"
  struct = "svg"
@@ -577,7 +577,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/coords.html#VectorEffects"
  affects = "layout"
-@@ -2525,6 +2542,36 @@
+@@ -2525,6 +2539,36 @@
  animation_type = "discrete"
  affects = "overflow"
  
@@ -614,7 +614,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [forced-color-adjust]
  type = "ForcedColorAdjust"
  initial = "computed::ForcedColorAdjust::Auto"
-@@ -2615,7 +2662,7 @@
+@@ -2615,7 +2659,7 @@
  type = "TextDecorationSkipInk"
  initial = "computed::TextDecorationSkipInk::Auto"
  struct = "inherited_text"
@@ -623,7 +623,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-skip-ink-property"
  affects = "overflow"
-@@ -3374,7 +3421,7 @@
+@@ -3374,7 +3418,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -632,7 +632,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-top"
-@@ -3384,7 +3431,7 @@
+@@ -3384,7 +3428,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -641,7 +641,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-right"
-@@ -3394,7 +3441,7 @@
+@@ -3394,7 +3438,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -650,7 +650,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-bottom"
-@@ -3404,7 +3451,7 @@
+@@ -3404,7 +3448,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -659,7 +659,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-left"
-@@ -3414,7 +3461,7 @@
+@@ -3414,7 +3458,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -668,7 +668,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.4"
-@@ -3425,7 +3472,7 @@
+@@ -3425,7 +3469,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -677,7 +677,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.5"
-@@ -3436,7 +3483,7 @@
+@@ -3436,7 +3480,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -686,7 +686,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.6"
-@@ -3447,7 +3494,7 @@
+@@ -3447,7 +3491,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -695,7 +695,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.7"
-@@ -3548,7 +3595,7 @@
+@@ -3548,7 +3592,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -704,7 +704,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-top"
-@@ -3558,7 +3605,7 @@
+@@ -3558,7 +3602,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -713,7 +713,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-right"
-@@ -3568,7 +3615,7 @@
+@@ -3568,7 +3612,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -722,7 +722,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-bottom"
-@@ -3578,7 +3625,7 @@
+@@ -3578,7 +3622,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -731,7 +731,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-left"
-@@ -3588,7 +3635,7 @@
+@@ -3588,7 +3632,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -740,7 +740,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.4"
-@@ -3599,7 +3646,7 @@
+@@ -3599,7 +3643,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -749,7 +749,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.5"
-@@ -3610,7 +3657,7 @@
+@@ -3610,7 +3654,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -758,7 +758,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.6"
-@@ -3621,7 +3668,7 @@
+@@ -3621,7 +3665,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -767,7 +767,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.7"
-@@ -3884,7 +3931,7 @@
+@@ -3884,7 +3928,7 @@
  
  [image-orientation]
  struct = "inherited_box"
@@ -776,7 +776,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-images/#propdef-image-orientation"
  animation_type = "discrete"
  affects = "layout"
-@@ -3893,7 +3940,7 @@
+@@ -3893,7 +3937,7 @@
  
  [text-anchor]
  struct = "inherited_svg"
@@ -785,7 +785,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/text.html#TextAnchorProperty"
  animation_type = "discrete"
  affects = "layout"
-@@ -3902,7 +3949,7 @@
+@@ -3902,7 +3946,7 @@
  
  [color-interpolation]
  struct = "inherited_svg"
@@ -794,7 +794,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3911,7 +3958,7 @@
+@@ -3911,7 +3955,7 @@
  
  [color-interpolation-filters]
  struct = "inherited_svg"
@@ -803,7 +803,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationFiltersProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3920,7 +3967,7 @@
+@@ -3920,7 +3964,7 @@
  
  [shape-rendering]
  struct = "inherited_svg"
@@ -812,7 +812,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ShapeRenderingProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -4325,7 +4372,8 @@
+@@ -4325,7 +4369,8 @@
  type = "ScopedName"
  initial = "computed::ScopedName::none()"
  struct = "ui"
@@ -1077,7 +1077,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/animation.rs b/stylo/servo/animation.rs
 --- a/stylo/servo/animation.rs
 +++ b/stylo/servo/animation.rs
-@@ -599,11 +599,138 @@
+@@ -190,7 +190,12 @@
+     ) {
+         // Each keyframe declaration may optionally specify a timing function, falling
+         // back to the one defined global for the animation.
+-        let guard = &context.guards.author;
++        // (kweb: the keyframes may be the user agent's, as those of a view transition
++        // are; Servo read them all under the author's lock.)
++        let guard = match step.value {
++            KeyframesStepValue::Declarations { ref block } => block.guard_among(&context.guards),
++            KeyframesStepValue::ComputedValues => context.guards.author,
++        };
+         if let Some(timing_function) = step.get_animation_timing_function(&guard) {
+             self.timing_function = Some(timing_function.to_computed_value_without_context());
+         }
+@@ -599,11 +604,138 @@
      /// Whether or not this animation is new and or has already been tracked
      /// by the script thread.
      pub is_new: bool,
@@ -1216,7 +1230,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          let new_ui = new_style.get_ui();
          let index = new_ui
              .animation_name_iter()
-@@ -613,13 +740,22 @@
+@@ -613,13 +745,22 @@
              None => return true,
          };
  
@@ -1240,7 +1254,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          if !self.iteration_over(time) {
              return false;
          }
-@@ -636,6 +772,9 @@
+@@ -636,6 +777,9 @@
      /// the last iteration, and doesn't perform fractional iterations.
      /// Returns the actual number of iterations that happened.
      fn iterate_by(&mut self, n: f64) -> f64 {
@@ -1250,7 +1264,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          let n = n.trunc().min(self.remaining_iterations().ceil() - 1.0);
          if n < 1. {
              return 0.;
-@@ -711,6 +850,10 @@
+@@ -711,6 +855,10 @@
      /// not take into account canceling i.e. when an animation or transition is
      /// canceled due to changes in the style.
      pub fn has_ended(&self, time: f64) -> bool {
@@ -1261,7 +1275,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          if !self.on_last_iteration() {
              return false;
          }
-@@ -749,8 +892,14 @@
+@@ -749,8 +897,14 @@
          let old_state = self.state.clone();
          let old_iteration_state = self.iteration_state.clone();
  
@@ -1276,7 +1290,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          if self.delay != old_delay {
              // `started_at` incorporates the delay, so changing the delay necessarily changes `started_at`.
-@@ -848,12 +997,37 @@
+@@ -848,12 +1002,37 @@
  
          // Raw progress ratio of the animation: can be negative (before start) or
          // >1.0 (after end or during multiple iterations).
@@ -1319,7 +1333,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          };
  
          if progress < 0.
-@@ -862,7 +1036,7 @@
+@@ -862,7 +1041,7 @@
          {
              return;
          }
@@ -1328,7 +1342,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              && self.fill_mode != AnimationFillMode::Forwards
              && self.fill_mode != AnimationFillMode::Both
          {
-@@ -882,7 +1056,7 @@
+@@ -882,7 +1061,7 @@
  
          // Handle negative progress (before animation start) with backwards/both fill mode
          if progress < 0.0 {
@@ -1337,7 +1351,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  AnimationDirection::Normal => self.computed_steps.first(),
                  AnimationDirection::Reverse => self.computed_steps.last(),
                  _ => unreachable!("Current animation direction can only be `normal` or `reverse`."),
-@@ -893,11 +1067,11 @@
+@@ -893,11 +1072,11 @@
          }
  
          // Progress clamped to the current iteration [0.0, 1.0].
@@ -1351,7 +1365,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  AnimationDirection::Normal => self.computed_steps.last().unwrap(),
                  AnimationDirection::Reverse => self.computed_steps.first().unwrap(),
                  _ => unreachable!("Current animation direction can only be `normal` or `reverse`."),
-@@ -910,7 +1084,7 @@
+@@ -910,7 +1089,7 @@
          let next_keyframe_index;
          let prev_keyframe_index;
          let num_steps = self.computed_steps.len();
@@ -1360,7 +1374,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              AnimationDirection::Normal => {
                  next_keyframe_index = self
                      .computed_steps
-@@ -965,7 +1139,7 @@
+@@ -965,7 +1144,7 @@
          }
  
          // Interpolate a new value for each animating property
@@ -1369,7 +1383,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          for property_index in 0..self.number_of_animating_properties {
              let Some(previous_keyframe) = self.next_relevant_keyframe_for_property_in_direction(
                  property_index,
-@@ -992,7 +1166,7 @@
+@@ -992,7 +1171,7 @@
              let percentage_between_keyframes =
                  (next_keyframe.start_percentage - previous_keyframe.start_percentage).abs();
              let duration_between_keyframes = percentage_between_keyframes * self.duration;
@@ -1378,7 +1392,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  AnimationDirection::Normal => previous_keyframe.start_percentage,
                  AnimationDirection::Reverse => 1. - previous_keyframe.start_percentage,
                  _ => unreachable!(),
-@@ -1187,6 +1361,9 @@
+@@ -1187,6 +1366,9 @@
      /// Whether or not this ElementAnimationSet has had animations or transitions
      /// which have been added, removed, or had their state changed.
      pub dirty: bool,
@@ -1388,7 +1402,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  }
  
  impl ElementAnimationSet {
-@@ -1241,7 +1418,7 @@
+@@ -1241,7 +1423,7 @@
      /// Whether this `ElementAnimationSet` is empty, which means it doesn't
      /// hold any animations in any state.
      pub fn is_empty(&self) -> bool {
@@ -1397,7 +1411,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      }
  
      /// Whether or not this state needs animation ticks for its transitions
-@@ -1249,7 +1426,7 @@
+@@ -1249,7 +1431,7 @@
      pub fn needs_animation_ticks(&self) -> bool {
          self.animations
              .iter()
@@ -1406,7 +1420,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              || self
                  .transitions
                  .iter()
-@@ -1260,7 +1437,7 @@
+@@ -1260,7 +1442,7 @@
      pub fn running_animation_and_transition_count(&self) -> usize {
          self.animations
              .iter()
@@ -1415,7 +1429,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              .count()
              + self
                  .transitions
-@@ -1296,6 +1473,13 @@
+@@ -1296,6 +1478,13 @@
      {
          for animation in self.animations.iter_mut() {
              if animation.is_cancelled_in_new_style(new_style) {
@@ -1429,7 +1443,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  animation.state = AnimationState::Canceled;
              }
          }
-@@ -1807,6 +1991,97 @@
+@@ -1807,6 +1996,97 @@
      properties_that_transition
  }
  
@@ -1527,7 +1541,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  /// Triggers animations for a given node looking at the animation property
  /// values.
  pub fn maybe_start_animations<E>(
-@@ -1826,7 +2101,16 @@
+@@ -1826,7 +2106,16 @@
          };
  
          debug!("maybe_start_animations: name={}", name);
@@ -1545,7 +1559,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          if duration == 0. {
              continue;
          }
-@@ -1840,7 +2124,11 @@
+@@ -1840,7 +2129,11 @@
          // NB: This delay may be negative, meaning that the animation may be created
          // in a state where we have advanced one or more iterations or even that the
          // animation begins in a finished state.
@@ -1558,7 +1572,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          let iteration_count = style.animation_iteration_count_mod(i);
          let iteration_state = if iteration_count.0.is_infinite() {
-@@ -1864,9 +2152,19 @@
+@@ -1864,9 +2157,19 @@
          let started_at = now + delay;
          let starting_progress = (now - started_at) / duration;
          let state = match style.animation_play_state_mod(i) {
@@ -1580,7 +1594,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          // Determine the set of animating properties. This is not equivalent to the set of changed properties
          // when one changed property overrides another. (For example, "block-size" with writing-mode: initial
-@@ -1907,6 +2205,8 @@
+@@ -1907,6 +2210,8 @@
              current_direction: initial_direction,
              number_of_animating_properties,
              is_new: true,
@@ -1739,7 +1753,144 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/selector_parser.rs b/stylo/servo/selector_parser.rs
 --- a/stylo/servo/selector_parser.rs
 +++ b/stylo/servo/selector_parser.rs
-@@ -66,6 +66,13 @@
+@@ -24,12 +24,135 @@
+ use selectors::attr::{AttrSelectorOperation, CaseSensitivity, NamespaceConstraint};
+ use selectors::parser::SelectorParseErrorKind;
+ use std::fmt;
+-use std::mem;
+ use std::ops::{Deref, DerefMut};
+ use style_traits::{ParseError, StyleParseErrorKind};
+ 
+ /// A pseudo-element, both public and private.
+ ///
++/// (kweb) The name in a pseudo-element of a view transition, with the classes a
++/// selector may ask for besides: `card` and `*.fast` of `::view-transition-group(card)`
++/// and `::view-transition-old(*.fast)`
++/// (<https://drafts.csswg.org/css-view-transitions-2/#typedef-pt-name-and-class-selector>).
++///
++/// It is a number for a name kept in a table for as long as the process runs, so that
++/// a pseudo-element stays a small thing that is copied about, as all of Servo has it.
++/// A name is listed once; a page that makes up names without end makes the table grow
++/// by a few dozen bytes for each.
++#[derive(
++    Clone, Copy, Debug, Deserialize, Eq, Hash, MallocSizeOf, PartialEq, Serialize, ToShmem,
++)]
++#[repr(transparent)]
++pub struct PtName(u32);
++
++#[derive(Default)]
++struct PtNames {
++    list: Vec<(Atom, Box<[Atom]>)>,
++    numbers: FxHashMap<(Atom, Box<[Atom]>), u32>,
++}
++
++static PT_NAMES: std::sync::LazyLock<std::sync::RwLock<PtNames>> =
++    std::sync::LazyLock::new(Default::default);
++
++impl PtName {
++    /// The name with these classes. The empty name is `*`, any name.
++    pub fn new(name: Atom, classes: &[Atom]) -> Self {
++        let key = (name, classes.to_vec().into_boxed_slice());
++        if let Some(number) = PT_NAMES.read().unwrap().numbers.get(&key) {
++            return PtName(*number);
++        }
++        let mut names = PT_NAMES.write().unwrap();
++        if let Some(number) = names.numbers.get(&key) {
++            return PtName(*number);
++        }
++        let number = names.list.len() as u32;
++        names.list.push(key.clone());
++        names.numbers.insert(key, number);
++        PtName(number)
++    }
++
++    /// The name; empty for `*`.
++    pub fn name(&self) -> Atom {
++        PT_NAMES.read().unwrap().list[self.0 as usize].0.clone()
++    }
++
++    /// The classes.
++    pub fn classes(&self) -> Box<[Atom]> {
++        PT_NAMES.read().unwrap().list[self.0 as usize].1.clone()
++    }
++
++    /// Whether this, of a selector, is met by the name and the classes of a
++    /// pseudo-element that is there.
++    pub fn selects(&self, there: PtName) -> bool {
++        if *self == there {
++            return true;
++        }
++        let names = PT_NAMES.read().unwrap();
++        let (name, classes) = &names.list[self.0 as usize];
++        let (name_there, classes_there) = &names.list[there.0 as usize];
++        (name.is_empty() || name == name_there)
++            && classes.iter().all(|class| classes_there.contains(class))
++    }
++
++    /// `<pt-name-and-class-selector>`, as within the brackets of a selector.
++    pub fn parse<'i>(input: &mut CssParser<'i>) -> Result<Self, ParseError> {
++        use crate::values::CustomIdent;
++        use cssparser::Token;
++        let wrong = || ParseError::custom(SelectorParseErrorKind::UnexpectedIdent);
++        let custom = |ident: &cssparser::CowRcStr<'i>| {
++            CustomIdent::from_ident(ident, &["none"]).map(|ident| ident.0)
++        };
++        let mut classes: Vec<Atom> = vec![];
++        // Whether a full stop was read and its class is to follow.
++        let mut class_follows = false;
++        let name = match input.next()?.clone() {
++            Token::Delim('*') => Atom::from(""),
++            Token::Ident(ref ident) => custom(ident)?,
++            Token::Delim('.') => {
++                class_follows = true;
++                Atom::from("")
++            },
++            _ => return Err(wrong()),
++        };
++        loop {
++            if class_follows {
++                match input.next_including_whitespace()?.clone() {
++                    Token::Ident(ref ident) => classes.push(custom(ident)?),
++                    _ => return Err(wrong()),
++                }
++            }
++            class_follows = match input.next_including_whitespace() {
++                Ok(&Token::Delim('.')) => true,
++                Ok(&Token::WhiteSpace(_)) => {
++                    input.expect_exhausted()?;
++                    break;
++                },
++                Ok(_) => return Err(wrong()),
++                Err(_) => break,
++            };
++        }
++        Ok(PtName::new(name, &classes))
++    }
++}
++
++impl ToCss for PtName {
++    fn to_css<W>(&self, dest: &mut W) -> fmt::Result
++    where
++        W: fmt::Write,
++    {
++        let name = self.name();
++        if name.is_empty() {
++            dest.write_char('*')?;
++        } else {
++            serialize_identifier(&name, dest)?;
++        }
++        for class in self.classes().iter() {
++            dest.write_char('.')?;
++            serialize_identifier(class, dest)?;
++        }
++        Ok(())
++    }
++}
++
+ /// NB: If you add to this list, be sure to update `each_simple_pseudo_element` too.
+ #[derive(
+     Clone, Copy, Debug, Deserialize, Eq, Hash, MallocSizeOf, PartialEq, Serialize, ToShmem,
+@@ -66,17 +189,36 @@
      ServoTextControlInnerContainer,
      ServoTextControlInnerEditor,
  
@@ -1750,18 +1901,165 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +    // takes the whole rule with it.
 +    UnknownWebkit,
 +
++    // (kweb) The tree of pseudo-elements that a view transition is drawn with
++    // (<https://drafts.csswg.org/css-view-transitions-1/#view-transition-pseudos>).
++    // They are elements in a tree of the user agent's under the root element, as the
++    // "implemented pseudos" above are. All but the first have a name.
++    ViewTransition,
++    ViewTransitionGroup(PtName),
++    ViewTransitionImagePair(PtName),
++    ViewTransitionOld(PtName),
++    ViewTransitionNew(PtName),
++
      // Other Servo-specific pseudos.
      ServoAnonymousBox,
      ServoAnonymousTable,
-@@ -102,6 +109,7 @@
+     ServoAnonymousTableCell,
+     ServoAnonymousTableRow,
+     ServoTableGrid,
+-    ServoTableWrapper,
++    // (kweb) Numbered, so that a variant added above and not counted below does not
++    // compile.
++    ServoTableWrapper = 28,
+ }
+ 
+ /// The count of all pseudo-elements.
+-pub const PSEUDO_COUNT: usize = PseudoElement::ServoTableWrapper as usize + 1;
++pub const PSEUDO_COUNT: usize = 29;
+ 
+ impl ToCss for PseudoElement {
+     fn to_css<W>(&self, dest: &mut W) -> fmt::Result
+@@ -84,6 +226,18 @@
+         W: fmt::Write,
+     {
+         use self::PseudoElement::*;
++        let named = match *self {
++            ViewTransitionGroup(name) => Some(("::view-transition-group(", name)),
++            ViewTransitionImagePair(name) => Some(("::view-transition-image-pair(", name)),
++            ViewTransitionOld(name) => Some(("::view-transition-old(", name)),
++            ViewTransitionNew(name) => Some(("::view-transition-new(", name)),
++            _ => None,
++        };
++        if let Some((start, name)) = named {
++            dest.write_str(start)?;
++            name.to_css(dest)?;
++            return dest.write_char(')');
++        }
+         dest.write_str(match *self {
+             After => "::after",
+             Before => "::before",
+@@ -102,6 +256,12 @@
              MozProgressBar => "::-moz-progress-bar",
              ServoTextControlInnerContainer => "::-servo-text-control-inner-container",
              ServoTextControlInnerEditor => "::-servo-text-control-inner-editor",
 +            UnknownWebkit => "::-webkit-unknown",
++            ViewTransition => "::view-transition",
++            ViewTransitionGroup(_)
++            | ViewTransitionImagePair(_)
++            | ViewTransitionOld(_)
++            | ViewTransitionNew(_) => unreachable!(),
              ServoAnonymousBox => "::-servo-anonymous-box",
              ServoAnonymousTable => "::-servo-anonymous-table",
              ServoAnonymousTableCell => "::-servo-anonymous-table-cell",
-@@ -159,7 +167,7 @@
+@@ -116,6 +276,25 @@
+     fn parses_as_element_backed(&self) -> bool {
+         matches!(self, Self::DetailsContent)
+     }
++
++    // (kweb) `::view-transition-new(card):only-child` is a selector: what has a name in
++    // a view transition's tree can be asked about its place in it.
++    fn accepts_state_pseudo_classes(&self) -> bool {
++        self.view_transition_name().is_some()
++    }
++
++    fn is_in_pseudo_element_tree(&self) -> bool {
++        self.view_transition_name().is_some()
++    }
++
++    /// <https://drafts.csswg.org/css-view-transitions-2/#named-view-transition-pseudo>:
++    /// with `*` and no class, nothing is added to a selector's weight.
++    fn specificity_count(&self) -> u32 {
++        match self.view_transition_name() {
++            Some(name) => (!name.name().is_empty() || !name.classes().is_empty()) as u32,
++            None => 1,
++        }
++    }
+ }
+ 
+ /// The number of eager pseudo-elements. Keep this in sync with cascade_type.
+@@ -126,13 +305,49 @@
+     #[inline]
+     pub fn eager_index(&self) -> usize {
+         debug_assert!(self.is_eager());
+-        self.clone() as usize
++        self.index()
++    }
++
++    /// (kweb) The name of a pseudo-element of a view transition's tree.
++    #[inline]
++    pub fn view_transition_name(&self) -> Option<PtName> {
++        match *self {
++            PseudoElement::ViewTransitionGroup(name)
++            | PseudoElement::ViewTransitionImagePair(name)
++            | PseudoElement::ViewTransitionOld(name)
++            | PseudoElement::ViewTransitionNew(name) => Some(name),
++            _ => None,
++        }
++    }
++
++    /// (kweb) Whether this is one of a view transition's tree, its root too.
++    #[inline]
++    pub fn is_of_a_view_transition(&self) -> bool {
++        *self == PseudoElement::ViewTransition || self.view_transition_name().is_some()
++    }
++
++    /// (kweb) Whether this, written in a selector, selects a pseudo-element that an
++    /// element stands for: the same kind, and for the named ones a name and classes
++    /// that fit.
++    pub fn selects(&self, there: &PseudoElement) -> bool {
++        if self == there {
++            return true;
++        }
++        match (self.view_transition_name(), there.view_transition_name()) {
++            (Some(name), Some(name_there)) => {
++                self.index() == there.index() && name.selects(name_there)
++            },
++            _ => false,
++        }
+     }
+ 
+     /// An index for this pseudo-element to be indexed in an enumerated array.
+     #[inline]
+     pub fn index(&self) -> usize {
+-        self.clone() as usize
++        // (kweb: the kind without the name. An enum with `repr(u8)` starts with its
++        // discriminant, whether or not a variant has a field; `as` is for enums
++        // without fields only.)
++        unsafe { *(self as *const Self as *const u8) as usize }
+     }
+ 
+     /// An array of `None`, one per pseudo-element.
+@@ -143,10 +358,15 @@
+     /// Creates a pseudo-element from an eager index.
+     #[inline]
+     pub fn from_eager_index(i: usize) -> Self {
+-        const _: () = assert!(EAGER_PSEUDO_COUNT <= (u8::MAX as usize));
+-        assert!(i < EAGER_PSEUDO_COUNT);
+-        let result: PseudoElement = unsafe { mem::transmute(i as u8) };
+-        debug_assert!(result.is_eager());
++        let result = match i {
++            0 => PseudoElement::After,
++            1 => PseudoElement::Before,
++            2 => PseudoElement::Selection,
++            3 => PseudoElement::FirstLetter,
++            4 => PseudoElement::FirstLine,
++            _ => panic!("not an eager pseudo-element: {i}"),
++        };
++        debug_assert!(result.is_eager() && result.index() == i);
+         result
+     }
+ 
+@@ -159,7 +379,7 @@
      /// Whether this is an unknown ::-webkit- pseudo-element.
      #[inline]
      pub fn is_unknown_webkit_pseudo_element(&self) -> bool {
@@ -1770,17 +2068,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      }
  
      /// Whether this pseudo-element is the ::marker pseudo.
-@@ -261,7 +269,8 @@
+@@ -261,7 +481,13 @@
              | PseudoElement::SliderTrack
              | PseudoElement::MozProgressBar
              | PseudoElement::ServoTextControlInnerContainer
 -            | PseudoElement::ServoTextControlInnerEditor => PseudoElementCascadeType::Lazy,
 +            | PseudoElement::ServoTextControlInnerEditor
++            | PseudoElement::ViewTransition
++            | PseudoElement::ViewTransitionGroup(_)
++            | PseudoElement::ViewTransitionImagePair(_)
++            | PseudoElement::ViewTransitionOld(_)
++            | PseudoElement::ViewTransitionNew(_)
 +            | PseudoElement::UnknownWebkit => PseudoElementCascadeType::Lazy,
              PseudoElement::ServoAnonymousBox
              | PseudoElement::ServoAnonymousTable
              | PseudoElement::ServoAnonymousTableCell
-@@ -372,14 +381,27 @@
+@@ -319,7 +545,9 @@
+     /// Whether this pseudo-element takes an argument.
+     #[inline]
+     pub fn has_argument(&self) -> bool {
+-        false
++        // (kweb) The named pseudo-elements of a view transition share the rules' map
++        // of their kind: a rule found there is still to be matched by its name.
++        self.view_transition_name().is_some()
+     }
+ 
+     /// Whether this pseudo-element is the ::target-text pseudo.
+@@ -354,6 +582,7 @@
+                     | Self::ServoTextControlInnerContainer
+                     | Self::ServoTextControlInnerEditor,
+             )
++            || self.is_of_a_view_transition()
+     }
+ }
+ 
+@@ -372,14 +601,30 @@
      Active,
      AnyLink,
      Autofill,
@@ -1795,6 +2117,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      Checked,
      /// The :state` pseudo-class.
      CustomState(CustomState),
++    /// (kweb) `:active-view-transition-type(a, b)`: the root element while a view
++    /// transition of its document is going on that has one of these types.
++    ActiveViewTransitionType(Box<[AtomIdent]>),
      Default,
      Defined,
 +    /// (kweb) `:dir(ltr)` and `:dir(rtl)`: whether it is the one for right to left.
@@ -1808,7 +2133,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      FocusWithin,
      FocusVisible,
      Fullscreen,
-@@ -440,11 +462,18 @@
+@@ -440,22 +685,40 @@
              serialize_identifier(lang, dest)?;
              return dest.write_char(')');
          }
@@ -1827,7 +2152,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              Self::Checked => ":checked",
              Self::CustomState(ref state) => {
                  dest.write_str(":state(")?;
-@@ -456,6 +485,7 @@
+                 state.0.to_css(dest)?;
+                 return dest.write_char(')');
+             },
++            Self::ActiveViewTransitionType(ref types) => {
++                dest.write_str(":active-view-transition-type(")?;
++                for (index, of) in types.iter().enumerate() {
++                    if index > 0 {
++                        dest.write_str(", ")?;
++                    }
++                    serialize_identifier(&of.0, dest)?;
++                }
++                return dest.write_char(')');
++            },
+             Self::Default => ":default",
+             Self::Defined => ":defined",
              Self::Disabled => ":disabled",
              Self::Enabled => ":enabled",
              Self::Focus => ":focus",
@@ -1835,7 +2174,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              Self::FocusVisible => ":focus-visible",
              Self::FocusWithin => ":focus-within",
              Self::Fullscreen => ":fullscreen",
-@@ -483,7 +513,7 @@
+@@ -483,7 +746,7 @@
              Self::UserValid => ":user-valid",
              Self::Valid => ":valid",
              Self::Visited => ":visited",
@@ -1844,15 +2183,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          })
      }
  }
-@@ -502,6 +532,7 @@
+@@ -502,6 +765,9 @@
              Self::Disabled => ElementState::DISABLED,
              Self::Enabled => ElementState::ENABLED,
              Self::Focus => ElementState::FOCUS,
-+            Self::ActiveViewTransition => ElementState::ACTIVE_VIEW_TRANSITION,
++            Self::ActiveViewTransition | Self::ActiveViewTransitionType(_) => {
++                ElementState::ACTIVE_VIEW_TRANSITION
++            },
              Self::FocusVisible => ElementState::FOCUSRING,
              Self::FocusWithin => ElementState::FOCUS_WITHIN,
              Self::Fullscreen => ElementState::FULLSCREEN,
-@@ -528,7 +559,14 @@
+@@ -528,7 +794,14 @@
              Self::UserValid => ElementState::USER_VALID,
              Self::Valid => ElementState::VALID,
              Self::Visited => ElementState::VISITED,
@@ -1868,7 +2209,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  ElementState::empty()
              },
          }
-@@ -619,11 +657,21 @@
+@@ -619,11 +892,21 @@
              "active" => NonTSPseudoClass::Active,
              "any-link" => NonTSPseudoClass::AnyLink,
              "autofill" => NonTSPseudoClass::Autofill,
@@ -1890,10 +2231,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              "focus" => NonTSPseudoClass::Focus,
              "focus-visible" => NonTSPseudoClass::FocusVisible,
              "focus-within" => NonTSPseudoClass::FocusWithin,
-@@ -685,6 +733,12 @@
+@@ -685,15 +968,54 @@
                  let result = AtomIdent::from(parser.expect_ident()?.as_ref());
                  NonTSPseudoClass::CustomState(CustomState(result))
              },
++            "active-view-transition-type" if crate::pref!("layout.css.view-transitions.enabled") => {
++                let types = parser.parse_comma_separated(|parser| {
++                    let ident = parser.expect_ident()?.clone();
++                    crate::values::CustomIdent::from_ident(&ident, &["none"])
++                        .map(|ident| AtomIdent::from(&*ident.0))
++                })?;
++                NonTSPseudoClass::ActiveViewTransitionType(types.into())
++            },
 +            // (kweb) Any other direction is valid and matches nothing, as the standard
 +            // has it; "ltr" is what all that is not "rtl" comes to.
 +            "dir" => {
@@ -1903,7 +2252,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              _ => return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent)),
          };
  
-@@ -757,7 +811,16 @@
+         Ok(pseudo_class)
+     }
+ 
++    // (kweb) The named pseudo-elements of a view transition.
++    fn parse_functional_pseudo_element(
++        &self,
++        name: &str,
++        arguments: &mut CssParser<'i>,
++    ) -> Result<PseudoElement, ParseError> {
++        use self::PseudoElement::*;
++        if crate::pref!("layout.css.view-transitions.enabled") {
++            let kind: Option<fn(PtName) -> PseudoElement> = match_ignore_ascii_case! { &name,
++                "view-transition-group" => Some(ViewTransitionGroup),
++                "view-transition-image-pair" => Some(ViewTransitionImagePair),
++                "view-transition-old" => Some(ViewTransitionOld),
++                "view-transition-new" => Some(ViewTransitionNew),
++                _ => None,
++            };
++            if let Some(kind) = kind {
++                return Ok(kind(PtName::parse(arguments)?));
++            }
++        }
++        Err(ParseError::custom(
++            SelectorParseErrorKind::UnsupportedPseudoClassOrElement,
++        ))
++    }
++
+     fn parse_pseudo_element(&self, name: &str) -> Result<PseudoElement, ParseError> {
+         use self::PseudoElement::*;
+         let pseudo_element = match_ignore_ascii_case! { &name,
++            "view-transition" if crate::pref!("layout.css.view-transitions.enabled") => ViewTransition,
+             "before" => Before,
+             "after" => After,
+             "backdrop" => Backdrop,
+@@ -757,7 +1079,16 @@
                  }
                  ServoTableWrapper
              },
@@ -1921,6 +2304,63 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          };
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/shared_lock.rs b/stylo/shared_lock.rs
+--- a/stylo/shared_lock.rs
++++ b/stylo/shared_lock.rs
+@@ -140,6 +140,20 @@
+         ptr::eq(self.shared_lock.ptr(), ptr)
+     }
+ 
++    /// (kweb) The guard of the two that is of this data's lock: the user agent's and
++    /// user's, or else the author's. For what can be in a style sheet of either, as
++    /// the declarations of a `@keyframes` rule.
++    pub fn guard_among<'a, 'b>(
++        &self,
++        guards: &'a StylesheetGuards<'b>,
++    ) -> &'a SharedRwLockReadGuard<'b> {
++        if self.same_lock_as(guards.ua_or_user.ptr()) {
++            guards.ua_or_user
++        } else {
++            guards.author
++        }
++    }
++
+     /// Access the data for reading.
+     pub fn read_with<'a>(&'a self, guard: &'a SharedRwLockReadGuard) -> &'a T {
+         assert!(
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/style_resolver.rs b/stylo/style_resolver.rs
+--- a/stylo/style_resolver.rs
++++ b/stylo/style_resolver.rs
+@@ -655,4 +655,29 @@
+         let style = self.cascade_style_and_visited_with_default_parents(inputs);
+         Some(style.0)
+     }
++
++    /// (kweb) The style an element has without what its animations and transitions give
++    /// it now; none if they give it nothing.
++    pub fn style_without_animations(
++        &mut self,
++        primary_style: &Arc<ComputedValues>,
++    ) -> Option<Arc<ComputedValues>> {
++        let rule_node = primary_style.rules();
++        if !rule_node.has_animation_or_transition_rules() {
++            return None;
++        }
++        let without = self
++            .context
++            .shared
++            .stylist
++            .rule_tree()
++            .remove_animation_rules(rule_node);
++        let inputs = CascadeInputs {
++            rules: Some(without),
++            visited_rules: primary_style.visited_rules().cloned(),
++            flags: primary_style.flags.for_cascade_inputs(),
++            included_cascade_flags: RuleCascadeFlags::empty(),
++        };
++        Some(self.cascade_style_and_visited_with_default_parents(inputs).0)
++    }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/stylesheets/rule_parser.rs b/stylo/stylesheets/rule_parser.rs
 --- a/stylo/stylesheets/rule_parser.rs
 +++ b/stylo/stylesheets/rule_parser.rs
@@ -1957,6 +2397,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
                      && let Some(rule_type) = MarginRuleType::from_name(name) {
                          return Some(Self::Margin(rule_type));
                      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/stylist.rs b/stylo/stylist.rs
+--- a/stylo/stylist.rs
++++ b/stylo/stylist.rs
+@@ -1781,6 +1781,19 @@
+             };
+         }
+ 
++        // (kweb) A pseudo-element of a view transition is styled by the document's rules
++        // for its root element, and the names in those (of `@keyframes`) are looked up
++        // where the root element's are: not in the user agent's tree that holds the
++        // element standing for the pseudo-element.
++        #[cfg(feature = "servo")]
++        let element = match element.implemented_pseudo_element() {
++            Some(pseudo) if pseudo.is_of_a_view_transition() => {
++                selectors::Element::pseudo_element_originating_element(&element)
++                    .unwrap_or(element)
++            },
++            _ => element,
++        };
++
+         let mut result = None;
+         let doc_rules_apply =
+             element.each_applicable_non_document_style_rule_data(|data, _host| {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/mod.rs b/stylo/values/computed/mod.rs
 --- a/stylo/values/computed/mod.rs
 +++ b/stylo/values/computed/mod.rs

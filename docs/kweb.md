@@ -37,7 +37,8 @@ has to be replaced can be, behind the same interface.
 
 Where Servo itself is wrong or lacks something, kweb changes Servo: as patches against
 the published crates, in `crates/kweb/servo-patches` (its README lists each one). They
-are fixes Servo should have too, kept in a form that can be sent upstream.
+are fixes Servo should have too, but Servo takes no code written by a language model,
+which these are: what can go upstream is a report of each fault with a test page.
 
 ## How it is put together
 
@@ -168,14 +169,19 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - `@counter-style` (`counterstyle.html`): a page's own ways of numbering, for list
   markers and `counter()`, with every system, `range`, `pad`, `negative`, `prefix`,
   `suffix`, `fallback`, and `CSSCounterStyleRule`.
-- View transitions within a page (`vt.html`, `vt2.html`, `vt3.html`, and
-  `kwebt/vt.py` for one in a Kite tab): a page that changes what it shows through
-  `document.startViewTransition()` has the change drawn as a going-over. The old
-  page fades into the new one, and what has the same `view-transition-name` before
-  and after moves and grows from where it was to where it is. Always the standard's
-  default animation: see "What does not work yet" for a page's own.
-  (`KWEB_VIEW_TRANSITION_MS` in the environment gives the animation another length
-  than its 250 ms, for a test that looks at one half way.)
+- View transitions within a page (`vt.html`, `vt2.html`, `vt3.html`; `vt4.html` and
+  `vt5.html` for a page's own styling; `kwebt/vt.py` for one in a Kite tab): a page
+  that changes what it shows through `document.startViewTransition()` has the change
+  drawn as a going-over. By default the old page fades into the new one, and what
+  has the same `view-transition-name` before and after moves and grows from where
+  it was to where it is. A page gives it another look with rules for the
+  transition's pseudo-elements (`::view-transition-old(root) { animation: … }`,
+  `::view-transition-group(*.card) { animation-duration: … }`), with
+  `:active-view-transition-type()`, or from a script
+  (`root.animate(…, { pseudoElement: "::view-transition-new(root)" })`, the way a
+  new theme opens from a point as a circle).
+  (`KWEB_VIEW_TRANSITION_MS` in the environment gives the default animation another
+  length than its 250 ms, for a test that looks at one half way.)
 - Scroll-driven animations (`scrolldriven.html`): an animation that goes with how far
   a box is scrolled, or with an element's way through the view, and back when
   scrolled back (a reading progress bar, things that fade in as they come into
@@ -422,7 +428,7 @@ kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 wit
 |---|---|---|---|
 | [css3test.com](https://css3test.com) | Whether a property, value, selector or at-rule is *read*, for 1,262 features of 140 specifications of the W3C's CSS working group, drafts no browser has among them. Nothing about whether it is drawn right | 48 % (47 % before that day's work) | — |
 | The HTML standard's own interface test, `html/dom/idlharness` of the Web Platform Tests (the test suite kept with the WHATWG's and W3C's standards) | Whether every interface, property and method the HTML standard defines is there, of the right kind: 6,154 checks | 5,339 (87 %); before that day's work 5,056 (82 %) | Servo's nightly as published on wpt.fyi: 5,287 (86 %). Chrome 158: 5,885 (96 %) |
-| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 61 % (993 of 1,632 features) on 2026-12-01; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
+| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 61 % (1,003 of 1,632 features) on 2026-12-01; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
 | [html5test.com](https://html5test.com) | 555 points for a list of features drawn up until 2016, standards of then and proposals that have since been dropped among them (HTML imports, `registerElement`, Web SQL, the application cache) | 395 | Not kept up: not a measure of today's standard |
 
 The whole of the Web Platform Tests was not run on kweb. What wpt.fyi publishes for
@@ -462,9 +468,8 @@ What is missing, of what pages meet:
   cross-origin isolation (COOP, COEP).
 - **CSS:** multi-column layout (`columns` is read and laid out as one column) and
   everything else that breaks boxes across columns or pages, printing with it; subgrid;
-  anchor positioning; `shape-outside`; a view transition's own style (the
-  `::view-transition-…` pseudo-elements: a page's animations for a transition are
-  dropped and the default one plays), and view transitions from one page to the next;
+  anchor positioning; `shape-outside`; view transitions from one page to the next
+  (`@view-transition`) and groups within groups (`view-transition-group`);
   `text-wrap: balance`; hyphenation; `::first-line`; `overscroll-behavior`;
   `background-clip: text`;
   `text-emphasis`; `appearance` and `accent-color`; `resize`.
@@ -488,8 +493,8 @@ of forced colours, hints the browser may pass over): those are read and do nothi
 
 Of the 1,404 features it tests one by one, kweb passed 655 and Chromium (QtWebEngine)
 882; 272 passed in Chromium and not in kweb. After the work of 2026-11-29 to 12-01
-kweb passed 739, with none lost; after a second round on 2026-12-01 it passes 806,
-and 123 are left that Chromium has. What was added
+kweb passed 739, with none lost; after a second round on 2026-12-01 it passes 815,
+and 114 are left that Chromium has. What was added
 (`crates/kweb/servo-patches/README.md` has each with its files):
 
 | | What | Left out |
@@ -503,17 +508,16 @@ and 123 are left that Chromium has. What was added
 | Page rules | `@page` with its selectors, `size`, `page-orientation`, the rules for a page's margins (`@top-left` and the like), the `page` property, `CSSPageRule`, `CSSPageDescriptors`, `CSSMarginRule`: read, kept and shown to scripts, with no effect, since nothing is printed | `marks`, `bleed` |
 | Typed Object Model | `CSS.px(5)` and its like, `CSSUnitValue` and the `CSSMath*` classes with their arithmetic (`add`, `sub`, `mul`, `div`, `min`, `max`, `equals`, `to`, `toSum`, `type`), `CSSNumericValue.parse()`, `CSSKeywordValue`, `CSSUnparsedValue` and `CSSVariableReferenceValue`, `CSSTransformValue` with its functions and `toMatrix()`, `CSSStyleValue.parse()`; `element.attributeStyleMap`, `element.computedStyleMap()`, a style rule's `styleMap` (`typedom.html`) | The colour classes (`CSSRGB` and their like, which no browser has); a value that is none of the above (a shorthand, a list with spaces) is a plain `CSSStyleValue` that says its text; `CSSImageValue` says no more than that it is a picture |
 | Scroll-driven animations | `animation-timeline` with `scroll()`, `view()` and named timelines (`scroll-timeline`, `view-timeline`, `view-timeline-inset`, `timeline-scope`), `animation-range` with `cover`, `contain`, `entry`, `exit` and the crossing ranges, `animation-duration: auto`; `ScrollTimeline` and `ViewTimeline`, given to `element.animate()` with `rangeStart` and `rangeEnd` (`scrolldriven.html`, `sdwheel.html` with `kwebt/sd.py`) | `animation-play-state: paused` on such an animation, and its `animationstart`, `-iteration` and `-end` events; a timeline in the `animation` shorthand (the shorthand resets it, as in Firefox); `rangeStart` as an object and not as text; `startTime` of a script's animation on such a timeline still counts in milliseconds |
-| View transitions | `document.startViewTransition()` and `ViewTransition` with its three promises, `skipTransition()` and `types`; `document.activeViewTransition`; `view-transition-name`; `:active-view-transition`; the default animation: a cross-fade of the page, named elements moving and resizing from their old place to their new one | The pseudo-elements `::view-transition`, `-group()`, `-image-pair()`, `-old()`, `-new()` and with them a page's own animations of a transition; `view-transition-class`, `view-transition-group`, `:active-view-transition-type()`; `@view-transition` (transitions between documents). While a transition runs, text is drawn without subpixel smoothing |
+| View transitions | `document.startViewTransition()` and `ViewTransition` with its three promises, `skipTransition()` and `types`; `document.activeViewTransition`; `view-transition-name`, `view-transition-class`; `:active-view-transition`, `:active-view-transition-type()`; the pseudo-elements `::view-transition`, `-group()`, `-image-pair()`, `-old()`, `-new()`, styled by the page, animated by CSS and by scripts, read with `getComputedStyle`; the standard's default animation | Groups within groups (`view-transition-group`, `::view-transition-group-children()`); `@view-transition` (transitions between documents) and `CSSViewTransitionRule`; animation events of the pseudo-elements; a group does not take up its element's own transform. While a transition runs, text is drawn without subpixel smoothing |
 | Counters | `counter()`, `counters()`, `counter-reset`, `counter-increment`, `counter-set` | `@counter-style` |
 | SVG in a page | `paint-order`, `clip-rule`, markers, `text-anchor`, `vector-effect`, `stop-color` and their like, as CSS and as attributes | `transform` set by CSS on what is in an `<svg>` |
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
 | No effect here | The properties of print (`break-*`, `print-color-adjust`), `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
 
-The 123 that are left, by what they would take:
+The 114 that are left, by what they would take:
 
-- **Whole features, each a piece of work of its own:** the pseudo-elements of view
-  transitions and what hangs on them (13: the style engine's pseudo-elements have no
-  names, and these would need boxes of their own that animate),
+- **Whole features, each a piece of work of its own:** view transitions between
+  documents and nested groups (4),
   anchor positioning (13), multi-column rules and
   fragmentation (12), motion path (6), MathML's properties (5), ruby (4), shapes (3),
   subgrid (2), the highlight API (3), `@function` (3).

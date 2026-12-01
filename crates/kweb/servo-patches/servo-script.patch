@@ -350,7 +350,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#animation-set-the-timeline-of-an-animation>
      fn set_the_timeline(&self, timeline: Option<&AnimationTimeline>) {
          // FIXME: Implement this fully
-@@ -62,6 +155,341 @@
+@@ -62,6 +155,349 @@
          // FIXME: Implement this fully
          self.associated_effect.set(effect);
      }
@@ -441,6 +441,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                matches!(timing.fill, FillMode::Forwards | FillMode::Both)
 +            }),
 +        }
++    }
++
++    /// Whether the animation has yet to come to its end: it runs, or is paused.
++    pub(crate) fn is_running_or_paused(&self) -> bool {
++        matches!(
++            self.play_state(),
++            AnimationPlayState::Running | AnimationPlayState::Paused
++        )
 +    }
 +
 +    pub(crate) fn target(&self) -> Option<DomRoot<crate::dom::element::Element>> {
@@ -692,7 +700,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl AnimationMethods<crate::DomTypeHolder> for Animation {
-@@ -69,12 +497,12 @@
+@@ -69,12 +505,12 @@
      fn Constructor(
          cx: &mut JSContext,
          window: &Window,
@@ -707,7 +715,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Run the procedure to set the timeline of an animation on animation passing timeline
          // as the new timeline; or, if the timeline argument is missing, passing the default document
-@@ -94,16 +522,29 @@
+@@ -94,16 +530,29 @@
          animation
      }
  
@@ -738,7 +746,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/web-animations-1/#dom-animation-animation-effect-timeline-timeline>
-@@ -112,9 +553,280 @@
+@@ -112,9 +561,280 @@
      }
  
      /// <https://drafts.csswg.org/web-animations-1/#dom-animation-animation-effect-timeline-timeline>
@@ -1103,8 +1111,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use crate::dom::bindings::root::MutNullableDom;
  use crate::dom::element::Element;
-@@ -70,6 +75,10 @@
+@@ -68,8 +73,20 @@
+     // https://drafts.csswg.org/web-animations-1/#keyframe-effect-effect-target.
+     target_element: MutNullableDom<Element>,
  
++    /// (kweb) <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-pseudoelement>:
++    /// the pseudo-element of the target that the effect is of, as it was given, and
++    /// the element that stands for it. Only the pseudo-elements of a view transition
++    /// are elements; of any other, the selector is kept and the effect animates
++    /// nothing.
++    pseudo_selector: DomRefCell<Option<DOMString>>,
++    pseudo_element: MutNullableDom<Element>,
++
      /// <https://drafts.csswg.org/web-animations-1/#keyframe>
      keyframes: DomRefCell<Vec<Keyframe>>,
 +
@@ -1114,15 +1132,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl KeyframeEffect {
-@@ -78,6 +87,7 @@
+@@ -77,7 +94,10 @@
+         Self {
              animationeffect: AnimationEffect::new_inherited(window),
              target_element: Default::default(),
++            pseudo_selector: Default::default(),
++            pseudo_element: Default::default(),
              keyframes: Default::default(),
 +            composite: Cell::new(CompositeOperation::Replace),
          }
      }
  
-@@ -102,7 +112,7 @@
+@@ -102,7 +122,7 @@
          _: Option<HandleObject>,
          target: Option<&Element>,
          keyframes: *mut JSObject,
@@ -1131,7 +1152,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) -> DomRoot<KeyframeEffect> {
          // Step 1. Create a new KeyframeEffect object, effect.
          let effect = KeyframeEffect::new(cx, window);
-@@ -127,6 +137,17 @@
+@@ -110,8 +130,14 @@
+         // Step 2. Set the target element of effect to target.
+         effect.target_element.set(target);
+ 
+-        // TODO: Step 3. Set the target pseudo-selector to the result corresponding to
++        // Step 3. Set the target pseudo-selector to the result corresponding to
+         // the first matching condition below:
++        // (kweb)
++        if let UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options) = &options &&
++            let Some(selector) = options.pseudoElement.as_ref()
++        {
++            effect.set_pseudo_selector(cx, Some(selector.clone()));
++        }
+ 
+         // TODO: Step 4. Let timing input be the result corresponding to the first matching
+         // condition below:
+@@ -127,6 +153,17 @@
          //  KeyframeEffect interface is applied. If the setter requires an exception to be thrown for the value
          //  specified by options, this procedure must throw the same exception and abort all further steps.
  
@@ -1149,7 +1186,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 7. Initialize the set of keyframes by performing the procedure defined for setKeyframes()
          // passing keyframes as the input.
          effect.SetKeyframes(cx, keyframes);
-@@ -236,6 +257,35 @@
+@@ -236,6 +273,36 @@
          Ok(())
      }
  
@@ -1164,13 +1201,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-pseudoelement>
-+    /// (An effect is always of the element itself here.)
 +    fn GetPseudoElement(&self) -> Option<DOMString> {
-+        None
++        self.pseudo_selector.borrow().clone()
 +    }
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-pseudoelement>
-+    fn SetPseudoElement(&self, _: Option<DOMString>) {}
++    fn SetPseudoElement(&self, cx: &mut JSContext, selector: Option<DOMString>) {
++        self.set_pseudo_selector(cx, selector);
++    }
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-composite>
 +    fn Composite(&self) -> CompositeOperation {
@@ -1185,14 +1223,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-setkeyframes>
      fn SetKeyframes(&self, cx: &mut JSContext, keyframes: *mut JSObject) {
          // > This effect’s set of keyframes is replaced with the result of performing the procedure to
-@@ -249,6 +299,108 @@
+@@ -249,6 +316,122 @@
      }
  }
  
 +impl KeyframeEffect {
-+    /// (kweb) The element this effect animates.
++    /// (kweb) The element this effect animates: its target, or the element that
++    /// stands for the pseudo-element of the target that the effect is of. None for a
++    /// pseudo-element that no element stands for.
 +    pub(crate) fn target(&self) -> Option<DomRoot<Element>> {
++        if self.pseudo_selector.borrow().is_some() {
++            return self.pseudo_element.get();
++        }
 +        self.target_element.get()
++    }
++
++    fn set_pseudo_selector(&self, cx: &mut JSContext, selector: Option<DOMString>) {
++        let element = selector.as_ref().and_then(|selector| {
++            let target = self.target_element.get()?;
++            crate::dom::viewtransition::ViewTransition::pseudo_element_of(&target, &selector.str())
++        });
++        self.pseudo_element.set(element.as_deref());
++        *self.pseudo_selector.safe_borrow_mut(cx.no_gc()) = selector;
 +    }
 +
 +    /// (kweb) This effect's keyframes as the style engine has those of a `@keyframes`
@@ -1294,7 +1346,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  /// <https://drafts.csswg.org/web-animations-1/#process-a-keyframes-argument>
  fn process_a_keyframes_argument(
      cx: &mut JSContext,
-@@ -293,14 +445,148 @@
+@@ -293,14 +476,148 @@
      match result {
          Ok(()) => Ok(keyframes),
          Err(ForOfIterationFailure::ValueIsNotIterable) => {
@@ -8351,7 +8403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  }
  
-@@ -582,6 +588,15 @@
+@@ -582,6 +588,22 @@
      throw_on_dynamic_markup_insertion_counter: Cell<u64>,
      /// <https://html.spec.whatwg.org/multipage/#page-showing>
      page_showing: Cell<bool>,
@@ -8359,6 +8411,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    has_been_revealed: Cell<bool>,
 +    /// (kweb) <https://drafts.csswg.org/css-view-transitions-1/#document-active-view-transition>
 +    active_view_transition: MutNullableDom<crate::dom::viewtransition::ViewTransition>,
++    /// (kweb) The types of the active view transition, for `:active-view-transition-type()`.
++    #[no_trace]
++    #[ignore_malloc_size_of = "small"]
++    view_transition_types: DomRefCell<Vec<Atom>>,
++    /// (kweb) The tree of the user agent's under the root element in which the
++    /// pseudo-elements of view transitions are elements. Made at the first transition.
++    view_transition_shadow: MutNullableDom<ShadowRoot>,
 +    /// (kweb) Keys of pictures that view transitions are done with, each with the
 +    /// number of frames to go until it is given up.
 +    #[no_trace]
@@ -8367,7 +8426,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Whether the document is salvageable.
      salvageable: Cell<bool>,
      /// Whether the document was aborted with an active parser
-@@ -737,6 +752,14 @@
+@@ -737,6 +759,14 @@
      /// All websockets created that are associated with this document.
      websockets: DOMTracker<WebSocket>,
  
@@ -8382,7 +8441,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#playing-the-media-resource>
      /// Active media elements that are kept alive while playing or eligible for autoplay.
      active_media_elements: DomRefCell<FxHashSet<Dom<HTMLMediaElement>>>,
-@@ -2832,7 +2855,11 @@
+@@ -2832,7 +2862,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -8394,17 +8453,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -4318,6 +4345,9 @@
+@@ -4087,6 +4121,16 @@
+         self.unsafe_get().quirks_mode.get()
+     }
+ 
++    /// (kweb) Whether the active view transition has one of these types.
++    #[expect(unsafe_code)]
++    pub(crate) fn has_view_transition_type_for_layout(
++        self,
++        types: &[style::values::AtomIdent],
++    ) -> bool {
++        let active = unsafe { self.unsafe_get().view_transition_types.borrow_for_layout() };
++        types.iter().any(|of| active.contains(&of.0))
++    }
++
+     #[inline]
+     pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
+         self.unsafe_get().shared_style_locks()
+@@ -4318,6 +4362,11 @@
              tti_window: DomRefCell::new(InteractiveWindow::default()),
              throw_on_dynamic_markup_insertion_counter: Cell::new(0),
              page_showing: Cell::new(false),
 +            has_been_revealed: Cell::new(false),
 +            active_view_transition: Default::default(),
 +            stale_view_transition_keys: Default::default(),
++            view_transition_types: Default::default(),
++            view_transition_shadow: Default::default(),
              salvageable: Cell::new(true),
              active_parser_was_aborted: Cell::new(false),
              fired_unload: Cell::new(false),
-@@ -4366,6 +4396,8 @@
+@@ -4366,6 +4415,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -8413,7 +8491,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4807,6 +4839,25 @@
+@@ -4807,6 +4858,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -8439,7 +8517,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +4876,9 @@
+@@ -4825,6 +4895,9 @@
              return;
          }
  
@@ -8449,7 +8527,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5206,14 @@
+@@ -5152,6 +5225,14 @@
              .current_time_in_seconds()
      }
  
@@ -8464,7 +8542,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5277,9 @@
+@@ -5215,6 +5296,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -8474,7 +8552,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +5555,96 @@
+@@ -5490,6 +5574,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -8519,10 +8597,63 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .is_some_and(|active| &*active == transition)
 +        {
 +            self.active_view_transition.set(None);
++            self.set_view_transition_types(no_gc, vec![]);
 +            if let Some(root) = self.GetDocumentElement() {
 +                root.set_state(no_gc, stylo_dom::ElementState::ACTIVE_VIEW_TRANSITION, false);
 +            }
 +        }
++    }
++
++    /// (kweb) The types `:active-view-transition-type()` goes by. Rules with it can
++    /// be about anything in the page, so that all of it is styled anew.
++    pub(crate) fn set_view_transition_types(&self, no_gc: &NoGC, types: Vec<Atom>) {
++        if *self.view_transition_types.borrow() == types {
++            return;
++        }
++        *self.view_transition_types.borrow_mut() = types;
++        self.invalidate_stylesheets(no_gc);
++    }
++
++    /// (kweb) The shadow tree of the user agent's on the root element that holds a
++    /// view transition's pseudo-elements. The page's own content goes through a slot
++    /// in it, so that it is laid out as before.
++    pub(crate) fn view_transition_shadow(&self, cx: &mut JSContext) -> Option<DomRoot<ShadowRoot>> {
++        if let Some(shadow) = self.view_transition_shadow.get() {
++            return Some(shadow);
++        }
++        let root = self.GetDocumentElement()?;
++        // (A root element that has a tree of its own already, as a page can give an
++        // element other than `<html>`, is left alone: no pseudo-elements then.)
++        if root.shadow_root().is_some() {
++            return None;
++        }
++        let shadow = root
++            .attach_shadow(
++                cx,
++                crate::dom::shadowroot::shadowroot::IsUserAgentWidget::Yes,
++                crate::dom::bindings::codegen::Bindings::ShadowRootBinding::ShadowRootMode::Closed,
++                false,
++                false,
++                false,
++                crate::dom::bindings::codegen::Bindings::ShadowRootBinding::SlotAssignmentMode::Named,
++            )
++            .ok()?;
++        shadow.upcast::<Node>().mark_in_ua_widget();
++        let slot = Element::create(
++            cx,
++            QualName::new(None, ns!(html), local_name!("slot")),
++            None,
++            self,
++            ElementCreator::ScriptCreated,
++            CustomElementCreationMode::Asynchronous,
++            None,
++        );
++        shadow
++            .upcast::<Node>()
++            .AppendChild(cx, slot.upcast::<Node>())
++            .ok()?;
++        self.view_transition_shadow.set(Some(&shadow));
++        Some(shadow)
 +    }
 +
 +    pub(crate) fn give_up_view_transition_keys(&self, keys: Vec<webrender_api::ImageKey>) {
@@ -8571,7 +8702,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6200,9 @@
+@@ -6045,7 +6272,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -8582,7 +8713,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -7469,6 +7626,52 @@
+@@ -7469,6 +7698,53 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -8610,6 +8741,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            active.skip(cx, Error::Abort(None));
 +        }
 +        self.active_view_transition.set(Some(&transition));
++        transition.became_active(cx);
 +        // `:active-view-transition` holds of the root element from here on.
 +        if let Some(root) = self.GetDocumentElement() {
 +            root.set_state(cx.no_gc(), stylo_dom::ElementState::ACTIVE_VIEW_TRANSITION, true);
@@ -12210,6 +12342,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod window;
  pub(crate) use self::window::*;
  pub(crate) mod workers;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/layout_dom.rs b/servo-script/dom/node/layout_dom.rs
+--- a/servo-script/dom/node/layout_dom.rs
++++ b/servo-script/dom/node/layout_dom.rs
+@@ -369,6 +369,18 @@
+         self.unsafe_get().is_in_ua_widget()
+     }
+ 
++    /// (kweb)
++    #[expect(unsafe_code)]
++    pub(crate) fn view_transition_image(&self) -> Option<(webrender_api::ImageKey, f32, f32)> {
++        unsafe {
++            self.unsafe_get()
++                .get_rare_data()
++                .borrow_for_layout()
++                .as_ref()
++                .and_then(|rare_data| rare_data.view_transition_image)
++        }
++    }
++
+     pub(crate) fn is_root_of_user_agent_widget(&self) -> bool {
+         self.downcast::<Element>().is_some_and(|element| {
+             element
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/nodeiterator.rs b/servo-script/dom/node/nodeiterator.rs
 --- a/servo-script/dom/node/nodeiterator.rs
 +++ b/servo-script/dom/node/nodeiterator.rs
@@ -12552,7 +12706,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          } else {
              None
          }
-@@ -3111,7 +3115,10 @@
+@@ -2252,6 +2256,25 @@
+         self.ensure_rare_data().implemented_pseudo_element = Some(pseudo_element);
+     }
+ 
++    /// (kweb) Has this node show a picture a view transition captured as its content.
++    pub(crate) fn set_view_transition_image(
++        &self,
++        no_gc: &NoGC,
++        image: Option<(webrender_api::ImageKey, f32, f32)>,
++    ) {
++        if self
++            .rare_data
++            .borrow()
++            .as_ref()
++            .and_then(|rare_data| rare_data.view_transition_image) ==
++            image
++        {
++            return;
++        }
++        self.ensure_rare_data().view_transition_image = image;
++        self.dirty(no_gc, NodeDamage::Other);
++    }
++
+     pub(crate) fn implemented_pseudo_element(&self) -> Option<PseudoElement> {
+         self.rare_data
+             .borrow()
+@@ -3111,7 +3134,10 @@
              document.live_range_pre_remove_steps(cx.no_gc(), node, parent, &mut lazy_index);
          }
  
@@ -12737,6 +12917,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          DOMRect::new(
              cx,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/raredata.rs b/servo-script/dom/raredata.rs
+--- a/servo-script/dom/raredata.rs
++++ b/servo-script/dom/raredata.rs
+@@ -53,6 +53,13 @@
+     /// An example of this is the element matching the `::placeholder` selector.
+     #[no_trace]
+     pub(crate) implemented_pseudo_element: Option<PseudoElement>,
++
++    /// (kweb) The picture this node shows as its content, with the picture's size in
++    /// CSS pixels: a node that stands for `::view-transition-old()` or
++    /// `::view-transition-new()` shows what a view transition captured.
++    #[no_trace]
++    #[ignore_malloc_size_of = "small"]
++    pub(crate) view_transition_image: Option<(webrender_api::ImageKey, f32, f32)>,
+ }
+ 
+ #[derive(Default, JSTraceable, MallocSizeOf)]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/encoding.rs b/servo-script/dom/servoparser/encoding.rs
 --- a/servo-script/dom/servoparser/encoding.rs
 +++ b/servo-script/dom/servoparser/encoding.rs
@@ -14872,7 +15069,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/viewtransition.rs b/servo-script/dom/viewtransition.rs
 --- a/servo-script/dom/viewtransition.rs
 +++ b/servo-script/dom/viewtransition.rs
-@@ -0,0 +1,698 @@
+@@ -0,0 +1,1016 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -14893,19 +15090,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +//! 2. The page's callback is called, and nothing new is drawn until what it returns
 +//!    has settled (or four seconds have passed).
 +//! 3. The named elements are looked up again. From now on the renderer takes pictures
-+//!    of them with every frame in place of drawing them, and for a quarter of a
-+//!    second the old and the new pictures are drawn over the page, each pair going
-+//!    from the old place to the new one, the old fading out, the new fading in.
-+//! 4. The pictures are given up, and `finished` resolves.
++//!    of them with every frame in place of drawing them, and the transition's tree of
++//!    pseudo-elements is made and drawn over the page:
 +//!
-+//! Not done: the tree of pseudo-elements (`::view-transition-group()` and its like)
-+//! with which a page gives a transition animations of its own. Those selectors are not
-+//! read, so that a page's rules for them are dropped and the going-over is always the
-+//! standard's default one. `view-transition-class`, nested groups and transitions
-+//! from one document to the next are not there either.
++//!    ```text
++//!    ::view-transition
++//!      ::view-transition-group(name)          one for each name, old or new
++//!        ::view-transition-image-pair(name)
++//!          ::view-transition-old(name)        the picture from before, if any
++//!          ::view-transition-new(name)        the picture as it is now, if any
++//!    ```
++//!
++//!    Each is an element (a `<div>`) in a shadow tree of the user agent's on the
++//!    root element, marked with the pseudo-element it stands for, as Servo has it for
++//!    `::placeholder` and its like. So they are styled by the page's rules for them,
++//!    laid out, animated and painted as any element is. What the standard has the
++//!    user agent say of them is in `servo.css` (the tree's layout, the fades), and
++//!    for what differs from one transition to the next in a style sheet made here
++//!    (`style_sheet`): where each group is and how large, and the animation from where
++//!    it was. The two pictures are replaced content, drawn by their keys.
++//! 4. When no animation runs on any of them any more, the tree and the pictures are
++//!    given up, and `finished` resolves.
++//!
++//! Not done: `view-transition-group` and `::view-transition-group-children()` (groups
++//! within groups), transitions from one document to the next (`@view-transition`),
++//! and animation events of the pseudo-elements, which do not reach the page. A group
++//! is placed by its element's border box: a transform on the element shows in its
++//! picture's place and not in the group's own shape.
 +
 +use std::cell::Cell;
-+use std::time::{Duration, Instant};
++use std::fmt::Write;
++use std::time::Duration;
 +
 +use dom_struct::dom_struct;
 +use euclid::default::{Point2D, Rect, Size2D};
@@ -14919,7 +15134,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use script_bindings::callback::ExceptionHandling;
 +use script_bindings::cell::DomRefCell;
 +use script_bindings::reflector::{Reflector, reflect_dom_object};
++use style::animation::{AnimationSetKey, AnimationState};
 +use style::dom::OpaqueNode;
++use style::selector_parser::{PseudoElement, PtName};
 +use style_traits::ToCss;
 +use webrender_api::ImageKey;
 +
@@ -14934,8 +15151,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use crate::dom::bindings::reflector::DomGlobal;
 +use crate::dom::bindings::root::{Dom, DomRoot};
 +use crate::dom::bindings::str::DOMString;
++use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 +use crate::dom::document::{Document, RenderingUpdateReason};
-+use crate::dom::element::Element;
++use crate::dom::element::{CustomElementCreationMode, Element, ElementCreator};
++use crate::dom::node::{NodeDamage, NodeTraits};
 +use crate::dom::iterators::ShadowIncluding;
 +use crate::dom::node::Node;
 +use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
@@ -14945,17 +15164,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use crate::event_loop::timers::OneshotTimerCallback;
 +use crate::realms::enter_auto_realm;
 +
-+/// How long the default going-over takes. (`KWEB_VIEW_TRANSITION_MS` in the
-+/// environment sets another length: for tests that look at a transition half way.)
-+fn duration() -> Duration {
-+    static DURATION: std::sync::LazyLock<Duration> = std::sync::LazyLock::new(|| {
++/// A length for the default animations other than the standard's quarter of a second,
++/// from `KWEB_VIEW_TRANSITION_MS` in the environment: for tests that look at a
++/// transition half way.
++fn duration_for_tests() -> Option<u64> {
++    static DURATION: std::sync::LazyLock<Option<u64>> = std::sync::LazyLock::new(|| {
 +        std::env::var("KWEB_VIEW_TRANSITION_MS")
 +            .ok()
 +            .and_then(|text| text.parse().ok())
-+            .map_or(Duration::from_millis(250), Duration::from_millis)
 +    });
 +    *DURATION
 +}
++
 +/// How long a page's callback may take before the transition is given up.
 +const TIMEOUT: Duration = Duration::from_secs(4);
 +
@@ -14981,6 +15201,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +#[derive(Clone)]
 +struct Part {
 +    name: String,
++    /// Its `view-transition-class`es: those of the new element, or else of the old.
++    classes: Vec<String>,
 +    /// Its picture and where it was, before.
 +    old: Option<(ImageKey, Rect<f32>)>,
 +    /// Which element that was (none for the page as a whole).
@@ -14988,6 +15210,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// Its picture and where it is, after; with which element that is (none for the
 +    /// page as a whole) and where in `new_elements` it is kept.
 +    new: Option<(ImageKey, Rect<f32>, Option<OpaqueNode>, Option<usize>)>,
++    /// Where in `tree` the element for `::view-transition-new()` of this part is.
++    new_picture: Option<usize>,
++}
++
++/// A named element as it is found in the page.
++struct Named {
++    name: String,
++    classes: Vec<String>,
++    /// Where it is in the viewport.
++    rect: Rect<f32>,
++    /// None for the root element, which stands for the page as a whole.
++    element: Option<DomRoot<Element>>,
 +}
 +
 +/// <https://drafts.csswg.org/css-view-transitions-1/#viewtransition>
@@ -15006,7 +15240,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    parts: DomRefCell<Vec<Part>>,
 +    /// The named elements of the new state.
 +    new_elements: DomRefCell<Vec<Dom<Element>>>,
-+    started: Cell<Option<Instant>>,
++    /// The elements that stand for the transition's pseudo-elements, the one for
++    /// `::view-transition` first.
++    tree: DomRefCell<Vec<Dom<Element>>>,
++    /// The style sheet the tree has now.
++    style: DomRefCell<String>,
++    /// How many frames the pseudo-elements have been there for.
++    frames: Cell<u32>,
 +    /// Whether the transition was given up: its pictures are not shown (any more).
 +    skipped: Cell<bool>,
 +    /// How large the viewport was when the old pictures were taken. A transition does
@@ -15030,26 +15270,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +}
 +
-+/// The default timing of a transition, `ease`: the cubic Bézier curve through
-+/// (0.25, 0.1) and (0.25, 1).
-+fn ease(time: f64) -> f64 {
-+    let (x1, y1, x2, y2) = (0.25, 0.1, 0.25, 1.0);
-+    let curve = |t: f64, a: f64, b: f64| {
-+        3.0 * (1.0 - t) * (1.0 - t) * t * a + 3.0 * (1.0 - t) * t * t * b + t * t * t
-+    };
-+    // The curve's parameter for this time, by halving.
-+    let (mut low, mut high) = (0.0, 1.0);
-+    for _ in 0..24 {
-+        let middle = (low + high) / 2.0;
-+        if curve(middle, x1, x2) < time {
-+            low = middle;
-+        } else {
-+            high = middle;
-+        }
-+    }
-+    curve((low + high) / 2.0, y1, y2)
-+}
-+
 +impl ViewTransition {
 +    pub(crate) fn new(
 +        cx: &mut JSContext,
@@ -15058,7 +15278,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        types: Vec<DOMString>,
 +    ) -> DomRoot<ViewTransition> {
 +        let global = document.window().upcast();
-+        let types = ViewTransitionTypeSet::new(cx, document.window(), types);
++        let types = ViewTransitionTypeSet::new(cx, document, types);
 +        let update_callback_done = Promise::new(cx, global).to_traced();
 +        let ready = Promise::new(cx, global).to_traced();
 +        let finished = Promise::new(cx, global).to_traced();
@@ -15075,7 +15295,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                types: Dom::from_ref(&*types),
 +                parts: Default::default(),
 +                new_elements: Default::default(),
-+                started: Cell::new(None),
++                tree: Default::default(),
++                style: Default::default(),
++                frames: Cell::new(0),
 +                skipped: Cell::new(false),
 +                viewport: Cell::new(Size2D::zero()),
 +            }),
@@ -15093,17 +15315,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.phase.get() == Phase::CallbackRunning && !self.skipped.get()
 +    }
 +
-+    /// The elements with a `view-transition-name`, the root element first: their
-+    /// names, where they are in the viewport, and the elements (none for the root,
-+    /// which stands for the page as a whole).
-+    fn named_parts(&self, cx: &mut JSContext) -> Result<Vec<(String, Rect<f32>, Option<DomRoot<Element>>)>, Error> {
++    /// The elements with a `view-transition-name`, the root element first.
++    fn named_parts(&self, cx: &mut JSContext) -> Result<Vec<Named>, Error> {
 +        let window = self.window();
 +        let Some(root) = self.document.GetDocumentElement() else {
 +            return Ok(vec![]);
 +        };
 +        // (Asking for a box has the page laid out as it is now.)
 +        let _ = root.upcast::<Node>().border_box(cx);
-+        let mut parts: Vec<(String, Rect<f32>, Option<DomRoot<Element>>)> = vec![];
++        let mut parts: Vec<Named> = vec![];
 +        for node in root.upcast::<Node>().traverse_preorder(ShadowIncluding::No) {
 +            let Some(element) = node.downcast::<Element>() else {
 +                continue;
@@ -15118,6 +15338,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            if name == "none" {
 +                continue;
 +            }
++            let classes = style
++                .get_ui()
++                .slow_clone_view_transition_class()
++                .to_css_string();
++            let classes: Vec<String> = classes
++                .split_ascii_whitespace()
++                .filter(|class| *class != "none")
++                .map(str::to_owned)
++                .collect();
 +            let is_root = *element == *root;
 +            let rect = if is_root {
 +                let size = window.viewport_details().size;
@@ -15142,12 +15371,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                }
 +                rect
 +            };
-+            if parts.iter().any(|(other, ..)| *other == name) {
++            if parts.iter().any(|other| other.name == name) {
 +                return Err(Error::InvalidState(Some(format!(
 +                    "Two elements have the view-transition-name {name}"
 +                ))));
 +            }
-+            parts.push((name, rect, (!is_root).then(|| DomRoot::from_ref(element))));
++            parts.push(Named {
++                name,
++                classes,
++                rect,
++                element: (!is_root).then(|| DomRoot::from_ref(element)),
++            });
 +        }
 +        Ok(parts)
 +    }
@@ -15203,7 +15437,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // callback runs, and looks as the page did.
 +        let mut parts = vec![];
 +        let mut captures = vec![];
-+        for (name, rect, element) in named {
++        for Named {
++            name,
++            classes,
++            rect,
++            element,
++        } in named
++        {
 +            let Some(key) = self.new_key() else {
 +                continue;
 +            };
@@ -15216,9 +15456,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            }
 +            parts.push(Part {
 +                name,
++                classes,
 +                old: Some((key, rect)),
 +                new: None,
-+                old_node: element.as_ref().map(|element| element.upcast::<Node>().to_opaque()),
++                old_node: element
++                    .as_ref()
++                    .map(|element| element.upcast::<Node>().to_opaque()),
++                new_picture: None,
 +            });
 +        }
 +        let only_the_page = captures.is_empty();
@@ -15230,6 +15474,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.window().layout().set_view_transition(Some(ViewTransitionPaint {
 +            captures,
 +            groups: vec![],
++            layer: None,
 +        }));
 +        self.phase.set(Phase::CapturingParts);
 +        self.document
@@ -15263,7 +15508,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +        self.window()
 +            .layout()
-+            .set_view_transition(Some(ViewTransitionPaint { captures, groups }));
++            .set_view_transition(Some(ViewTransitionPaint {
++                captures,
++                groups,
++                layer: None,
++            }));
 +        self.phase.set(Phase::Captured);
 +        self.call_the_callback_soon();
 +    }
@@ -15354,7 +15603,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            self.ready.reject_native(cx, &value);
 +            self.finished.set_promise_is_handled(cx);
 +            self.finished.reject_native(cx, &value);
-+            self.clear_pictures();
++            self.clear_pictures(cx);
 +            self.done(cx);
 +        }
 +        self.document
@@ -15378,49 +15627,293 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        {
 +            let mut parts = self.parts.borrow_mut();
 +            let mut elements = self.new_elements.borrow_mut();
-+            for (name, rect, element) in named {
++            for Named {
++                name,
++                classes,
++                rect,
++                element,
++            } in named
++            {
 +                let Some(key) = self.new_key() else {
 +                    continue;
 +                };
-+                let node = element.as_ref().map(|element| element.upcast::<Node>().to_opaque());
++                let node = element
++                    .as_ref()
++                    .map(|element| element.upcast::<Node>().to_opaque());
 +                let index = element.map(|element| {
 +                    elements.push(Dom::from_ref(&*element));
 +                    elements.len() - 1
 +                });
 +                let new = Some((key, rect, node, index));
 +                match parts.iter_mut().find(|part| part.name == name) {
-+                    Some(part) => part.new = new,
++                    Some(part) => {
++                        part.new = new;
++                        part.classes = classes;
++                    },
 +                    None => parts.push(Part {
 +                        name,
++                        classes,
 +                        old: None,
 +                        old_node: None,
 +                        new,
++                        new_picture: None,
 +                    }),
 +                }
 +            }
 +        }
-+        self.started.set(Some(Instant::now()));
++        // Without a tree for the pseudo-elements (a root element with a shadow tree
++        // of its own) there is nothing to draw the transition with: the page is
++        // simply as it is now.
++        if self.make_the_tree(cx).is_none() {
++            self.clear_pictures(cx);
++            self.ready.resolve_native(cx, &());
++            self.finished.resolve_native(cx, &());
++            self.done(cx);
++            return;
++        }
 +        self.phase.set(Phase::Animating);
 +        self.ready.resolve_native(cx, &());
 +        self.frame(cx);
 +    }
 +
-+    /// One frame of the going-over.
++    /// An element of the transition's tree, as the last child of `parent`.
++    fn make_a_pseudo_element(
++        &self,
++        cx: &mut JSContext,
++        parent: &Node,
++        pseudo_element: PseudoElement,
++    ) -> Option<DomRoot<Element>> {
++        let element = Element::create(
++            cx,
++            html5ever::QualName::new(None, html5ever::ns!(html), html5ever::local_name!("div")),
++            None,
++            &self.document,
++            ElementCreator::ScriptCreated,
++            CustomElementCreationMode::Asynchronous,
++            None,
++        );
++        parent.AppendChild(cx, element.upcast::<Node>()).ok()?;
++        element
++            .upcast::<Node>()
++            .set_implemented_pseudo_element(pseudo_element);
++        self.tree.borrow_mut().push(Dom::from_ref(&*element));
++        Some(element)
++    }
++
++    /// <https://drafts.csswg.org/css-view-transitions-1/#setup-transition-pseudo-elements>
++    fn make_the_tree(&self, cx: &mut JSContext) -> Option<()> {
++        let shadow = self.document.view_transition_shadow(cx)?;
++        let root =
++            self.make_a_pseudo_element(cx, shadow.upcast::<Node>(), PseudoElement::ViewTransition)?;
++        let parts: Vec<Part> = self.parts.borrow().clone();
++        for (index, part) in parts.iter().enumerate() {
++            let classes: Vec<style::Atom> = part
++                .classes
++                .iter()
++                .map(|class| style::Atom::from(&**class))
++                .collect();
++            let name = PtName::new(style::Atom::from(&*part.name), &classes);
++            let group = self.make_a_pseudo_element(
++                cx,
++                root.upcast::<Node>(),
++                PseudoElement::ViewTransitionGroup(name),
++            )?;
++            let pair = self.make_a_pseudo_element(
++                cx,
++                group.upcast::<Node>(),
++                PseudoElement::ViewTransitionImagePair(name),
++            )?;
++            if let Some((key, rect)) = part.old {
++                let old = self.make_a_pseudo_element(
++                    cx,
++                    pair.upcast::<Node>(),
++                    PseudoElement::ViewTransitionOld(name),
++                )?;
++                old.upcast::<Node>().set_view_transition_image(
++                    cx.no_gc(),
++                    Some((key, rect.size.width, rect.size.height)),
++                );
++            }
++            if let Some((key, rect, ..)) = part.new {
++                let new = self.make_a_pseudo_element(
++                    cx,
++                    pair.upcast::<Node>(),
++                    PseudoElement::ViewTransitionNew(name),
++                )?;
++                new.upcast::<Node>().set_view_transition_image(
++                    cx.no_gc(),
++                    Some((key, rect.size.width, rect.size.height)),
++                );
++                self.parts.borrow_mut()[index].new_picture = Some(self.tree.borrow().len() - 1);
++            }
++        }
++        Some(())
++    }
++
++    /// <https://drafts.csswg.org/css-view-transitions-1/#document-dynamic-view-transition-style-sheet>:
++    /// what the user agent says of this transition's pseudo-elements. Each group is
++    /// where its element is now and as large, and comes there from where the element
++    /// was; the old picture fades out as the new one fades in, the two added up
++    /// (`plus-lighter`) so that what is the same in both stays as dense as it is.
++    fn style_sheet(&self) -> String {
++        let mut css = String::new();
++        if let Some(milliseconds) = duration_for_tests() {
++            let _ = write!(
++                css,
++                ":root::view-transition-group(*) {{ animation-duration: {milliseconds}ms; }}\n"
++            );
++        }
++        let ident = |text: &str| {
++            let mut ident = String::new();
++            let _ = cssparser::serialize_identifier(text, &mut ident);
++            ident
++        };
++        let shape = |rect: Rect<f32>| {
++            format!(
++                "width: {}px; height: {}px; transform: matrix(1, 0, 0, 1, {}, {});",
++                rect.size.width, rect.size.height, rect.origin.x, rect.origin.y
++            )
++        };
++        for part in self.parts.borrow().iter() {
++            let name = ident(&part.name);
++            let old = part.old.map(|(_, rect)| rect);
++            let new = part.new.map(|(_, rect, ..)| rect);
++            let Some(now) = new.or(old) else {
++                continue;
++            };
++            let _ = write!(css, ":root::view-transition-group({name}) {{ {}", shape(now));
++            match (old, new) {
++                (Some(old), Some(_)) => {
++                    let animation = ident(&format!("-ua-view-transition-group-anim-{}", part.name));
++                    let _ = write!(
++                        css,
++                        " animation-name: {animation}; }}\n\
++                         @keyframes {animation} {{ from {{ {} }} }}\n\
++                         :root::view-transition-image-pair({name}) {{ isolation: isolate; }}\n\
++                         :root::view-transition-old({name}) {{ animation-name: \
++                         -ua-view-transition-fade-out, -ua-mix-blend-mode-plus-lighter; }}\n\
++                         :root::view-transition-new({name}) {{ animation-name: \
++                         -ua-view-transition-fade-in, -ua-mix-blend-mode-plus-lighter; }}\n",
++                        shape(old)
++                    );
++                },
++                (Some(_), None) => {
++                    let _ = write!(
++                        css,
++                        " }}\n:root::view-transition-old({name}) {{ animation-name: \
++                         -ua-view-transition-fade-out; }}\n"
++                    );
++                },
++                _ => {
++                    let _ = write!(
++                        css,
++                        " }}\n:root::view-transition-new({name}) {{ animation-name: \
++                         -ua-view-transition-fade-in; }}\n"
++                    );
++                },
++            }
++        }
++        css
++    }
++
++    /// Whether an animation of the style, a transition or an animation a script made
++    /// is still to run, running or paused on one of the transition's pseudo-elements.
++    fn has_animations(&self) -> bool {
++        let tree: Vec<DomRoot<Element>> = self
++            .tree
++            .borrow()
++            .iter()
++            .map(|element| DomRoot::from_ref(&**element))
++            .collect();
++        let alive = |state: &AnimationState| {
++            matches!(
++                state,
++                AnimationState::Pending | AnimationState::Running | AnimationState::Paused(_)
++            )
++        };
++        let animations = self.document.animation_manager();
++        // (The lock on the sets is given back before a script's animations are asked
++        // how they are, which looks at the sets too.)
++        let of_the_style = {
++            let sets = animations.sets();
++            let sets = sets.sets.read();
++            tree.iter().any(|element| {
++                let key = AnimationSetKey::new_for_non_pseudo(element.upcast::<Node>().to_opaque());
++                sets.get(&key).is_some_and(|set| {
++                    // (A script's animation is in the set too, and stays there paused
++                    // after its end: those are asked themselves, below.)
++                    set.animations
++                        .iter()
++                        .any(|animation| !animation.from_script && alive(&animation.state)) ||
++                        set.transitions
++                            .iter()
++                            .any(|transition| alive(&transition.state))
++                })
++            })
++        };
++        of_the_style ||
++            animations.script_animations().iter().any(|animation| {
++                animation.is_running_or_paused() &&
++                    animation
++                        .target()
++                        .is_some_and(|target| tree.iter().any(|element| **element == *target))
++            })
++    }
++
++    /// The element that stands for a pseudo-element of a view transition, given as
++    /// scripts name one (`::view-transition-old(card)`), of this element: the root
++    /// element of a document with a transition that has got as far as its tree.
++    pub(crate) fn pseudo_element_of(element: &Element, selector: &str) -> Option<DomRoot<Element>> {
++        let selector = selector.trim();
++        let (kind, name) = match selector.split_once('(') {
++            Some((kind, name)) => (kind, Some(name.strip_suffix(')')?.trim())),
++            None => (selector, None),
++        };
++        let kind: fn(PtName) -> PseudoElement = match (kind, name) {
++            ("::view-transition", None) => |_| PseudoElement::ViewTransition,
++            ("::view-transition-group", Some(_)) => PseudoElement::ViewTransitionGroup,
++            ("::view-transition-image-pair", Some(_)) => PseudoElement::ViewTransitionImagePair,
++            ("::view-transition-old", Some(_)) => PseudoElement::ViewTransitionOld,
++            ("::view-transition-new", Some(_)) => PseudoElement::ViewTransitionNew,
++            _ => return None,
++        };
++        let asked = kind(PtName::new(style::Atom::from(name.unwrap_or("")), &[]));
++        let document = element.owner_document();
++        if document.GetDocumentElement().as_deref() != Some(element) {
++            return None;
++        }
++        let transition = document.active_view_transition()?;
++        let tree = transition.tree.borrow();
++        tree.iter()
++            .find(|element| {
++                // (The same kind and the same name: the classes are not part of it.)
++                element
++                    .upcast::<Node>()
++                    .implemented_pseudo_element()
++                    .is_some_and(|there| {
++                        there.index() == asked.index() &&
++                            there.view_transition_name().map(|name| name.name()) ==
++                                asked.view_transition_name().map(|name| name.name())
++                    })
++            })
++            .map(|element| DomRoot::from_ref(&**element))
++    }
++
++    /// <https://drafts.csswg.org/css-view-transitions-1/#handle-transition-frame>
 +    fn frame(&self, cx: &mut JSContext) {
-+        let elapsed = self
-+            .started
-+            .get()
-+            .map_or(Duration::ZERO, |started| started.elapsed());
-+        if elapsed >= duration() {
-+            self.clear_pictures();
++        if self.skipped_for_a_resize(cx) {
++            return;
++        }
++        // The animations are made when the tree is first styled, which is with the
++        // frame it was made at: from the frame after that one, none left is the end.
++        let frames = self.frames.get() + 1;
++        self.frames.set(frames);
++        if frames > 2 && !self.has_animations() {
++            self.clear_pictures(cx);
 +            self.finished.resolve_native(cx, &());
 +            self.done(cx);
 +            return;
 +        }
-+        if self.skipped_for_a_resize(cx) {
-+            return;
-+        }
-+        let eased = ease(elapsed.as_secs_f64() / duration().as_secs_f64()) as f32;
 +
 +        // Where the new parts are now: the page may have moved under the transition.
 +        let elements: Vec<DomRoot<Element>> = self
@@ -15429,8 +15922,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .iter()
 +            .map(|element| DomRoot::from_ref(&**element))
 +            .collect();
++        let tree: Vec<DomRoot<Element>> = self
++            .tree
++            .borrow()
++            .iter()
++            .map(|element| DomRoot::from_ref(&**element))
++            .collect();
 +        let mut captures = vec![];
-+        let mut groups = vec![];
++        let mut pictures = vec![];
 +        for part in self.parts.borrow_mut().iter_mut() {
 +            if let Some((key, rect, node, index)) = &mut part.new {
 +                if let Some(border_box) = index
@@ -15453,47 +15952,57 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    key: *key,
 +                    detached: true,
 +                });
++                if let Some(picture) = part.new_picture.and_then(|index| tree.get(index)) {
++                    pictures.push((picture.clone(), (*key, rect.size.width, rect.size.height)));
++                }
 +            }
-+            let old_rect = part.old.map(|(_, rect)| rect);
-+            let new_rect = part.new.map(|(_, rect, ..)| rect);
-+            let (Some(from), Some(to)) = (old_rect.or(new_rect), new_rect.or(old_rect)) else {
-+                continue;
-+            };
-+            let between = |from: f32, to: f32| from + (to - from) * eased;
-+            let place = Point2D::new(
-+                between(from.origin.x, to.origin.x),
-+                between(from.origin.y, to.origin.y),
-+            );
-+            let width = between(from.size.width, to.size.width);
-+            // Each picture is as wide as the group and keeps its own shape.
-+            let picture = |key: ImageKey, natural: Rect<f32>, opacity: f32| ViewTransitionPicture {
-+                key,
-+                rect: Rect::new(
-+                    place,
-+                    Size2D::new(
-+                        width,
-+                        width * natural.size.height / natural.size.width.max(0.01),
-+                    ),
-+                ),
-+                opacity,
-+            };
-+            groups.push(ViewTransitionGroup {
-+                old: part.old.map(|(key, natural)| picture(key, natural, 1.0 - eased)),
-+                new: part.new.map(|(key, natural, ..)| picture(key, natural, eased)),
-+            });
 +        }
-+        self.window()
-+            .layout()
-+            .set_view_transition(Some(ViewTransitionPaint { captures, groups }));
++        // A new picture is as large as what it is of.
++        for (picture, image) in pictures {
++            picture
++                .upcast::<Node>()
++                .set_view_transition_image(cx.no_gc(), Some(image));
++        }
++        let window = self.window();
++        window.layout().set_view_transition(Some(ViewTransitionPaint {
++            captures,
++            groups: vec![],
++            layer: tree.first().map(|root| root.upcast::<Node>().to_opaque()),
++        }));
++        let style = self.style_sheet();
++        if *self.style.borrow() != style {
++            window.layout().set_view_transition_style(Some(style.clone()));
++            *self.style.borrow_mut() = style;
++            // (The sheet is taken up when the page is next styled.)
++            if let Some(root) = self.document.GetDocumentElement() {
++                root.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Style);
++            }
++        }
 +        self.document
 +            .add_rendering_update_reason(RenderingUpdateReason::ViewTransition);
 +    }
 +
-+    /// The pictures are no longer taken nor shown; their keys are given up once a
-+    /// frame without them has gone to the renderer.
-+    fn clear_pictures(&self) {
++    /// The pictures are no longer taken nor shown, and the tree of pseudo-elements is
++    /// gone; the pictures' keys are given up once a frame without them has gone to
++    /// the renderer.
++    fn clear_pictures(&self, cx: &mut JSContext) {
 +        let window = self.window();
 +        window.layout().set_view_transition(None);
++        let tree: Vec<DomRoot<Element>> = self
++            .tree
++            .borrow_mut()
++            .drain(..)
++            .map(|element| DomRoot::from_ref(&*element))
++            .collect();
++        if let Some(root) = tree.first() {
++            root.upcast::<Node>().remove_self(cx);
++        }
++        if !std::mem::take(&mut *self.style.borrow_mut()).is_empty() {
++            window.layout().set_view_transition_style(None);
++            if let Some(root) = self.document.GetDocumentElement() {
++                root.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Style);
++            }
++        }
 +        let mut keys = vec![];
 +        for part in self.parts.borrow_mut().drain(..) {
 +            keys.extend(part.old.map(|(key, _)| key));
@@ -15505,8 +16014,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .add_rendering_update_reason(RenderingUpdateReason::ViewTransition);
 +    }
 +
++    /// The transition is the document's active one from now on.
++    pub(crate) fn became_active(&self, cx: &mut JSContext) {
++        self.types.set_live(cx.no_gc(), true);
++    }
++
 +    fn done(&self, cx: &mut JSContext) {
 +        self.phase.set(Phase::Done);
++        self.types.set_live(cx.no_gc(), false);
 +        self.document.view_transition_is_done(cx.no_gc(), self);
 +    }
 +
@@ -15515,7 +16030,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if self.skipped.replace(true) || self.phase.get() == Phase::Done {
 +            return;
 +        }
-+        self.clear_pictures();
++        self.clear_pictures(cx);
 +        // > If document's active view transition is transition, clear view transition.
 +        self.document.view_transition_is_done(cx.no_gc(), self);
 +        // (That a transition is skipped is nothing a page has to catch.)
@@ -15574,36 +16089,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/viewtransitiontypeset.rs b/servo-script/dom/viewtransitiontypeset.rs
 --- a/servo-script/dom/viewtransitiontypeset.rs
 +++ b/servo-script/dom/viewtransitiontypeset.rs
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,129 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
++use std::cell::Cell;
++
 +use dom_struct::dom_struct;
-+use js::context::JSContext;
++use js::context::{JSContext, NoGC};
 +use script_bindings::cell::DomRefCell;
 +use script_bindings::like::Setlike;
 +use script_bindings::reflector::{Reflector, reflect_dom_object};
 +
 +use crate::dom::bindings::codegen::Bindings::ViewTransitionBinding::ViewTransitionTypeSetMethods;
-+use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::root::{Dom, DomRoot};
 +use crate::dom::bindings::str::DOMString;
-+use crate::dom::window::Window;
++use crate::dom::document::Document;
 +
 +/// <https://drafts.csswg.org/css-view-transitions-2/#viewtransitiontypeset>
 +///
 +/// (kweb) The types a page gives a view transition (`startViewTransition({ types })`),
-+/// as a set it can read and change.
++/// as a set it can read and change. While its transition is the document's active
++/// one, they are what `:active-view-transition-type()` goes by.
 +#[dom_struct]
 +pub(crate) struct ViewTransitionTypeSet {
 +    reflector_: Reflector,
++    document: Dom<Document>,
 +    types: DomRefCell<Vec<String>>,
++    /// Whether the transition these are of is the document's active one.
++    live: Cell<bool>,
 +}
 +
 +impl ViewTransitionTypeSet {
 +    pub(crate) fn new(
 +        cx: &mut JSContext,
-+        window: &Window,
++        document: &Document,
 +        types: Vec<DOMString>,
 +    ) -> DomRoot<ViewTransitionTypeSet> {
 +        let mut unique: Vec<String> = vec![];
@@ -15617,10 +16138,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            cx,
 +            Box::new(ViewTransitionTypeSet {
 +                reflector_: Reflector::new(),
++                document: Dom::from_ref(document),
 +                types: DomRefCell::new(unique),
++                live: Cell::new(false),
 +            }),
-+            window,
++            document.window(),
 +        )
++    }
++
++    pub(crate) fn set_live(&self, no_gc: &NoGC, live: bool) {
++        if self.live.replace(live) != live && live {
++            self.tell_the_document(no_gc);
++        }
++    }
++
++    fn tell_the_document(&self, no_gc: &NoGC) {
++        if self.live.get() {
++            let types = self
++                .types
++                .borrow()
++                .iter()
++                .map(|of| style::Atom::from(&**of))
++                .collect();
++            self.document.set_view_transition_types(no_gc, types);
++        }
 +    }
 +}
 +
@@ -15644,27 +16185,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.types.borrow().len() as u32
 +    }
 +
-+    fn add(&self, _cx: &mut JSContext, key: DOMString) {
++    fn add(&self, cx: &mut JSContext, key: DOMString) {
 +        let key = key.str().to_owned();
-+        let mut types = self.types.borrow_mut();
-+        if !types.contains(&key) {
++        {
++            let mut types = self.types.borrow_mut();
++            if types.contains(&key) {
++                return;
++            }
 +            types.push(key);
 +        }
++        self.tell_the_document(cx.no_gc());
 +    }
 +
 +    fn has(&self, _cx: &mut JSContext, key: DOMString) -> bool {
 +        self.types.borrow().iter().any(|of| *of == *key.str())
 +    }
 +
-+    fn clear(&self, _cx: &mut JSContext) {
++    fn clear(&self, cx: &mut JSContext) {
 +        self.types.borrow_mut().clear();
++        self.tell_the_document(cx.no_gc());
 +    }
 +
-+    fn delete(&self, _cx: &mut JSContext, key: DOMString) -> bool {
-+        let mut types = self.types.borrow_mut();
-+        let before = types.len();
-+        types.retain(|of| *of != *key.str());
-+        types.len() != before
++    fn delete(&self, cx: &mut JSContext, key: DOMString) -> bool {
++        let changed = {
++            let mut types = self.types.borrow_mut();
++            let before = types.len();
++            types.retain(|of| *of != *key.str());
++            types.len() != before
++        };
++        if changed {
++            self.tell_the_document(cx.no_gc());
++        }
++        changed
 +    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/mod.rs b/servo-script/dom/window/mod.rs
@@ -16310,7 +16862,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2631,11 +2719,218 @@
+@@ -2033,6 +2121,26 @@
+         // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
+         // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
+         // missing `::backdrop`, `::color-swatch`, and `::details-content`.
++        // (kweb) A pseudo-element of a view transition is an element of the user
++        // agent's: its style is that element's.
++        if let Some(selector) = pseudo.as_ref() &&
++            selector.str().starts_with("::view-transition")
++        {
++            let owner = match crate::dom::viewtransition::ViewTransition::pseudo_element_of(
++                element,
++                &selector.str(),
++            ) {
++                Some(stands_for) => CSSStyleOwner::Element(Dom::from_ref(&*stands_for)),
++                None => CSSStyleOwner::Null,
++            };
++            return CSSStyleDeclaration::new(
++                cx,
++                self,
++                owner,
++                None,
++                CSSModificationAccess::Readonly,
++            );
++        }
+         let pseudo = pseudo.map(|mut s| {
+             s.make_ascii_lowercase();
+             s
+@@ -2631,11 +2739,218 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -16531,7 +17110,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2827,6 +3122,7 @@
+@@ -2827,6 +3142,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -16539,7 +17118,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2888,6 +3184,34 @@
+@@ -2888,6 +3204,34 @@
  
          document.update_animations_post_reflow();
  
@@ -16574,7 +17153,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3391,25 @@
+@@ -3067,6 +3411,25 @@
          );
      }
  
@@ -16600,7 +17179,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3162,6 +3505,41 @@
+@@ -3162,6 +3525,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -16642,7 +17221,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3991,9 +4369,14 @@
+@@ -3991,9 +4389,14 @@
  
          for node in pending_svg_element_for_serialization.into_iter() {
              let node = unsafe { from_untrusted_node_address(node) };
@@ -16660,7 +17239,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -4211,8 +4594,13 @@
+@@ -4211,8 +4614,13 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -16674,7 +17253,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4224,6 +4612,9 @@
+@@ -4224,6 +4632,9 @@
              exists_mut_observer: Cell::new(false),
              paint_api,
              user_scripts,
@@ -16684,7 +17263,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              player_context,
              throttled: Cell::new(false),
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
-@@ -4235,6 +4626,7 @@
+@@ -4235,6 +4646,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -17225,10 +17804,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              OneshotTimerCallback::RunStepsAfterTimeout { completion, .. } => {
                  // <https://html.spec.whatwg.org/multipage/#run-steps-after-a-timeout>
                  // Step 4.4 Perform completionSteps.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/layout_dom/servo_dangerous_style_document.rs b/servo-script/layout_dom/servo_dangerous_style_document.rs
+--- a/servo-script/layout_dom/servo_dangerous_style_document.rs
++++ b/servo-script/layout_dom/servo_dangerous_style_document.rs
+@@ -85,6 +85,14 @@
+             .map(|element| element.layout_element())
+     }
+ 
++    /// (kweb) Whether the document's active view transition has one of these types.
++    pub(crate) fn has_view_transition_type_for_layout(
++        &self,
++        types: &[style::values::AtomIdent],
++    ) -> bool {
++        self.document.has_view_transition_type_for_layout(types)
++    }
++
+     /// Get the shared style lock for author stylesheets for this [`ServoDangerousStyleDocument`].
+     pub fn shared_style_locks(&self) -> &SharedRwLocks {
+         self.document.shared_style_locks()
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/layout_dom/servo_dangerous_style_element.rs b/servo-script/layout_dom/servo_dangerous_style_element.rs
 --- a/servo-script/layout_dom/servo_dangerous_style_element.rs
 +++ b/servo-script/layout_dom/servo_dangerous_style_element.rs
-@@ -205,6 +205,12 @@
+@@ -125,6 +125,15 @@
+             // At the current time, `is_element_backed()` is always false in Servo.
+             //
+             // FIXME: handle the cases of element-backed pseudo-elements.
++            // (kweb) The pseudo-elements of a view transition are a tree: each takes what
++            // it inherits from the one it is in (the standard's styles for them say
++            // `animation-duration: inherit` and the like).
++            if self
++                .implemented_pseudo_element()
++                .is_some_and(|pseudo| pseudo.view_transition_name().is_some())
++            {
++                return self.traversal_parent();
++            }
+             return self.pseudo_element_originating_element();
+         }
+ 
+@@ -205,6 +214,12 @@
          self.element.get_state_for_layout()
      }
  
@@ -17241,7 +17854,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      fn id(&self) -> Option<&Atom> {
          // Script can't mutate the element while layout runs.
-@@ -463,8 +469,16 @@
+@@ -463,8 +478,16 @@
          self.element.namespace()
      }
  
@@ -17260,7 +17873,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {
-@@ -679,6 +693,16 @@
+@@ -679,6 +702,16 @@
          self.as_node().parent_node()?.as_element()
      }
  
@@ -17277,7 +17890,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn parent_node_is_shadow_root(&self) -> bool {
          self.as_node().parent_node().is_some_and(|parent_node| {
              parent_node.node.type_id_for_layout() ==
-@@ -785,15 +809,49 @@
+@@ -785,15 +818,59 @@
      fn match_non_ts_pseudo_class(
          &self,
          pseudo_class: &NonTSPseudoClass,
@@ -17303,6 +17916,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            },
  
              NonTSPseudoClass::CustomState(ref state) => self.has_custom_state(&state.0),
++            // (kweb) The root element, while a view transition with one of these types
++            // goes on.
++            NonTSPseudoClass::ActiveViewTransitionType(ref types) => {
++                self.element
++                    .get_state_for_layout()
++                    .contains(pseudo_class.state_flag()) &&
++                    self.as_node()
++                        .owner_doc()
++                        .has_view_transition_type_for_layout(types)
++            },
              NonTSPseudoClass::Lang(ref lang) => self.match_element_lang(None, lang),
 +            // (kweb) By the nearest `dir` attribute that says a direction. (`dir=auto`,
 +            // which goes by the text, counts as saying none.)
@@ -17331,7 +17954,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              NonTSPseudoClass::ServoNonZeroBorder => !matches!(
                  self.element
-@@ -807,6 +865,7 @@
+@@ -807,6 +884,7 @@
  
              NonTSPseudoClass::Active |
              NonTSPseudoClass::Autofill |
@@ -17339,6 +17962,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              NonTSPseudoClass::Checked |
              NonTSPseudoClass::Default |
              NonTSPseudoClass::Defined |
+@@ -847,7 +925,10 @@
+         pseudo: &PseudoElement,
+         _context: &mut MatchingContext<Self::Impl>,
+     ) -> bool {
+-        self.implemented_pseudo_element() == Some(*pseudo)
++        // (kweb: for the named pseudo-elements of a view transition the name in the
++        // selector may be `*`, and may have classes.)
++        self.implemented_pseudo_element()
++            .is_some_and(|implemented| pseudo.selects(&implemented))
+     }
+ 
+     #[inline]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/layout_dom/servo_layout_node.rs b/servo-script/layout_dom/servo_layout_node.rs
+--- a/servo-script/layout_dom/servo_layout_node.rs
++++ b/servo-script/layout_dom/servo_layout_node.rs
+@@ -299,6 +299,10 @@
+         self.node.media_data()
+     }
+ 
++    fn view_transition_image(&self) -> Option<(webrender_api::ImageKey, f32, f32)> {
++        self.node.view_transition_image()
++    }
++
+     fn svg_data(&self) -> Option<SVGElementData<'dom>> {
+         self.node.svg_data()
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/lib.rs b/servo-script/lib.rs
 --- a/servo-script/lib.rs
 +++ b/servo-script/lib.rs

@@ -1,7 +1,22 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout-api/layout_node.rs b/servo-layout-api/layout_node.rs
+--- a/servo-layout-api/layout_node.rs
++++ b/servo-layout-api/layout_node.rs
+@@ -224,6 +224,11 @@
+     /// Return the [`HTMLMediaData`] for this node, if it is a media element.
+     fn media_data(&self) -> Option<HTMLMediaData>;
+ 
++    /// (kweb) The picture this node shows as its content, with the picture's width and
++    /// height in CSS pixels: for the elements that stand for `::view-transition-old()`
++    /// and `::view-transition-new()`.
++    fn view_transition_image(&self) -> Option<(webrender_api::ImageKey, f32, f32)>;
++
+     /// If this node is an iframe element, returns its browsing context ID. If this node is
+     /// not an iframe element, fails. Returns None if there is no nested browsing context.
+     fn iframe_browsing_context_id(&self) -> Option<BrowsingContextId>;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout-api/lib.rs b/servo-layout-api/lib.rs
 --- a/servo-layout-api/lib.rs
 +++ b/servo-layout-api/lib.rs
-@@ -293,6 +293,48 @@
+@@ -293,6 +293,52 @@
      }
  }
  
@@ -19,6 +34,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    pub captures: Vec<ViewTransitionCapture>,
 +    /// What is drawn over the page, the first lowest.
 +    pub groups: Vec<ViewTransitionGroup>,
++    /// The element that stands for `::view-transition`, the root of the transition's
++    /// tree of pseudo-elements. Its box is no part of the page's picture: it is drawn
++    /// after the page and over it.
++    pub layer: Option<style::dom::OpaqueNode>,
 +}
 +
 +/// A part of the page of which the renderer takes a picture as it draws it.
@@ -50,7 +69,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub trait LayoutFactory: Send + Sync {
      fn create(&self, config: LayoutConfig) -> Box<dyn Layout>;
  }
-@@ -369,6 +411,11 @@
+@@ -369,6 +415,18 @@
      /// Marks that this layout needs to produce a new display list for rendering updates.
      fn set_needs_new_display_list(&self);
  
@@ -59,10 +78,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// `None` when no transition is at work.
 +    fn set_view_transition(&self, transition: Option<ViewTransitionPaint>);
 +
++    /// (kweb) The style sheet a view transition gives its pseudo-elements, as the
++    /// user agent's (<https://drafts.csswg.org/css-view-transitions-1/#document-dynamic-view-transition-style-sheet>):
++    /// where each group is and how large, and the animations from the old state.
++    /// It takes the place of the one set before; `None` takes it away. It is in the
++    /// stylist from the next restyle on.
++    fn set_view_transition_style(&self, css: Option<String>);
++
      /// Returns the [`NodeRenderingType`] for this node and pseudo. This is used to determine
      /// if a node is being rendered, delegating its rendering, or not being rendered at all.
      fn node_rendering_type(
-@@ -391,6 +438,14 @@
+@@ -391,6 +449,14 @@
          exclude_transform_and_inline: bool,
      ) -> Option<Rect<Au, CSSPixel>>;
      fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec;
@@ -77,7 +103,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel>;
      fn query_current_css_zoom(&self, node: TrustedNodeAddress) -> f32;
      fn query_element_inner_outer_text(&self, node: TrustedNodeAddress) -> String;
-@@ -411,6 +466,16 @@
+@@ -411,6 +477,16 @@
          animation_timeline_value: f64,
      ) -> String;
  
@@ -94,7 +120,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_accesskit_node(&self, node: TrustedNodeAddress) -> Option<accesskit::Node>;
  
      fn query_resolved_font_style(
-@@ -584,7 +649,8 @@
+@@ -584,7 +660,8 @@
      Element(UntrustedNodeAddress, AxesOverflow),
  }
  
@@ -104,7 +130,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum QueryMsg {
      BoxArea,
      BoxAreas,
-@@ -614,7 +680,8 @@
+@@ -614,7 +691,8 @@
  /// Please do not add any other types of reflows. In general, all reflow should
  /// go through the *update the rendering* step of the HTML specification. Exceptions
  /// should have careful review.
@@ -114,7 +140,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum ReflowGoal {
      /// A reflow has been requesting by the *update the rendering* step of the HTML
      /// event loop. This nominally driven by the display's VSync.
-@@ -662,9 +729,77 @@
+@@ -662,9 +740,77 @@
      }
  }
  

@@ -735,17 +735,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  mod background;
  mod clip;
  mod conversions;
-@@ -96,6 +114,9 @@
+@@ -96,6 +114,12 @@
      LazyLock::new(|| AbsoluteColor::srgb_legacy(200, 200, 200, 1.0));
  
  pub(crate) struct DisplayListBuilder<'a> {
 +    /// (kweb) What a view transition has this display list do.
 +    view_transition: Option<&'a layout_api::ViewTransitionPaint>,
++    /// (kweb) Whether the transition's own layer is being painted now: it is passed
++    /// over where it is in the page and painted after it.
++    painting_view_transition_layer: bool,
 +
      /// The [`FragmentTree`] that we are building a display list for.
      fragment_tree: &'a FragmentTree,
  
-@@ -206,6 +227,7 @@
+@@ -206,6 +230,7 @@
          paint_timing_handler: &mut PaintTimingHandler,
          reflow_statistics: &mut ReflowStatistics,
          frame_focused: bool,
@@ -753,15 +756,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> BuiltDisplayList {
          // Build the rest of the display list which inclues all of the WebRender primitives.
          let paint_info = &mut stacking_context_tree.paint_info;
-@@ -236,6 +258,7 @@
+@@ -236,6 +261,8 @@
  
          let _span = profile_traits::trace_span!("DisplayListBuilder::build").entered();
          let mut builder = DisplayListBuilder {
 +            view_transition,
++            painting_view_transition_layer: false,
              fragment_tree,
              current_reference_frame_scroll_node_id: paint_info.root_reference_frame_id,
              webrender_display_list_builder: &mut webrender_display_list_builder,
-@@ -276,7 +299,37 @@
+@@ -276,7 +303,56 @@
              (0, 0), /* tag */
          );
  
@@ -796,10 +800,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            builder.wr().pop_stacking_context();
 +        }
 +        builder.paint_view_transition();
++        // The transition's tree of pseudo-elements, over the page and no part of its
++        // picture.
++        fn layer_in<'t>(
++            builder: &DisplayListBuilder<'_>,
++            stacking_context: &'t StackingContext,
++        ) -> Option<&'t StackingContext> {
++            if builder.is_view_transition_layer(stacking_context) {
++                return Some(stacking_context);
++            }
++            stacking_context
++                .children
++                .iter()
++                .find_map(|child| layer_in(builder, child))
++        }
++        if let Some(layer) = layer_in(&builder, &stacking_context_tree.root_stacking_context) {
++            builder.painting_view_transition_layer = true;
++            PaintTraversal::traverse(layer, &mut builder);
++            builder.painting_view_transition_layer = false;
++        }
          builder.paint_dom_inspector_highlight();
  
          webrender_display_list_builder.end().1
-@@ -286,6 +339,95 @@
+@@ -286,6 +362,106 @@
          self.webrender_display_list_builder
      }
  
@@ -870,6 +893,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        }
 +    }
 +
++    /// (kweb) Whether this is the stacking context of a view transition's layer.
++    fn is_view_transition_layer(&self, stacking_context: &StackingContext) -> bool {
++        let Some(layer) = self.view_transition.and_then(|transition| transition.layer) else {
++            return false;
++        };
++        stacking_context
++            .fragment()
++            .and_then(|fragment| fragment.base.tag)
++            .is_some_and(|tag| tag.node == layer)
++    }
++
 +    /// (kweb) The picture a view transition has taken of this box, if any.
 +    fn view_transition_capture(&self, fragment: &BoxFragment) -> Option<wr::SnapshotInfo> {
 +        let transition = self.view_transition?;
@@ -895,7 +929,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn pipeline_id(&self) -> wr::PipelineId {
          self.paint_info.pipeline_id
      }
-@@ -499,10 +641,13 @@
+@@ -499,10 +675,13 @@
          let mix_blend_mode;
          let mut filters: Vec<_>;
          let mut stacking_context_flags = StackingContextFlags::empty();
@@ -909,7 +943,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
                  mix_blend_mode = effects.mix_blend_mode.to_webrender();
  
-@@ -516,7 +661,8 @@
+@@ -516,7 +695,8 @@
  
                  // WebRender only uses the stacking context to apply certain effects. If we don't
                  // actually need to create a stacking context, just avoid creating one.
@@ -919,7 +953,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      effects.filter.0.is_empty() &&
                      effects.backdrop_filter.0.is_empty() &&
                      effects.opacity == 1.0 &&
-@@ -574,7 +720,7 @@
+@@ -574,7 +754,7 @@
              &[], // filter_datas
              wr::RasterSpace::Screen,
              stacking_context_flags,
@@ -928,7 +962,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          true
-@@ -1187,7 +1333,7 @@
+@@ -828,6 +1008,10 @@
+ }
+ 
+ impl PaintTraversalHandler for DisplayListBuilder<'_> {
++    fn skips_stacking_context(&self, stacking_context: &StackingContext) -> bool {
++        !self.painting_view_transition_layer && self.is_view_transition_layer(stacking_context)
++    }
++
+     /// A tuple composed of the number of real WebRender stacking contexts pushed
+     /// and the previous `Self::current_reference_frame_scroll_node_id` value of
+     /// the `DisplayListBuilder` when a stacking context was visited (or `None` if
+@@ -1187,7 +1371,7 @@
          }
  
          let parent_style = fragment.style();
@@ -937,7 +982,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Gecko gets the text bounding box based on the ink overflow bounds. Since
          // we don't need to calculate this yet (as we do not implement `contain:
          // paint`), we just need to make sure these boundaries are big enough to
-@@ -1338,10 +1484,17 @@
+@@ -1338,10 +1522,17 @@
  
              let (color, style, y_offset, height) = match text_decoration_line {
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
@@ -956,7 +1001,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1823,7 +1976,8 @@
+@@ -1823,7 +2014,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -966,7 +1011,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1924,9 +2078,152 @@
+@@ -1924,9 +2116,152 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -1119,7 +1164,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2255,8 +2552,17 @@
+@@ -2255,8 +2590,17 @@
              return;
          }
  
@@ -1139,7 +1184,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2421,7 +2727,10 @@
+@@ -2421,7 +2765,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -1154,7 +1199,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/paint_traversal.rs b/servo-layout/display_list/paint_traversal.rs
 --- a/servo-layout/display_list/paint_traversal.rs
 +++ b/servo-layout/display_list/paint_traversal.rs
-@@ -125,7 +125,7 @@
+@@ -42,6 +42,10 @@
+         state: &TraversalState,
+         stacking_context: &StackingContext,
+     ) {
++        // (kweb)
++        if self.handler.skips_stacking_context(stacking_context) {
++            return;
++        }
+         let old_outlines_length = self.outlines.len();
+         let state = state.push_stacking_context(stacking_context);
+         let stacking_context_state = self.handler.visit_stacking_context(stacking_context);
+@@ -125,7 +129,7 @@
          // > Step 6: For each of root’s in-flow, non-positioned, block-level descendants, in
          // > tree order, paint a block’s decorations given the descendant and canvas.
          let inner_state = state.push_box_fragment(root);
@@ -1163,7 +1219,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              saw_inline_level_or_replaced |=
                  self.traverse_block_level_descendants_decorations(&inner_state, child);
          }
-@@ -263,7 +263,7 @@
+@@ -263,7 +267,7 @@
                  }
  
                  let state_for_children = state.push_box_fragment(box_fragment);
@@ -1172,7 +1228,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      saw_inline_level_or_replaced |= self
                          .traverse_block_level_descendants_decorations(&state_for_children, child);
                  }
-@@ -328,7 +328,7 @@
+@@ -328,7 +332,7 @@
          }
  
          let inner_state = state.push_box_fragment(fragment);
@@ -1181,7 +1237,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              self.traverse_line_boxes_and_replaced(
                  &inner_state,
                  child,
-@@ -479,7 +479,7 @@
+@@ -479,7 +483,7 @@
          // Note: This is handled via recursion into `paint_a_fragment_in_a_line_box`.
          } else {
              let state = state.push_box_fragment(box_fragment);
@@ -1190,7 +1246,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  self.traverse_fragment_in_a_line_box(&state, child, line_box_rect);
              }
          }
-@@ -628,12 +628,27 @@
+@@ -532,6 +536,11 @@
+ pub(crate) trait PaintTraversalHandler {
+     type StackingContextState;
+ 
++    /// (kweb) Whether this stacking context, with all in it, is passed over.
++    fn skips_stacking_context(&self, _stacking_context: &StackingContext) -> bool {
++        false
++    }
++
+     fn visit_stacking_context(
+         &mut self,
+         stacking_context: &StackingContext,
+@@ -628,12 +637,27 @@
              &TextDecorationLine::NONE => propagated_text_decorations,
              line => {
                  let mut new_vector = (*propagated_text_decorations).clone();
@@ -2088,18 +2156,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      process_box_area_request, process_box_areas_request, process_client_rect_request,
      process_containing_block_descendant_query, process_containing_block_query,
      process_current_css_zoom_query, process_effective_overflow_query,
-@@ -182,6 +183,10 @@
+@@ -182,6 +183,15 @@
      /// layout trees remain the same.
      need_new_display_list: Cell<bool>,
  
 +    /// (kweb) What a view transition has the display lists do, see
 +    /// [`layout_api::ViewTransitionPaint`].
 +    view_transition: RefCell<Option<layout_api::ViewTransitionPaint>>,
++    /// (kweb) The style sheet of the view transition at work, as text; whether it was
++    /// set since the stylist last took it; and the sheet the stylist has.
++    view_transition_css: RefCell<Option<String>>,
++    view_transition_css_changed: Cell<bool>,
++    view_transition_stylesheet: Option<DocumentStyleSheet>,
 +
      /// Whether or not cumulative containing blocks offsets have been set into the
      /// [`FragmentTree`]. This typically happens during [`StackingContextTree`]
      /// construction, but if a layout query needs these value beforehand, they are
-@@ -223,6 +228,21 @@
+@@ -223,6 +233,21 @@
      /// If this changed, then we need to create a new display list.
      previously_highlighted_dom_node: Cell<Option<OpaqueNode>>,
  
@@ -2121,7 +2194,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Handler for all Paint Timings
      paint_timing_handler: RefCell<Option<PaintTimingHandler>>,
  
-@@ -263,6 +283,7 @@
+@@ -263,6 +288,7 @@
  
  impl Drop for LayoutThread {
      fn drop(&mut self) {
@@ -2129,7 +2202,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let (keys, instance_keys) = self
              .font_context
              .collect_unused_webrender_resources(true /* all */);
-@@ -442,6 +463,31 @@
+@@ -442,6 +468,31 @@
      /// Get a `Vec` of bounding boxes of this node's `Fragment`s specific area in the coordinate space of
      /// the Document. This is used to implement `getClientRects()`.
      ///
@@ -2161,7 +2234,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// See <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>.
      #[servo_tracing::instrument(skip_all)]
      fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec {
-@@ -563,6 +609,38 @@
+@@ -563,6 +614,38 @@
          })
      }
  
@@ -2200,7 +2273,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[servo_tracing::instrument(skip_all)]
      fn query_resolved_font_style(
          &self,
-@@ -795,6 +873,14 @@
+@@ -795,6 +878,22 @@
          self.need_new_display_list.set(true);
      }
  
@@ -2212,18 +2285,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        }
 +    }
 +
++    fn set_view_transition_style(&self, css: Option<String>) {
++        let mut current = self.view_transition_css.borrow_mut();
++        if *current != css {
++            *current = css;
++            self.view_transition_css_changed.set(true);
++        }
++    }
++
      /// <https://drafts.css-houdini.org/css-properties-values-api-1/#the-registerproperty-function>
      fn stylist_mut(&mut self) -> &mut Stylist {
          &mut self.stylist
-@@ -904,6 +990,7 @@
+@@ -904,6 +1003,10 @@
              device_has_changed: false,
              need_containing_block_calculation: Cell::new(false),
              need_new_display_list: Cell::new(false),
 +            view_transition: Default::default(),
++            view_transition_css: Default::default(),
++            view_transition_css_changed: Cell::new(false),
++            view_transition_stylesheet: None,
              need_new_stacking_context_tree: Cell::new(false),
              box_tree: Default::default(),
              fragment_tree: Default::default(),
-@@ -913,6 +1000,12 @@
+@@ -913,6 +1016,12 @@
              resolved_images_cache: Default::default(),
              debug: opts::get().debug.clone(),
              previously_highlighted_dom_node: Cell::new(None),
@@ -2236,7 +2320,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              paint_timing_handler: Default::default(),
              pending_container_timing_records: Default::default(),
              user_stylesheets: config.user_stylesheets,
-@@ -937,7 +1030,8 @@
+@@ -937,7 +1046,8 @@
              stylist: &self.stylist,
              options: GLOBAL_STYLE_DATA.options.clone(),
              guards,
@@ -2246,7 +2330,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
-@@ -1146,11 +1240,36 @@
+@@ -1146,11 +1256,36 @@
                  accessibility_damage.as_mut(),
              );
  
@@ -2287,7 +2371,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          if self.handle_update_scroll_node_request(&reflow_request) {
              reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
-@@ -1187,6 +1306,8 @@
+@@ -1187,6 +1322,8 @@
              .unwrap_or_default();
  
          Some(ReflowResult {
@@ -2296,7 +2380,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              reflow_phases_run,
              pending_images,
              pending_rasterization_images,
-@@ -1203,6 +1324,48 @@
+@@ -1203,6 +1340,48 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -2345,7 +2429,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
-@@ -1351,6 +1514,7 @@
+@@ -1245,6 +1424,33 @@
+             self.have_added_user_agent_stylesheets = true;
+         }
+ 
++        // (kweb) The style sheet of a view transition, one more of the user agent's.
++        if self.view_transition_css_changed.replace(false) {
++            if let Some(old) = self.view_transition_stylesheet.take() {
++                self.stylist.remove_stylesheet(old, guards.ua_or_user);
++            }
++            if let Some(css) = self.view_transition_css.borrow().as_ref() {
++                let shared_lock = &document.shared_style_locks().ua_or_user;
++                let url = Url::parse("chrome://resources/view-transition.css")
++                    .expect("a fixed address");
++                let stylesheet = DocumentStyleSheet(ServoArc::new(Stylesheet::from_bytes(
++                    css.as_bytes(),
++                    url.into(),
++                    None,
++                    None,
++                    Origin::UserAgent,
++                    ServoArc::new(shared_lock.wrap(MediaList::empty())),
++                    shared_lock.clone(),
++                    None,
++                    None,
++                    QuirksMode::NoQuirks,
++                )));
++                self.stylist
++                    .append_stylesheet(stylesheet.clone(), guards.ua_or_user);
++                self.view_transition_stylesheet = Some(stylesheet);
++            }
++        }
++
+         if reflow_request.stylesheets_changed() {
+             self.stylist
+                 .force_stylesheet_origins_dirty(Origin::Author.into());
+@@ -1351,6 +1557,7 @@
              parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
              parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
              device_size: reflow_request.viewport_details.device_size.cast_unit(),
@@ -2353,7 +2471,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let restyle = reflow_request
-@@ -1415,6 +1579,27 @@
+@@ -1415,6 +1622,27 @@
              }
          };
  
@@ -2381,7 +2499,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if damage.contains(LayoutDamage::RebuildStackingContextTree) {
              self.need_new_stacking_context_tree.set(true);
          }
-@@ -1643,6 +1828,7 @@
+@@ -1643,6 +1871,7 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
@@ -2389,7 +2507,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
-@@ -2002,6 +2188,16 @@
+@@ -2002,6 +2231,16 @@
          }
      }
  
@@ -2958,7 +3076,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/replaced.rs b/servo-layout/replaced.rs
 --- a/servo-layout/replaced.rs
 +++ b/servo-layout/replaced.rs
-@@ -227,6 +227,17 @@
+@@ -198,6 +198,16 @@
+                     natural_size_in_dots
+                         .map_or_else(NaturalSizes::empty, NaturalSizes::from_natural_size_in_dots),
+                 )
++            } else if let Some((image_key, width, height)) = node.view_transition_image() {
++                // (kweb) A picture a view transition took: drawn as a video's frame is,
++                // by its key, with the size of what the picture is of.
++                (
++                    ReplacedContentKind::Video(VideoInfo {
++                        image_key: Some(image_key),
++                        poster_or_src_url: None,
++                    }),
++                    NaturalSizes::from_width_and_height(width, height),
++                )
+             } else if let Some(svg_data) = node.as_svg() {
+                 Self::svg_kind_size(svg_data, context, node)
+             } else if node
+@@ -227,6 +237,17 @@
                  .handle_animated_image(node.opaque(), image.clone());
          }
  
@@ -3201,7 +3336,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
  *|*::-servo-anonymous-box {
    unicode-bidi: inherit;
-@@ -564,3 +567,21 @@
+@@ -564,3 +567,79 @@
  *::selection {
    background: rgba(176, 214, 255, 1.0);
  }
@@ -3222,4 +3357,62 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 + */
 +:root {
 +  view-transition-name: root;
++}
++
++/*
++ * (kweb) The tree of pseudo-elements a view transition is drawn with, as the standard
++ * styles it (the same section). What differs from one transition to the next, where
++ * a group is and which animations it has, is in a sheet made for each transition.
++ */
++:root::view-transition {
++  position: fixed;
++  inset: 0;
++  /* (Nothing in this tree is to be clicked: what is under it is, when it is gone.) */
++  pointer-events: none;
++}
++
++:root::view-transition-group(*) {
++  position: absolute;
++  top: 0;
++  left: 0;
++  animation-duration: 0.25s;
++  animation-fill-mode: both;
++}
++
++:root::view-transition-image-pair(*) {
++  position: absolute;
++  inset: 0;
++}
++
++:root::view-transition-old(*),
++:root::view-transition-new(*) {
++  position: absolute;
++  inset-block-start: 0;
++  inline-size: 100%;
++  block-size: auto;
++}
++
++:root::view-transition-image-pair(*),
++:root::view-transition-old(*),
++:root::view-transition-new(*) {
++  animation-duration: inherit;
++  animation-fill-mode: inherit;
++  animation-delay: inherit;
++  animation-timing-function: inherit;
++  animation-iteration-count: inherit;
++  animation-direction: inherit;
++  animation-play-state: inherit;
++}
++
++@keyframes -ua-view-transition-fade-out {
++  to { opacity: 0; }
++}
++
++@keyframes -ua-view-transition-fade-in {
++  from { opacity: 0; }
++}
++
++@keyframes -ua-mix-blend-mode-plus-lighter {
++  from { mix-blend-mode: plus-lighter; }
++  to { mix-blend-mode: plus-lighter; }
 +}

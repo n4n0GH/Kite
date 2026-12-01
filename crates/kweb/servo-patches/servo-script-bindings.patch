@@ -137,10 +137,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'HTMLInputElement': {
-@@ -900,6 +969,28 @@
-     'cx': ['GetKeyframes', 'SetKeyframes']
+@@ -897,7 +966,29 @@
  },
  
+ 'KeyframeEffect': {
+-    'cx': ['GetKeyframes', 'SetKeyframes']
++    'cx': ['GetKeyframes', 'SetKeyframes', 'SetPseudoElement']
++},
++
 +'AnimationTimeline': {
 +    'cx': ['GetCurrentTime', 'GetDuration'],
 +},
@@ -161,11 +165,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +'Animation': {
 +    'cx': ['GetCurrentTime', 'SetTimeline', 'SetEffect', 'SetStartTime', 'SetCurrentTime', 'SetPlaybackRate', 'UpdatePlaybackRate', 'Cancel', 'Finish', 'Play', 'Pause', 'Reverse', 'CommitStyles'],
 +    'cx_no_gc': ['Ready', 'Finished'],
-+},
-+
+ },
+ 
  'LargestContentfulPaint': {
-     'cx': ['PaintTime', 'GetPresentationTime', 'LoadTime', 'RenderTime'],
-     'no_gc': ['GetElement', 'Id'],
 @@ -935,6 +1026,10 @@
      'cx': ['GetMetadata'],
  },
