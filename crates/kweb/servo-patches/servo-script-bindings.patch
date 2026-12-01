@@ -95,7 +95,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['SetSelectorText'],
  },
  
-@@ -380,7 +446,7 @@
+@@ -262,6 +328,7 @@
+ 'Document': {
+     'additionalTraits': ["crate::interfaces::DocumentHelpers"],
+     'cx': [
++        'StartViewTransition',
+         'AdoptNode',
+         'Anchors',
+         'Append',
+@@ -380,7 +447,7 @@
      'cx': ['FromRect', 'FromQuad', 'GetBounds'],
  },
  'DOMRect': {
@@ -104,7 +112,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  'DOMRectReadOnly': {
      'cx': ['FromRect'],
-@@ -396,6 +462,7 @@
+@@ -396,6 +463,7 @@
  
  'Element': {
      'cx': [
@@ -112,7 +120,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'After',
          'Animate',
          'Append',
-@@ -694,6 +761,7 @@
+@@ -694,6 +762,7 @@
  
  'HTMLElement': {
      'cx': [
@@ -120,7 +128,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -730,7 +798,7 @@
+@@ -730,7 +799,7 @@
  },
  
  'HTMLImageElement': {
@@ -129,7 +137,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'HTMLInputElement': {
-@@ -900,6 +968,23 @@
+@@ -900,6 +969,28 @@
      'cx': ['GetKeyframes', 'SetKeyframes']
  },
  
@@ -139,6 +147,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +'ScrollTimeline': {
 +    'cx': ['GetSource'],
++},
++
++'ViewTransition': {
++    'cx': ['SkipTransition'],
++    'cx_no_gc': ['UpdateCallbackDone', 'Ready', 'Finished'],
 +},
 +
 +'ViewTimeline': {
@@ -153,7 +166,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'LargestContentfulPaint': {
      'cx': ['PaintTime', 'GetPresentationTime', 'LoadTime', 'RenderTime'],
      'no_gc': ['GetElement', 'Id'],
-@@ -935,6 +1020,10 @@
+@@ -935,6 +1026,10 @@
      'cx': ['GetMetadata'],
  },
  
@@ -164,7 +177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -989,7 +1078,40 @@
+@@ -989,7 +1084,40 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -205,7 +218,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1204,8 +1326,12 @@
+@@ -1204,8 +1332,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -219,7 +232,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1472,6 +1598,7 @@
+@@ -1472,6 +1604,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -2137,6 +2150,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  readonly attribute Element subject;
 +  readonly attribute CSSNumericValue? startOffset;
 +  readonly attribute CSSNumericValue? endOffset;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ViewTransition.webidl b/servo-script-bindings/webidls/ViewTransition.webidl
+--- a/servo-script-bindings/webidls/ViewTransition.webidl
++++ b/servo-script-bindings/webidls/ViewTransition.webidl
+@@ -0,0 +1,36 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.csswg.org/css-view-transitions-2/#viewtransition
++// (kweb)
++callback ViewTransitionUpdateCallback = Promise<any> ();
++
++dictionary StartViewTransitionOptions {
++  // (Both may be null in the standard; here they are given or left out.)
++  ViewTransitionUpdateCallback update;
++  sequence<DOMString> types;
++};
++
++[Exposed=Window]
++interface ViewTransition {
++  readonly attribute Promise<undefined> updateCallbackDone;
++  readonly attribute Promise<undefined> ready;
++  readonly attribute Promise<undefined> finished;
++  undefined skipTransition();
++  [SameObject] readonly attribute ViewTransitionTypeSet types;
++};
++
++// https://drafts.csswg.org/css-view-transitions-2/#viewtransitiontypeset
++[Exposed=Window]
++interface ViewTransitionTypeSet {
++  setlike<DOMString>;
++};
++
++// https://drafts.csswg.org/css-view-transitions-2/#additions-to-document-api
++partial interface Document {
++  ViewTransition startViewTransition(
++    optional (ViewTransitionUpdateCallback or StartViewTransitionOptions) callbackOptions = {}
++  );
++  readonly attribute ViewTransition? activeViewTransition;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Window.webidl b/servo-script-bindings/webidls/Window.webidl
 --- a/servo-script-bindings/webidls/Window.webidl

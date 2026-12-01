@@ -1,0 +1,17 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/painter.rs b/servo-paint/painter.rs
+--- a/servo-paint/painter.rs
++++ b/servo-paint/painter.rs
+@@ -1172,6 +1172,13 @@
+                     self.frame_delayer.delete_image(key);
+                     self.animation_image_cache.remove(&key);
+                 },
++                // (kweb)
++                ImageUpdate::AddSnapshotImage(key) => {
++                    txn.add_snapshot_image(webrender_api::SnapshotImageKey(key));
++                },
++                ImageUpdate::DeleteSnapshotImage(key) => {
++                    txn.delete_snapshot_image(webrender_api::SnapshotImageKey(key));
++                },
+                 ImageUpdate::UpdateImage(key, desc, data, epoch) => {
+                     if let Some(epoch) = epoch {
+                         self.frame_delayer.update_image(key, epoch);

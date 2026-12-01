@@ -8331,26 +8331,43 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document.rs b/servo-script/dom/document/document.rs
 --- a/servo-script/dom/document/document.rs
 +++ b/servo-script/dom/document/document.rs
-@@ -409,6 +409,9 @@
+@@ -122,6 +122,7 @@
+ use crate::dom::bindings::codegen::Bindings::XPathNSResolverBinding::XPathNSResolver;
+ use crate::dom::bindings::codegen::UnionTypes::{
+     BooleanOrImportNodeOptions, NodeOrString, StringOrElementCreationOptions, TrustedHTMLOrString,
++    ViewTransitionUpdateCallbackOrStartViewTransitionOptions,
+ };
+ use crate::dom::bindings::domname::{
+     self, is_valid_attribute_local_name, is_valid_element_local_name, namespace_from_domstring,
+@@ -409,6 +410,11 @@
          /// one more rendering update possibility after this happens, so that any potential screenshot
          /// reflects the up-to-date contents.
          const FontReadyPromiseFulfilled = 1 << 2;
 +        /// (kweb) An animation that a scroll moves has come to be, or is at another
 +        /// place now that the page is laid out: it is to be drawn there.
 +        const ScrollDrivenAnimationMoved = 1 << 3;
++        /// (kweb) A view transition has a step to take at the next frame.
++        const ViewTransition = 1 << 4;
      }
  }
  
-@@ -582,6 +585,8 @@
+@@ -582,6 +588,15 @@
      throw_on_dynamic_markup_insertion_counter: Cell<u64>,
      /// <https://html.spec.whatwg.org/multipage/#page-showing>
      page_showing: Cell<bool>,
 +    /// (kweb) <https://html.spec.whatwg.org/multipage/#has-been-revealed>
 +    has_been_revealed: Cell<bool>,
++    /// (kweb) <https://drafts.csswg.org/css-view-transitions-1/#document-active-view-transition>
++    active_view_transition: MutNullableDom<crate::dom::viewtransition::ViewTransition>,
++    /// (kweb) Keys of pictures that view transitions are done with, each with the
++    /// number of frames to go until it is given up.
++    #[no_trace]
++    #[ignore_malloc_size_of = "small"]
++    stale_view_transition_keys: DomRefCell<Vec<(webrender_api::ImageKey, u8)>>,
      /// Whether the document is salvageable.
      salvageable: Cell<bool>,
      /// Whether the document was aborted with an active parser
-@@ -737,6 +742,14 @@
+@@ -737,6 +752,14 @@
      /// All websockets created that are associated with this document.
      websockets: DOMTracker<WebSocket>,
  
@@ -8365,7 +8382,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#playing-the-media-resource>
      /// Active media elements that are kept alive while playing or eligible for autoplay.
      active_media_elements: DomRefCell<FxHashSet<Dom<HTMLMediaElement>>>,
-@@ -2832,7 +2845,11 @@
+@@ -2832,7 +2855,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -8377,15 +8394,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -4318,6 +4335,7 @@
+@@ -4318,6 +4345,9 @@
              tti_window: DomRefCell::new(InteractiveWindow::default()),
              throw_on_dynamic_markup_insertion_counter: Cell::new(0),
              page_showing: Cell::new(false),
 +            has_been_revealed: Cell::new(false),
++            active_view_transition: Default::default(),
++            stale_view_transition_keys: Default::default(),
              salvageable: Cell::new(true),
              active_parser_was_aborted: Cell::new(false),
              fired_unload: Cell::new(false),
-@@ -4366,6 +4384,8 @@
+@@ -4366,6 +4396,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -8394,7 +8413,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4807,6 +4827,25 @@
+@@ -4807,6 +4839,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -8420,7 +8439,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +4864,9 @@
+@@ -4825,6 +4876,9 @@
              return;
          }
  
@@ -8430,7 +8449,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5194,14 @@
+@@ -5152,6 +5206,14 @@
              .current_time_in_seconds()
      }
  
@@ -8445,7 +8464,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5265,9 @@
+@@ -5215,6 +5277,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -8455,7 +8474,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +5543,29 @@
+@@ -5490,6 +5555,96 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -8482,10 +8501,77 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        window.dispatch_event_with_target_override(cx, event);
 +    }
 +
++    /// (kweb) The view transition that is at work, if any.
++    pub(crate) fn active_view_transition(
++        &self,
++    ) -> Option<DomRoot<crate::dom::viewtransition::ViewTransition>> {
++        self.active_view_transition.get()
++    }
++
++    pub(crate) fn view_transition_is_done(
++        &self,
++        no_gc: &NoGC,
++        transition: &crate::dom::viewtransition::ViewTransition,
++    ) {
++        if self
++            .active_view_transition
++            .get()
++            .is_some_and(|active| &*active == transition)
++        {
++            self.active_view_transition.set(None);
++            if let Some(root) = self.GetDocumentElement() {
++                root.set_state(no_gc, stylo_dom::ElementState::ACTIVE_VIEW_TRANSITION, false);
++            }
++        }
++    }
++
++    pub(crate) fn give_up_view_transition_keys(&self, keys: Vec<webrender_api::ImageKey>) {
++        self.stale_view_transition_keys
++            .borrow_mut()
++            .extend(keys.into_iter().map(|key| (key, 2)));
++    }
++
++    /// <https://drafts.csswg.org/css-view-transitions-1/#perform-pending-transition-operations>
++    pub(crate) fn perform_pending_view_transition_operations(&self, cx: &mut JSContext) {
++        // Pictures that no display list names any more go back to the renderer.
++        let given_up: Vec<webrender_api::ImageKey> = {
++            let mut stale = self.stale_view_transition_keys.borrow_mut();
++            for (_, frames) in stale.iter_mut() {
++                *frames = frames.saturating_sub(1);
++            }
++            let given_up = stale
++                .iter()
++                .filter(|(_, frames)| *frames == 0)
++                .map(|(key, _)| *key)
++                .collect();
++            stale.retain(|(_, frames)| *frames > 0);
++            if !stale.is_empty() {
++                self.add_rendering_update_reason(RenderingUpdateReason::ViewTransition);
++            }
++            given_up
++        };
++        for key in given_up {
++            self.window().paint_api().update_images(
++                key.into(),
++                [paint_api::ImageUpdate::DeleteSnapshotImage(key)].into(),
++            );
++        }
++        if let Some(transition) = self.active_view_transition.get() {
++            transition.perform_pending_operations(cx);
++        }
++    }
++
++    /// Whether the page is held as it is for a view transition's callback.
++    pub(crate) fn rendering_suppressed_for_view_transition(&self) -> bool {
++        self.active_view_transition
++            .get()
++            .is_some_and(|transition| transition.suppresses_rendering())
++    }
++
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6121,9 @@
+@@ -6045,7 +6200,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -8496,10 +8582,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -7469,6 +7547,12 @@
+@@ -7469,6 +7626,52 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
++
++    /// <https://drafts.csswg.org/css-view-transitions-2/#dom-document-startviewtransition>
++    fn StartViewTransition(
++        &self,
++        cx: &mut JSContext,
++        callback_options: ViewTransitionUpdateCallbackOrStartViewTransitionOptions,
++    ) -> DomRoot<crate::dom::viewtransition::ViewTransition> {
++        let (callback, types) = match callback_options {
++            ViewTransitionUpdateCallbackOrStartViewTransitionOptions::ViewTransitionUpdateCallback(
++                callback,
++            ) => (Some(callback.to_traced()), vec![]),
++            ViewTransitionUpdateCallbackOrStartViewTransitionOptions::StartViewTransitionOptions(
++                options,
++            ) => (
++                options.update.clone(),
++                options.types.clone().unwrap_or_default(),
++            ),
++        };
++        let transition = crate::dom::viewtransition::ViewTransition::new(cx, self, callback, types);
++        // One at a time: an earlier one that is still at work is given up.
++        if let Some(active) = self.active_view_transition.get() {
++            active.skip(cx, Error::Abort(None));
++        }
++        self.active_view_transition.set(Some(&transition));
++        // `:active-view-transition` holds of the root element from here on.
++        if let Some(root) = self.GetDocumentElement() {
++            root.set_state(cx.no_gc(), stylo_dom::ElementState::ACTIVE_VIEW_TRANSITION, true);
++        }
++        // > If document's visibility state is "hidden", then skip transition.
++        if self.visibility_state.get() == DocumentVisibilityState::Hidden {
++            transition.skip(cx, Error::InvalidState(Some("The page is hidden".into())));
++        }
++        self.add_rendering_update_reason(RenderingUpdateReason::ViewTransition);
++        transition
++    }
++
++    /// <https://drafts.csswg.org/css-view-transitions-2/#dom-document-activeviewtransition>
++    fn GetActiveViewTransition(&self) -> Option<DomRoot<crate::dom::viewtransition::ViewTransition>> {
++        self.active_view_transition.get()
++    }
 +
 +    /// (kweb) <https://drafts.csswg.org/web-animations-1/#dom-documentorshadowroot-getanimations>:
 +    /// the animations scripts have made in this document.
@@ -12075,6 +12201,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod values;
  pub(crate) mod visualviewport;
  pub(crate) mod wakelock;
+@@ -361,6 +362,8 @@
+ pub(crate) use self::webrtc::*;
+ pub(crate) mod webvtt;
+ pub(crate) use self::webvtt::*;
++pub(crate) mod viewtransition;
++pub(crate) mod viewtransitiontypeset;
+ pub(crate) mod window;
+ pub(crate) use self::window::*;
+ pub(crate) mod workers;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/nodeiterator.rs b/servo-script/dom/node/nodeiterator.rs
 --- a/servo-script/dom/node/nodeiterator.rs
 +++ b/servo-script/dom/node/nodeiterator.rs
@@ -14734,6 +14869,804 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // If the value provided for the url argument is not a Blob URL OR
          // if the value provided for the url argument does not have an entry in the Blob URL Store,
          // this method call does nothing. User agents may display a message on the error console.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/viewtransition.rs b/servo-script/dom/viewtransition.rs
+--- a/servo-script/dom/viewtransition.rs
++++ b/servo-script/dom/viewtransition.rs
+@@ -0,0 +1,698 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) View transitions within a document
++//! (<https://drafts.csswg.org/css-view-transitions-1/>): `document.startViewTransition()`.
++//!
++//! A page that changes what it shows can have the change drawn as a going-over: what
++//! was there fades out as what is there now fades in, and the parts that have the same
++//! `view-transition-name` before and after move and grow from their old place and size
++//! to their new ones.
++//!
++//! How it goes, each step at a frame of the page (`Document::
++//! perform_pending_view_transition_operations`):
++//!
++//! 1. The renderer takes pictures of the page and of every named element as they
++//!    are (`layout_api::ViewTransitionPaint`).
++//! 2. The page's callback is called, and nothing new is drawn until what it returns
++//!    has settled (or four seconds have passed).
++//! 3. The named elements are looked up again. From now on the renderer takes pictures
++//!    of them with every frame in place of drawing them, and for a quarter of a
++//!    second the old and the new pictures are drawn over the page, each pair going
++//!    from the old place to the new one, the old fading out, the new fading in.
++//! 4. The pictures are given up, and `finished` resolves.
++//!
++//! Not done: the tree of pseudo-elements (`::view-transition-group()` and its like)
++//! with which a page gives a transition animations of its own. Those selectors are not
++//! read, so that a page's rules for them are dropped and the going-over is always the
++//! standard's default one. `view-transition-class`, nested groups and transitions
++//! from one document to the next are not there either.
++
++use std::cell::Cell;
++use std::time::{Duration, Instant};
++
++use dom_struct::dom_struct;
++use euclid::default::{Point2D, Rect, Size2D};
++use js::context::JSContext;
++use js::realm::CurrentRealm;
++use js::rust::HandleValue;
++use layout_api::{
++    ViewTransitionCapture, ViewTransitionGroup, ViewTransitionPaint, ViewTransitionPicture,
++};
++use paint_api::ImageUpdate;
++use script_bindings::callback::ExceptionHandling;
++use script_bindings::cell::DomRefCell;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++use style::dom::OpaqueNode;
++use style_traits::ToCss;
++use webrender_api::ImageKey;
++
++use crate::dom::bindings::callback::TracedCallback;
++use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
++use crate::dom::bindings::codegen::Bindings::ViewTransitionBinding::{
++    ViewTransitionMethods, ViewTransitionUpdateCallback,
++};
++use crate::dom::bindings::error::Error;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::refcounted::Trusted;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::document::{Document, RenderingUpdateReason};
++use crate::dom::element::Element;
++use crate::dom::iterators::ShadowIncluding;
++use crate::dom::node::Node;
++use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
++use crate::dom::promisenativehandler::{Callback, PromiseNativeHandler};
++use crate::dom::viewtransitiontypeset::ViewTransitionTypeSet;
++use crate::dom::window::Window;
++use crate::event_loop::timers::OneshotTimerCallback;
++use crate::realms::enter_auto_realm;
++
++/// How long the default going-over takes. (`KWEB_VIEW_TRANSITION_MS` in the
++/// environment sets another length: for tests that look at a transition half way.)
++fn duration() -> Duration {
++    static DURATION: std::sync::LazyLock<Duration> = std::sync::LazyLock::new(|| {
++        std::env::var("KWEB_VIEW_TRANSITION_MS")
++            .ok()
++            .and_then(|text| text.parse().ok())
++            .map_or(Duration::from_millis(250), Duration::from_millis)
++    });
++    *DURATION
++}
++/// How long a page's callback may take before the transition is given up.
++const TIMEOUT: Duration = Duration::from_secs(4);
++
++#[derive(Clone, Copy, JSTraceable, MallocSizeOf, PartialEq)]
++enum Phase {
++    /// Made, and waiting for a frame to take the old pictures at.
++    PendingCapture,
++    /// The pictures of the named elements are being taken with this frame; that of
++    /// the page follows with the next.
++    CapturingParts,
++    /// The old pictures are being taken with this frame; the callback is to be called.
++    Captured,
++    /// The callback has been called and what it returned has not settled.
++    CallbackRunning,
++    /// The page is as it is to be: the new state can be looked at.
++    CallbackDone,
++    /// The pictures are going over.
++    Animating,
++    Done,
++}
++
++/// One named part of the page.
++#[derive(Clone)]
++struct Part {
++    name: String,
++    /// Its picture and where it was, before.
++    old: Option<(ImageKey, Rect<f32>)>,
++    /// Which element that was (none for the page as a whole).
++    old_node: Option<OpaqueNode>,
++    /// Its picture and where it is, after; with which element that is (none for the
++    /// page as a whole) and where in `new_elements` it is kept.
++    new: Option<(ImageKey, Rect<f32>, Option<OpaqueNode>, Option<usize>)>,
++}
++
++/// <https://drafts.csswg.org/css-view-transitions-1/#viewtransition>
++#[dom_struct]
++pub(crate) struct ViewTransition {
++    reflector_: Reflector,
++    document: Dom<Document>,
++    callback: DomRefCell<Option<TracedCallback<ViewTransitionUpdateCallback>>>,
++    phase: Cell<Phase>,
++    update_callback_done: TracedPromise,
++    ready: TracedPromise,
++    finished: TracedPromise,
++    types: Dom<ViewTransitionTypeSet>,
++    #[no_trace]
++    #[ignore_malloc_size_of = "small"]
++    parts: DomRefCell<Vec<Part>>,
++    /// The named elements of the new state.
++    new_elements: DomRefCell<Vec<Dom<Element>>>,
++    started: Cell<Option<Instant>>,
++    /// Whether the transition was given up: its pictures are not shown (any more).
++    skipped: Cell<bool>,
++    /// How large the viewport was when the old pictures were taken. A transition does
++    /// not outlast a change of it: the old pictures are of another size of page.
++    #[no_trace]
++    viewport: Cell<Size2D<f32>>,
++}
++
++/// What follows when the promise that a page's callback returned settles.
++#[derive(JSTraceable, MallocSizeOf)]
++struct CallbackSettled {
++    transition: Trusted<ViewTransition>,
++    fulfilled: bool,
++}
++
++impl Callback for CallbackSettled {
++    fn callback(&self, cx: &mut CurrentRealm, value: HandleValue) {
++        self.transition
++            .root()
++            .callback_settled(cx, self.fulfilled, value);
++    }
++}
++
++/// The default timing of a transition, `ease`: the cubic Bézier curve through
++/// (0.25, 0.1) and (0.25, 1).
++fn ease(time: f64) -> f64 {
++    let (x1, y1, x2, y2) = (0.25, 0.1, 0.25, 1.0);
++    let curve = |t: f64, a: f64, b: f64| {
++        3.0 * (1.0 - t) * (1.0 - t) * t * a + 3.0 * (1.0 - t) * t * t * b + t * t * t
++    };
++    // The curve's parameter for this time, by halving.
++    let (mut low, mut high) = (0.0, 1.0);
++    for _ in 0..24 {
++        let middle = (low + high) / 2.0;
++        if curve(middle, x1, x2) < time {
++            low = middle;
++        } else {
++            high = middle;
++        }
++    }
++    curve((low + high) / 2.0, y1, y2)
++}
++
++impl ViewTransition {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        document: &Document,
++        callback: Option<TracedCallback<ViewTransitionUpdateCallback>>,
++        types: Vec<DOMString>,
++    ) -> DomRoot<ViewTransition> {
++        let global = document.window().upcast();
++        let types = ViewTransitionTypeSet::new(cx, document.window(), types);
++        let update_callback_done = Promise::new(cx, global).to_traced();
++        let ready = Promise::new(cx, global).to_traced();
++        let finished = Promise::new(cx, global).to_traced();
++        reflect_dom_object(
++            cx,
++            Box::new(ViewTransition {
++                reflector_: Reflector::new(),
++                document: Dom::from_ref(document),
++                callback: DomRefCell::new(callback),
++                phase: Cell::new(Phase::PendingCapture),
++                update_callback_done,
++                ready,
++                finished,
++                types: Dom::from_ref(&*types),
++                parts: Default::default(),
++                new_elements: Default::default(),
++                started: Cell::new(None),
++                skipped: Cell::new(false),
++                viewport: Cell::new(Size2D::zero()),
++            }),
++            global,
++        )
++    }
++
++    fn window(&self) -> DomRoot<Window> {
++        DomRoot::from_ref(self.document.window())
++    }
++
++    /// Whether the page is not to be drawn anew for now: from when the old pictures
++    /// were taken until the page's callback is through.
++    pub(crate) fn suppresses_rendering(&self) -> bool {
++        self.phase.get() == Phase::CallbackRunning && !self.skipped.get()
++    }
++
++    /// The elements with a `view-transition-name`, the root element first: their
++    /// names, where they are in the viewport, and the elements (none for the root,
++    /// which stands for the page as a whole).
++    fn named_parts(&self, cx: &mut JSContext) -> Result<Vec<(String, Rect<f32>, Option<DomRoot<Element>>)>, Error> {
++        let window = self.window();
++        let Some(root) = self.document.GetDocumentElement() else {
++            return Ok(vec![]);
++        };
++        // (Asking for a box has the page laid out as it is now.)
++        let _ = root.upcast::<Node>().border_box(cx);
++        let mut parts: Vec<(String, Rect<f32>, Option<DomRoot<Element>>)> = vec![];
++        for node in root.upcast::<Node>().traverse_preorder(ShadowIncluding::No) {
++            let Some(element) = node.downcast::<Element>() else {
++                continue;
++            };
++            let Some(style) = element.style_without_reflow() else {
++                continue;
++            };
++            let name = style
++                .get_ui()
++                .slow_clone_view_transition_name()
++                .to_css_string();
++            if name == "none" {
++                continue;
++            }
++            let is_root = *element == *root;
++            let rect = if is_root {
++                let size = window.viewport_details().size;
++                Rect::new(Point2D::zero(), Size2D::new(size.width, size.height))
++            } else {
++                // What has no box (`display: none`) has no part in the transition.
++                let Some(border_box) = node.border_box(cx) else {
++                    continue;
++                };
++                let rect = Rect::new(
++                    Point2D::new(
++                        border_box.origin.x.to_f32_px(),
++                        border_box.origin.y.to_f32_px(),
++                    ),
++                    Size2D::new(
++                        border_box.size.width.to_f32_px(),
++                        border_box.size.height.to_f32_px(),
++                    ),
++                );
++                if rect.size.width <= 0.0 || rect.size.height <= 0.0 {
++                    continue;
++                }
++                rect
++            };
++            if parts.iter().any(|(other, ..)| *other == name) {
++                return Err(Error::InvalidState(Some(format!(
++                    "Two elements have the view-transition-name {name}"
++                ))));
++            }
++            parts.push((name, rect, (!is_root).then(|| DomRoot::from_ref(element))));
++        }
++        Ok(parts)
++    }
++
++    fn viewport_size(&self) -> Size2D<f32> {
++        let size = self.window().viewport_details().size;
++        Size2D::new(size.width, size.height)
++    }
++
++    /// Whether the viewport is of another size than when the old pictures were taken;
++    /// if so, the transition is given up.
++    fn skipped_for_a_resize(&self, cx: &mut JSContext) -> bool {
++        if self.viewport_size() == self.viewport.get() {
++            return false;
++        }
++        self.skip(
++            cx,
++            Error::InvalidState(Some("The viewport changed its size".into())),
++        );
++        true
++    }
++
++    /// A key for a picture that the renderer takes.
++    fn new_key(&self) -> Option<ImageKey> {
++        let window = self.window();
++        let key = window
++            .paint_api()
++            .generate_image_key_blocking(window.webview_id())?;
++        window
++            .paint_api()
++            .update_images(key.into(), [ImageUpdate::AddSnapshotImage(key)].into());
++        Some(key)
++    }
++
++    /// <https://drafts.csswg.org/css-view-transitions-1/#setup-view-transition>: the
++    /// old pictures are taken with the frame that is about to be drawn.
++    fn capture_old_state(&self, cx: &mut JSContext) {
++        self.viewport.set(self.viewport_size());
++        let named = match self.named_parts(cx) {
++            Ok(named) => named,
++            Err(error) => {
++                self.phase.set(Phase::Captured);
++                self.skip(cx, error);
++                self.call_the_callback_soon();
++                return;
++            },
++        };
++        // The renderer shows a picture from the frame after the one it was taken
++        // with. So the named elements come first, drawn as ever and into their
++        // pictures besides; with the next frame the page's picture is taken, in which
++        // the named elements have no part: there they are left out and their pictures
++        // drawn in their places. That second frame stays on the screen while the
++        // callback runs, and looks as the page did.
++        let mut parts = vec![];
++        let mut captures = vec![];
++        for (name, rect, element) in named {
++            let Some(key) = self.new_key() else {
++                continue;
++            };
++            if let Some(element) = element.as_ref() {
++                captures.push(ViewTransitionCapture {
++                    node: Some(element.upcast::<Node>().to_opaque()),
++                    key,
++                    detached: false,
++                });
++            }
++            parts.push(Part {
++                name,
++                old: Some((key, rect)),
++                new: None,
++                old_node: element.as_ref().map(|element| element.upcast::<Node>().to_opaque()),
++            });
++        }
++        let only_the_page = captures.is_empty();
++        *self.parts.borrow_mut() = parts;
++        if only_the_page {
++            self.capture_the_page();
++            return;
++        }
++        self.window().layout().set_view_transition(Some(ViewTransitionPaint {
++            captures,
++            groups: vec![],
++        }));
++        self.phase.set(Phase::CapturingParts);
++        self.document
++            .add_rendering_update_reason(RenderingUpdateReason::ViewTransition);
++    }
++
++    /// The second frame of the old state: the picture of the page without its named
++    /// elements, whose pictures are drawn over it.
++    fn capture_the_page(&self) {
++        let mut captures = vec![];
++        let mut groups = vec![];
++        for part in self.parts.borrow().iter() {
++            let Some((key, rect)) = part.old else {
++                continue;
++            };
++            captures.push(ViewTransitionCapture {
++                node: part.old_node,
++                key,
++                detached: part.old_node.is_some(),
++            });
++            if part.old_node.is_some() {
++                groups.push(ViewTransitionGroup {
++                    old: Some(ViewTransitionPicture {
++                        key,
++                        rect,
++                        opacity: 1.0,
++                    }),
++                    new: None,
++                });
++            }
++        }
++        self.window()
++            .layout()
++            .set_view_transition(Some(ViewTransitionPaint { captures, groups }));
++        self.phase.set(Phase::Captured);
++        self.call_the_callback_soon();
++    }
++
++    /// The callback is called in a task of its own, after the frame with the old
++    /// pictures has been handed to the renderer.
++    fn call_the_callback_soon(&self) {
++        let this = Trusted::new(self);
++        self.global()
++            .task_manager()
++            .dom_manipulation_task_source()
++            .queue(task!(call_view_transition_update_callback: move |cx| {
++                this.root().call_the_callback(cx);
++            }));
++    }
++
++    /// <https://drafts.csswg.org/css-view-transitions-1/#call-the-update-callback>
++    fn call_the_callback(&self, cx: &mut JSContext) {
++        if !matches!(
++            self.phase.get(),
++            Phase::PendingCapture | Phase::CapturingParts | Phase::Captured
++        ) {
++            return;
++        }
++        self.phase.set(Phase::CallbackRunning);
++        let global = self.global();
++        let callback = self.callback.borrow_mut().take();
++        let promise = match callback {
++            Some(callback) => callback
++                .Call__(cx, ExceptionHandling::Rethrow)
++                .unwrap_or_else(|error| {
++                    let promise = Promise::new(cx, &global);
++                    promise.reject_error(cx, error);
++                    promise
++                }),
++            None => Promise::new_resolved(cx, &global, ()),
++        };
++        let handler = PromiseNativeHandler::new(
++            cx,
++            &global,
++            Some(Box::new(CallbackSettled {
++                transition: Trusted::new(self),
++                fulfilled: true,
++            })),
++            Some(Box::new(CallbackSettled {
++                transition: Trusted::new(self),
++                fulfilled: false,
++            })),
++        );
++        {
++            let mut realm = enter_auto_realm(cx, &*global);
++            promise.append_native_handler(&mut realm.current_realm(), &handler);
++        }
++        // A callback that does not come to an end does not hold the page for good.
++        if !self.skipped.get() {
++            global.schedule_callback(
++                OneshotTimerCallback::ViewTransitionTimeout(Trusted::new(self)),
++                TIMEOUT,
++            );
++        }
++    }
++
++    pub(crate) fn timed_out(&self, cx: &mut JSContext) {
++        if self.phase.get() == Phase::CallbackRunning && !self.skipped.get() {
++            self.skip(cx, Error::Timeout(None));
++            // (The page is drawn again; the promises wait for the callback still.)
++            self.document
++                .add_rendering_update_reason(RenderingUpdateReason::ViewTransition);
++        }
++    }
++
++    fn callback_settled(&self, cx: &mut JSContext, fulfilled: bool, value: HandleValue) {
++        if self.phase.get() != Phase::CallbackRunning {
++            return;
++        }
++        if fulfilled {
++            self.update_callback_done.resolve_native(cx, &());
++            if self.skipped.get() {
++                self.finished.resolve_native(cx, &());
++                self.done(cx);
++            } else {
++                self.phase.set(Phase::CallbackDone);
++            }
++        } else {
++            // What the callback failed with is what all three promises fail with.
++            self.update_callback_done.reject_native(cx, &value);
++            self.ready.set_promise_is_handled(cx);
++            self.ready.reject_native(cx, &value);
++            self.finished.set_promise_is_handled(cx);
++            self.finished.reject_native(cx, &value);
++            self.clear_pictures();
++            self.done(cx);
++        }
++        self.document
++            .add_rendering_update_reason(RenderingUpdateReason::ViewTransition);
++    }
++
++    /// <https://drafts.csswg.org/css-view-transitions-1/#activate-view-transition>
++    fn activate(&self, cx: &mut JSContext) {
++        if self.skipped_for_a_resize(cx) {
++            return;
++        }
++        let named = match self.named_parts(cx) {
++            Ok(named) => named,
++            Err(error) => {
++                self.skip(cx, error);
++                self.finished.resolve_native(cx, &());
++                self.done(cx);
++                return;
++            },
++        };
++        {
++            let mut parts = self.parts.borrow_mut();
++            let mut elements = self.new_elements.borrow_mut();
++            for (name, rect, element) in named {
++                let Some(key) = self.new_key() else {
++                    continue;
++                };
++                let node = element.as_ref().map(|element| element.upcast::<Node>().to_opaque());
++                let index = element.map(|element| {
++                    elements.push(Dom::from_ref(&*element));
++                    elements.len() - 1
++                });
++                let new = Some((key, rect, node, index));
++                match parts.iter_mut().find(|part| part.name == name) {
++                    Some(part) => part.new = new,
++                    None => parts.push(Part {
++                        name,
++                        old: None,
++                        old_node: None,
++                        new,
++                    }),
++                }
++            }
++        }
++        self.started.set(Some(Instant::now()));
++        self.phase.set(Phase::Animating);
++        self.ready.resolve_native(cx, &());
++        self.frame(cx);
++    }
++
++    /// One frame of the going-over.
++    fn frame(&self, cx: &mut JSContext) {
++        let elapsed = self
++            .started
++            .get()
++            .map_or(Duration::ZERO, |started| started.elapsed());
++        if elapsed >= duration() {
++            self.clear_pictures();
++            self.finished.resolve_native(cx, &());
++            self.done(cx);
++            return;
++        }
++        if self.skipped_for_a_resize(cx) {
++            return;
++        }
++        let eased = ease(elapsed.as_secs_f64() / duration().as_secs_f64()) as f32;
++
++        // Where the new parts are now: the page may have moved under the transition.
++        let elements: Vec<DomRoot<Element>> = self
++            .new_elements
++            .borrow()
++            .iter()
++            .map(|element| DomRoot::from_ref(&**element))
++            .collect();
++        let mut captures = vec![];
++        let mut groups = vec![];
++        for part in self.parts.borrow_mut().iter_mut() {
++            if let Some((key, rect, node, index)) = &mut part.new {
++                if let Some(border_box) = index
++                    .and_then(|index| elements.get(index))
++                    .and_then(|element| element.upcast::<Node>().border_box(cx))
++                {
++                    *rect = Rect::new(
++                        Point2D::new(
++                            border_box.origin.x.to_f32_px(),
++                            border_box.origin.y.to_f32_px(),
++                        ),
++                        Size2D::new(
++                            border_box.size.width.to_f32_px(),
++                            border_box.size.height.to_f32_px(),
++                        ),
++                    );
++                }
++                captures.push(ViewTransitionCapture {
++                    node: *node,
++                    key: *key,
++                    detached: true,
++                });
++            }
++            let old_rect = part.old.map(|(_, rect)| rect);
++            let new_rect = part.new.map(|(_, rect, ..)| rect);
++            let (Some(from), Some(to)) = (old_rect.or(new_rect), new_rect.or(old_rect)) else {
++                continue;
++            };
++            let between = |from: f32, to: f32| from + (to - from) * eased;
++            let place = Point2D::new(
++                between(from.origin.x, to.origin.x),
++                between(from.origin.y, to.origin.y),
++            );
++            let width = between(from.size.width, to.size.width);
++            // Each picture is as wide as the group and keeps its own shape.
++            let picture = |key: ImageKey, natural: Rect<f32>, opacity: f32| ViewTransitionPicture {
++                key,
++                rect: Rect::new(
++                    place,
++                    Size2D::new(
++                        width,
++                        width * natural.size.height / natural.size.width.max(0.01),
++                    ),
++                ),
++                opacity,
++            };
++            groups.push(ViewTransitionGroup {
++                old: part.old.map(|(key, natural)| picture(key, natural, 1.0 - eased)),
++                new: part.new.map(|(key, natural, ..)| picture(key, natural, eased)),
++            });
++        }
++        self.window()
++            .layout()
++            .set_view_transition(Some(ViewTransitionPaint { captures, groups }));
++        self.document
++            .add_rendering_update_reason(RenderingUpdateReason::ViewTransition);
++    }
++
++    /// The pictures are no longer taken nor shown; their keys are given up once a
++    /// frame without them has gone to the renderer.
++    fn clear_pictures(&self) {
++        let window = self.window();
++        window.layout().set_view_transition(None);
++        let mut keys = vec![];
++        for part in self.parts.borrow_mut().drain(..) {
++            keys.extend(part.old.map(|(key, _)| key));
++            keys.extend(part.new.map(|(key, ..)| key));
++        }
++        self.new_elements.borrow_mut().clear();
++        self.document.give_up_view_transition_keys(keys);
++        self.document
++            .add_rendering_update_reason(RenderingUpdateReason::ViewTransition);
++    }
++
++    fn done(&self, cx: &mut JSContext) {
++        self.phase.set(Phase::Done);
++        self.document.view_transition_is_done(cx.no_gc(), self);
++    }
++
++    /// <https://drafts.csswg.org/css-view-transitions-1/#skip-the-view-transition>
++    pub(crate) fn skip(&self, cx: &mut JSContext, reason: Error) {
++        if self.skipped.replace(true) || self.phase.get() == Phase::Done {
++            return;
++        }
++        self.clear_pictures();
++        // > If document's active view transition is transition, clear view transition.
++        self.document.view_transition_is_done(cx.no_gc(), self);
++        // (That a transition is skipped is nothing a page has to catch.)
++        self.ready.set_promise_is_handled(cx);
++        self.ready.reject_error(cx, reason);
++        match self.phase.get() {
++            // The callback is still called: the page is to change all the same.
++            Phase::PendingCapture | Phase::CapturingParts => self.call_the_callback_soon(),
++            Phase::Captured | Phase::CallbackRunning => {},
++            Phase::CallbackDone | Phase::Animating => {
++                self.finished.resolve_native(cx, &());
++                self.done(cx);
++            },
++            Phase::Done => {},
++        }
++    }
++
++    /// What is due of the transition at this frame of the page.
++    pub(crate) fn perform_pending_operations(&self, cx: &mut JSContext) {
++        match self.phase.get() {
++            Phase::PendingCapture if !self.skipped.get() => self.capture_old_state(cx),
++            Phase::CapturingParts if !self.skipped.get() => self.capture_the_page(),
++            Phase::CallbackDone => self.activate(cx),
++            Phase::Animating => self.frame(cx),
++            _ => {},
++        }
++    }
++}
++
++impl ViewTransitionMethods<crate::DomTypeHolder> for ViewTransition {
++    /// <https://drafts.csswg.org/css-view-transitions-1/#dom-viewtransition-updatecallbackdone>
++    fn UpdateCallbackDone(&self, cx: &JSContext) -> RootedPromise {
++        self.update_callback_done.root(cx)
++    }
++
++    /// <https://drafts.csswg.org/css-view-transitions-1/#dom-viewtransition-ready>
++    fn Ready(&self, cx: &JSContext) -> RootedPromise {
++        self.ready.root(cx)
++    }
++
++    /// <https://drafts.csswg.org/css-view-transitions-1/#dom-viewtransition-finished>
++    fn Finished(&self, cx: &JSContext) -> RootedPromise {
++        self.finished.root(cx)
++    }
++
++    /// <https://drafts.csswg.org/css-view-transitions-1/#dom-viewtransition-skiptransition>
++    fn SkipTransition(&self, cx: &mut JSContext) {
++        self.skip(cx, Error::Abort(None));
++    }
++
++    /// <https://drafts.csswg.org/css-view-transitions-2/#dom-viewtransition-types>
++    fn Types(&self) -> DomRoot<ViewTransitionTypeSet> {
++        DomRoot::from_ref(&*self.types)
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/viewtransitiontypeset.rs b/servo-script/dom/viewtransitiontypeset.rs
+--- a/servo-script/dom/viewtransitiontypeset.rs
++++ b/servo-script/dom/viewtransitiontypeset.rs
+@@ -0,0 +1,92 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::cell::DomRefCell;
++use script_bindings::like::Setlike;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::ViewTransitionBinding::ViewTransitionTypeSetMethods;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::window::Window;
++
++/// <https://drafts.csswg.org/css-view-transitions-2/#viewtransitiontypeset>
++///
++/// (kweb) The types a page gives a view transition (`startViewTransition({ types })`),
++/// as a set it can read and change.
++#[dom_struct]
++pub(crate) struct ViewTransitionTypeSet {
++    reflector_: Reflector,
++    types: DomRefCell<Vec<String>>,
++}
++
++impl ViewTransitionTypeSet {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        types: Vec<DOMString>,
++    ) -> DomRoot<ViewTransitionTypeSet> {
++        let mut unique: Vec<String> = vec![];
++        for of in types {
++            let of = of.str().to_owned();
++            if !unique.contains(&of) {
++                unique.push(of);
++            }
++        }
++        reflect_dom_object(
++            cx,
++            Box::new(ViewTransitionTypeSet {
++                reflector_: Reflector::new(),
++                types: DomRefCell::new(unique),
++            }),
++            window,
++        )
++    }
++}
++
++impl ViewTransitionTypeSetMethods<crate::DomTypeHolder> for ViewTransitionTypeSet {
++    fn Size(&self) -> u32 {
++        self.types.borrow().len() as u32
++    }
++}
++
++impl Setlike for ViewTransitionTypeSet {
++    type Key = DOMString;
++
++    fn get_index(&self, _cx: &mut JSContext, index: u32) -> Option<DOMString> {
++        self.types
++            .borrow()
++            .get(index as usize)
++            .map(|of| DOMString::from(of.clone()))
++    }
++
++    fn size(&self, _cx: &mut JSContext) -> u32 {
++        self.types.borrow().len() as u32
++    }
++
++    fn add(&self, _cx: &mut JSContext, key: DOMString) {
++        let key = key.str().to_owned();
++        let mut types = self.types.borrow_mut();
++        if !types.contains(&key) {
++            types.push(key);
++        }
++    }
++
++    fn has(&self, _cx: &mut JSContext, key: DOMString) -> bool {
++        self.types.borrow().iter().any(|of| *of == *key.str())
++    }
++
++    fn clear(&self, _cx: &mut JSContext) {
++        self.types.borrow_mut().clear();
++    }
++
++    fn delete(&self, _cx: &mut JSContext, key: DOMString) -> bool {
++        let mut types = self.types.borrow_mut();
++        let before = types.len();
++        types.retain(|of| *of != *key.str());
++        types.len() != before
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/mod.rs b/servo-script/dom/window/mod.rs
 --- a/servo-script/dom/window/mod.rs
 +++ b/servo-script/dom/window/mod.rs
@@ -16085,7 +17018,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::mime::{APPLICATION, CHARSET, MimeExt, TEXT, XML};
  use crate::navigation::{InProgressLoad, NavigationListener};
  use crate::realms::enter_auto_realm;
-@@ -1166,7 +1167,11 @@
+@@ -1153,7 +1154,8 @@
+             // documents aren't currently correctly set to the visible state when navigating
+ 
+             // doc's rendering is suppressed for view transitions; or
+-            // TODO
++            // (kweb)
++            || document.rendering_suppressed_for_view_transition()
+ 
+             // doc's node navigable doesn't currently have a rendering opportunity.
+             //
+@@ -1166,7 +1168,11 @@
              // trigger new reasons for updating the rendering don't get lost.
              document.clear_rendering_update_reasons();
  
@@ -16098,7 +17041,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // `process_pending_input_events` handles the focusing steps as well as other events
              // from `Paint`.
  
-@@ -1268,6 +1273,15 @@
+@@ -1242,8 +1248,8 @@
+             // > focus changed during ongoing navigation to false.
+             document.focus_handler().perform_focus_fixup_rule(cx);
+ 
+-            // TODO: Perform pending transition operations from
+-            // https://drafts.csswg.org/css-view-transitions/#perform-pending-transition-operations.
++            // (kweb) <https://drafts.csswg.org/css-view-transitions/#perform-pending-transition-operations>
++            document.perform_pending_view_transition_operations(cx);
+ 
+             // > 19. For each doc of docs, run the update intersection observations steps for doc,
+             // > passing in the relative high resolution time given now and
+@@ -1268,6 +1274,15 @@
                  painters_generating_frames.insert(document.webview_id().into());
              }
  
@@ -16114,7 +17068,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // TODO: Process top layer removals according to
              // https://drafts.csswg.org/css-position-4/#process-top-layer-removals.
          }
-@@ -2022,6 +2036,10 @@
+@@ -2022,6 +2037,10 @@
              return;
          };
  
@@ -16125,7 +17079,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.profile_event(
              ScriptThreadEventCategory::SetScrollState,
              Some(pipeline_id),
-@@ -2032,6 +2050,9 @@
+@@ -2032,6 +2051,9 @@
              },
          );
  
@@ -16135,7 +17089,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          window
              .Document()
              .event_handler()
-@@ -3638,6 +3659,14 @@
+@@ -3638,6 +3660,14 @@
              Some(final_url.clone()),
          );
  
@@ -16150,7 +17104,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +3685,12 @@
+@@ -3656,6 +3686,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -16163,7 +17117,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -4616,18 +4651,53 @@
+@@ -4616,18 +4652,53 @@
              return;
          };
  
@@ -16227,7 +17181,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/timers.rs b/servo-script/event_loop/timers.rs
 --- a/servo-script/event_loop/timers.rs
 +++ b/servo-script/event_loop/timers.rs
-@@ -213,6 +213,16 @@
+@@ -213,6 +213,20 @@
      #[cfg(feature = "testbinding")]
      TestBindingCallback(TestBindingCallback),
      RefreshRedirectDue(RefreshRedirectDue),
@@ -16239,12 +17193,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    ),
 +    /// (kweb) The next piece of one of the window's smooth scrolls.
 +    SmoothScrollStep(u32),
++    /// (kweb) The callback of a view transition has taken too long.
++    ViewTransitionTimeout(
++        crate::dom::bindings::refcounted::Trusted<crate::dom::viewtransition::ViewTransition>,
++    ),
 +    /// (kweb) A scroll by the user may have come to rest: time to snap.
 +    ScrollSnap(u32),
      /// <https://html.spec.whatwg.org/multipage/#run-steps-after-a-timeout>
      RunStepsAfterTimeout {
          /// Step 1. timerKey
-@@ -237,6 +247,19 @@
+@@ -237,6 +251,22 @@
              #[cfg(feature = "testbinding")]
              OneshotTimerCallback::TestBindingCallback(callback) => callback.invoke(cx),
              OneshotTimerCallback::RefreshRedirectDue(callback) => callback.invoke(cx, global),
@@ -16252,6 +17210,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                if let Some(window) = global.downcast::<crate::dom::window::Window>() {
 +                    window.snap_after_scroll(cx, generation);
 +                }
++            },
++            OneshotTimerCallback::ViewTransitionTimeout(transition) => {
++                transition.root().timed_out(cx)
 +            },
 +            OneshotTimerCallback::SmoothScrollStep(generation) => {
 +                if let Some(window) = global.downcast::<crate::dom::window::Window>() {
@@ -16370,6 +17331,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              NonTSPseudoClass::ServoNonZeroBorder => !matches!(
                  self.element
+@@ -807,6 +865,7 @@
+ 
+             NonTSPseudoClass::Active |
+             NonTSPseudoClass::Autofill |
++            NonTSPseudoClass::ActiveViewTransition |
+             NonTSPseudoClass::Checked |
+             NonTSPseudoClass::Default |
+             NonTSPseudoClass::Defined |
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/lib.rs b/servo-script/lib.rs
 --- a/servo-script/lib.rs
 +++ b/servo-script/lib.rs

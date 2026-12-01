@@ -1,0 +1,30 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint-api/lib.rs b/servo-paint-api/lib.rs
+--- a/servo-paint-api/lib.rs
++++ b/servo-paint-api/lib.rs
+@@ -713,6 +713,12 @@
+     ),
+     /// Delete a previously registered image registration.
+     DeleteImage(ImageKey),
++    /// (kweb) Register a key for a picture that the renderer takes itself: of a
++    /// stacking context whose display item says so (`SnapshotInfo`). View transitions
++    /// show what was on the page with these.
++    AddSnapshotImage(ImageKey),
++    /// (kweb) Give such a key up. No display list may name it any more.
++    DeleteSnapshotImage(ImageKey),
+     /// Update an existing image registration.
+     UpdateImage(
+         ImageKey,
+@@ -735,6 +741,13 @@
+                 .field(is_animated_image)
+                 .finish(),
+             Self::DeleteImage(image_key) => f.debug_tuple("DeleteImage").field(image_key).finish(),
++            Self::AddSnapshotImage(image_key) => {
++                f.debug_tuple("AddSnapshotImage").field(image_key).finish()
++            },
++            Self::DeleteSnapshotImage(image_key) => f
++                .debug_tuple("DeleteSnapshotImage")
++                .field(image_key)
++                .finish(),
+             Self::UpdateImage(image_key, image_desc, _, epoch) => f
+                 .debug_tuple("UpdateImage")
+                 .field(image_key)

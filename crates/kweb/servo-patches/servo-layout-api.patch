@@ -1,7 +1,68 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout-api/lib.rs b/servo-layout-api/lib.rs
 --- a/servo-layout-api/lib.rs
 +++ b/servo-layout-api/lib.rs
-@@ -391,6 +391,14 @@
+@@ -293,6 +293,48 @@
+     }
+ }
+ 
++/// (kweb) What script has layout do for a view transition
++/// (<https://drafts.csswg.org/css-view-transitions-1/>), display list by display list.
++///
++/// The renderer can keep what it draws of a stacking context as a picture (a
++/// "snapshot", WebRender's `SnapshotInfo`) under an image key, and draw that picture
++/// wherever an image goes. A transition has pictures taken of the page and of the
++/// elements with a `view-transition-name` as they were, changes the page, and then
++/// shows the old pictures going over into pictures of the new state, which are
++/// taken anew with every frame and drawn in place of the elements themselves.
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct ViewTransitionPaint {
++    pub captures: Vec<ViewTransitionCapture>,
++    /// What is drawn over the page, the first lowest.
++    pub groups: Vec<ViewTransitionGroup>,
++}
++
++/// A part of the page of which the renderer takes a picture as it draws it.
++#[derive(Clone, Debug, PartialEq)]
++pub struct ViewTransitionCapture {
++    /// The element; `None` for the page as a whole, as the viewport shows it.
++    pub node: Option<style::dom::OpaqueNode>,
++    pub key: ImageKey,
++    /// Whether the part is left out of the page where it is, and drawn into its
++    /// picture alone.
++    pub detached: bool,
++}
++
++/// The old and the new picture of one named part, drawn over one another.
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct ViewTransitionGroup {
++    pub old: Option<ViewTransitionPicture>,
++    pub new: Option<ViewTransitionPicture>,
++}
++
++/// A picture, where it is drawn in the viewport (in CSS pixels) and how see-through.
++#[derive(Clone, Debug, PartialEq)]
++pub struct ViewTransitionPicture {
++    pub key: ImageKey,
++    pub rect: euclid::default::Rect<f32>,
++    pub opacity: f32,
++}
++
+ pub trait LayoutFactory: Send + Sync {
+     fn create(&self, config: LayoutConfig) -> Box<dyn Layout>;
+ }
+@@ -369,6 +411,11 @@
+     /// Marks that this layout needs to produce a new display list for rendering updates.
+     fn set_needs_new_display_list(&self);
+ 
++    /// (kweb) What a view transition has the next display lists do: which parts of the
++    /// page the renderer takes pictures of, and which pictures are drawn over the page.
++    /// `None` when no transition is at work.
++    fn set_view_transition(&self, transition: Option<ViewTransitionPaint>);
++
+     /// Returns the [`NodeRenderingType`] for this node and pseudo. This is used to determine
+     /// if a node is being rendered, delegating its rendering, or not being rendered at all.
+     fn node_rendering_type(
+@@ -391,6 +438,14 @@
          exclude_transform_and_inline: bool,
      ) -> Option<Rect<Au, CSSPixel>>;
      fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec;
@@ -16,7 +77,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel>;
      fn query_current_css_zoom(&self, node: TrustedNodeAddress) -> f32;
      fn query_element_inner_outer_text(&self, node: TrustedNodeAddress) -> String;
-@@ -411,6 +419,16 @@
+@@ -411,6 +466,16 @@
          animation_timeline_value: f64,
      ) -> String;
  
@@ -33,7 +94,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_accesskit_node(&self, node: TrustedNodeAddress) -> Option<accesskit::Node>;
  
      fn query_resolved_font_style(
-@@ -584,7 +602,8 @@
+@@ -584,7 +649,8 @@
      Element(UntrustedNodeAddress, AxesOverflow),
  }
  
@@ -43,7 +104,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum QueryMsg {
      BoxArea,
      BoxAreas,
-@@ -614,7 +633,8 @@
+@@ -614,7 +680,8 @@
  /// Please do not add any other types of reflows. In general, all reflow should
  /// go through the *update the rendering* step of the HTML specification. Exceptions
  /// should have careful review.
@@ -53,7 +114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum ReflowGoal {
      /// A reflow has been requesting by the *update the rendering* step of the HTML
      /// event loop. This nominally driven by the display's VSync.
-@@ -662,9 +682,77 @@
+@@ -662,9 +729,77 @@
      }
  }
  
