@@ -53,7 +53,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum ReflowGoal {
      /// A reflow has been requesting by the *update the rendering* step of the HTML
      /// event loop. This nominally driven by the display's VSync.
-@@ -662,9 +682,73 @@
+@@ -662,9 +682,77 @@
      }
  }
  
@@ -124,6 +124,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// another than the styles were worked out with: what is inside them is to be
 +    /// styled and laid out again. See [`container_sizes`].
 +    pub container_sizes_changed: Vec<UntrustedNodeAddress>,
++    /// (kweb) The elements with a `::before`, an `::after` or a marker that shows a CSS
++    /// counter whose value is another now, and whose box this layout did not build: it
++    /// is to be built again.
++    pub counters_changed: Vec<UntrustedNodeAddress>,
      /// The phases that were run during this reflow.
      pub reflow_phases_run: ReflowPhasesRun,
      pub reflow_statistics: ReflowStatistics,

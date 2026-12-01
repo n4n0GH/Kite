@@ -185,6 +185,7 @@ void KwebView::start()
     if (!qFuzzyCompare(m_zoom, 1.0)) kweb_view_zoom(m_view, float(m_zoom));
     kweb_view_set(m_view, 1, isVisible());
     kweb_view_set(m_view, 0, hasActiveFocus());
+    kweb_view_set(m_view, 3, m_smoothScrolling);
 }
 
 void KwebView::setUrl(const QUrl &url)
@@ -207,6 +208,12 @@ void KwebView::setZoomFactor(qreal zoom)
     m_zoom = zoom;
     if (m_view) kweb_view_zoom(m_view, float(zoom));
     Q_EMIT zoomFactorChanged();
+}
+
+void KwebView::setSmoothScrolling(bool smooth)
+{
+    m_smoothScrolling = smooth;
+    if (m_view) kweb_view_set(m_view, 3, smooth);
 }
 
 void KwebView::setDark(bool dark)

@@ -1,3 +1,275 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/context.rs b/servo-layout/context.rs
+--- a/servo-layout/context.rs
++++ b/servo-layout/context.rs
+@@ -63,6 +63,9 @@
+ 
+     /// The device dimensions on which this layout is running, in device pixels.
+     pub device_size: Size2D<f32, DevicePixel>,
++
++    /// (kweb) The values of CSS counters, worked out when first asked for.
++    pub counters: crate::counters::Counters,
+ }
+ 
+ impl LayoutContext<'_> {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/counters.rs b/servo-layout/counters.rs
+--- a/servo-layout/counters.rs
++++ b/servo-layout/counters.rs
+@@ -0,0 +1,255 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) CSS counters: `counter-reset`, `counter-increment` and `counter-set`, for
++//! `counter()` and `counters()` in `content`
++//! (<https://drafts.csswg.org/css-lists-3/#auto-numbering>).
++//!
++//! Servo had none of this: the properties were switched off, and `counter()` wrote 0.
++//!
++//! A counter's value at an element depends on everything before the element in the
++//! document, so the values are worked out for the whole document in one walk, the first
++//! time a layout asks for one, and kept for that layout. The walk goes through the
++//! elements in order, with `::before` and `::after` as an element's first and last
++//! child, and keeps the counters that are in scope: one made by `counter-reset` (or by
++//! the first `counter-increment` or `counter-set` of a name) lasts through what is in
++//! its element and through the element's later siblings and what is in those, and is
++//! replaced by one of the same name that a later sibling makes.
++//!
++//! What a box was built with is remembered between layouts (`LayoutThread`): where the
++//! values of a box that was not rebuilt have changed, because something before it came
++//! or went, script is told and has that box built again.
++//!
++//! Not done: the `list-item` counter that list items count by themselves (their markers
++//! are numbered as the HTML standard has it, see `lists.rs`), `reversed()`, and counters
++//! in a `::marker` of anything but a list item.
++
++use std::sync::{Arc, OnceLock};
++
++use layout_api::{LayoutElement, LayoutNode};
++use parking_lot::Mutex;
++use rustc_hash::{FxHashMap, FxHashSet};
++use script::layout_dom::ServoLayoutNode;
++use style::context::SharedStyleContext;
++use style::dom::OpaqueNode;
++use style::properties::ComputedValues;
++use style::selector_parser::PseudoElement;
++use style::values::computed::Contain;
++use style::values::generics::counters::{Content, ContentItem};
++
++use crate::style_ext::ComputedValuesExt;
++use stylo_atoms::Atom;
++
++/// An element, and which of its boxes: its own (as its marker sees the counters), its
++/// `::before` or its `::after`.
++pub(crate) type CounterKey = (OpaqueNode, u8);
++pub(crate) const OWN: u8 = 0;
++pub(crate) const BEFORE: u8 = 1;
++pub(crate) const AFTER: u8 = 2;
++
++/// The counters in scope at one place: each name with the values of its counters, the
++/// outermost first.
++pub(crate) type CounterValues = Vec<(Atom, Vec<i32>)>;
++pub(crate) type CounterMap = FxHashMap<CounterKey, Arc<CounterValues>>;
++
++/// The counters of one layout.
++#[derive(Default)]
++pub(crate) struct Counters {
++    map: OnceLock<CounterMap>,
++    /// What was asked for in this layout: the boxes that were built with these values.
++    asked: Mutex<FxHashSet<CounterKey>>,
++}
++
++impl Counters {
++    /// Whether anything asked for a counter in this layout.
++    pub(crate) fn used(&self) -> bool {
++        self.map.get().is_some()
++    }
++
++    pub(crate) fn map(&self, context: &SharedStyleContext, node: ServoLayoutNode<'_>) -> &CounterMap {
++        self.map.get_or_init(|| {
++            let mut walk = Walk::default();
++            walk.element(context, root_of(node), None);
++            walk.map
++        })
++    }
++
++    pub(crate) fn asked(&self) -> FxHashSet<CounterKey> {
++        std::mem::take(&mut *self.asked.lock())
++    }
++
++    /// The values of the counters called `name` at this box, the outermost first.
++    pub(crate) fn values(
++        &self,
++        context: &SharedStyleContext,
++        node: ServoLayoutNode<'_>,
++        which: u8,
++        name: &Atom,
++    ) -> Vec<i32> {
++        let key = (node.opaque(), which);
++        self.asked.lock().insert(key);
++        self.map(context, node)
++            .get(&key)
++            .and_then(|values| values.iter().find(|(of, _)| of == name))
++            .map(|(_, values)| values.clone())
++            .unwrap_or_default()
++    }
++}
++
++#[expect(unsafe_code)]
++fn root_of(node: ServoLayoutNode<'_>) -> ServoLayoutNode<'_> {
++    let mut root = node;
++    // SAFETY: Layout is running, and so the tree is not changing.
++    while let Some(parent) = unsafe { root.dangerous_flat_tree_parent_considering_pseudos() } {
++        root = parent;
++    }
++    root
++}
++
++struct Instance {
++    name: Atom,
++    /// The parent of what made this counter: when that parent ends, so does the counter.
++    made_in: Option<OpaqueNode>,
++    value: i32,
++}
++
++#[derive(Default)]
++struct Walk {
++    instances: Vec<Instance>,
++    /// Where in `instances` the counters start that were made inside the innermost box
++    /// with style containment (<https://drafts.csswg.org/css-contain-2/#containment-style>):
++    /// what is in such a box counts on with those only, and makes a counter anew where
++    /// one from outside would have been counted on. (What is in it still reads the
++    /// counters from outside.)
++    scope: usize,
++    map: CounterMap,
++}
++
++impl Walk {
++    fn element(&mut self, context: &SharedStyleContext, node: ServoLayoutNode<'_>, parent: Option<OpaqueNode>) {
++        let Some(element) = node.as_element() else {
++            // (The document: its children are walked.)
++            if parent.is_none() {
++                for child in node.flat_tree_children() {
++                    self.element(context, child, None);
++                }
++            }
++            return;
++        };
++        // What is not styled or not shown has no part in counting, with all in it.
++        let Some(style) = element.style_data().and_then(|data| {
++            data.element_data.borrow().styles.get_primary().cloned()
++        }) else {
++            return;
++        };
++        if style.get_box().display.is_none() {
++            return;
++        }
++        let me = node.opaque();
++        self.apply(&style, parent);
++        if style.get_box().display.is_list_item() && !self.instances.is_empty() {
++            self.note((me, OWN));
++        }
++
++        let outer_scope = self.scope;
++        if style.containment().contains(Contain::STYLE) {
++            self.scope = self.instances.len();
++        }
++        self.pseudo(context, &element, PseudoElement::Before, BEFORE, me);
++        for child in node.flat_tree_children() {
++            self.element(context, child, Some(me));
++        }
++        self.pseudo(context, &element, PseudoElement::After, AFTER, me);
++        self.scope = outer_scope;
++
++        self.instances.retain(|instance| instance.made_in != Some(me));
++    }
++
++    fn pseudo<'dom>(
++        &mut self,
++        context: &SharedStyleContext,
++        element: &impl LayoutElement<'dom>,
++        pseudo: PseudoElement,
++        which: u8,
++        of: OpaqueNode,
++    ) {
++        let Some(pseudo) = element.with_pseudo(pseudo) else {
++            return;
++        };
++        let style = pseudo.style(context);
++        let Content::Items(items) = &style.get_counters().content else {
++            return;
++        };
++        if style.get_box().display.is_none() {
++            return;
++        }
++        self.apply(&style, Some(of));
++        if items
++            .items
++            .iter()
++            .take(items.alt_start)
++            .any(|item| matches!(item, ContentItem::Counter(..) | ContentItem::Counters(..)))
++        {
++            self.note((of, which));
++        }
++    }
++
++    fn note(&mut self, key: CounterKey) {
++        let mut values: CounterValues = vec![];
++        for instance in &self.instances {
++            match values.iter_mut().find(|(name, _)| *name == instance.name) {
++                Some((_, of_name)) => of_name.push(instance.value),
++                None => values.push((instance.name.clone(), vec![instance.value])),
++            }
++        }
++        self.map.insert(key, Arc::new(values));
++    }
++
++    fn innermost(&mut self, name: &Atom, made_in: Option<OpaqueNode>) -> &mut Instance {
++        let scope = self.scope;
++        let position = match self.instances[scope..]
++            .iter()
++            .rposition(|instance| instance.name == *name)
++        {
++            Some(position) => scope + position,
++            None => {
++                self.instances.push(Instance {
++                    name: name.clone(),
++                    made_in,
++                    value: 0,
++                });
++                self.instances.len() - 1
++            },
++        };
++        &mut self.instances[position]
++    }
++
++    fn apply(&mut self, style: &ComputedValues, made_in: Option<OpaqueNode>) {
++        let counters = style.get_counters();
++        for pair in counters.counter_reset.iter() {
++            let name = &pair.name.0;
++            // One of the same name that a sibling made (or this element, before) goes.
++            if let Some(position) = self.instances[self.scope..]
++                .iter()
++                .rposition(|instance| instance.name == *name)
++                .map(|position| self.scope + position) &&
++                self.instances[position].made_in == made_in
++            {
++                self.instances.remove(position);
++            }
++            self.instances.push(Instance {
++                name: name.clone(),
++                made_in,
++                value: pair.value,
++            });
++        }
++        for pair in counters.counter_increment.iter() {
++            let instance = self.innermost(&pair.name.0, made_in);
++            instance.value = instance.value.saturating_add(pair.value);
++        }
++        for pair in counters.counter_set.iter() {
++            self.innermost(&pair.name.0, made_in).value = pair.value;
++        }
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/background.rs b/servo-layout/display_list/background.rs
 --- a/servo-layout/display_list/background.rs
 +++ b/servo-layout/display_list/background.rs
@@ -188,7 +460,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Gecko gets the text bounding box based on the ink overflow bounds. Since
          // we don't need to calculate this yet (as we do not implement `contain:
          // paint`), we just need to make sure these boundaries are big enough to
-@@ -1823,7 +1841,8 @@
+@@ -1338,10 +1356,17 @@
+ 
+             let (color, style, y_offset, height) = match text_decoration_line {
+                 // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
++                // (kweb) With `text-underline-position: under` the line is below the
++                // letters' descenders and not where the font has it, and
++                // `text-underline-offset` moves it further from the text.
+                 TextDecorationLine::UNDERLINE => (
+                     text_decoration.color,
+                     text_decoration.style,
+-                    font_metrics.ascent - font_metrics.underline_offset,
++                    if text_decoration.underline_under {
++                        font_metrics.ascent + font_metrics.descent
++                    } else {
++                        font_metrics.ascent - font_metrics.underline_offset
++                    } + text_decoration.underline_offset.unwrap_or_default(),
+                     resolve_thickness(&text_decoration.thickness),
+                 ),
+                 // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
+@@ -1823,7 +1848,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -198,7 +489,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1924,9 +1943,152 @@
+@@ -1924,9 +1950,152 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -351,7 +642,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2255,8 +2417,17 @@
+@@ -2255,8 +2424,17 @@
              return;
          }
  
@@ -371,7 +662,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2421,7 +2592,10 @@
+@@ -2421,7 +2599,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -386,7 +677,43 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/paint_traversal.rs b/servo-layout/display_list/paint_traversal.rs
 --- a/servo-layout/display_list/paint_traversal.rs
 +++ b/servo-layout/display_list/paint_traversal.rs
-@@ -628,10 +628,11 @@
+@@ -125,7 +125,7 @@
+         // > Step 6: For each of root’s in-flow, non-positioned, block-level descendants, in
+         // > tree order, paint a block’s decorations given the descendant and canvas.
+         let inner_state = state.push_box_fragment(root);
+-        for child in root.children.iter() {
++        for child in root.shown_children().iter() {
+             saw_inline_level_or_replaced |=
+                 self.traverse_block_level_descendants_decorations(&inner_state, child);
+         }
+@@ -263,7 +263,7 @@
+                 }
+ 
+                 let state_for_children = state.push_box_fragment(box_fragment);
+-                for child in box_fragment.children.iter() {
++                for child in box_fragment.shown_children().iter() {
+                     saw_inline_level_or_replaced |= self
+                         .traverse_block_level_descendants_decorations(&state_for_children, child);
+                 }
+@@ -328,7 +328,7 @@
+         }
+ 
+         let inner_state = state.push_box_fragment(fragment);
+-        for child in fragment.children.iter() {
++        for child in fragment.shown_children().iter() {
+             self.traverse_line_boxes_and_replaced(
+                 &inner_state,
+                 child,
+@@ -479,7 +479,7 @@
+         // Note: This is handled via recursion into `paint_a_fragment_in_a_line_box`.
+         } else {
+             let state = state.push_box_fragment(box_fragment);
+-            for child in &box_fragment.children {
++            for child in box_fragment.shown_children() {
+                 self.traverse_fragment_in_a_line_box(&state, child, line_box_rect);
+             }
+         }
+@@ -628,12 +628,27 @@
              &TextDecorationLine::NONE => propagated_text_decorations,
              line => {
                  let mut new_vector = (*propagated_text_decorations).clone();
@@ -399,11 +726,57 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                    color: colors.get_text_decoration_color().resolve_to_absolute(color),
                      style: style.slow_clone_text_decoration_style(),
                      thickness: style.slow_clone_text_decoration_thickness(),
++                    // (kweb) `text-underline-offset` in pixels, and whether
++                    // `text-underline-position` has the line under the letters' descenders.
++                    underline_offset: match &style.get_inherited_text().text_underline_offset {
++                        style::values::generics::length::GenericLengthPercentageOrAuto::LengthPercentage(offset) => {
++                            Some(Au::from_f32_px(
++                                offset.resolve(style.get_font().font_size.computed_size.0).px(),
++                            ))
++                        },
++                        _ => None,
++                    },
++                    underline_under: style
++                        .get_inherited_text()
++                        .text_underline_position
++                        .contains(style::values::computed::TextUnderlinePosition::UNDER),
                  });
+                 Rc::new(new_vector)
+             },
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/stacking_context.rs b/servo-layout/display_list/stacking_context.rs
 --- a/servo-layout/display_list/stacking_context.rs
 +++ b/servo-layout/display_list/stacking_context.rs
-@@ -308,6 +308,134 @@
+@@ -25,7 +25,7 @@
+ use style::computed_values::text_decoration_style::T as TextDecorationStyle;
+ use style::computed_values::text_decoration_thickness::T as TextDecorationThickness;
+ use style::values::computed::angle::Angle;
+-use style::values::computed::{ClipRectOrAuto, Length, TextDecorationLine};
++use style::values::computed::{ClipRectOrAuto, Length, TextDecorationLine, TransformBox};
+ use style::values::generics::box_::{OverflowClipMarginBox, Perspective};
+ use style::values::generics::transform::{
+     self, GenericRotate, GenericScale, GenericTranslate, get_normalized_vector_and_angle,
+@@ -167,6 +167,20 @@
+                     color: style.get_text_decoration_color().resolve_to_absolute(color),
+                     style: style.slow_clone_text_decoration_style(),
+                     thickness: style.slow_clone_text_decoration_thickness(),
++                    // (kweb) `text-underline-offset` in pixels, and whether
++                    // `text-underline-position` has the line under the letters' descenders.
++                    underline_offset: match &style.get_inherited_text().text_underline_offset {
++                        style::values::generics::length::GenericLengthPercentageOrAuto::LengthPercentage(offset) => {
++                            Some(Au::from_f32_px(
++                                offset.resolve(style.get_font().font_size.computed_size.0).px(),
++                            ))
++                        },
++                        _ => None,
++                    },
++                    underline_under: style
++                        .get_inherited_text()
++                        .text_underline_position
++                        .contains(style::values::computed::TextUnderlinePosition::UNDER),
+                 });
+                 Rc::new(new_vector)
+             },
+@@ -308,6 +322,134 @@
          stacking_context_tree
      }
  
@@ -538,7 +911,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn push_reference_frame(
          &mut self,
          origin: LayoutPoint,
-@@ -822,16 +950,36 @@
+@@ -419,6 +561,8 @@
+     pub color: AbsoluteColor,
+     pub style: TextDecorationStyle,
+     pub thickness: TextDecorationThickness,
++    pub underline_offset: Option<Au>,
++    pub underline_under: bool,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Eq, MallocSizeOf, PartialEq)]
+@@ -822,16 +966,36 @@
              &containing_block.rect,
          );
  
@@ -583,6 +965,140 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let containing_block = if clip_id.is_some() || spatial_id.is_some() {
              if let Some(clip_id) = clip_id {
+@@ -967,6 +1131,10 @@
+         };
+ 
+         let parent_info_for_children = parent_info.for_children(self, new_perspective_node);
++        // (kweb) `content-visibility: hidden`.
++        if style.skips_its_contents() {
++            return;
++        }
+         for child in &self.children {
+             child.build_stacking_context_tree(
+                 stacking_context_tree,
+@@ -1388,6 +1556,23 @@
+     ) -> Option<LayoutTransform> {
+         let style = self.style();
+         let list = &style.get_box().transform;
++        // (kweb) `transform-box`: the box that percentages and the origin of the
++        // transform are of. For a box of HTML `fill-box` is the content box and the
++        // others the border box.
++        let (reference_offset, reference_rect) = match style.get_box().transform_box {
++            TransformBox::ContentBox | TransformBox::FillBox => {
++                let left = self.border.left + self.padding.left;
++                let top = self.border.top + self.padding.top;
++                let mut rect = *border_rect;
++                rect.origin.x += left;
++                rect.origin.y += top;
++                rect.size.width -= left + self.border.right + self.padding.right;
++                rect.size.height -= top + self.border.bottom + self.padding.bottom;
++                ((left.to_f32_px(), top.to_f32_px()), rect)
++            },
++            _ => ((0., 0.), *border_rect),
++        };
++        let border_rect = &reference_rect;
+         let length_rect = au_rect_to_length_rect(border_rect);
+         // https://drafts.csswg.org/css-transforms-2/#individual-transforms
+         let rotate = match style.get_rotate() {
+@@ -1432,7 +1617,11 @@
+             .to_f32_px();
+         let transform_origin_z = transform_origin.depth.px();
+ 
+-        Some(transform.change_basis(transform_origin_x, transform_origin_y, transform_origin_z))
++        Some(transform.change_basis(
++            reference_offset.0 + transform_origin_x,
++            reference_offset.1 + transform_origin_y,
++            transform_origin_z,
++        ))
+     }
+ 
+     /// Returns the 4D matrix representing this fragment's perspective.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/dom_traversal.rs b/servo-layout/dom_traversal.rs
+--- a/servo-layout/dom_traversal.rs
++++ b/servo-layout/dom_traversal.rs
+@@ -20,7 +20,7 @@
+ use crate::context::LayoutContext;
+ use crate::dom::{BoxSlot, LayoutBox, NodeExt};
+ use crate::flow::inline::SharedInlineStyles;
+-use crate::lists::generate_counter_representation;
++use crate::lists::counter_text;
+ use crate::quotes::quotes_for_lang;
+ use crate::replaced::ReplacedContents;
+ use crate::style_ext::{Display, DisplayGeneratingBox, DisplayInside, DisplayOutside};
+@@ -342,6 +342,30 @@
+     }
+ }
+ 
++/// (kweb) The values of the counters of a name where this pseudo-element is.
++fn counter_values(
++    pseudo_element_info: &NodeAndStyleInfo,
++    context: &LayoutContext,
++    name: &stylo_atoms::Atom,
++) -> Vec<i32> {
++    use style::selector_parser::PseudoElement;
++
++    use crate::counters::{AFTER, BEFORE, OWN};
++    let chain = pseudo_element_info.pseudo_element_chain();
++    let which = match (chain.primary, chain.secondary) {
++        (Some(PseudoElement::Before), None) => BEFORE,
++        (Some(PseudoElement::After), None) => AFTER,
++        (Some(PseudoElement::Marker), None) => OWN,
++        _ => return vec![],
++    };
++    context.counters.values(
++        &context.style_context,
++        pseudo_element_info.node,
++        which,
++        name,
++    )
++}
++
+ /// <https://www.w3.org/TR/CSS2/generate.html#propdef-content>
+ pub(crate) fn generate_pseudo_element_content(
+     pseudo_element_info: &NodeAndStyleInfo,
+@@ -349,9 +373,12 @@
+ ) -> Vec<PseudoElementContentItem> {
+     match &pseudo_element_info.style.get_counters().content {
+         Content::Items(items) => {
++            // (kweb: what follows a `/` is the text to be read out for the content, and
++            // not content.)
+             items
+                 .items
+                 .iter()
++                .take(items.alt_start)
+                 .filter_map(|item| {
+                     match item {
+                         ContentItem::String(s) => {
+@@ -385,11 +412,24 @@
+                             };
+                             maybe_quote.map(PseudoElementContentItem::Text)
+                         },
+-                        ContentItem::Counter(_, style) | ContentItem::Counters(_, _, style) => {
+-                            // TODO: Add support for counters, this assumes a value of 0.
+-                            Some(PseudoElementContentItem::Text(
+-                                generate_counter_representation(style).to_string(),
+-                            ))
++                        // (kweb) The counters' values, see `counters.rs`.
++                        ContentItem::Counter(name, style) => {
++                            let values = counter_values(pseudo_element_info, context, &name.0);
++                            Some(PseudoElementContentItem::Text(counter_text(
++                                style,
++                                values.last().copied().unwrap_or(0),
++                            )))
++                        },
++                        ContentItem::Counters(name, separator, style) => {
++                            let mut values = counter_values(pseudo_element_info, context, &name.0);
++                            if values.is_empty() {
++                                values.push(0);
++                            }
++                            let texts: Vec<String> = values
++                                .into_iter()
++                                .map(|value| counter_text(style, value))
++                                .collect();
++                            Some(PseudoElementContentItem::Text(texts.join(separator)))
+                         },
+                         ContentItem::NoOpenQuote | ContentItem::NoCloseQuote => None,
+                     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flexbox/layout.rs b/servo-layout/flexbox/layout.rs
 --- a/servo-layout/flexbox/layout.rs
 +++ b/servo-layout/flexbox/layout.rs
@@ -982,6 +1498,98 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              .map(|font| font.metrics().clone())
              .unwrap_or_else(FontMetrics::empty);
          let mut baseline_offset = Au::zero();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/formatting_contexts.rs b/servo-layout/formatting_contexts.rs
+--- a/servo-layout/formatting_contexts.rs
++++ b/servo-layout/formatting_contexts.rs
+@@ -23,6 +23,9 @@
+ use crate::layout_box_base::{IndependentFormattingContextLayoutResult, LayoutBoxBase};
+ use crate::positioned::{LayoutRootLayoutInputs, PositioningContext};
+ use crate::replaced::ReplacedContents;
++use style::values::computed::Contain;
++
++use crate::style_ext::ComputedValuesExt as _;
+ use crate::sizing::{
+     self, ComputeInlineContentSizes, ContentSizes, InlineContentSizesResult, LazySize,
+     SizeConstraint,
+@@ -295,6 +298,19 @@
+         layout_context: &LayoutContext,
+         constraint_space: &ConstraintSpace,
+     ) -> InlineContentSizesResult {
++        // (kweb) A box whose inline size is contained is as wide as if it were empty,
++        // or as `contain-intrinsic-size` says.
++        if !matches!(self.contents, IndependentFormattingContextContents::Replaced(..)) &&
++            let Some(size) = self.base.style.contained_content_size(true)
++        {
++            return InlineContentSizesResult {
++                sizes: ContentSizes {
++                    min_content: size,
++                    max_content: size,
++                },
++                depends_on_block_constraints: false,
++            };
++        }
+         self.base
+             .inline_content_sizes(layout_context, constraint_space, &self.contents)
+     }
+@@ -446,6 +462,37 @@
+         &self,
+         layout_context: &LayoutContext,
+         positioning_context: &mut PositioningContext,
++        containing_block_for_children: &ContainingBlock,
++        containing_block: &ContainingBlock,
++        preferred_aspect_ratio: Option<AspectRatio>,
++        lazy_block_size: &LazySize,
++    ) -> IndependentFormattingContextLayoutResult {
++        // (kweb) Containment (`ComputedValuesExt::containment`): a box whose block size
++        // is contained is as high as if it were empty, or as `contain-intrinsic-size`
++        // says, and one with layout containment gives no baseline.
++        let mut result = self.layout_whatever_its_containment(
++            layout_context,
++            positioning_context,
++            containing_block_for_children,
++            containing_block,
++            preferred_aspect_ratio,
++            lazy_block_size,
++        );
++        if !matches!(self.contents, IndependentFormattingContextContents::Replaced(..)) {
++            if let Some(size) = self.base.style.contained_content_size(false) {
++                result.content_block_size = size;
++            }
++            if self.base.style.containment().contains(Contain::LAYOUT) {
++                result.baselines = Baselines::default();
++            }
++        }
++        result
++    }
++
++    fn layout_whatever_its_containment(
++        &self,
++        layout_context: &LayoutContext,
++        positioning_context: &mut PositioningContext,
+         containing_block_for_children: &ContainingBlock,
+         containing_block: &ContainingBlock,
+         preferred_aspect_ratio: Option<AspectRatio>,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/fragment_tree/box_fragment.rs b/servo-layout/fragment_tree/box_fragment.rs
+--- a/servo-layout/fragment_tree/box_fragment.rs
++++ b/servo-layout/fragment_tree/box_fragment.rs
+@@ -194,6 +194,17 @@
+         self.style.borrow()
+     }
+ 
++    /// (kweb) What is in the box as far as drawing and the pointer go: nothing, for a
++    /// box with `content-visibility: hidden`. (What is in it has its place in the
++    /// layout all the same.)
++    pub(crate) fn shown_children(&self) -> &[Fragment] {
++        if self.style().skips_its_contents() {
++            &[]
++        } else {
++            &self.children
++        }
++    }
++
+     pub(crate) fn with_style(self: &Arc<Self>) -> BoxFragmentWithStyle<'_> {
+         BoxFragmentWithStyle {
+             box_fragment: self,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/layout_impl.rs b/servo-layout/layout_impl.rs
 --- a/servo-layout/layout_impl.rs
 +++ b/servo-layout/layout_impl.rs
@@ -1002,12 +1610,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      process_box_area_request, process_box_areas_request, process_client_rect_request,
      process_containing_block_descendant_query, process_containing_block_query,
      process_current_css_zoom_query, process_effective_overflow_query,
-@@ -223,6 +224,13 @@
+@@ -223,6 +224,21 @@
      /// If this changed, then we need to create a new display list.
      previously_highlighted_dom_node: Cell<Option<OpaqueNode>>,
  
 +    /// (kweb) The containers of container queries this document had at its last layout.
 +    container_nodes: FxHashSet<OpaqueNode>,
++
++    /// (kweb) CSS counters (see `counters.rs`): whether this document has shown any, the
++    /// values at the last layout, the boxes that were built showing one, and the
++    /// elements whose boxes show a value that is out of date after this layout.
++    uses_counters: Cell<bool>,
++    counters_before: RefCell<crate::counters::CounterMap>,
++    counters_shown: RefCell<FxHashSet<crate::counters::CounterKey>>,
++    counters_changed: RefCell<Vec<OpaqueNode>>,
 +    /// (kweb) How many layouts in a row found containers of a new size. Past a few, the
 +    /// sizes are no longer reported: a container whose size goes by what is in it, which
 +    /// goes by the container's size, would be laid out for ever.
@@ -1016,7 +1632,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Handler for all Paint Timings
      paint_timing_handler: RefCell<Option<PaintTimingHandler>>,
  
-@@ -263,6 +271,7 @@
+@@ -263,6 +279,7 @@
  
  impl Drop for LayoutThread {
      fn drop(&mut self) {
@@ -1024,7 +1640,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let (keys, instance_keys) = self
              .font_context
              .collect_unused_webrender_resources(true /* all */);
-@@ -442,6 +451,31 @@
+@@ -442,6 +459,31 @@
      /// Get a `Vec` of bounding boxes of this node's `Fragment`s specific area in the coordinate space of
      /// the Document. This is used to implement `getClientRects()`.
      ///
@@ -1056,7 +1672,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// See <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>.
      #[servo_tracing::instrument(skip_all)]
      fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec {
-@@ -563,6 +597,38 @@
+@@ -563,6 +605,38 @@
          })
      }
  
@@ -1095,16 +1711,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[servo_tracing::instrument(skip_all)]
      fn query_resolved_font_style(
          &self,
-@@ -913,6 +979,8 @@
+@@ -913,6 +987,12 @@
              resolved_images_cache: Default::default(),
              debug: opts::get().debug.clone(),
              previously_highlighted_dom_node: Cell::new(None),
 +            container_nodes: Default::default(),
++            uses_counters: Cell::new(false),
++            counters_before: Default::default(),
++            counters_shown: Default::default(),
++            counters_changed: Default::default(),
 +            container_passes: 0,
              paint_timing_handler: Default::default(),
              pending_container_timing_records: Default::default(),
              user_stylesheets: config.user_stylesheets,
-@@ -937,7 +1005,8 @@
+@@ -937,7 +1017,8 @@
              stylist: &self.stylist,
              options: GLOBAL_STYLE_DATA.options.clone(),
              guards,
@@ -1114,7 +1734,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
-@@ -1146,11 +1215,30 @@
+@@ -1146,11 +1227,36 @@
                  accessibility_damage.as_mut(),
              );
  
@@ -1139,7 +1759,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        } else {
 +            vec![]
 +        };
-+        if container_sizes_changed.is_empty() {
++        let counters_changed: Vec<UntrustedNodeAddress> = self
++            .counters_changed
++            .take()
++            .into_iter()
++            .map(Into::into)
++            .collect();
++        if container_sizes_changed.is_empty() && counters_changed.is_empty() {
 +            if self.build_stacking_context_tree_for_reflow(&reflow_request) {
 +                reflow_phases_run.insert(ReflowPhasesRun::BuiltStackingContextTree);
 +            }
@@ -1149,15 +1775,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          if self.handle_update_scroll_node_request(&reflow_request) {
              reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
-@@ -1187,6 +1275,7 @@
+@@ -1187,6 +1293,8 @@
              .unwrap_or_default();
  
          Some(ReflowResult {
 +            container_sizes_changed,
++            counters_changed,
              reflow_phases_run,
              pending_images,
              pending_rasterization_images,
-@@ -1203,6 +1292,48 @@
+@@ -1203,6 +1311,48 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -1206,6 +1833,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
+@@ -1351,6 +1501,7 @@
+             parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
+             parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
+             device_size: reflow_request.viewport_details.device_size.cast_unit(),
++            counters: Default::default(),
+         };
+ 
+         let restyle = reflow_request
+@@ -1415,6 +1566,27 @@
+             }
+         };
+ 
++        // (kweb) CSS counters: which boxes that were not built just now show a value
++        // that has changed.
++        if layout_context.counters.used() || (self.uses_counters.get() && !damage.is_empty()) {
++            self.uses_counters.set(true);
++            let counters = &layout_context.counters;
++            let now = counters.map(&layout_context.style_context, root_node);
++            let asked = counters.asked();
++            let mut before = self.counters_before.borrow_mut();
++            let mut shown = self.counters_shown.borrow_mut();
++            shown.retain(|key| now.contains_key(key));
++            let mut changed: Vec<OpaqueNode> = shown
++                .iter()
++                .filter(|key| !asked.contains(key) && before.get(key) != now.get(key))
++                .map(|key| key.0)
++                .collect();
++            changed.dedup();
++            shown.extend(asked);
++            *before = now.clone();
++            *self.counters_changed.borrow_mut() = changed;
++        }
++
+         if damage.contains(LayoutDamage::RebuildStackingContextTree) {
+             self.need_new_stacking_context_tree.set(true);
+         }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/lib.rs b/servo-layout/lib.rs
+--- a/servo-layout/lib.rs
++++ b/servo-layout/lib.rs
+@@ -10,6 +10,7 @@
+ mod accessibility;
+ mod cell;
+ mod context;
++mod counters;
+ mod display_list;
+ mod dom;
+ mod dom_traversal;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/lists.rs b/servo-layout/lists.rs
 --- a/servo-layout/lists.rs
 +++ b/servo-layout/lists.rs
@@ -1240,7 +1914,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      let suffix = match &list_style_type.0 {
          CounterStyle::None => return None,
          CounterStyle::String(string) => return Some(string.to_string()),
-@@ -163,7 +170,216 @@
+@@ -163,7 +170,225 @@
      };
      Some(format!(
          "{}{}",
@@ -1322,6 +1996,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        number = number.saturating_add(step);
 +    }
 +    1
++}
++
++/// (kweb) What `counter()` writes for a value in a style.
++pub(crate) fn counter_text(counter_style: &CounterStyle, value: i32) -> String {
++    match counter_style {
++        CounterStyle::None => String::new(),
++        CounterStyle::String(string) => string.to_string(),
++        _ => counter_representation(counter_style, || value),
++    }
 +}
 +
 +/// (kweb) What a counter style writes for a number
@@ -1703,6 +2386,186 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          Some(Self {
              base_fragment_info: node.into(),
              kind,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/style_ext.rs b/servo-layout/style_ext.rs
+--- a/servo-layout/style_ext.rs
++++ b/servo-layout/style_ext.rs
+@@ -24,6 +24,7 @@
+ use style::values::computed::basic_shape::ClipPath;
+ use style::values::computed::image::Image as ComputedImageLayer;
+ use style::values::computed::{
++    Contain, ContainIntrinsicSize, ContainerType, ContentVisibility,
+     BorderSideWidth, BorderStyle, Color, Inset, ItemPlacement, LengthPercentage, Margin,
+     SelfAlignment, TextWrapMode, WhiteSpaceCollapse,
+ };
+@@ -350,6 +351,9 @@
+     fn z_index_applies(&self, fragment_flags: FragmentFlags) -> bool;
+     fn effective_z_index(&self, fragment_flags: FragmentFlags) -> i32;
+     fn effective_overflow(&self, fragment_flags: FragmentFlags) -> AxesOverflow;
++    fn containment(&self) -> Contain;
++    fn contained_content_size(&self, inline: bool) -> Option<Au>;
++    fn skips_its_contents(&self) -> bool;
+     fn used_transform_style(&self, fragment_flags: FragmentFlags) -> ComputedTransformStyle;
+     fn establishes_block_formatting_context(&self, fragment_flags: FragmentFlags) -> bool;
+     fn establishes_stacking_context(&self, fragment_flags: FragmentFlags) -> bool;
+@@ -630,6 +634,106 @@
+     /// Get the effective overflow of this box. The property only applies to block containers,
+     /// flex containers, and grid containers. And some box types only accept a few values.
+     /// <https://www.w3.org/TR/css-overflow-3/#overflow-control>
++    /// (kweb) The containment a box has
++    /// (<https://drafts.csswg.org/css-contain-2/#contain-property>): of `contain`, of
++    /// being a container for queries, which has that of its size and of style, and of
++    /// `content-visibility`.
++    ///
++    /// Servo read none of this ("TODO: We need to handle CSS Contain here"). What is
++    /// done of it:
++    /// - layout and paint: the box has its own formatting context, is the containing
++    ///   block of all that is positioned in it, also `fixed`, and makes a stacking
++    ///   context; with paint its contents are clipped at its padding edge; with layout
++    ///   it gives no baseline.
++    /// - size: the box takes its sizes as if it were empty, or had what
++    ///   `contain-intrinsic-size` says. (Such a box has its own formatting context
++    ///   here, which the standard does not ask for.)
++    /// - style: counters are counted on their own in the box (`counters.rs`).
++    ///
++    /// Not done: what overflows a box with layout containment still counts for the
++    /// scrolling of what is around it, and quotes know no containment.
++    fn containment(&self) -> Contain {
++        let box_style = self.get_box();
++        let mut contain = box_style.contain;
++        let container = box_style.container_type;
++        if container.intersects(ContainerType::SIZE) {
++            contain |= Contain::STYLE | Contain::INLINE_SIZE | Contain::BLOCK_SIZE;
++        } else if container.intersects(ContainerType::INLINE_SIZE) {
++            contain |= Contain::STYLE | Contain::INLINE_SIZE;
++        }
++        match box_style.content_visibility {
++            ContentVisibility::Visible => {},
++            // (`auto` skips what is far from the screen; nothing is skipped here, which
++            // leaves the containment it comes with.)
++            ContentVisibility::Auto => {
++                contain |= Contain::LAYOUT | Contain::STYLE | Contain::PAINT;
++            },
++            ContentVisibility::Hidden => {
++                contain |= Contain::LAYOUT |
++                    Contain::STYLE |
++                    Contain::PAINT |
++                    Contain::INLINE_SIZE |
++                    Contain::BLOCK_SIZE;
++            },
++        }
++        if contain.is_empty() {
++            return contain;
++        }
++        // Boxes that only style containment is for: the parts of a table and of a
++        // line. (An inline box that is replaced is taken for one of a line here.)
++        let display = box_style.display;
++        let only_style = display.is_inline_flow() ||
++            matches!(
++                display.inside(),
++                stylo::DisplayInside::TableColumn |
++                    stylo::DisplayInside::TableColumnGroup |
++                    stylo::DisplayInside::TableRow |
++                    stylo::DisplayInside::TableRowGroup |
++                    stylo::DisplayInside::TableHeaderGroup |
++                    stylo::DisplayInside::TableFooterGroup
++            );
++        if only_style {
++            contain &= Contain::STYLE;
++        } else if matches!(display.inside(), stylo::DisplayInside::Table) ||
++            matches!(display.inside(), stylo::DisplayInside::TableCell)
++        {
++            contain.remove(Contain::INLINE_SIZE | Contain::BLOCK_SIZE);
++        }
++        contain
++    }
++
++    /// (kweb) The size its content counts as in one direction, for a box whose size
++    /// in that direction is contained: nothing, or what `contain-intrinsic-size` says
++    /// (`auto` there remembers a size the box had while it was skipped, and nothing is
++    /// skipped). `None` for a box that takes its size from its content as usual.
++    fn contained_content_size(&self, inline: bool) -> Option<Au> {
++        let contain = self.containment();
++        let contained = if inline { Contain::INLINE_SIZE } else { Contain::BLOCK_SIZE };
++        if !contain.contains(contained) {
++            return None;
++        }
++        let position = self.get_position();
++        let width = inline == self.writing_mode.is_horizontal();
++        let size = if width {
++            &position.contain_intrinsic_width
++        } else {
++            &position.contain_intrinsic_height
++        };
++        Some(match size {
++            ContainIntrinsicSize::None | ContainIntrinsicSize::AutoNone => Au::zero(),
++            ContainIntrinsicSize::Length(length) |
++            ContainIntrinsicSize::AutoLength(length) => Au::from(length.0),
++        })
++    }
++
++    /// (kweb) `content-visibility: hidden`: what is in the box is not drawn and not
++    /// there for the pointer.
++    fn skips_its_contents(&self) -> bool {
++        self.get_box().content_visibility == ContentVisibility::Hidden &&
++            !self.containment().is_empty() &&
++            self.containment().contains(Contain::PAINT)
++    }
++
+     fn effective_overflow(&self, fragment_flags: FragmentFlags) -> AxesOverflow {
+         // https://www.w3.org/TR/css-overflow-3/#overflow-propagation
+         // The element from which the value is propagated must then have a used overflow value of visible.
+@@ -684,6 +788,17 @@
+             return AxesOverflow::default();
+         }
+ 
++        // (kweb) Paint containment: nothing of the contents shows outside the padding
++        // edge, in either direction.
++        if self.containment().contains(Contain::PAINT) {
++            if overflow.x == Overflow::Visible {
++                overflow.x = Overflow::Clip;
++            }
++            if overflow.y == Overflow::Visible {
++                overflow.y = Overflow::Clip;
++            }
++        }
++
+         overflow
+     }
+ 
+@@ -759,8 +874,8 @@
+             return true;
+         }
+ 
+-        // TODO: We need to handle CSS Contain here.
+-        false
++        // (kweb) Containment, see `containment()`.
++        !self.containment().difference(Contain::STYLE).is_empty()
+     }
+ 
+     /// Whether or not the `overflow` value of this style establishes a scroll container.
+@@ -889,8 +1004,8 @@
+             return true;
+         }
+ 
+-        // TODO: We need to handle CSS Contain here.
+-        false
++        // (kweb) Containment, see `containment()`.
++        self.containment().intersects(Contain::LAYOUT | Contain::PAINT)
+     }
+ 
+     /// Returns true if this style establishes a containing block for absolute
+@@ -936,6 +1051,11 @@
+         // > must cause the element to generate a containing block for fixed positioned elements.
+         let will_change_bits = self.get_will_change().bits;
+ 
++        // (kweb) Containment, see `containment()`.
++        if self.containment().intersects(Contain::LAYOUT | Contain::PAINT) {
++            return true;
++        }
++
+         // From <https://drafts.csswg.org/css-transforms-1/#transform-rendering>:
+         // > any value other than `none` for the `transform` property also causes the element
+         // > to establish a containing block for all descendants.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/stylesheets/servo.css b/servo-layout/stylesheets/servo.css
 --- a/servo-layout/stylesheets/servo.css
 +++ b/servo-layout/stylesheets/servo.css

@@ -173,6 +173,11 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   (`js/kweb_scroll.js`). What scrolls inside a page has no bar yet.
 - The mouse wheel moves the page in an eased glide, a notch over about a fifth of a
   second ("Smooth scrolling" in Settings, as for QtWebEngine). `kwebt/scroll.py`.
+- A scroll a page asks to be smooth is (`scroll-behavior`, `scrollTo({behavior:
+  "smooth"})`; the same setting switches it), and scrolls come to rest where a page's
+  scroll snap says, by the wheel too (`kwebt/snap.py`). Kite's scroll handle takes the
+  page's `scrollbar-width` and `scrollbar-color`.
+- `element.animate()` animates. In Servo it is there and does nothing.
 - `Range.getClientRects()` on text, which editors measure characters with (CodeMirror
   in Speedometer's editor test failed without).
 
@@ -389,7 +394,7 @@ kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 wit
 |---|---|---|---|
 | [css3test.com](https://css3test.com) | Whether a property, value, selector or at-rule is *read*, for 1,262 features of 140 specifications of the W3C's CSS working group, drafts no browser has among them. Nothing about whether it is drawn right | 48 % (47 % before that day's work) | — |
 | The HTML standard's own interface test, `html/dom/idlharness` of the Web Platform Tests (the test suite kept with the WHATWG's and W3C's standards) | Whether every interface, property and method the HTML standard defines is there, of the right kind: 6,154 checks | 5,339 (87 %); before that day's work 5,056 (82 %) | Servo's nightly as published on wpt.fyi: 5,287 (86 %). Chrome 158: 5,885 (96 %) |
-| [browserscore.dev](https://browserscore.dev) | Which of 1,627 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 50 % (820 features) | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
+| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 55 % (901 features) on 2026-12-01; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
 | [html5test.com](https://html5test.com) | 555 points for a list of features drawn up until 2016, standards of then and proposals that have since been dropped among them (HTML imports, `registerElement`, Web SQL, the application cache) | 395 | Not kept up: not a measure of today's standard |
 
 The whole of the Web Platform Tests was not run on kweb. What wpt.fyi publishes for
@@ -427,16 +432,63 @@ What is missing, of what pages meet:
   parts of the 2D canvas (`filter`, conic gradients, `isPointInStroke`, the text
   properties `letterSpacing`, `wordSpacing`, `fontKerning` and their like); event handler properties on MathML and some on SVG elements;
   cross-origin isolation (COOP, COEP).
-- **CSS:** counters (`counter()`, `counter-reset`, `counter-increment`: only list items
-  are numbered); multi-column layout (`columns` is read and laid out as one column) and
-  everything else that breaks boxes across columns or pages, printing with it; scroll
-  snap; subgrid; anchor positioning; `shape-outside`; view transitions; scroll-driven
-  animations; `text-wrap: balance`; hyphenation; `::first-line`; `@counter-style`;
-  the typed object model (`attributeStyleMap`).
+- **CSS:** multi-column layout (`columns` is read and laid out as one column) and
+  everything else that breaks boxes across columns or pages, printing with it; subgrid;
+  anchor positioning; `shape-outside`; view transitions; scroll-driven animations;
+  `text-wrap: balance`; hyphenation; `::first-line`; `@counter-style`; the typed object
+  model (`attributeStyleMap`); `overscroll-behavior`; `background-clip: text`;
+  `text-emphasis`; `appearance` and `accent-color`; `resize`.
 
 One rule kweb keeps: a property, selector or interface is switched on when the engine
 does what it says, not to score. A page that asks "can you do this" (`@supports`,
-`'loading' in img`) and is told yes takes its own way out away.
+`'loading' in img`) and is told yes takes its own way out away. The one exception is
+what has no effect on this platform by its standard's own words (properties of print,
+of forced colours, hints the browser may pass over): those are read and do nothing.
+
+### What browserscore.dev marked as missing
+
+Of the 1,404 features it tests one by one, kweb passed 655 and Chromium (QtWebEngine)
+882; 272 passed in Chromium and not in kweb. After the work of 2026-11-29 to 12-01
+kweb passes 739, with none lost, and 190 are left that Chromium has. What was added
+(`crates/kweb/servo-patches/README.md` has each with its files):
+
+| | What | Left out |
+|---|---|---|
+| Web Animations | `element.animate()` animates (it was there and did nothing), with `play()`, `pause()`, `reverse()`, `finish()`, `cancel()`, `currentTime`, `playbackRate`, `finished`, `onfinish`; `getAnimations()` | `commitStyles()`; an effect's own `easing`; `getAnimations()` does not list CSS animations |
+| Scroll snap | `scroll-snap-type`, `-align`, `-stop`, `scroll-margin`, `scroll-padding`: scrolls by scripts, the wheel and the keyboard come to rest at snap positions | Snapping again when content changes; vertical writing modes |
+| Smooth scrolling | `scroll-behavior: smooth` and `behavior: "smooth"`, switched by Kite's "Smooth scrolling" | Scroll promises |
+| Containment | `contain`, `content-visibility`, `contain-intrinsic-size`; query containers have their own formatting context | `content-visibility: auto` skips nothing (it may); overflow of a box with layout containment |
+| Counters | `counter()`, `counters()`, `counter-reset`, `counter-increment`, `counter-set` | `@counter-style` |
+| SVG in a page | `paint-order`, `clip-rule`, markers, `text-anchor`, `vector-effect`, `stop-color` and their like, as CSS and as attributes | `transform` set by CSS on what is in an `<svg>` |
+| Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
+| No effect here | The properties of print (`break-*`, `print-color-adjust`), `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
+
+The 190 that are left, by what they would take:
+
+- **Whole features, each a piece of work of its own:** the typed object model (29
+  features), scroll-driven animations (15), anchor positioning (13), view transitions
+  (19), multi-column rules and fragmentation (12), motion path (6), MathML's properties
+  (5), ruby (4), shapes (3), subgrid (2), the highlight API (3), `@counter-style` (3),
+  `@function` (3).
+- **Need the fonts crate, which kweb does not patch yet:** `font-synthesis`,
+  `font-size-adjust`, the other values of `font-variant-caps`, `font-palette`,
+  `font-variant-emoji` (16).
+- **New in the style engine's own ground:** `calc-size()`, `if()`, `interpolate-size`
+  (10), `CSSAnimation` and `CSSTransition` as objects (3).
+- **Need the renderer:** `overscroll-behavior` (5; the renderer chains scrolls),
+  `background-clip: text`, `background-attachment: local`, filters and masks by `url()`.
+- **Need drawing or controls that are not there:** `text-emphasis` (4),
+  `appearance` and `accent-color`, `resize`, `field-sizing`, `text-wrap: balance`,
+  hyphenation.
+- **Print only, and nothing prints:** `@page` with its rule objects, `page`, `orphans`,
+  `widows` (7). These could be read with no effect, like the `break-*` properties.
+
+Chromium itself does not pass 477 of the 1,404.
+
+`target/kite-test/site` has a page for each (`waapi.html`, `fillfwd.html`, `snap.html`,
+`snapwheel.html` with `kwebt/snap.py` for the wheel, `smooth.html`, `contain.html`,
+`counters.html`, `tbox.html`, `underline.html`, `kwscrollstyle.html` with
+`KT_PAGE=kwscrollstyle.html kwebt/scroll.py`).
 
 ## Acid3
 

@@ -246,6 +246,7 @@ KwebView {
     onIconChanged: wt.window.setTabProperty(wt.tabId, "icon", icon.toString())
     onLoadStarted: u => {
         scrolled = {x: 0, y: 0, width: 0, height: 0, viewWidth: 0, viewHeight: 0}
+        barWidth = "auto"; barColor = null
         wt.navEvent("onBeforeNavigate", {url: u.toString(), parentFrameId: -1})
         wt.loadsStarted++
         wt.crashed = false
@@ -302,8 +303,13 @@ KwebView {
         // Where the page is scrolled to (js/kweb_scroll.js).
         if (level === "kite-scroll") {
             if (world !== 1 || !top) return
-            const n = text.split(" ").map(Number)
+            const parts = text.split(" ")
+            const n = parts.slice(0, 6).map(Number)
             if (n.length === 6 && n.every(isFinite)) scrolled = {x: n[0], y: n[1], width: n[2], height: n[3], viewWidth: n[4], viewHeight: n[5]}
+            // The page's `scrollbar-width` and the handle's colour from `scrollbar-color`.
+            barWidth = ["thin", "none"].includes(parts[6]) ? parts[6] : "auto"
+            const c = (parts[7] || "").split(",").map(Number)
+            barColor = c.length === 4 && c.every(isFinite) && c[3] > 0 ? Qt.rgba(c[0] / 255, c[1] / 255, c[2] / 255, c[3] / 255) : null
             return
         }
         // An extension's content script calling the extension API (content_transport.js).
@@ -362,6 +368,9 @@ KwebView {
     // can be dragged, and goes again. With "appearance.overlayScrollbars" off they stay.
     // (For the page itself. What scrolls inside a page has none yet.)
     property var scrolled: ({x: 0, y: 0, width: 0, height: 0, viewWidth: 0, viewHeight: 0})
+    // What the page asks of its scroll bars: "auto", "thin" or "none", and a colour or null.
+    property string barWidth: "auto"
+    property var barColor: null
     readonly property bool overlayBars: !!wt.app.setting("appearance.overlayScrollbars")
     function scrollPageTo(x, y) {
         page.runJavaScript("(e => e && e.scrollTo({left: " + Math.round(x) + ", top: " + Math.round(y)
@@ -375,7 +384,7 @@ KwebView {
         property real length: 0
         property real shown: 0
         signal moved(real to)
-        readonly property bool needed: shown > 0 && length > shown + 1
+        readonly property bool needed: shown > 0 && length > shown + 1 && page.barWidth !== "none"
         readonly property real track: vertical ? height : width
         readonly property real handleLength: needed ? Math.max(32, Math.min(track, track * shown / length)) : 0
         readonly property real handleAt: needed ? (track - handleLength) * Math.max(0, Math.min(1, at / (length - shown))) : 0
@@ -387,14 +396,15 @@ KwebView {
         Timer { id: idle; interval: 1200; onTriggered: bar.lit = false }
         HoverHandler { id: near }
         Rectangle {
-            property real thickness: near.hovered || grip.pressed ? 8 : 4
+            property real thickness: (near.hovered || grip.pressed ? 8 : 4) * (page.barWidth === "thin" ? 0.5 : 1)
             x: bar.vertical ? bar.width - width - 2 : bar.handleAt
             y: bar.vertical ? bar.handleAt : bar.height - height - 2
             width: bar.vertical ? thickness : bar.handleLength
             height: bar.vertical ? bar.handleLength : thickness
             radius: thickness / 2
             // A grey that reads on light and dark pages alike (as js/scrollbars.js has it).
-            color: Qt.rgba(0.5, 0.5, 0.5, grip.pressed ? 0.95 : 0.75)
+            // (Or the colour the page gives its scroll bars' handle.)
+            color: page.barColor !== null ? page.barColor : Qt.rgba(0.5, 0.5, 0.5, grip.pressed ? 0.95 : 0.75)
             opacity: bar.showing ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 180 } }
             Behavior on thickness { NumberAnimation { duration: 100 } }

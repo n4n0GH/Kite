@@ -320,7 +320,8 @@ pub unsafe extern "C" fn kweb_view_resize(h: *mut KwebHandle, width: u32, height
     (*h).view.resize(width, height, scale)
 }
 
-/// 0 focused, 1 visible, 2 dark.
+/// 0 focused, 1 visible, 2 dark, 3 smooth scrolling (of every view: whether a scroll
+/// that a page asks to be smooth is).
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_set(h: *mut KwebHandle, what: c_int, on: c_int) {
     let view = &(*h).view;
@@ -328,6 +329,7 @@ pub unsafe extern "C" fn kweb_view_set(h: *mut KwebHandle, what: c_int, on: c_in
         0 => view.set_focused(on != 0),
         1 => view.set_visible(on != 0),
         2 => view.set_dark(on != 0),
+        3 => kweb::set_smooth_scrolling(on != 0),
         _ => {}
     }
 }

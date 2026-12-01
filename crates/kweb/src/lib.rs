@@ -368,6 +368,13 @@ pub enum When {
     Idle,
 }
 
+/// Whether a scroll that a page asks to be smooth is smooth (`scroll-behavior: smooth`,
+/// `scrollTo({behavior: "smooth"})`, a link to a place in such a page), or a jump like
+/// every other. On unless said otherwise. Can be called at any time, from any thread.
+pub fn set_smooth_scrolling(on: bool) {
+    script::set_smooth_scrolling(on)
+}
+
 /// Sets the scripts run in pages, in place of those set before. Documents loaded from
 /// now on get them; open ones keep what they have. Can be called at any time, from any
 /// thread, also before the engine is started.

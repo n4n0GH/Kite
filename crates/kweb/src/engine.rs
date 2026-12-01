@@ -94,6 +94,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // (A canvas that is not in the page, for drawing ahead or in a worker. Servo passes
     // four fifths of the standard's tests for it.)
     preferences.dom_offscreen_canvas_enabled = true;
+    // (`window.visualViewport`: what of the page shows. There is no pinch zoom here,
+    // so it is the window's own size and place.)
+    preferences.dom_visual_viewport_enabled = true;
     preferences.layout_css_columns_enabled = true;
     preferences.layout_css_container_queries_enabled = true;
     preferences.layout_css_font_variations_enabled = true;
@@ -123,6 +126,26 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     stylo_static_prefs::set_pref!("layout.css.text-overflow.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.line-clamp.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.zoom.enabled", true);
+    // `text-underline-offset` and `text-underline-position`: kweb's patch to the layout
+    // moves the line (`under`, and by a length; `from-font` and `left`/`right` are as
+    // `auto`).
+    stylo_static_prefs::set_pref!("layout.css.text-underline.enabled", true);
+    // CSS counters: the properties are in the style engine, switched off because
+    // Servo's layout wrote 0 for every `counter()`. kweb's patch to the layout counts.
+    stylo_static_prefs::set_pref!("layout.css.counters.enabled", true);
+    // `scrollbar-width` and `scrollbar-color`: the engine draws no scroll bars, the
+    // embedder does, and is told what a page's root element has (Kite's handle over a
+    // page follows it, js/kweb_scroll.js).
+    stylo_static_prefs::set_pref!("layout.css.scrollbar-styling.enabled", true);
+    // `scroll-behavior`: kweb's patch to the script side scrolls smoothly
+    // (`Window::perform_a_scroll`), unless `set_smooth_scrolling(false)` says not to.
+    stylo_static_prefs::set_pref!("layout.css.scroll-behavior.enabled", true);
+    // `contain`: kweb's patch to the layout reads it (`ComputedValuesExt::containment`).
+    stylo_static_prefs::set_pref!("layout.css.contain.enabled", true);
+    // What has no effect here, by the standards' own words: there is no forced colours
+    // mode, and nothing reads the text that `content` gives for its pictures aloud.
+    stylo_static_prefs::set_pref!("layout.css.forced-color-adjust.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.content.alt-text.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.starting-style-at-rules.enabled", true);
 

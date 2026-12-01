@@ -42,8 +42,10 @@ class KwebView : public QQuickItem
     Q_PROPERTY(QString adopt READ adopt WRITE setAdopt)
     Q_PROPERTY(bool crashed READ crashed NOTIFY crashedChanged)
     // Whether a notch of the mouse wheel moves the page in an eased glide instead of one
-    // jump ("web.smoothScrolling", as for QtWebEngine's pages).
-    Q_PROPERTY(bool smoothScrolling MEMBER m_smoothScrolling)
+    // jump, and whether a scroll that a page asks to be smooth (`scroll-behavior`,
+    // `scrollTo({behavior: "smooth"})`) is ("web.smoothScrolling", as for QtWebEngine's
+    // pages).
+    Q_PROPERTY(bool smoothScrolling READ smoothScrolling WRITE setSmoothScrolling)
 
 public:
     explicit KwebView(QQuickItem *parent = nullptr);
@@ -60,6 +62,8 @@ public:
     void setZoomFactor(qreal zoom);
     QUrl icon() const { return m_icon; }
     bool dark() const { return m_dark; }
+    bool smoothScrolling() const { return m_smoothScrolling; }
+    void setSmoothScrolling(bool smooth);
     void setDark(bool dark);
     QString adopt() const { return m_adopt; }
     void setAdopt(const QString &token) { m_adopt = token; }

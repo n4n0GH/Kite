@@ -1,3 +1,1223 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/animationeffect.rs b/servo-script/dom/animations/animationeffect.rs
+--- a/servo-script/dom/animations/animationeffect.rs
++++ b/servo-script/dom/animations/animationeffect.rs
+@@ -64,6 +64,23 @@
+     easing_function: TimingFunction,
+ }
+ 
++/// (kweb) See [`AnimationEffect::timing`].
++pub(crate) struct Timing {
++    pub delay: f64,
++    pub end_delay: f64,
++    pub duration: f64,
++    pub iterations: f64,
++    pub direction: PlaybackDirection,
++    pub fill: FillMode,
++}
++
++impl Timing {
++    /// When the effect is over, counted from its start.
++    pub(crate) fn end(&self) -> f64 {
++        (self.delay + self.duration * self.iterations + self.end_delay).max(0.0)
++    }
++}
++
+ impl AnimationEffect {
+     pub(crate) fn new_inherited(window: &Window) -> Self {
+         Self {
+@@ -77,7 +94,9 @@
+                 start_delay: Default::default(),
+                 end_delay: Default::default(),
+                 fill_mode: FillMode::None,
+-                iteration_count: Default::default(),
++                // (kweb: one iteration, as the standard has it. It was none, and an
++                // effect made with a duration alone was over before it began.)
++                iteration_count: 1.0,
+                 iteration_start: Default::default(),
+                 iteration_duration: IterationDurationOrAuto::Auto,
+                 playback_direction: PlaybackDirection::Normal,
+@@ -90,6 +109,46 @@
+         &self.window
+     }
+ 
++    /// (kweb) The timing an [`Animation`] plays this effect by, times in milliseconds.
++    pub(crate) fn timing(&self) -> Timing {
++        let specified = self.specified_timing_properties.borrow();
++        Timing {
++            delay: *specified.start_delay,
++            end_delay: *specified.end_delay,
++            duration: specified.iteration_duration.computed_value(),
++            iterations: specified.iteration_count,
++            direction: specified.playback_direction,
++            fill: specified.fill_mode,
++        }
++    }
++
++    /// (kweb) Takes over what `animate()` or the constructor of an effect was given as
++    /// its options: a duration, or a dictionary of timing properties.
++    pub(crate) fn set_timing(&self, timing: Option<&EffectTiming>, duration: Option<f64>) -> Fallible<()> {
++        let mut input = OptionalEffectTiming::empty();
++        if let Some(timing) = timing {
++            input.delay = Some(timing.delay);
++            input.direction = Some(timing.direction);
++            input.duration = Some(match &timing.duration {
++                UnrestrictedDoubleOrString::UnrestrictedDouble(duration) => {
++                    UnrestrictedDoubleOrString::UnrestrictedDouble(*duration)
++                },
++                UnrestrictedDoubleOrString::String(text) => {
++                    UnrestrictedDoubleOrString::String(text.clone())
++                },
++            });
++            input.easing = Some(timing.easing.clone());
++            input.endDelay = Some(timing.endDelay);
++            input.fill = Some(timing.fill);
++            input.iterationStart = Some(timing.iterationStart);
++            input.iterations = Some(timing.iterations);
++        }
++        if let Some(duration) = duration {
++            input.duration = Some(UnrestrictedDoubleOrString::UnrestrictedDouble(duration));
++        }
++        self.update_the_timing_properties(&input)
++    }
++
+     /// <https://drafts.csswg.org/web-animations-1/#update-the-timing-properties-of-an-animation-effect>
+     pub(crate) fn update_the_timing_properties(
+         &self,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/animationplaybackevent.rs b/servo-script/dom/animations/animationplaybackevent.rs
+--- a/servo-script/dom/animations/animationplaybackevent.rs
++++ b/servo-script/dom/animations/animationplaybackevent.rs
+@@ -0,0 +1,106 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The event an `Animation` fires when it finishes or is cancelled.
++
++use std::cell::Cell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::num::Finite;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::codegen::Bindings::AnimationPlaybackEventBinding::{
++    AnimationPlaybackEventInit, AnimationPlaybackEventMethods,
++};
++use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
++use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::event::Event;
++use crate::dom::window::Window;
++
++/// <https://drafts.csswg.org/web-animations-1/#the-animationplaybackevent-interface>
++#[dom_struct]
++pub(crate) struct AnimationPlaybackEvent {
++    event: Event,
++    current_time: Cell<Option<f64>>,
++    timeline_time: Cell<Option<f64>>,
++}
++
++impl AnimationPlaybackEvent {
++    fn new_with_proto(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        type_: Atom,
++        bubbles: bool,
++        cancelable: bool,
++        current_time: Option<f64>,
++        timeline_time: Option<f64>,
++    ) -> DomRoot<AnimationPlaybackEvent> {
++        let event = reflect_dom_object_with_proto(
++            cx,
++            Box::new(AnimationPlaybackEvent {
++                event: Event::new_inherited(),
++                current_time: Cell::new(current_time),
++                timeline_time: Cell::new(timeline_time),
++            }),
++            window,
++            proto,
++        );
++        event.upcast::<Event>().init_event(type_, bubbles, cancelable);
++        event
++    }
++
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        type_: Atom,
++        current_time: Option<f64>,
++        timeline_time: Option<f64>,
++    ) -> DomRoot<AnimationPlaybackEvent> {
++        Self::new_with_proto(cx, window, None, type_, false, false, current_time, timeline_time)
++    }
++}
++
++impl AnimationPlaybackEventMethods<crate::DomTypeHolder> for AnimationPlaybackEvent {
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animationplaybackevent-animationplaybackevent>
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        type_: DOMString,
++        init: &AnimationPlaybackEventInit,
++    ) -> Fallible<DomRoot<AnimationPlaybackEvent>> {
++        Ok(AnimationPlaybackEvent::new_with_proto(
++            cx,
++            window,
++            proto,
++            Atom::from(type_),
++            init.parent.bubbles,
++            init.parent.cancelable,
++            init.currentTime.map(|time| *time),
++            init.timelineTime.map(|time| *time),
++        ))
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animationplaybackevent-currenttime>
++    fn GetCurrentTime(&self) -> Option<Finite<f64>> {
++        self.current_time.get().and_then(Finite::new)
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animationplaybackevent-timelinetime>
++    fn GetTimelineTime(&self) -> Option<Finite<f64>> {
++        self.timeline_time.get().and_then(Finite::new)
++    }
++
++    /// <https://dom.spec.whatwg.org/#dom-event-istrusted>
++    fn IsTrusted(&self) -> bool {
++        self.event.IsTrusted()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/animation.rs b/servo-script/dom/animations/animation.rs
+--- a/servo-script/dom/animations/animation.rs
++++ b/servo-script/dom/animations/animation.rs
+@@ -2,40 +2,113 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++//! (kweb) `Animation`, the object `element.animate()` gives a script
++//! (<https://drafts.csswg.org/web-animations-1/#the-animation-interface>).
++//!
++//! Servo had the object and none of what it does: no `play()` or `pause()`, no
++//! `finished`, no `onfinish`, and the element did not move. A page that asked "is
++//! `animate` there" was told yes, used it, and waited for an end that never came.
++//!
++//! How it is done here. The object keeps the time of its animation as the standard has
++//! it: a start time on the document's timeline, or a hold time while it stands still,
++//! and a playback rate. What the element shows is drawn by the style engine, which has
++//! the machinery for `@keyframes` animations: whenever the object's time or state
++//! changes it hands the engine the effect's keyframes and where the animation is now
++//! (`ScriptAnimationRequest`), and the engine runs it from there at the pace of the
++//! timeline. The end is the object's own doing, by a timer for the moment its time runs
++//! out: it settles `finished` and fires `finish`.
++//!
++//! Not done: `commitStyles()`, replacing (an animation is never removed for another
++//! that covers it), an effect's own `easing` and `iterationStart`, timelines other than
++//! the document's, and `getAnimations()` knows the animations scripts make, not those
++//! of style sheets.
++
++use std::cell::Cell;
++use std::time::Duration;
++
+ use dom_struct::dom_struct;
+ use js::context::JSContext;
+ use js::rust::HandleObject;
+ use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
++use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
+ use script_bindings::inheritance::Castable;
+ use script_bindings::reflector::reflect_dom_object_with_proto;
+ use script_bindings::root::DomRoot;
++use style::animation::{AnimationSetKey, AnimationState, ScriptAnimationRequest};
++use style::properties::longhands::animation_direction::computed_value::single_value::T as StyleDirection;
++use style::properties::longhands::animation_fill_mode::computed_value::single_value::T as StyleFillMode;
++use stylo_atoms::Atom;
+ 
+ use crate::dom::animationeffect::AnimationEffect;
+-use crate::dom::bindings::codegen::Bindings::AnimationBinding::AnimationMethods;
++use crate::dom::animations::animationplaybackevent::AnimationPlaybackEvent;
++use crate::dom::animations::keyframeeffect::KeyframeEffect;
++use script_bindings::cell::DomRefCell;
++use script_bindings::num::Finite;
++use crate::dom::bindings::codegen::Bindings::AnimationBinding::{
++    AnimationMethods, AnimationPlayState, AnimationReplaceState,
++};
++use crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::{FillMode, PlaybackDirection};
++use crate::dom::bindings::error::{Error, ErrorResult};
++use crate::dom::bindings::refcounted::Trusted;
++use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::MutNullableDom;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::event::Event;
+ use crate::dom::eventtarget::EventTarget;
+ use crate::dom::globalscope::GlobalScope;
++use crate::dom::node::{Node, NodeDamage};
++use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
+ use crate::dom::types::AnimationTimeline;
+ use crate::dom::window::Window;
++use crate::event_loop::timers::OneshotTimerCallback;
+ 
+-/// <https://drafts.csswg.org/web-animations-1/#animation>
+ #[dom_struct]
+ pub(crate) struct Animation {
+     event_target: EventTarget,
+-
+     /// <https://drafts.csswg.org/web-animations-1/#timeline>
+     timeline: MutNullableDom<AnimationTimeline>,
+-
+     /// <https://drafts.csswg.org/web-animations-1/#animation-associated-effect>
+     associated_effect: MutNullableDom<AnimationEffect>,
++
++    id: DomRefCell<DOMString>,
++    /// The name the style engine knows this animation by.
++    #[no_trace]
++    name: Atom,
++    /// <https://drafts.csswg.org/web-animations-1/#animation-start-time>, in milliseconds.
++    start_time: Cell<Option<f64>>,
++    /// <https://drafts.csswg.org/web-animations-1/#animation-hold-time>
++    hold_time: Cell<Option<f64>>,
++    playback_rate: Cell<f64>,
++    /// Held by `pause()`, and not because its time ran out.
++    paused: Cell<bool>,
++    /// Whether `finished` was settled and `finish` fired for the run it is in.
++    finish_told: Cell<bool>,
++    /// Counts the timers set for the end, so that one that is out of date does nothing.
++    generation: Cell<u32>,
++    persisted: Cell<bool>,
++    ready: DomRefCell<TracedPromise>,
++    finished: DomRefCell<TracedPromise>,
+ }
+ 
+ impl Animation {
+-    pub(crate) fn new_inherited() -> Self {
++    fn new_inherited(ready: &RootedPromise, finished: &RootedPromise) -> Self {
++        use std::sync::atomic::{AtomicU64, Ordering};
++        static NEXT: AtomicU64 = AtomicU64::new(1);
+         Self {
+             event_target: EventTarget::new_inherited(),
+             timeline: Default::default(),
+             associated_effect: Default::default(),
++            id: Default::default(),
++            name: Atom::from(format!("-kweb-animation-{}", NEXT.fetch_add(1, Ordering::Relaxed))),
++            start_time: Cell::new(None),
++            hold_time: Cell::new(None),
++            playback_rate: Cell::new(1.0),
++            paused: Cell::new(false),
++            finish_told: Cell::new(false),
++            generation: Cell::new(0),
++            persisted: Cell::new(false),
++            ready: DomRefCell::new(ready.to_traced()),
++            finished: DomRefCell::new(finished.to_traced()),
+         }
+     }
+ 
+@@ -44,13 +117,23 @@
+         global: &GlobalScope,
+         proto: Option<HandleObject>,
+     ) -> DomRoot<Self> {
+-        reflect_dom_object_with_proto(cx, Box::new(Self::new_inherited()), global, proto)
++        let ready = Promise::new(cx, global);
++        let finished = Promise::new(cx, global);
++        let animation =
++            reflect_dom_object_with_proto(cx, Box::new(Self::new_inherited(&ready, &finished)), global, proto);
++        // Nothing is ever pending here: what is asked for is done at once.
++        ready.resolve_native(cx, &*animation);
++        animation
+     }
+ 
+     pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope) -> DomRoot<Self> {
+         Self::new_with_proto(cx, global, None)
+     }
+ 
++    pub(crate) fn set_id(&self, id: DOMString) {
++        *self.id.borrow_mut() = id;
++    }
++
+     /// <https://drafts.csswg.org/web-animations-1/#animation-set-the-timeline-of-an-animation>
+     fn set_the_timeline(&self, timeline: Option<&AnimationTimeline>) {
+         // FIXME: Implement this fully
+@@ -62,6 +145,275 @@
+         // FIXME: Implement this fully
+         self.associated_effect.set(effect);
+     }
++
++    /// The time of the document's timeline, in milliseconds, as it is this moment (the
++    /// timeline is otherwise only moved on when the page is drawn).
++    fn now(&self) -> f64 {
++        self.global()
++            .as_window()
++            .Document()
++            .fresh_animation_timeline_value() *
++            1000.0
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#animation-current-time>
++    fn current_time(&self) -> Option<f64> {
++        if let Some(hold) = self.hold_time.get() {
++            return Some(hold);
++        }
++        let start = self.start_time.get()?;
++        Some((self.now() - start) * self.playback_rate.get())
++    }
++
++    fn timing(&self) -> Option<crate::dom::animationeffect::Timing> {
++        self.associated_effect.get().map(|effect| effect.timing())
++    }
++
++    /// When the effect is over, counted from its start (0 without an effect).
++    fn effect_end(&self) -> f64 {
++        self.timing().map_or(0.0, |timing| timing.end())
++    }
++
++    /// Whether its time has run out, in the direction it plays.
++    fn is_at_its_end(&self) -> bool {
++        let Some(time) = self.current_time() else {
++            return false;
++        };
++        let rate = self.playback_rate.get();
++        (rate > 0.0 && time >= self.effect_end()) || (rate < 0.0 && time <= 0.0)
++    }
++
++    fn play_state(&self) -> AnimationPlayState {
++        if self.current_time().is_none() {
++            AnimationPlayState::Idle
++        } else if self.paused.get() {
++            AnimationPlayState::Paused
++        } else if self.is_at_its_end() {
++            AnimationPlayState::Finished
++        } else {
++            AnimationPlayState::Running
++        }
++    }
++
++    /// Whether the animation counts for `getAnimations()`: it is running or has yet to,
++    /// or its effect still shows.
++    pub(crate) fn is_relevant(&self) -> bool {
++        match self.play_state() {
++            AnimationPlayState::Idle => false,
++            AnimationPlayState::Running | AnimationPlayState::Paused => true,
++            AnimationPlayState::Finished => self.timing().is_some_and(|timing| {
++                matches!(timing.fill, FillMode::Forwards | FillMode::Both)
++            }),
++        }
++    }
++
++    pub(crate) fn target(&self) -> Option<DomRoot<crate::dom::element::Element>> {
++        self.associated_effect
++            .get()?
++            .downcast::<KeyframeEffect>()?
++            .target()
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#play-an-animation>
++    pub(crate) fn play(&self, cx: &mut JSContext) {
++        let rate = self.playback_rate.get();
++        let end = self.effect_end();
++        let mut time = self.current_time();
++        // Rewinds what has run out, or was never started.
++        if rate >= 0.0 && time.is_none_or(|time| time < 0.0 || time >= end) {
++            time = Some(0.0);
++        } else if rate < 0.0 && time.is_none_or(|time| time <= 0.0 || time > end) {
++            time = Some(if end.is_finite() { end } else { 0.0 });
++        }
++        self.paused.set(false);
++        self.hold_time.set(None);
++        self.set_start_for(time.unwrap_or(0.0));
++        self.renew_finished(cx);
++        self.changed(cx);
++    }
++
++    /// The start time at which the animation is at `time` now.
++    fn set_start_for(&self, time: f64) {
++        let rate = self.playback_rate.get();
++        if rate == 0.0 {
++            self.hold_time.set(Some(time));
++            self.start_time.set(Some(self.now()));
++        } else {
++            self.start_time.set(Some(self.now() - time / rate));
++        }
++    }
++
++    /// A `finished` that was settled is of a run that is over.
++    fn renew_finished(&self, cx: &mut JSContext) {
++        if self.finish_told.replace(false) || !self.finished.borrow().is_pending() {
++            let promise = Promise::new(cx, &self.global());
++            *self.finished.borrow_mut() = promise.to_traced();
++        }
++    }
++
++    /// Something of the animation's time or state changed: the style engine is told what
++    /// to draw, the document which animations it has, and the end is watched for.
++    fn changed(&self, cx: &mut JSContext) {
++        self.draw(cx);
++        let window = self.global();
++        let window = window.as_window();
++        window
++            .Document()
++            .animation_manager()
++            .note_script_animation(self, self.is_relevant());
++
++        let generation = self.generation.get().wrapping_add(1);
++        self.generation.set(generation);
++        match self.play_state() {
++            AnimationPlayState::Finished => self.finish_soon(generation),
++            AnimationPlayState::Running => {
++                let rate = self.playback_rate.get();
++                let time = self.current_time().unwrap_or(0.0);
++                let left = if rate > 0.0 {
++                    (self.effect_end() - time) / rate
++                } else {
++                    time / -rate
++                };
++                if left.is_finite() {
++                    self.global().schedule_callback(
++                        OneshotTimerCallback::AnimationEnd(Trusted::new(self), generation),
++                        Duration::from_secs_f64((left.max(0.0) + 1.0) / 1000.0),
++                    );
++                }
++            },
++            _ => {},
++        }
++    }
++
++    fn finish_soon(&self, generation: u32) {
++        let this = Trusted::new(self);
++        self.global()
++            .task_manager()
++            .dom_manipulation_task_source()
++            .queue(task!(animation_finished: move |cx| {
++                this.root().end_reached(cx, generation);
++            }));
++    }
++
++    /// The timer for the end went off, or the end was reached by a call.
++    pub(crate) fn end_reached(&self, cx: &mut JSContext, generation: u32) {
++        if generation != self.generation.get() || self.finish_told.get() {
++            return;
++        }
++        if self.play_state() != AnimationPlayState::Finished {
++            // (The timeline was a little behind the clock.)
++            if self.play_state() == AnimationPlayState::Running {
++                self.changed(cx);
++            }
++            return;
++        }
++        // <https://drafts.csswg.org/web-animations-1/#update-an-animations-finished-state>
++        let limit = if self.playback_rate.get() > 0.0 { self.effect_end() } else { 0.0 };
++        self.hold_time.set(Some(limit));
++        self.finish_told.set(true);
++        self.finished.borrow().resolve_native(cx, self);
++        self.fire(cx, atom!("finish"));
++        self.global()
++            .as_window()
++            .Document()
++            .animation_manager()
++            .note_script_animation(self, self.is_relevant());
++    }
++
++    fn fire(&self, cx: &mut JSContext, name: Atom) {
++        let window = self.global();
++        let event = AnimationPlaybackEvent::new(
++            cx,
++            window.as_window(),
++            name,
++            self.current_time(),
++            Some(self.now()),
++        );
++        event.upcast::<Event>().fire(cx, self.upcast());
++    }
++
++    /// Hands the style engine the animation as it is now.
++    fn draw(&self, cx: &mut JSContext) {
++        let Some(target) = self.target() else {
++            return;
++        };
++        let node = target.upcast::<Node>();
++        let window = self.global();
++        let sets = window.as_window().Document().animation_manager().sets();
++        let key = AnimationSetKey::new_for_non_pseudo(node.to_opaque());
++        let request = self.request();
++        {
++            let mut sets = sets.sets.write();
++            let set = sets.entry(key).or_default();
++            set.script_requests.retain(|request| request.name != self.name);
++            match request {
++                Some(request) => set.script_requests.push(request),
++                // Idle: what the engine has of it goes.
++                None => {
++                    for animation in set.animations.iter_mut() {
++                        if animation.name == self.name {
++                            animation.state = AnimationState::Canceled;
++                            set.dirty = true;
++                        }
++                    }
++                },
++            }
++        }
++        node.dirty(cx.no_gc(), NodeDamage::Style);
++    }
++
++    fn request(&self) -> Option<ScriptAnimationRequest> {
++        let time = self.current_time()?;
++        let effect = self.associated_effect.get()?;
++        let timing = effect.timing();
++        let keyframes = effect.downcast::<KeyframeEffect>()?.style_keyframes()?;
++        if !(timing.duration > 0.0) || !(timing.iterations > 0.0) {
++            return None;
++        }
++        // The engine plays at the pace of the timeline and forwards. Another rate is a
++        // shorter or longer animation, and backwards is the other direction, from where
++        // the mirror of its time is.
++        let rate = self.playback_rate.get();
++        let pace = if rate == 0.0 { 1.0 } else { rate.abs() };
++        let active = timing.duration * timing.iterations;
++        let into = time - timing.delay;
++        let (at, direction) = if rate < 0.0 && active.is_finite() {
++            (
++                active - into,
++                match timing.direction {
++                    PlaybackDirection::Normal => StyleDirection::Reverse,
++                    PlaybackDirection::Reverse => StyleDirection::Normal,
++                    PlaybackDirection::Alternate => StyleDirection::AlternateReverse,
++                    PlaybackDirection::Alternate_reverse => StyleDirection::Alternate,
++                },
++            )
++        } else {
++            (
++                into,
++                match timing.direction {
++                    PlaybackDirection::Normal => StyleDirection::Normal,
++                    PlaybackDirection::Reverse => StyleDirection::Reverse,
++                    PlaybackDirection::Alternate => StyleDirection::Alternate,
++                    PlaybackDirection::Alternate_reverse => StyleDirection::AlternateReverse,
++                },
++            )
++        };
++        Some(ScriptAnimationRequest {
++            name: self.name.clone(),
++            keyframes,
++            duration: timing.duration / pace / 1000.0,
++            iterations: timing.iterations,
++            direction,
++            fill_mode: match (timing.fill, rate < 0.0) {
++                (FillMode::None | FillMode::Auto, _) => StyleFillMode::None,
++                (FillMode::Both, _) => StyleFillMode::Both,
++                (FillMode::Forwards, false) | (FillMode::Backwards, true) => StyleFillMode::Forwards,
++                (FillMode::Backwards, false) | (FillMode::Forwards, true) => StyleFillMode::Backwards,
++            },
++            at: at / pace / 1000.0,
++            paused: self.hold_time.get().is_some() || rate == 0.0,
++        })
++    }
+ }
+ 
+ impl AnimationMethods<crate::DomTypeHolder> for Animation {
+@@ -69,12 +421,12 @@
+     fn Constructor(
+         cx: &mut JSContext,
+         window: &Window,
+-        _object: Option<HandleObject>,
++        proto: Option<HandleObject>,
+         effect: Option<&AnimationEffect>,
+         timeline: Option<Option<&AnimationTimeline>>,
+     ) -> DomRoot<Self> {
+         // Step 1. Let animation be a new Animation object.
+-        let animation = Animation::new(cx, window.upcast());
++        let animation = Animation::new_with_proto(cx, window.upcast(), proto);
+ 
+         // Step 2. Run the procedure to set the timeline of an animation on animation passing timeline
+         // as the new timeline; or, if the timeline argument is missing, passing the default document
+@@ -94,16 +446,29 @@
+         animation
+     }
+ 
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-id>
++    fn Id(&self) -> DOMString {
++        self.id.borrow().clone()
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-id>
++    fn SetId(&self, id: DOMString) {
++        self.set_id(id);
++    }
++
+     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-effect>
+     fn GetEffect(&self) -> Option<DomRoot<AnimationEffect>> {
+         self.associated_effect.get()
+     }
+ 
+     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-effect>
+-    fn SetEffect(&self, effect: Option<&AnimationEffect>) {
++    fn SetEffect(&self, cx: &mut JSContext, effect: Option<&AnimationEffect>) {
+         // > Setting this attribute updates the object’s associated effect using
+         // > the procedure to set the associated effect of an animation.
+         self.set_the_associated_effect(effect);
++        if self.current_time().is_some() {
++            self.changed(cx);
++        }
+     }
+ 
+     /// <https://drafts.csswg.org/web-animations-1/#dom-animation-animation-effect-timeline-timeline>
+@@ -117,4 +482,188 @@
+         // > to set the timeline of an animation.
+         self.set_the_timeline(timeline);
+     }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-starttime>
++    fn GetStartTime(&self) -> Option<Finite<f64>> {
++        self.start_time.get().and_then(Finite::new)
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-starttime>
++    fn SetStartTime(&self, cx: &mut JSContext, start_time: Option<Finite<f64>>) {
++        let time = self.current_time();
++        self.start_time.set(start_time.map(|time| *time));
++        match self.start_time.get() {
++            Some(_) => {
++                self.hold_time.set(None);
++                self.paused.set(false);
++            },
++            None => self.hold_time.set(time),
++        }
++        if !self.is_at_its_end() {
++            self.renew_finished(cx);
++        }
++        self.changed(cx);
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-currenttime>
++    fn GetCurrentTime(&self) -> Option<Finite<f64>> {
++        self.current_time().and_then(Finite::new)
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-currenttime>
++    fn SetCurrentTime(&self, cx: &mut JSContext, time: Option<Finite<f64>>) -> ErrorResult {
++        let Some(time) = time.map(|time| *time) else {
++            // > If the current time is resolved, then throw a TypeError.
++            return match self.current_time() {
++                Some(_) => Err(Error::Type(c"currentTime may not be set to null".to_owned())),
++                None => Ok(()),
++            };
++        };
++        if self.hold_time.get().is_some() || self.start_time.get().is_none() {
++            self.hold_time.set(Some(time));
++        } else {
++            self.set_start_for(time);
++        }
++        if !self.is_at_its_end() {
++            self.renew_finished(cx);
++        }
++        self.changed(cx);
++        Ok(())
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-playbackrate>
++    fn PlaybackRate(&self) -> Finite<f64> {
++        Finite::wrap(self.playback_rate.get())
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-playbackrate>
++    fn SetPlaybackRate(&self, cx: &mut JSContext, rate: Finite<f64>) {
++        self.UpdatePlaybackRate(cx, rate);
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-updateplaybackrate>
++    fn UpdatePlaybackRate(&self, cx: &mut JSContext, rate: Finite<f64>) {
++        let rate = *rate;
++        // The animation stays where it is and goes on from there at the new rate.
++        let time = self.current_time();
++        self.playback_rate.set(rate);
++        if let (Some(time), None) = (time, self.hold_time.get()) {
++            self.set_start_for(time);
++        }
++        if time.is_some() {
++            if !self.is_at_its_end() {
++                self.renew_finished(cx);
++            }
++            self.changed(cx);
++        }
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-playstate>
++    fn PlayState(&self) -> AnimationPlayState {
++        self.play_state()
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-replacestate>
++    fn ReplaceState(&self) -> AnimationReplaceState {
++        if self.persisted.get() {
++            AnimationReplaceState::Persisted
++        } else {
++            AnimationReplaceState::Active
++        }
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-pending>
++    fn Pending(&self) -> bool {
++        false
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-ready>
++    fn Ready(&self, cx: &JSContext) -> RootedPromise {
++        self.ready.borrow().root(cx)
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-finished>
++    fn Finished(&self, cx: &JSContext) -> RootedPromise {
++        self.finished.borrow().root(cx)
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-cancel>
++    fn Cancel(&self, cx: &mut JSContext) {
++        if self.current_time().is_some() {
++            // > Reject the current finished promise with a DOMException named "AbortError".
++            // > Set the [[PromiseIsHandled]] internal slot of the current finished promise to true.
++            {
++                let finished = self.finished.borrow().root(cx);
++                if finished.is_pending() {
++                    finished.set_promise_is_handled(cx);
++                    finished.reject_error(cx, Error::Abort(None));
++                }
++            }
++            let promise = Promise::new(cx, &self.global());
++            *self.finished.borrow_mut() = promise.to_traced();
++            self.finish_told.set(false);
++            self.fire(cx, atom!("cancel"));
++        }
++        self.start_time.set(None);
++        self.hold_time.set(None);
++        self.paused.set(false);
++        self.changed(cx);
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-finish>
++    fn Finish(&self, cx: &mut JSContext) -> ErrorResult {
++        let rate = self.playback_rate.get();
++        let end = self.effect_end();
++        // > If the effective playback rate is zero, or if it is greater than zero and the
++        // > associated effect end is infinity, throw an "InvalidStateError" DOMException.
++        if rate == 0.0 || (rate > 0.0 && end.is_infinite()) {
++            return Err(Error::InvalidState(None));
++        }
++        self.paused.set(false);
++        self.hold_time.set(None);
++        self.set_start_for(if rate > 0.0 { end } else { 0.0 });
++        self.changed(cx);
++        // > synchronously notify
++        self.end_reached(cx, self.generation.get());
++        Ok(())
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-play>
++    fn Play(&self, cx: &mut JSContext) {
++        self.play(cx);
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-pause>
++    fn Pause(&self, cx: &mut JSContext) {
++        if self.paused.get() {
++            return;
++        }
++        let time = self.current_time().unwrap_or(0.0);
++        self.hold_time.set(Some(time));
++        self.start_time.set(None);
++        self.paused.set(true);
++        self.changed(cx);
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-reverse>
++    fn Reverse(&self, cx: &mut JSContext) {
++        let time = self.current_time();
++        self.playback_rate.set(-self.playback_rate.get());
++        if let (Some(time), None) = (time, self.hold_time.get()) {
++            self.set_start_for(time);
++        }
++        self.play(cx);
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-persist>
++    fn Persist(&self) {
++        self.persisted.set(true);
++    }
++
++    // <https://drafts.csswg.org/web-animations-1/#dom-animation-onfinish>
++    event_handler!(finish, GetOnfinish, SetOnfinish);
++    // <https://drafts.csswg.org/web-animations-1/#dom-animation-oncancel>
++    event_handler!(cancel, GetOncancel, SetOncancel);
++    // <https://drafts.csswg.org/web-animations-1/#dom-animation-onremove>
++    event_handler!(remove, GetOnremove, SetOnremove);
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/keyframeeffect.rs b/servo-script/dom/animations/keyframeeffect.rs
+--- a/servo-script/dom/animations/keyframeeffect.rs
++++ b/servo-script/dom/animations/keyframeeffect.rs
+@@ -2,6 +2,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use std::cell::Cell;
+ use std::ffi::CString;
+ use std::ops::ControlFlow;
+ use std::ptr::NonNull;
+@@ -43,13 +44,17 @@
+     SourcePropertyDeclaration,
+ };
+ use style::stylesheets::CssRuleType;
++use style::stylesheets::keyframes_rule::{
++    Keyframe as StyleKeyframe, KeyframePercentage, KeyframeSelectors,
++    KeyframesAnimation as StyleKeyframesAnimation,
++};
+ use style_traits::{CssWriter, ParsingMode, ToCss};
+ 
+ use crate::css::css::parser_context_for_document;
+ use crate::dom::Document;
+ use crate::dom::animationeffect::AnimationEffect;
+ use crate::dom::bindings::codegen::Bindings::KeyframeEffectBinding::{
+-    BaseComputedKeyframe, KeyframeEffectMethods,
++    BaseComputedKeyframe, CompositeOperation, KeyframeEffectMethods,
+ };
+ use crate::dom::bindings::root::MutNullableDom;
+ use crate::dom::element::Element;
+@@ -70,6 +75,10 @@
+ 
+     /// <https://drafts.csswg.org/web-animations-1/#keyframe>
+     keyframes: DomRefCell<Vec<Keyframe>>,
++
++    /// (kweb) <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-composite>.
++    /// Kept and given back; the effect replaces what is under it whatever this says.
++    composite: Cell<CompositeOperation>,
+ }
+ 
+ impl KeyframeEffect {
+@@ -78,6 +87,7 @@
+             animationeffect: AnimationEffect::new_inherited(window),
+             target_element: Default::default(),
+             keyframes: Default::default(),
++            composite: Cell::new(CompositeOperation::Replace),
+         }
+     }
+ 
+@@ -102,7 +112,7 @@
+         _: Option<HandleObject>,
+         target: Option<&Element>,
+         keyframes: *mut JSObject,
+-        _options: UnrestrictedDoubleOrKeyframeEffectOptions,
++        options: UnrestrictedDoubleOrKeyframeEffectOptions,
+     ) -> DomRoot<KeyframeEffect> {
+         // Step 1. Create a new KeyframeEffect object, effect.
+         let effect = KeyframeEffect::new(cx, window);
+@@ -127,6 +137,17 @@
+         //  KeyframeEffect interface is applied. If the setter requires an exception to be thrown for the value
+         //  specified by options, this procedure must throw the same exception and abort all further steps.
+ 
++        // (kweb) Steps 4 and 5: the options are a duration or a dictionary of timing
++        // properties. (What is not valid is left out: this constructor cannot throw yet.)
++        let _ = match &options {
++            UnrestrictedDoubleOrKeyframeEffectOptions::UnrestrictedDouble(duration) => effect
++                .upcast::<AnimationEffect>()
++                .set_timing(None, Some(*duration)),
++            UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options) => effect
++                .upcast::<AnimationEffect>()
++                .set_timing(Some(&options.parent), None),
++        };
++
+         // Step 7. Initialize the set of keyframes by performing the procedure defined for setKeyframes()
+         // passing keyframes as the input.
+         effect.SetKeyframes(cx, keyframes);
+@@ -236,6 +257,35 @@
+         Ok(())
+     }
+ 
++    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-target>
++    fn GetTarget(&self) -> Option<DomRoot<Element>> {
++        self.target_element.get()
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-target>
++    fn SetTarget(&self, target: Option<&Element>) {
++        self.target_element.set(target);
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-pseudoelement>
++    /// (An effect is always of the element itself here.)
++    fn GetPseudoElement(&self) -> Option<DOMString> {
++        None
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-pseudoelement>
++    fn SetPseudoElement(&self, _: Option<DOMString>) {}
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-composite>
++    fn Composite(&self) -> CompositeOperation {
++        self.composite.get()
++    }
++
++    /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-composite>
++    fn SetComposite(&self, composite: CompositeOperation) {
++        self.composite.set(composite);
++    }
++
+     /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-setkeyframes>
+     fn SetKeyframes(&self, cx: &mut JSContext, keyframes: *mut JSObject) {
+         // > This effect’s set of keyframes is replaced with the result of performing the procedure to
+@@ -249,6 +299,92 @@
+     }
+ }
+ 
++impl KeyframeEffect {
++    /// (kweb) The element this effect animates.
++    pub(crate) fn target(&self) -> Option<DomRoot<Element>> {
++        self.target_element.get()
++    }
++
++    /// (kweb) This effect's keyframes as the style engine has those of a `@keyframes`
++    /// rule, which is what it animates by. A keyframe without an offset is spaced evenly
++    /// between its neighbours that have one, the first at the start and the last at the
++    /// end (<https://drafts.csswg.org/web-animations-1/#compute-missing-keyframe-offsets>),
++    /// and a keyframe's `easing` becomes its `animation-timing-function`.
++    pub(crate) fn style_keyframes(&self) -> Option<StyleKeyframesAnimation> {
++        let keyframes = self.keyframes.borrow();
++        if keyframes.is_empty() {
++            return None;
++        }
++        let mut offsets: Vec<Option<f64>> = keyframes
++            .iter()
++            .map(|keyframe| keyframe.offset.map(|offset| offset.clamp(0.0, 1.0)))
++            .collect();
++        let last = offsets.len() - 1;
++        if offsets[last].is_none() {
++            offsets[last] = Some(1.0);
++        }
++        if offsets[0].is_none() {
++            offsets[0] = Some(0.0);
++        }
++        let mut from = 0;
++        while from < last {
++            let to = (from + 1..=last)
++                .find(|index| offsets[*index].is_some())
++                .unwrap_or(last);
++            let (start, end) = (offsets[from].unwrap(), offsets[to].unwrap());
++            for index in from + 1..to {
++                offsets[index] =
++                    Some(start + (end - start) * (index - from) as f64 / (to - from) as f64);
++            }
++            from = to;
++        }
++
++        let document = self.upcast::<AnimationEffect>().window().Document();
++        let lock = document.style_shared_author_lock();
++        let urlextradata = document.url().into_url().into();
++        let mut parser_context = parser_context_for_document(
++            &document,
++            CssRuleType::Keyframe,
++            ParsingMode::DEFAULT,
++            &urlextradata,
++        );
++        let timing_function =
++            NonCustomPropertyId::from(style::properties::LonghandId::AnimationTimingFunction);
++        let rules: Vec<_> = keyframes
++            .iter()
++            .zip(offsets)
++            .map(|(keyframe, offset)| {
++                let mut block = PropertyDeclarationBlock::new();
++                for declaration in &keyframe.declarations {
++                    for declaration in declaration.block.declarations() {
++                        block.push(declaration.clone(), Importance::Normal);
++                    }
++                }
++                let easing = keyframe.easing_function.str().to_owned();
++                if let Some(easing) =
++                    parse_single_property_declaration(timing_function, &easing, &mut parser_context)
++                {
++                    for declaration in easing.block.declarations() {
++                        block.push(declaration.clone(), Importance::Normal);
++                    }
++                }
++                servo_arc::Arc::new(lock.wrap(StyleKeyframe {
++                    selector: KeyframeSelectors::new_for_unit_testing(vec![
++                        KeyframePercentage::new(offset.unwrap_or(0.0) as f32),
++                    ]),
++                    block: servo_arc::Arc::new(lock.wrap(block)),
++                    source_location: cssparser::SourceLocation { line: 0, column: 0 },
++                }))
++            })
++            .collect();
++        Some(StyleKeyframesAnimation::from_keyframes(
++            &rules,
++            None,
++            &lock.read(),
++        ))
++    }
++}
++
+ /// <https://drafts.csswg.org/web-animations-1/#process-a-keyframes-argument>
+ fn process_a_keyframes_argument(
+     cx: &mut JSContext,
+@@ -293,14 +429,148 @@
+     match result {
+         Ok(()) => Ok(keyframes),
+         Err(ForOfIterationFailure::ValueIsNotIterable) => {
+-            // TODO: Step 5, Otherwise:
+-            Err(Error::Operation(None))
++            // (kweb) Step 5, Otherwise: one object with a list of values for each property.
++            process_property_indexed_keyframes(cx, document, iterable.handle())
+         },
+         Err(ForOfIterationFailure::JSFailed) => Err(Error::JSFailed),
+         Err(ForOfIterationFailure::Other(error)) => Err(error),
+     }
+ }
+ 
++/// (kweb) The other form keyframes come in: `{ opacity: [0, 1], transform: [...] }`, an
++/// object with the values of each property in a list, spread evenly over the animation
++/// (<https://drafts.csswg.org/web-animations-1/#process-a-keyframes-argument>, step 5).
++/// `offset` and `easing` may be lists as well, for the keyframes in their order.
++/// Servo had this as a TODO and made no keyframes of such an object.
++#[expect(unsafe_code)]
++fn process_property_indexed_keyframes(
++    cx: &mut JSContext,
++    document: &Document,
++    input: HandleValue,
++) -> Fallible<Vec<Keyframe>> {
++    // What a property holds: one value, or each value of a list.
++    fn values_of(cx: &mut JSContext, value: HandleValue) -> Fallible<Vec<DOMString>> {
++        fn text(cx: &mut JSContext, value: HandleValue) -> Fallible<DOMString> {
++            match DOMString::from_jsval(cx, value, StringificationBehavior::Default) {
++                Ok(ConversionResult::Success(text)) => Ok(text),
++                Ok(ConversionResult::Failure(_)) => Err(Error::Operation(None)),
++                Err(_) => Err(Error::JSFailed),
++            }
++        }
++        if !value.is_object() {
++            return Ok(vec![text(cx, value)?]);
++        }
++        let mut values = Vec::new();
++        match for_of(cx, value, |cx, element| {
++            values.push(text(cx, element).map_err(ForOfIterationFailure::Other)?);
++            Ok(ControlFlow::Continue(()))
++        }) {
++            Ok(()) => Ok(values),
++            Err(ForOfIterationFailure::ValueIsNotIterable) => Ok(vec![text(cx, value)?]),
++            Err(ForOfIterationFailure::JSFailed) => Err(Error::JSFailed),
++            Err(ForOfIterationFailure::Other(error)) => Err(error),
++        }
++    }
++
++    let urlextradata = document.url().into_url().into();
++    let mut parser_context = parser_context_for_document(
++        document,
++        CssRuleType::Style,
++        ParsingMode::DEFAULT,
++        &urlextradata,
++    );
++    rooted!(&in(cx) let object = input.to_object());
++    let mut ids = IdVector::new(cx);
++    if !GetPropertyKeys(cx, object.handle(), JSITER_OWNONLY, ids.handle_mut()) {
++        return Ok(Vec::new());
++    }
++
++    let mut offsets: Vec<Option<f64>> = Vec::new();
++    let mut easings: Vec<DOMString> = Vec::new();
++    let mut of_properties: Vec<(f64, KeyframePropertyDeclaration)> = Vec::new();
++    for id in ids.iter() {
++        rooted!(&in(cx) let id = *id);
++        if !id.is_string() {
++            continue;
++        }
++        rooted!(&in(cx) let mut key_value = UndefinedValue());
++        if !JS_IdToValue(cx, id.handle().get(), key_value.handle_mut()) {
++            continue;
++        }
++        rooted!(&in(cx) let js_string = key_value.to_string());
++        let Some(js_string) = NonNull::new(js_string.get()) else {
++            continue;
++        };
++        let name = unsafe { jsstr_to_string(cx, js_string) };
++        rooted!(&in(cx) let mut value = UndefinedValue());
++        if !unsafe {
++            JS_GetPropertyById(
++                cx.raw_cx(),
++                object.handle().into_handle(),
++                id.handle().into_handle(),
++                value.handle_mut().into_handle_mut(),
++            )
++        } {
++            return Err(Error::JSFailed);
++        }
++        let values = values_of(cx, value.handle())?;
++        match &*name {
++            "offset" => {
++                offsets = values
++                    .iter()
++                    .map(|offset| offset.str().trim().parse::<f64>().ok())
++                    .collect();
++            },
++            "easing" => easings = values,
++            "composite" => {},
++            _ => {
++                let Some(property) = lookup_css_property_by_idl_attribute_name(&name) else {
++                    continue;
++                };
++                let count = values.len();
++                for (index, value) in values.iter().enumerate() {
++                    let offset = if count == 1 {
++                        1.0
++                    } else {
++                        index as f64 / (count - 1) as f64
++                    };
++                    if let Some(declaration) =
++                        parse_single_property_declaration(property, &value.str(), &mut parser_context)
++                    {
++                        of_properties.push((offset, declaration));
++                    }
++                }
++            },
++        }
++    }
++
++    // The keyframes in the order of their offsets, one for each offset.
++    of_properties.sort_by(|a, b| a.0.total_cmp(&b.0));
++    let mut keyframes: Vec<Keyframe> = Vec::new();
++    for (offset, declaration) in of_properties {
++        match keyframes.last_mut() {
++            Some(keyframe) if keyframe.offset.is_some_and(|last| *last == offset) => {
++                keyframe.declarations.push(declaration)
++            },
++            _ => keyframes.push(Keyframe {
++                offset: Finite::new(offset),
++                easing_function: DOMString::from("linear"),
++                composite: CompositeOperationOrAuto::Auto,
++                declarations: vec![declaration],
++            }),
++        }
++    }
++    for (index, keyframe) in keyframes.iter_mut().enumerate() {
++        if let Some(offset) = offsets.get(index) {
++            keyframe.offset = offset.and_then(Finite::new);
++        }
++        if !easings.is_empty() {
++            keyframe.easing_function = easings[index % easings.len()].clone();
++        }
++    }
++    Ok(keyframes)
++}
++
+ /// <https://drafts.csswg.org/web-animations-1/#keyframe>
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct Keyframe {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/mod.rs b/servo-script/dom/animations/mod.rs
+--- a/servo-script/dom/animations/mod.rs
++++ b/servo-script/dom/animations/mod.rs
+@@ -4,6 +4,7 @@
+ 
+ pub(crate) mod animation;
+ pub(crate) mod animationeffect;
++pub(crate) mod animationplaybackevent;
+ pub(crate) mod animationtimeline;
+ pub(crate) mod documenttimeline;
+ pub(crate) mod keyframeeffect;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/bindings/domname.rs b/servo-script/dom/bindings/domname.rs
 --- a/servo-script/dom/bindings/domname.rs
 +++ b/servo-script/dom/bindings/domname.rs
@@ -352,6 +1572,177 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              } else if let Some(rule) = self.downcast::<CSSStyleRule>() {
                  rule.ensure_rules()
              } else {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssimportrule.rs b/servo-script/dom/css/cssimportrule.rs
+--- a/servo-script/dom/css/cssimportrule.rs
++++ b/servo-script/dom/css/cssimportrule.rs
+@@ -10,13 +10,18 @@
+ use servo_arc::Arc;
+ use style::shared_lock::{Locked, ToCssWithGuard};
+ use style::stylesheets::import_rule::ImportLayer;
++use style::media_queries::MediaList as StyleMediaList;
+ use style::stylesheets::{CssRuleType, ImportRule};
+ use style_traits::ToCss;
+ 
+ use super::cssrule::{CSSRule, SpecificCSSRule};
+ use super::cssstylesheet::CSSStyleSheet;
+ use crate::dom::bindings::codegen::Bindings::CSSImportRuleBinding::CSSImportRuleMethods;
+-use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
++use crate::dom::css::stylesheet::StyleSheet;
++use crate::dom::medialist::MediaList;
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::cssgroupingrule::CSSGroupingRule;
+ use crate::dom::window::Window;
+@@ -27,6 +32,9 @@
+     #[ignore_malloc_size_of = "Stylo"]
+     #[no_trace]
+     import_rule: RefCell<Arc<Locked<ImportRule>>>,
++    /// (kweb) The objects for the rule's media queries and for the sheet it brings in.
++    media_list: MutNullableDom<MediaList>,
++    style_sheet: MutNullableDom<CSSStyleSheet>,
+ }
+ 
+ impl CSSImportRule {
+@@ -38,6 +46,8 @@
+         CSSImportRule {
+             css_rule: CSSRule::new_inherited(parent_rule, parent_stylesheet),
+             import_rule: RefCell::new(import_rule),
++            media_list: Default::default(),
++            style_sheet: Default::default(),
+         }
+     }
+ 
+@@ -80,6 +90,76 @@
+ }
+ 
+ impl CSSImportRuleMethods<crate::DomTypeHolder> for CSSImportRule {
++    /// <https://drafts.csswg.org/cssom-1/#dom-cssimportrule-href>
++    fn Href(&self) -> DOMString {
++        let guard = self.css_rule.shared_lock().read();
++        self.import_rule.borrow().read_with(&guard).url.as_str().into()
++    }
++
++    /// <https://drafts.csswg.org/cssom-1/#dom-cssimportrule-media>
++    fn Media(&self, cx: &mut JSContext) -> DomRoot<MediaList> {
++        self.media_list.or_init(|| {
++            let lock = self.css_rule.shared_lock();
++            let media = {
++                let guard = lock.read();
++                self.import_rule
++                    .borrow()
++                    .read_with(&guard)
++                    .stylesheet
++                    .as_sheet()
++                    .map(|sheet| sheet.media.clone())
++            }
++            .unwrap_or_else(|| Arc::new(lock.wrap(StyleMediaList::empty())));
++            MediaList::new(
++                cx,
++                self.global().as_window(),
++                self.css_rule.parent_stylesheet(),
++                media,
++            )
++        })
++    }
++
++    /// <https://drafts.csswg.org/cssom-1/#dom-cssimportrule-stylesheet>
++    fn GetStyleSheet(&self, cx: &mut JSContext) -> Option<DomRoot<CSSStyleSheet>> {
++        if let Some(sheet) = self.style_sheet.get() {
++            return Some(sheet);
++        }
++        let (sheet, href) = {
++            let guard = self.css_rule.shared_lock().read();
++            let rule = self.import_rule.borrow();
++            let rule = rule.read_with(&guard);
++            (
++                rule.stylesheet.as_sheet().cloned()?,
++                rule.url.url().map(|url| DOMString::from(url.as_str())),
++            )
++        };
++        let object = CSSStyleSheet::new(
++            cx,
++            self.global().as_window(),
++            None,
++            DOMString::from("text/css"),
++            href,
++            sheet,
++            None,
++        );
++        object
++            .upcast::<StyleSheet>()
++            .set_parent(self.css_rule.parent_stylesheet().upcast());
++        self.style_sheet.set(Some(&object));
++        Some(object)
++    }
++
++    /// <https://drafts.csswg.org/cssom-1/#dom-cssimportrule-supportstext>
++    fn GetSupportsText(&self) -> Option<DOMString> {
++        let guard = self.css_rule.shared_lock().read();
++        self.import_rule
++            .borrow()
++            .read_with(&guard)
++            .supports
++            .as_ref()
++            .map(|supports| supports.condition.to_css_string().into())
++    }
++
+     /// <https://drafts.csswg.org/cssom-1/#dom-cssimportrule-layername>
+     fn GetLayerName(&self) -> Option<DOMString> {
+         let guard = self.css_rule.shared_lock().read();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/csskeyframerule.rs b/servo-script/dom/css/csskeyframerule.rs
+--- a/servo-script/dom/css/csskeyframerule.rs
++++ b/servo-script/dom/css/csskeyframerule.rs
+@@ -76,6 +76,18 @@
+ }
+ 
+ impl CSSKeyframeRuleMethods<crate::DomTypeHolder> for CSSKeyframeRule {
++    /// <https://drafts.csswg.org/css-animations/#dom-csskeyframerule-keytext>
++    fn KeyText(&self) -> DOMString {
++        use style_traits::ToCss;
++        let guard = self.css_rule.shared_lock().read();
++        self.keyframe_rule
++            .borrow()
++            .read_with(&guard)
++            .selector
++            .to_css_string()
++            .into()
++    }
++
+     /// <https://drafts.csswg.org/css-animations/#dom-csskeyframerule-style>
+     fn Style(&self, cx: &mut JSContext) -> DomRoot<CSSStyleDeclaration> {
+         self.style_declaration.or_init(|| {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/csskeyframesrule.rs b/servo-script/dom/css/csskeyframesrule.rs
+--- a/servo-script/dom/css/csskeyframesrule.rs
++++ b/servo-script/dom/css/csskeyframesrule.rs
+@@ -20,6 +20,7 @@
+ use super::cssrulelist::{CSSRuleList, RulesSource};
+ use super::cssstylesheet::CSSStyleSheet;
+ use crate::dom::bindings::codegen::Bindings::CSSKeyframesRuleBinding::CSSKeyframesRuleMethods;
++use crate::dom::bindings::codegen::Bindings::CSSRuleListBinding::CSSRuleListMethods;
+ use crate::dom::bindings::error::ErrorResult;
+ use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::bindings::reflector::DomGlobal;
+@@ -119,6 +120,18 @@
+         self.rulelist(cx)
+     }
+ 
++    /// <https://drafts.csswg.org/css-animations/#dom-csskeyframesrule-length>
++    fn Length(&self, cx: &mut JSContext) -> u32 {
++        self.rulelist(cx).Length()
++    }
++
++    /// <https://drafts.csswg.org/css-animations/#dom-csskeyframesrule-item>
++    fn IndexedGetter(&self, cx: &mut JSContext, index: u32) -> Option<DomRoot<CSSKeyframeRule>> {
++        self.rulelist(cx)
++            .Item(cx, index)
++            .and_then(DomRoot::downcast::<CSSKeyframeRule>)
++    }
++
+     /// <https://drafts.csswg.org/css-animations/#dom-csskeyframesrule-appendrule>
+     fn AppendRule(&self, no_gc: &NoGC, rule: DOMString) {
+         let style_stylesheet = self.css_rule.parent_stylesheet().style_stylesheet();
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssrule.rs b/servo-script/dom/css/cssrule.rs
 --- a/servo-script/dom/css/cssrule.rs
 +++ b/servo-script/dom/css/cssrule.rs
@@ -654,6 +2045,133 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod cssstyledeclaration;
  pub(crate) mod cssstylerule;
  pub(crate) mod cssstylesheet;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/stylesheet.rs b/servo-script/dom/css/stylesheet.rs
+--- a/servo-script/dom/css/stylesheet.rs
++++ b/servo-script/dom/css/stylesheet.rs
+@@ -12,7 +12,7 @@
+ use crate::dom::Node;
+ use crate::dom::bindings::codegen::Bindings::StyleSheetBinding::StyleSheetMethods;
+ use crate::dom::bindings::inheritance::Castable;
+-use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::element::Element;
+ use crate::dom::medialist::MediaList;
+@@ -22,6 +22,8 @@
+     reflector_: Reflector,
+     type_: TracedDOMString,
+     href: Option<TracedDOMString>,
++    /// (kweb) The sheet whose `@import` rule brought this one in.
++    parent: MutNullableDom<StyleSheet>,
+ }
+ 
+ impl StyleSheet {
+@@ -30,8 +32,13 @@
+             reflector_: Reflector::new(),
+             type_: type_.traced(),
+             href: href.map(|domstring| domstring.traced()),
++            parent: Default::default(),
+         }
+     }
++
++    pub(crate) fn set_parent(&self, parent: &StyleSheet) {
++        self.parent.set(Some(parent));
++    }
+ }
+ 
+ impl StyleSheetMethods<crate::DomTypeHolder> for StyleSheet {
+@@ -40,6 +47,11 @@
+         self.type_.clone().root()
+     }
+ 
++    /// <https://drafts.csswg.org/cssom/#dom-stylesheet-parentstylesheet>
++    fn GetParentStyleSheet(&self) -> Option<DomRoot<StyleSheet>> {
++        self.parent.get()
++    }
++
+     /// <https://drafts.csswg.org/cssom/#dom-stylesheet-href>
+     fn GetHref(&self) -> Option<DOMString> {
+         self.href.clone().map(|domstring| domstring.root())
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/animation_manager.rs b/servo-script/dom/document/animation_manager.rs
+--- a/servo-script/dom/document/animation_manager.rs
++++ b/servo-script/dom/document/animation_manager.rs
+@@ -39,6 +39,7 @@
+ use crate::dom::bindings::codegen::Bindings::TransitionEventBinding::TransitionEventInit;
+ use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::bindings::num::Finite;
++use crate::dom::animations::animation::Animation as ScriptAnimation;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::bindings::trace::NoTrace;
+@@ -83,6 +84,10 @@
+     /// The [`TimerId`] of the currently scheduled animated image update callback.
+     #[no_trace]
+     image_callback_timer_id: Cell<Option<TimerId>>,
++
++    /// (kweb) The animations scripts made (`element.animate()`) that are running, are
++    /// yet to, or whose effect still shows: what `getAnimations()` answers with.
++    script_animations: DomRefCell<Vec<Dom<ScriptAnimation>>>,
+ }
+ 
+ impl AnimationManager {
+@@ -96,9 +101,32 @@
+             pending_events: Default::default(),
+             timeline_value_at_last_dirty: Cell::new(0.0),
+             image_callback_timer_id: Default::default(),
++            script_animations: Default::default(),
++        }
++    }
++
++    /// (kweb) An animation a script made has started, stopped or changed.
++    pub(crate) fn note_script_animation(&self, animation: &ScriptAnimation, relevant: bool) {
++        let mut animations = self.script_animations.borrow_mut();
++        let position = animations.iter().position(|other| &**other == animation);
++        match (position, relevant) {
++            (None, true) => animations.push(Dom::from_ref(animation)),
++            (Some(position), false) => {
++                animations.remove(position);
++            },
++            _ => {},
+         }
+     }
+ 
++    /// (kweb) See [`Self::note_script_animation`].
++    pub(crate) fn script_animations(&self) -> Vec<DomRoot<ScriptAnimation>> {
++        self.script_animations
++            .borrow()
++            .iter()
++            .map(|animation| DomRoot::from_ref(&**animation))
++            .collect()
++    }
++
+     pub(crate) fn animating_images(&self) -> Arc<RwLock<AnimatingImages>> {
+         self.animating_images.clone()
+     }
+@@ -571,6 +599,10 @@
+         now: f64,
+         pipeline_id: PipelineId,
+     ) {
++        // (kweb) An animation a script made has events of its own, at its object.
++        if animation.from_script {
++            return;
++        }
+         let iteration_index = match animation.iteration_state {
+             KeyframesIterationState::Finite(current, _) |
+             KeyframesIterationState::Infinite(current) => current,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document_event_handler.rs b/servo-script/dom/document/document_event_handler.rs
+--- a/servo-script/dom/document/document_event_handler.rs
++++ b/servo-script/dom/document/document_event_handler.rs
+@@ -2396,7 +2396,10 @@
+         }
+ 
+         let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta();
++        // (kweb: a scroll with a direction, for where it snaps.)
++        self.window.set_scroll_has_direction(true);
+         scrolling_box.scroll_to(cx, delta + current_scroll_offset, ScrollBehavior::Auto);
++        self.window.set_scroll_has_direction(false);
+     }
+ 
+     /// Get or create a pointer ID for the given touch identifier.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document.rs b/servo-script/dom/document/document.rs
 --- a/servo-script/dom/document/document.rs
 +++ b/servo-script/dom/document/document.rs
@@ -729,7 +2247,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -6045,7 +6081,9 @@
+@@ -5152,6 +5188,14 @@
+             .current_time_in_seconds()
+     }
+ 
++    /// (kweb) The timeline's value after bringing it up to the clock.
++    pub(crate) fn fresh_animation_timeline_value(&self) -> f64 {
++        if !self.layout_animations_test_enabled {
++            self.timeline.update(self.window());
++        }
++        self.current_animation_timeline_value()
++    }
++
+     pub(crate) fn animation_manager(&self) -> &AnimationManager {
+         &self.animation_manager
+     }
+@@ -6045,7 +6089,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -740,6 +2273,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
+@@ -7469,6 +7515,12 @@
+     fn Timeline(&self) -> DomRoot<DocumentTimeline> {
+         self.timeline.as_rooted()
+     }
++
++    /// (kweb) <https://drafts.csswg.org/web-animations-1/#dom-documentorshadowroot-getanimations>:
++    /// the animations scripts have made in this document.
++    fn GetAnimations(&self) -> Vec<DomRoot<crate::dom::animations::animation::Animation>> {
++        self.animation_manager.script_animations()
++    }
+ }
+ 
+ fn update_with_current_instant(marker: &Cell<Option<CrossProcessInstant>>) {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/domimplementation.rs b/servo-script/dom/document/domimplementation.rs
 --- a/servo-script/dom/document/domimplementation.rs
 +++ b/servo-script/dom/document/domimplementation.rs
@@ -859,7 +2405,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn has_dirty_descendants(&self) -> bool {
          self.upcast::<Node>()
              .get_flag(NodeFlags::HAS_DIRTY_DESCENDANTS)
-@@ -2942,6 +3022,10 @@
+@@ -916,7 +996,18 @@
+         inner_target_rect: Option<Rect<Au, CSSPixel>>,
+     ) {
+         let get_target_rect = |cx: &mut JSContext| match inner_target_rect {
+-            None => self.upcast::<Node>().border_box(cx).unwrap_or_default(),
++            // (kweb: with its `scroll-margin` around it.)
++            None => {
++                let rect = self.upcast::<Node>().border_box(cx).unwrap_or_default();
++                let margin = self
++                    .style_without_reflow()
++                    .map(|style| crate::dom::window::scroll_snap::scroll_margin(&style))
++                    .unwrap_or_default()
++                    .map(Au::from_f32_px);
++                rect.outer_rect(euclid::SideOffsets2D::new(
++                    margin[0], margin[1], margin[2], margin[3],
++                ))
++            },
+             Some(inner_target_rect) => inner_target_rect.translate(
+                 self.upcast::<Node>()
+                     .content_box(cx)
+@@ -2942,6 +3033,10 @@
      fn insert_selector_flags(&self, flags: ElementSelectorFlags) {
          self.selector_flags
              .fetch_or(flags.bits(), Ordering::Relaxed);
@@ -870,7 +2436,63 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -4838,6 +4922,18 @@
+@@ -4780,11 +4875,13 @@
+         //
+         // If the above procedure causes an exception to be thrown, propagate the exception and
+         // abort this procedure.
++        let mut id = None;
+         let parent_options = match options {
+             UnrestrictedDoubleOrKeyframeAnimationOptions::UnrestrictedDouble(value) => {
+                 UnrestrictedDoubleOrKeyframeEffectOptions::UnrestrictedDouble(value)
+             },
+             UnrestrictedDoubleOrKeyframeAnimationOptions::KeyframeAnimationOptions(options) => {
++                id = Some(options.id.clone());
+                 UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent)
+             },
+         };
+@@ -4802,14 +4899,39 @@
+             Some(Some(&timeline)),
+         );
+ 
+-        // TODO: Step 5. If options is a KeyframeAnimationOptions object, assign the value of the id member of options
++        // Step 5. If options is a KeyframeAnimationOptions object, assign the value of the id member of options
+         // to animation’s id attribute.
++        if let Some(id) = id {
++            animation.set_id(id);
++        }
+ 
+-        // TODO: Step 6. Run the procedure to play an animation for animation with the auto-rewind flag set to true.
++        // Step 6. Run the procedure to play an animation for animation with the auto-rewind flag set to true.
++        animation.play(cx);
+ 
+         // Step 7. Return animation.
+         animation
+     }
++
++    /// (kweb) <https://drafts.csswg.org/web-animations-1/#dom-animatable-getanimations>:
++    /// the animations scripts have made on this element (and on what is in it, with
++    /// `subtree`). Those of style sheets are not among them.
++    fn GetAnimations(
++        &self,
++        options: &crate::dom::bindings::codegen::Bindings::AnimatableBinding::GetAnimationsOptions,
++    ) -> Vec<DomRoot<Animation>> {
++        let node = self.upcast::<Node>();
++        self.owner_document()
++            .animation_manager()
++            .script_animations()
++            .into_iter()
++            .filter(|animation| {
++                animation.target().is_some_and(|target| {
++                    &*target == self ||
++                        (options.subtree && node.is_ancestor_of(target.upcast::<Node>()))
++                })
++            })
++            .collect()
++    }
+ }
+ 
+ impl VirtualMethods for Element {
+@@ -4838,6 +4960,18 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -889,7 +2511,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -5075,17 +5171,66 @@
+@@ -5075,17 +5209,66 @@
              s.children_changed(cx, mutation);
          }
  
@@ -957,7 +2579,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5238,9 @@
+@@ -5093,6 +5276,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -967,7 +2589,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5320,6 +5468,9 @@
+@@ -5320,6 +5506,9 @@
              return;
          }
  
@@ -1296,6 +2918,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-image>
      fn Image(
          cx: &mut JSContext,
+@@ -1704,6 +1708,19 @@
+     // <https://html.spec.whatwg.org/multipage/#dom-img-width>
+     make_dimension_uint_setter!(SetWidth, "width");
+ 
++    /// (kweb) <https://drafts.csswg.org/cssom-view/#dom-htmlimageelement-x>: where the
++    /// image's box is in the page, whatever the page is scrolled to.
++    fn X(&self, cx: &mut JSContext) -> i32 {
++        let rect = self.upcast::<Element>().GetBoundingClientRect(cx);
++        (rect.X() + self.owner_window().ScrollX() as f64).round() as i32
++    }
++
++    /// (kweb) <https://drafts.csswg.org/cssom-view/#dom-htmlimageelement-y>
++    fn Y(&self, cx: &mut JSContext) -> i32 {
++        let rect = self.upcast::<Element>().GetBoundingClientRect(cx);
++        (rect.Y() + self.owner_window().ScrollY() as f64).round() as i32
++    }
++
+     // <https://html.spec.whatwg.org/multipage/#dom-img-height>
+     fn Height(&self, cx: &mut JSContext) -> u32 {
+         // > The height getter steps are to return the height of this's dimensions.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlmediaelement.rs b/servo-script/dom/html/embedded_content/htmlmediaelement.rs
 --- a/servo-script/dom/html/embedded_content/htmlmediaelement.rs
 +++ b/servo-script/dom/html/embedded_content/htmlmediaelement.rs
@@ -4453,6 +6095,170 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .or_init(|| SVGLength::new(cx, &self.element, self.attribute.clone(), true))
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgelement.rs b/servo-script/dom/svg/svgelement.rs
+--- a/servo-script/dom/svg/svgelement.rs
++++ b/servo-script/dom/svg/svgelement.rs
+@@ -142,6 +142,28 @@
+                 &local_name!("width") |
+                 &local_name!("height") |
+                 &local_name!("d")
++        ) || matches!(
++            &**attr.local_name(),
++            "color" |
++                "font-family" |
++                "font-size" |
++                "font-weight" |
++                "font-style" |
++                "clip-rule" |
++                "paint-order" |
++                "shape-rendering" |
++                "stop-color" |
++                "stop-opacity" |
++                "flood-color" |
++                "flood-opacity" |
++                "lighting-color" |
++                "color-interpolation" |
++                "color-interpolation-filters" |
++                "marker-start" |
++                "marker-mid" |
++                "marker-end" |
++                "text-anchor" |
++                "vector-effect"
+         ) || self
+             .super_type()
+             .unwrap()
+@@ -382,6 +404,131 @@
+             push,
+         );
+ 
++        // (kweb) More of the attributes that stand for properties
++        // (<https://svgwg.org/svg2-draft/styling.html#PresentationAttributes>): the copy
++        // an <svg> is drawn from carries the computed value of each of these, which has
++        // to be what the attribute says where no rule says otherwise.
++        self.parse_svg_attribute(
++            &parser_context,
++            "color",
++            longhands::color::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "font-family",
++            longhands::font_family::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "font-size",
++            longhands::font_size::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "font-weight",
++            longhands::font_weight::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "font-style",
++            longhands::font_style::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "clip-rule",
++            longhands::clip_rule::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "paint-order",
++            longhands::paint_order::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "shape-rendering",
++            longhands::shape_rendering::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "stop-color",
++            longhands::stop_color::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "stop-opacity",
++            longhands::stop_opacity::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "flood-color",
++            longhands::flood_color::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "flood-opacity",
++            longhands::flood_opacity::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "lighting-color",
++            longhands::lighting_color::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "color-interpolation",
++            longhands::color_interpolation::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "color-interpolation-filters",
++            longhands::color_interpolation_filters::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "marker-start",
++            longhands::marker_start::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "marker-mid",
++            longhands::marker_mid::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "marker-end",
++            longhands::marker_end::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "text-anchor",
++            longhands::text_anchor::parse_declared,
++            push,
++        );
++        self.parse_svg_attribute(
++            &parser_context,
++            "vector-effect",
++            longhands::vector_effect::parse_declared,
++            push,
++        );
++
+         // Parse geometry attributes based on element type
+         // <circle>: https://svgwg.org/svg2-draft/shapes.html#CircleElement
+         if element.downcast::<SVGCircleElement>().is_some() {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svglength.rs b/servo-script/dom/svg/svglength.rs
 --- a/servo-script/dom/svg/svglength.rs
 +++ b/servo-script/dom/svg/svglength.rs
@@ -4813,7 +6619,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document_fragment = self.owner_document().CreateDocumentFragment(cx);
          let cloned_node = Node::clone(
              cx,
-@@ -91,23 +93,203 @@
+@@ -91,23 +93,264 @@
          {
              error!("Unable to clone SVG tree");
              *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
@@ -4863,7 +6669,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// (kweb) Writes what the page's style sheets say of this element's content into
 +    /// the copy it is drawn from, as `style` attributes: the paint and stroke
-+    /// properties, opacity, `display: none`, visibility, and the font of text.
++    /// properties, markers, the colours of gradient stops and filters, opacity,
++    /// `display: none`, visibility, and the font of text.
 +    ///
 +    /// Servo hands an `<svg>` to its SVG renderer as text, and the renderer knows
 +    /// nothing of the page's CSS: only what was written as attributes was drawn, and
@@ -4871,14 +6678,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// property) came out black. The colours are written as sRGB, which is all the
 +    /// renderer reads.
 +    ///
-+    /// Not carried: `transform` and the like as CSS has them, gradients' `stop-color`,
-+    /// and a paint that is a `url()`, which stays as the page's markup has it.
++    /// Not carried: `transform` and the like as CSS has them, and a paint or a marker
++    /// that is a `url()` to another document.
 +    fn write_styles_into_copy(&self, cx: &mut JSContext, copy: &Node) {
 +        use std::fmt::Write;
 +
 +        use style::color::ColorSpace;
 +        use style::properties::ComputedValues;
 +        use style::values::computed::Color;
++        use style::values::computed::url::{ComputedUrl, UrlOrNone};
 +        use style::values::generics::svg::{SVGLength, SVGOpacity, SVGPaintKind, SVGStrokeDashArray};
 +        use style_traits::ToCss;
 +
@@ -4893,6 +6701,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let styles = self.owner_window().element_styles_query_without_reflow(&originals);
 +        if styles.len() != originals.len() {
 +            return;
++        }
++
++        // What a `url()` points at when that is something of this document: `url(#id)`.
++        fn local_reference(url: &ComputedUrl) -> Option<String> {
++            let fragment = match url {
++                ComputedUrl::Valid(url) => url.fragment()?.to_owned(),
++                ComputedUrl::Invalid(text) => text.strip_prefix('#')?.to_owned(),
++            };
++            (!fragment.is_empty() && !fragment.contains([')', '"', ';', ' ']))
++                .then(|| format!("url(#{fragment})"))
 +        }
 +
 +        // A colour as the renderer reads it, and how see-through it is.
@@ -4952,6 +6770,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                            let _ = write!(text, "{name}-opacity:{};", opacity * alpha);
 +                        }
 +                    },
++                    // A gradient or a pattern of this document, by its id.
++                    SVGPaintKind::PaintServer(url) => {
++                        if let Some(reference) = local_reference(url) {
++                            let _ = write!(text, "{name}:{reference};");
++                        }
++                        if let Some(opacity) = opacity {
++                            let _ = write!(text, "{name}-opacity:{opacity};");
++                        }
++                    },
 +                    _ => {
 +                        if let Some(opacity) = opacity {
 +                            let _ = write!(text, "{name}-opacity:{opacity};");
@@ -4959,6 +6786,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    },
 +                }
 +            }
++            let _ = write!(
++                text,
++                "clip-rule:{};paint-order:{};shape-rendering:{};text-anchor:{};color-interpolation:{};color-interpolation-filters:{};",
++                svg.clip_rule.to_css_string(),
++                svg.paint_order.to_css_string(),
++                svg.shape_rendering.to_css_string(),
++                svg.text_anchor.to_css_string(),
++                svg.color_interpolation.to_css_string(),
++                svg.color_interpolation_filters.to_css_string(),
++            );
++            for (name, marker) in [
++                ("marker-start", &svg.marker_start),
++                ("marker-mid", &svg.marker_mid),
++                ("marker-end", &svg.marker_end),
++            ] {
++                match marker {
++                    UrlOrNone::None => {
++                        let _ = write!(text, "{name}:none;");
++                    },
++                    UrlOrNone::Url(url) => {
++                        if let Some(reference) = local_reference(url) {
++                            let _ = write!(text, "{name}:{reference};");
++                        }
++                    },
++                }
++            }
++            // What is not passed down: only where the element has its own.
++            let own = style.get_svg();
++            for (name, color, opacity) in [
++                ("stop", &own.stop_color, Some(own.stop_opacity)),
++                ("flood", &own.flood_color, Some(own.flood_opacity)),
++                ("lighting", &own.lighting_color, None),
++            ] {
++                let (color, alpha) = rgb(style, color);
++                let _ = write!(text, "{name}-color:{color};");
++                if let Some(opacity) = opacity {
++                    let _ = write!(text, "{name}-opacity:{};", opacity * alpha);
++                }
++            }
++            let _ = write!(text, "vector-effect:{};", own.vector_effect.to_css_string());
 +            if let SVGLength::LengthPercentage(width) = &svg.stroke_width {
 +                let _ = write!(text, "stroke-width:{};", width.to_css_string());
 +            }
@@ -5131,6 +6998,432 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // If the value provided for the url argument is not a Blob URL OR
          // if the value provided for the url argument does not have an entry in the Blob URL Store,
          // this method call does nothing. User agents may display a message on the error console.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/mod.rs b/servo-script/dom/window/mod.rs
+--- a/servo-script/dom/window/mod.rs
++++ b/servo-script/dom/window/mod.rs
+@@ -8,6 +8,7 @@
+ mod layout_image;
+ pub(crate) mod location;
+ pub(crate) mod screen;
++pub(crate) mod scroll_snap;
+ pub(crate) mod scrolling_box;
+ pub(crate) mod useractivation;
+ #[allow(clippy::module_inception, reason = "The interface name is Window")]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/scrolling_box.rs b/servo-script/dom/window/scrolling_box.rs
+--- a/servo-script/dom/window/scrolling_box.rs
++++ b/servo-script/dom/window/scrolling_box.rs
+@@ -2,6 +2,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods as _;
+ use std::cell::Cell;
+ 
+ use app_units::Au;
+@@ -235,19 +236,31 @@
+ 
+         let size = self.size(cx.no_gc());
+         let current_scroll_position = self.scroll_position();
++        // (kweb) `scroll-padding`: the part of the box that things are scrolled into is
++        // smaller by it. (For the viewport it is the root element's.)
++        let padding = match &self.target {
++            ScrollingBoxSource::Element(element) => element.style_without_reflow(),
++            ScrollingBoxSource::Viewport(document) => document
++                .GetDocumentElement()
++                .and_then(|root| root.style_without_reflow()),
++        }
++        .map(|style| {
++            crate::dom::window::scroll_snap::scroll_padding(&style, size.width, size.height)
++        })
++        .unwrap_or_default();
+         Vector2D::new(
+             Self::calculate_scroll_position_one_axis(
+                 inline,
+-                adjusted_element_top_left.x,
+-                adjusted_element_bottom_right.x,
+-                size.width,
++                adjusted_element_top_left.x - padding[3],
++                adjusted_element_bottom_right.x - padding[3],
++                size.width - padding[3] - padding[1],
+                 current_scroll_position.x,
+             ),
+             Self::calculate_scroll_position_one_axis(
+                 block,
+-                adjusted_element_top_left.y,
+-                adjusted_element_bottom_right.y,
+-                size.height,
++                adjusted_element_top_left.y - padding[0],
++                adjusted_element_bottom_right.y - padding[0],
++                size.height - padding[0] - padding[2],
+                 current_scroll_position.y,
+             ),
+         )
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/scroll_snap.rs b/servo-script/dom/window/scroll_snap.rs
+--- a/servo-script/dom/window/scroll_snap.rs
++++ b/servo-script/dom/window/scroll_snap.rs
+@@ -0,0 +1,362 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) CSS Scroll Snap (<https://drafts.csswg.org/css-scroll-snap-1/>): a scroll
++//! comes to rest where the page says its boxes line up with the box they scroll in.
++//!
++//! Servo's style engine had the properties for Firefox only and Servo did nothing with
++//! them. What is done here, on the script side:
++//!
++//! - A scroll a script makes (`scrollTo()`, `scrollIntoView()`, `scrollTop = …`) goes to
++//!   the snap position nearest to where it was sent ([`Window::snapped`], from
++//!   `Window::perform_a_scroll`).
++//! - A scroll the user makes is the renderer's, which knows nothing of this. When no
++//!   more of it has come for a moment the box is scrolled on to a snap position, and
++//!   smoothly if scrolls may be ([`Window::user_scrolled`], [`Window::snap_after_scroll`]).
++//!   The position is the nearest one in the direction the user scrolled, so that a
++//!   notch of the wheel leads to the next one and not back to where it began.
++//!   A scroll by the keyboard is taken the same way.
++//! - `scroll-snap-stop: always` holds a scroll at the first such position on its way.
++//! - `scroll-padding` and `scroll-margin` also count when something is scrolled into
++//!   view (`ScrollingBox::determine_scroll_into_view_position`).
++//!
++//! `proximity` snaps when the rest position is within a third of the box's size of a
++//! snap position (the standard leaves how near to the browser).
++//!
++//! Not done: snapping again when the content changes under a box at rest, areas larger
++//! than the box (they snap by their edges like others), and writing modes other than
++//! horizontal ones for `block` and `inline`.
++
++use std::time::Duration;
++
++use euclid::Vector2D;
++use js::context::JSContext;
++use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
++use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
++use script_bindings::inheritance::Castable;
++use script_bindings::root::DomRoot;
++use style::properties::ComputedValues;
++use style::values::specified::box_::{
++    ScrollSnapAlignKeyword, ScrollSnapAxis, ScrollSnapStop, ScrollSnapStrictness,
++};
++use webrender_api::ExternalScrollId;
++use webrender_api::units::LayoutPixel;
++
++use crate::dom::bindings::codegen::Bindings::WindowBinding::ScrollBehavior;
++use crate::dom::element::Element;
++use crate::dom::iterators::ShadowIncluding;
++use crate::dom::node::Node;
++use crate::dom::window::Window;
++use crate::dom::window::scrolling_box::ScrollingBoxSource;
++use crate::event_loop::timers::OneshotTimerCallback;
++use layout_api::ScrollContainerQueryFlags;
++
++/// How long after the last piece of a scroll by the user the box is taken to be at rest.
++const REST: Duration = Duration::from_millis(140);
++
++/// A scroll by the user that has not come to rest yet.
++pub(crate) struct UserScroll {
++    id: ExternalScrollId,
++    /// Where the box was before the scroll.
++    from: Vector2D<f32, LayoutPixel>,
++    /// Counts the pieces of the scroll: the timer set at the last one acts.
++    generation: u32,
++}
++
++/// `scroll-padding` of a box that scrolls, as lengths: top, right, bottom, left.
++pub(crate) fn scroll_padding(style: &ComputedValues, width: f32, height: f32) -> [f32; 4] {
++    use app_units::Au;
++    let padding = style.get_padding();
++    let of = |value: &style::values::computed::NonNegativeLengthPercentageOrAuto, size: f32| {
++        match value {
++            style::values::generics::length::LengthPercentageOrAuto::LengthPercentage(length) => {
++                length.0.to_used_value(Au::from_f32_px(size)).to_f32_px()
++            },
++            style::values::generics::length::LengthPercentageOrAuto::Auto => 0.0,
++        }
++    };
++    [
++        of(&padding.scroll_padding_top, height),
++        of(&padding.scroll_padding_right, width),
++        of(&padding.scroll_padding_bottom, height),
++        of(&padding.scroll_padding_left, width),
++    ]
++}
++
++/// `scroll-margin` of a box: top, right, bottom, left.
++pub(crate) fn scroll_margin(style: &ComputedValues) -> [f32; 4] {
++    let margin = style.get_margin();
++    [
++        margin.scroll_margin_top.px(),
++        margin.scroll_margin_right.px(),
++        margin.scroll_margin_bottom.px(),
++        margin.scroll_margin_left.px(),
++    ]
++}
++
++/// A position a box can snap to in one direction, and whether a scroll may pass it.
++#[derive(Clone, Copy)]
++struct Stop {
++    at: f32,
++    always: bool,
++}
++
++/// The position to rest at in one direction.
++fn choose(
++    stops: &[Stop],
++    intended: f32,
++    from: Option<f32>,
++    proximity: Option<f32>,
++) -> Option<f32> {
++    let nearest = |stops: &mut dyn Iterator<Item = &Stop>| {
++        stops
++            .min_by(|a, b| (a.at - intended).abs().total_cmp(&(b.at - intended).abs()))
++            .copied()
++    };
++    // In the direction of the scroll, if it has one that is more than a tremble.
++    let direction = from
++        .map(|from| intended - from)
++        .filter(|moved| moved.abs() >= 20.0);
++    let mut chosen = match (from, direction) {
++        (Some(from), Some(direction)) => nearest(
++            &mut stops
++                .iter()
++                .filter(|stop| (stop.at - from) * direction.signum() > 1.0),
++        ),
++        _ => None,
++    }
++    .or_else(|| nearest(&mut stops.iter()))?;
++    // `scroll-snap-stop: always`: not past the first of these on the way.
++    if let Some(from) = from {
++        let way = (chosen.at - from).signum();
++        let held = stops
++            .iter()
++            .filter(|stop| stop.always)
++            .filter(|stop| (stop.at - from) * way > 1.0 && (chosen.at - stop.at) * way > 1.0)
++            .min_by(|a, b| (a.at - from).abs().total_cmp(&(b.at - from).abs()));
++        if let Some(held) = held {
++            chosen = *held;
++        }
++    }
++    if proximity.is_some_and(|near| (chosen.at - intended).abs() > near) {
++        return None;
++    }
++    Some(chosen.at)
++}
++
++impl Window {
++    /// The element whose style says how a box snaps: the element the box is of, and for
++    /// the viewport the document's root element.
++    fn element_of_scrolling_box(
++        &self,
++        scroll_id: ExternalScrollId,
++        element: Option<&Element>,
++    ) -> Option<DomRoot<Element>> {
++        if scroll_id.is_root() {
++            return self.Document().GetDocumentElement();
++        }
++        element.map(DomRoot::from_ref)
++    }
++
++    /// Where a scroll of a box to `intended` comes to rest: `intended`, or the snap
++    /// position for it. `from` is where the scroll set out, when it is one with a
++    /// direction (the user's).
++    pub(crate) fn snapped(
++        &self,
++        cx: &mut JSContext,
++        scroll_id: ExternalScrollId,
++        element: Option<&Element>,
++        intended: Vector2D<f32, LayoutPixel>,
++        from: Option<Vector2D<f32, LayoutPixel>>,
++    ) -> Vector2D<f32, LayoutPixel> {
++        let Some(container) = self.element_of_scrolling_box(scroll_id, element) else {
++            return intended;
++        };
++        let Some(style) = container.style() else {
++            return intended;
++        };
++        let snap_type = style.get_box().scroll_snap_type;
++        if snap_type.strictness == ScrollSnapStrictness::None {
++            return intended;
++        }
++        let horizontal_text = style.writing_mode.is_horizontal();
++        let (snap_x, snap_y) = match snap_type.axis {
++            ScrollSnapAxis::Both => (true, true),
++            ScrollSnapAxis::X => (true, false),
++            ScrollSnapAxis::Y => (false, true),
++            ScrollSnapAxis::Inline => (horizontal_text, !horizontal_text),
++            ScrollSnapAxis::Block => (!horizontal_text, horizontal_text),
++        };
++
++        // The box: where its padding box is in the viewport, how large, how far it
++        // scrolls and where it is scrolled to.
++        let is_viewport = scroll_id.is_root();
++        let (origin, port) = if is_viewport {
++            (
++                Vector2D::<f32, LayoutPixel>::zero(),
++                self.viewport_details().size.cast_unit::<LayoutPixel>(),
++            )
++        } else {
++            let node = container.upcast::<Node>();
++            let Some(padding_box) = node.padding_box(cx) else {
++                return intended;
++            };
++            (
++                Vector2D::new(
++                    padding_box.origin.x.to_f32_px(),
++                    padding_box.origin.y.to_f32_px(),
++                ),
++                container.client_rect(cx.no_gc()).size.to_f32().cast_unit(),
++            )
++        };
++        let now = self.scroll_offset_of(scroll_id);
++        let (least, most) = self.scroll_range(cx, scroll_id, element);
++        let (least, most) = ((least.x, least.y), (most.x, most.y));
++        let padding = scroll_padding(&style, port.width, port.height);
++        let leftwards = !style.writing_mode.is_bidi_ltr();
++
++        // The boxes in it that say where they want to be.
++        let mut stops_x = vec![];
++        let mut stops_y = vec![];
++        let root = if is_viewport {
++            DomRoot::from_ref(self.Document().upcast::<Node>())
++        } else {
++            DomRoot::from_ref(container.upcast::<Node>())
++        };
++        for node in root.traverse_preorder(ShadowIncluding::Yes).skip(1) {
++            let Some(area_element) = node.downcast::<Element>() else {
++                continue;
++            };
++            let Some(area_style) = area_element.style_without_reflow() else {
++                continue;
++            };
++            let align = area_style.get_box().scroll_snap_align;
++            let (align_x, align_y) = if horizontal_text {
++                (align.inline, align.block)
++            } else {
++                (align.block, align.inline)
++            };
++            let align_x = if snap_x { align_x } else { ScrollSnapAlignKeyword::None };
++            let align_y = if snap_y { align_y } else { ScrollSnapAlignKeyword::None };
++            if align_x == ScrollSnapAlignKeyword::None && align_y == ScrollSnapAlignKeyword::None {
++                continue;
++            }
++            // Only what this box scrolls, not what a box in it does.
++            let Some(scrolled_by) = area_element.scrolling_box(ScrollContainerQueryFlags::empty())
++            else {
++                continue;
++            };
++            let ours = match scrolled_by.target() {
++                ScrollingBoxSource::Viewport(_) => is_viewport,
++                ScrollingBoxSource::Element(by) => !is_viewport && **by == *container,
++            };
++            if !ours {
++                continue;
++            }
++            let Some(border_box) = node.border_box(cx) else {
++                continue;
++            };
++            let margin = scroll_margin(&area_style);
++            // In the coordinates of what the box scrolls.
++            let left = border_box.origin.x.to_f32_px() - origin.x + now.x - margin[3];
++            let right = border_box.max_x().to_f32_px() - origin.x + now.x + margin[1];
++            let top = border_box.origin.y.to_f32_px() - origin.y + now.y - margin[0];
++            let bottom = border_box.max_y().to_f32_px() - origin.y + now.y + margin[2];
++            let always = area_style.get_box().scroll_snap_stop == ScrollSnapStop::Always;
++
++            let along = |align, start: f32, end: f32, before: f32, after: f32, size: f32| {
++                Some(match align {
++                    ScrollSnapAlignKeyword::None => return None,
++                    ScrollSnapAlignKeyword::Start => start - before,
++                    ScrollSnapAlignKeyword::End => end - (size - after),
++                    ScrollSnapAlignKeyword::Center => {
++                        (start + end) / 2.0 - (before + (size - before - after) / 2.0)
++                    },
++                })
++            };
++            // (In text that runs leftwards, the start is on the right.)
++            let align_x = match align_x {
++                ScrollSnapAlignKeyword::Start if leftwards => ScrollSnapAlignKeyword::End,
++                ScrollSnapAlignKeyword::End if leftwards => ScrollSnapAlignKeyword::Start,
++                other => other,
++            };
++            if let Some(at) = along(align_x, left, right, padding[3], padding[1], port.width) {
++                stops_x.push(Stop {
++                    at: at.clamp(least.0, most.0),
++                    always,
++                });
++            }
++            if let Some(at) = along(align_y, top, bottom, padding[0], padding[2], port.height) {
++                stops_y.push(Stop {
++                    at: at.clamp(least.1, most.1),
++                    always,
++                });
++            }
++        }
++
++        let proximity = |size: f32| {
++            (snap_type.strictness == ScrollSnapStrictness::Proximity).then_some(size / 3.0)
++        };
++        Vector2D::new(
++            choose(&stops_x, intended.x, from.map(|from| from.x), proximity(port.width))
++                .unwrap_or(intended.x),
++            choose(&stops_y, intended.y, from.map(|from| from.y), proximity(port.height))
++                .unwrap_or(intended.y),
++        )
++    }
++
++    /// The renderer is about to say that the user scrolled a box (its new position is
++    /// not in the layout yet).
++    pub(crate) fn user_scrolled(&self, scroll_id: ExternalScrollId) {
++        // Boxes that do not snap, which is nearly all, are done here.
++        let element = if scroll_id.is_root() {
++            self.Document().GetDocumentElement()
++        } else {
++            self.element_with_scroll_id(scroll_id)
++        };
++        let snaps = element
++            .as_ref()
++            .and_then(|element| element.style_without_reflow())
++            .is_some_and(|style| {
++                style.get_box().scroll_snap_type.strictness != ScrollSnapStrictness::None
++            });
++        let mut scrolls = self.user_scrolls().borrow_mut();
++        if !snaps {
++            scrolls.retain(|scroll| scroll.id != scroll_id);
++            return;
++        }
++        let generation = self.next_scroll_generation();
++        match scrolls.iter_mut().find(|scroll| scroll.id == scroll_id) {
++            Some(scroll) => scroll.generation = generation,
++            None => scrolls.push(UserScroll {
++                id: scroll_id,
++                from: self.scroll_offset_of_without_reflow(scroll_id),
++                generation,
++            }),
++        }
++        self.as_global_scope()
++            .schedule_callback(OneshotTimerCallback::ScrollSnap(generation), REST);
++    }
++
++    /// A scroll by the user has been at rest for a moment: on to the snap position.
++    pub(crate) fn snap_after_scroll(&self, cx: &mut JSContext, generation: u32) {
++        let (id, from) = {
++            let mut scrolls = self.user_scrolls().borrow_mut();
++            let Some(index) = scrolls
++                .iter()
++                .position(|scroll| scroll.generation == generation)
++            else {
++                return;
++            };
++            let scroll = scrolls.remove(index);
++            (scroll.id, scroll.from)
++        };
++        let element = if id.is_root() { None } else { self.element_with_scroll_id(id) };
++        let now = self.scroll_offset_of(id);
++        let rest = self.snapped(cx, id, element.as_deref(), now, Some(from));
++        if (rest - now).length() >= 0.5 {
++            self.perform_a_scroll(cx, rest.x, rest.y, id, ScrollBehavior::Smooth, element.as_deref());
++        }
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/window.rs b/servo-script/dom/window/window.rs
 --- a/servo-script/dom/window/window.rs
 +++ b/servo-script/dom/window/window.rs
@@ -5142,7 +7435,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use style::error_reporting::{ContextualParseError, ParseErrorReporter};
  use style::properties::PropertyId;
  use style::properties::style_structs::Font;
-@@ -142,6 +143,7 @@
+@@ -137,11 +138,13 @@
+ use crate::dom::bindings::inheritance::{Castable, ElementTypeId, HTMLElementTypeId, NodeTypeId};
+ use crate::dom::bindings::num::Finite;
+ use crate::dom::bindings::refcounted::Trusted;
++use crate::event_loop::timers::OneshotTimerCallback;
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
  use crate::dom::bindings::str::{DOMString, USVString};
  use crate::dom::bindings::structuredclone;
  use crate::dom::bindings::trace::{CustomTraceable, HashMapTracedValues, JSTraceable};
@@ -5150,7 +7449,58 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::bindings::utils::GlobalStaticData;
  use crate::dom::bindings::weakref::DOMTracker;
  #[cfg(feature = "bluetooth")]
-@@ -428,6 +430,10 @@
+@@ -290,6 +293,30 @@
+     destination: LayoutImageDestination,
+ }
+ 
++/// (kweb) Whether a scroll that a page asks to be smooth is: the embedder's setting
++/// (Kite's "Smooth scrolling"). Off, every scroll is a jump.
++static SMOOTH_SCROLLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
++
++/// (kweb) See [`SMOOTH_SCROLLING`].
++pub fn set_smooth_scrolling(on: bool) {
++    SMOOTH_SCROLLING.store(on, std::sync::atomic::Ordering::Relaxed);
++}
++
++const SMOOTH_SCROLL_STEP: Duration = Duration::from_millis(16);
++
++/// (kweb) A smooth scroll under way.
++struct SmoothScroll {
++    id: ExternalScrollId,
++    from: Vector2D<f32, LayoutPixel>,
++    to: Vector2D<f32, LayoutPixel>,
++    started: Instant,
++    duration: Duration,
++    /// Which of the window's smooth scrolls this is, for the timer of its next step.
++    generation: u32,
++    /// The element the box is of (none for the viewport), for its scroll events.
++    element: Option<Trusted<Element>>,
++}
++
+ #[dom_struct]
+ pub(crate) struct Window {
+     globalscope: GlobalScope,
+@@ -413,6 +440,19 @@
+     #[no_trace]
+     pending_image_callbacks: DomRefCell<FxHashMap<PendingImageId, Vec<PendingImageCallback>>>,
+ 
++    /// (kweb) The smooth scrolls that are under way, see [`Window::perform_a_scroll`].
++    #[no_trace]
++    #[ignore_malloc_size_of = "small, and gone within the second"]
++    smooth_scrolls: RefCell<Vec<SmoothScroll>>,
++    smooth_scroll_count: Cell<u32>,
++    /// (kweb) The scrolls by the user that have not come to rest, see `scroll_snap.rs`.
++    #[no_trace]
++    #[ignore_malloc_size_of = "small, and gone within the second"]
++    user_scrolls: RefCell<Vec<crate::dom::window::scroll_snap::UserScroll>>,
++    /// (kweb) Set while a scroll with a direction is made by this side (the keyboard's):
++    /// it snaps like the user's own, and not to what is nearest.
++    scroll_has_direction: Cell<bool>,
++
+     /// All of the elements that have an outstanding image request that was
+     /// initiated by layout during a reflow. They are stored in the [`ScriptThread`]
+     /// to ensure that the element can be marked dirty when the image data becomes
+@@ -428,6 +468,10 @@
          HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
      >,
  
@@ -5161,7 +7511,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -453,6 +459,16 @@
+@@ -453,6 +497,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -5178,7 +7528,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -863,6 +879,23 @@
+@@ -863,6 +917,23 @@
          &self.paint_api
      }
  
@@ -5202,7 +7552,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -1692,7 +1725,15 @@
+@@ -1692,7 +1763,15 @@
              return None;
          }
          // Step 7.
@@ -5219,7 +7569,228 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -2827,6 +2868,7 @@
+@@ -2631,11 +2710,218 @@
+         x: f32,
+         y: f32,
+         scroll_id: ExternalScrollId,
+-        _behavior: ScrollBehavior,
++        behavior: ScrollBehavior,
+         element: Option<&Element>,
+     ) {
+         // Step 1. Abort any ongoing smooth scroll for box.
+-        // TODO: Implement this when we have smooth scrolling.
++        self.abort_smooth_scroll(scroll_id);
++
++        // (kweb) Scroll snap: the scroll goes to where the box snaps (`scroll_snap.rs`).
++        let from = self
++            .scroll_has_direction
++            .get()
++            .then(|| self.scroll_offset_of(scroll_id));
++        let rest = self.snapped(cx, scroll_id, element, Vector2D::new(x, y), from);
++        let (x, y) = (rest.x, rest.y);
++
++        // (kweb) Step 5, the smooth scroll: Servo waited for its renderer to learn it
++        // ("Add smooth scrolling support to WebRender") and jumped. Here the script
++        // side does it: the box is scrolled a little further every sixtieth of a
++        // second, along an eased curve, for a time that grows with the distance. A
++        // scroll of the box from anywhere else ends it (step 1, and the user's own
++        // scrolling in `ScriptThread::handle_set_scroll_states`). Scroll promises
++        // (steps 2 to 4, 6 and 7.2) are not there.
++        let smooth = SMOOTH_SCROLLING.load(std::sync::atomic::Ordering::Relaxed) &&
++            match behavior {
++                ScrollBehavior::Smooth => true,
++                ScrollBehavior::Instant => false,
++                // > behavior is "auto" and element is not null and its computed value of
++                // > the scroll-behavior property is smooth
++                // (For the viewport the element is the document's root element.)
++                ScrollBehavior::Auto => {
++                    let root;
++                    let element = match element {
++                        Some(element) => Some(element),
++                        None => {
++                            root = self.Document().GetDocumentElement();
++                            root.as_deref()
++                        },
++                    };
++                    element.and_then(|element| element.style()).is_some_and(|style| {
++                        style.get_box().scroll_behavior ==
++                            style::values::computed::ScrollBehavior::Smooth
++                    })
++                },
++            };
++        if smooth {
++            let from = self.scroll_offset_query_with_external_scroll_id(scroll_id);
++            // Where the box can be scrolled to at most, so that the curve ends where
++            // the scroll does.
++            let (least, most) = self.scroll_range(cx, scroll_id, element);
++            let to = Vector2D::new(x.clamp(least.x, most.x), y.clamp(least.y, most.y));
++            let distance = (to - from).length();
++            if distance >= 2.0 {
++                let generation = self.smooth_scroll_count.get().wrapping_add(1);
++                self.smooth_scroll_count.set(generation);
++                self.smooth_scrolls.borrow_mut().push(SmoothScroll {
++                    id: scroll_id,
++                    from,
++                    to,
++                    started: Instant::now(),
++                    duration: Duration::from_millis((180.0 + distance * 0.2).min(550.0) as u64),
++                    generation,
++                    element: element.map(Trusted::new),
++                });
++                self.as_global_scope().schedule_callback(
++                    OneshotTimerCallback::SmoothScrollStep(generation),
++                    SMOOTH_SCROLL_STEP,
++                );
++                return;
++            }
++        }
++        self.scroll_a_box_at_once(cx, x, y, scroll_id, element);
++    }
++
++    /// (kweb) For `scroll_snap.rs`: the scrolls by the user that are not at rest.
++    pub(crate) fn user_scrolls(&self) -> &RefCell<Vec<crate::dom::window::scroll_snap::UserScroll>> {
++        &self.user_scrolls
++    }
++
++    /// (kweb) A number for the next smooth scroll or scroll by the user.
++    pub(crate) fn next_scroll_generation(&self) -> u32 {
++        let generation = self.smooth_scroll_count.get().wrapping_add(1);
++        self.smooth_scroll_count.set(generation);
++        generation
++    }
++
++    /// (kweb) See the field.
++    pub(crate) fn set_scroll_has_direction(&self, has: bool) {
++        self.scroll_has_direction.set(has);
++    }
++
++    /// (kweb) From where to where a box can be scrolled. (A box whose text runs
++    /// leftwards scrolls from nothing down to less than nothing.)
++    pub(crate) fn scroll_range(
++        &self,
++        cx: &mut JSContext,
++        scroll_id: ExternalScrollId,
++        element: Option<&Element>,
++    ) -> (Vector2D<f32, LayoutPixel>, Vector2D<f32, LayoutPixel>) {
++        let root;
++        let (element, area, port) = match element.filter(|_| !scroll_id.is_root()) {
++            Some(element) => (
++                Some(element),
++                self.scrolling_area_query(Some(element.upcast())).size.to_f32(),
++                element.client_rect(cx.no_gc()).size.to_f32(),
++            ),
++            None => {
++                root = self.Document().GetDocumentElement();
++                (
++                    root.as_deref(),
++                    self.scrolling_area_query(None).size.to_f32(),
++                    self.viewport_details.get().size.cast_unit(),
++                )
++            },
++        };
++        let far = Vector2D::new(
++            (area.width - port.width).max(0.0),
++            (area.height - port.height).max(0.0),
++        );
++        let leftwards = element
++            .and_then(|element| element.style_without_reflow())
++            .is_some_and(|style| !style.writing_mode.is_bidi_ltr());
++        if leftwards {
++            (Vector2D::new(-far.x, 0.0), Vector2D::new(0.0, far.y))
++        } else {
++            (Vector2D::zero(), far)
++        }
++    }
++
++    /// (kweb) Where a box is scrolled to.
++    pub(crate) fn scroll_offset_of(&self, scroll_id: ExternalScrollId) -> Vector2D<f32, LayoutPixel> {
++        self.scroll_offset_query_with_external_scroll_id(scroll_id)
++    }
++
++    /// (kweb) As [`Self::scroll_offset_of`], with the layout as it is.
++    pub(crate) fn scroll_offset_of_without_reflow(
++        &self,
++        scroll_id: ExternalScrollId,
++    ) -> Vector2D<f32, LayoutPixel> {
++        self.scroll_offset_query_with_external_scroll_id_no_reflow(scroll_id)
++    }
++
++    /// (kweb) The element a box that scrolls is of (not for the viewport).
++    #[expect(unsafe_code)]
++    pub(crate) fn element_with_scroll_id(
++        &self,
++        scroll_id: ExternalScrollId,
++    ) -> Option<DomRoot<Element>> {
++        let node_id = layout_api::node_id_from_scroll_id(scroll_id.0 as usize);
++        let node = unsafe {
++            crate::dom::node::from_untrusted_node_address(
++                embedder_traits::UntrustedNodeAddress::from_id(node_id),
++            )
++        };
++        node.inclusive_ancestors(crate::dom::iterators::ShadowIncluding::Yes)
++            .find_map(DomRoot::downcast::<Element>)
++    }
++
++    /// (kweb) Ends the smooth scroll of a box where it is.
++    pub(crate) fn abort_smooth_scroll(&self, scroll_id: ExternalScrollId) {
++        self.smooth_scrolls
++            .borrow_mut()
++            .retain(|scroll| scroll.id != scroll_id);
++    }
++
++    /// (kweb) The next piece of a smooth scroll, if it was not ended meanwhile.
++    pub(crate) fn smooth_scroll_step(&self, cx: &mut JSContext, generation: u32) {
++        let (id, position, done, element) = {
++            let mut scrolls = self.smooth_scrolls.borrow_mut();
++            let Some(index) = scrolls
++                .iter()
++                .position(|scroll| scroll.generation == generation)
++            else {
++                return;
++            };
++            let scroll = &scrolls[index];
++            let time = (scroll.started.elapsed().as_secs_f32() / scroll.duration.as_secs_f32())
++                .min(1.0);
++            // Slowly off, fast in the middle, slowly to the end.
++            let eased = if time < 0.5 {
++                4.0 * time * time * time
++            } else {
++                1.0 - (-2.0 * time + 2.0).powi(3) / 2.0
++            };
++            let position = scroll.from + (scroll.to - scroll.from) * eased;
++            let step = (
++                scroll.id,
++                position,
++                time >= 1.0,
++                scroll.element.as_ref().map(|element| element.root()),
++            );
++            if step.2 {
++                scrolls.remove(index);
++            }
++            step
++        };
++        self.scroll_a_box_at_once(cx, position.x, position.y, id, element.as_deref());
++        if !done {
++            self.as_global_scope().schedule_callback(
++                OneshotTimerCallback::SmoothScrollStep(generation),
++                SMOOTH_SCROLL_STEP,
++            );
++        }
++    }
++
++    /// The instant scroll of <https://drafts.csswg.org/cssom-view/#perform-a-scroll>.
++    fn scroll_a_box_at_once(
++        &self,
++        cx: &mut JSContext,
++        x: f32,
++        y: f32,
++        scroll_id: ExternalScrollId,
++        element: Option<&Element>,
++    ) {
+ 
+         // Step 2. Resolve all pending scroll Promises whose scroll container is box with
+         // an interrupted scroll result.
+@@ -2827,6 +3113,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -5227,14 +7798,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2888,6 +2930,25 @@
+@@ -2888,6 +3175,34 @@
  
          document.update_animations_post_reflow();
  
 +        // (kweb) Container queries: the layout found containers of another size than the
 +        // styles were worked out with. What is inside them is styled anew, and laid out
 +        // again right here, so that nothing is drawn or measured in between.
-+        if !reflow_result.container_sizes_changed.is_empty() {
++        // (kweb) And CSS counters: boxes that show a counter whose value is another now
++        // are built again.
++        for address in &reflow_result.counters_changed {
++            #[expect(unsafe_code)]
++            let node = unsafe { from_untrusted_node_address(*address) };
++            node.dirty(cx.no_gc(), NodeDamage::Other);
++        }
++        if !reflow_result.container_sizes_changed.is_empty() ||
++            !reflow_result.counters_changed.is_empty()
++        {
 +            for address in &reflow_result.container_sizes_changed {
 +                #[expect(unsafe_code)]
 +                let node = unsafe { from_untrusted_node_address(*address) };
@@ -5253,7 +7833,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3128,25 @@
+@@ -3067,6 +3382,25 @@
          );
      }
  
@@ -5279,7 +7859,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3162,6 +3242,41 @@
+@@ -3162,6 +3496,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -5321,7 +7901,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3991,9 +4106,14 @@
+@@ -3991,9 +4360,14 @@
  
          for node in pending_svg_element_for_serialization.into_iter() {
              let node = unsafe { from_untrusted_node_address(node) };
@@ -5339,15 +7919,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -4213,6 +4333,7 @@
+@@ -4211,8 +4585,13 @@
+             #[cfg(feature = "webxr")]
+             webxr_registry,
              pending_image_callbacks: Default::default(),
++            smooth_scrolls: Default::default(),
++            smooth_scroll_count: Default::default(),
++            user_scrolls: Default::default(),
++            scroll_has_direction: Default::default(),
              pending_layout_images: Default::default(),
              pending_images_for_rasterization: Default::default(),
 +            media_source_urls: Default::default(),
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4224,6 +4345,9 @@
+@@ -4224,6 +4603,9 @@
              exists_mut_observer: Cell::new(false),
              paint_api,
              user_scripts,
@@ -5683,7 +8269,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::mime::{APPLICATION, CHARSET, MimeExt, TEXT, XML};
  use crate::navigation::{InProgressLoad, NavigationListener};
  use crate::realms::enter_auto_realm;
-@@ -3638,6 +3639,14 @@
+@@ -2022,6 +2023,10 @@
+             return;
+         };
+ 
++        // (kweb) Scroll snap, before the layout learns the new position: where the box
++        // was is where the scroll set out.
++        window.user_scrolled(scroll_states.scrolled_node);
++
+         self.profile_event(
+             ScriptThreadEventCategory::SetScrollState,
+             Some(pipeline_id),
+@@ -2032,6 +2037,9 @@
+             },
+         );
+ 
++        // (kweb) The user scrolled the box: a smooth scroll of it is over.
++        window.abort_smooth_scroll(scroll_states.scrolled_node);
++
+         window
+             .Document()
+             .event_handler()
+@@ -3638,6 +3646,14 @@
              Some(final_url.clone()),
          );
  
@@ -5698,7 +8305,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +3665,12 @@
+@@ -3656,6 +3672,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -5711,7 +8318,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -4616,18 +4631,53 @@
+@@ -4616,18 +4638,53 @@
              return;
          };
  
@@ -5772,6 +8379,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/timers.rs b/servo-script/event_loop/timers.rs
+--- a/servo-script/event_loop/timers.rs
++++ b/servo-script/event_loop/timers.rs
+@@ -213,6 +213,16 @@
+     #[cfg(feature = "testbinding")]
+     TestBindingCallback(TestBindingCallback),
+     RefreshRedirectDue(RefreshRedirectDue),
++    /// (kweb) The time of a script's animation has run out, if this is still the timer
++    /// that was set for it last.
++    AnimationEnd(
++        crate::dom::bindings::refcounted::Trusted<crate::dom::animations::animation::Animation>,
++        u32,
++    ),
++    /// (kweb) The next piece of one of the window's smooth scrolls.
++    SmoothScrollStep(u32),
++    /// (kweb) A scroll by the user may have come to rest: time to snap.
++    ScrollSnap(u32),
+     /// <https://html.spec.whatwg.org/multipage/#run-steps-after-a-timeout>
+     RunStepsAfterTimeout {
+         /// Step 1. timerKey
+@@ -237,6 +247,19 @@
+             #[cfg(feature = "testbinding")]
+             OneshotTimerCallback::TestBindingCallback(callback) => callback.invoke(cx),
+             OneshotTimerCallback::RefreshRedirectDue(callback) => callback.invoke(cx, global),
++            OneshotTimerCallback::ScrollSnap(generation) => {
++                if let Some(window) = global.downcast::<crate::dom::window::Window>() {
++                    window.snap_after_scroll(cx, generation);
++                }
++            },
++            OneshotTimerCallback::SmoothScrollStep(generation) => {
++                if let Some(window) = global.downcast::<crate::dom::window::Window>() {
++                    window.smooth_scroll_step(cx, generation);
++                }
++            },
++            OneshotTimerCallback::AnimationEnd(animation, generation) => {
++                animation.root().end_reached(cx, generation)
++            },
+             OneshotTimerCallback::RunStepsAfterTimeout { completion, .. } => {
+                 // <https://html.spec.whatwg.org/multipage/#run-steps-after-a-timeout>
+                 // Step 4.4 Perform completionSteps.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/layout_dom/servo_dangerous_style_element.rs b/servo-script/layout_dom/servo_dangerous_style_element.rs
 --- a/servo-script/layout_dom/servo_dangerous_style_element.rs
 +++ b/servo-script/layout_dom/servo_dangerous_style_element.rs
@@ -5824,7 +8471,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn parent_node_is_shadow_root(&self) -> bool {
          self.as_node().parent_node().is_some_and(|parent_node| {
              parent_node.node.type_id_for_layout() ==
-@@ -785,15 +809,45 @@
+@@ -785,15 +809,49 @@
      fn match_non_ts_pseudo_class(
          &self,
          pseudo_class: &NonTSPseudoClass,
@@ -5853,6 +8500,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              NonTSPseudoClass::Lang(ref lang) => self.match_element_lang(None, lang),
 +            // (kweb) By the nearest `dir` attribute that says a direction. (`dir=auto`,
 +            // which goes by the text, counts as saying none.)
++            NonTSPseudoClass::PictureInPicture |
++            NonTSPseudoClass::XrOverlay |
++            NonTSPseudoClass::Past |
++            NonTSPseudoClass::Future => false,
 +            NonTSPseudoClass::Dir(rtl) => {
 +                let mut is_rtl = false;
 +                let mut current = Some(*self);
@@ -5877,11 +8528,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/lib.rs b/servo-script/lib.rs
 --- a/servo-script/lib.rs
 +++ b/servo-script/lib.rs
-@@ -49,6 +49,9 @@
+@@ -49,6 +49,10 @@
  mod window_named_properties;
  mod xpath;
  
 +pub use dom::bindings::domname::set_acid3_rules;
++pub use dom::window::window::set_smooth_scrolling;
 +pub use dom::html::links::visited::{add_visited_link, clear_visited_links};
 +pub use dom::worlds::{WorldScript, set_world_scripts, world_message_prefix};
  pub use event_loop::script_thread::ScriptThread;

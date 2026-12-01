@@ -17,3 +17,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  monospace
  month
  mousedown
+@@ -217,3 +219,5 @@
+ webkitTransitionRun
+ week
+ width
++finish
++remove

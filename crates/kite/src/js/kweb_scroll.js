@@ -11,13 +11,38 @@
   globalThis.__kiteScroll = true;
 
   let said = '';
+  let canvas = null;
+  let width = 'auto', colour = '';
+  let restyled = true;
   let asked = false;
   function say() {
     asked = false;
     const page = document.scrollingElement || document.documentElement;
     if (!page) return;
+    // What the page says of its scroll bars (`scrollbar-width`, `scrollbar-color`), which
+    // for the page's own bars is what its root element has. The colour of the handle
+    // comes first of the two; a canvas turns whatever notation it is in into numbers.
+    // (Looked at when the page loads or changes its size, not at every scroll.)
+    if (restyled) try {
+      restyled = false;
+      width = 'auto'; colour = '';
+      const style = getComputedStyle(document.documentElement);
+      width = style.scrollbarWidth || 'auto';
+      const colours = style.scrollbarColor || 'auto';
+      if (colours !== 'auto') {
+        const thumb = colours.match(/^(?:[a-z-]+\([^()]*(?:\([^()]*\)[^()]*)*\)|[^\s]+)/i);
+        if (thumb) {
+          const context = (canvas || (canvas = document.createElement('canvas'))).getContext('2d');
+          canvas.width = canvas.height = 1;
+          context.clearRect(0, 0, 1, 1);
+          context.fillStyle = thumb[0];
+          context.fillRect(0, 0, 1, 1);
+          colour = Array.from(context.getImageData(0, 0, 1, 1).data).join(',');
+        }
+      }
+    } catch (e) {}
     const now = [Math.round(window.scrollX), Math.round(window.scrollY), page.scrollWidth, page.scrollHeight,
-                 window.innerWidth, window.innerHeight].join(' ');
+                 window.innerWidth, window.innerHeight, width, colour].join(' ');
     if (now === said) return;
     said = now;
     __kwebPost('kite-scroll', now);
@@ -30,13 +55,14 @@
   }
 
   addEventListener('scroll', soon, { passive: true });
-  addEventListener('resize', soon, { passive: true });
-  addEventListener('load', soon);
+  const changed = () => { restyled = true; soon(); };
+  addEventListener('resize', changed, { passive: true });
+  addEventListener('load', changed);
   document.addEventListener('DOMContentLoaded', () => {
-    soon();
+    changed();
     // The page growing or shrinking (more of it loaded, something opened).
     if (typeof ResizeObserver === 'function') {
-      const sizes = new ResizeObserver(soon);
+      const sizes = new ResizeObserver(changed);
       sizes.observe(document.documentElement);
       if (document.body) sizes.observe(document.body);
     }

@@ -32,7 +32,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
          let might_need_transitions_update = self.might_need_transitions_update(
              context,
              old_values.as_deref(),
-@@ -806,6 +830,12 @@
+@@ -755,6 +779,23 @@
+             );
+         }
+ 
++        // (kweb) The animations script has asked for on this element.
++        if !animation_set.script_requests.is_empty() {
++            let mut resolver = StyleResolverForElement::new(
++                *self,
++                context,
++                RuleInclusion::All,
++                PseudoElementResolution::IfApplicable,
++            );
++            crate::animation::start_script_animations::<Self>(
++                *self,
++                &shared_context,
++                &new_values,
++                &mut animation_set,
++                &mut resolver,
++            );
++        }
++
+         animation_set.update_transitions_for_new_style(
+             might_need_transitions_update,
+             &shared_context,
+@@ -768,9 +809,12 @@
+             .transitions
+             .retain(|transition| transition.state != AnimationState::Finished);
+ 
+-        animation_set
+-            .animations
+-            .retain(|animation| animation.state != AnimationState::Finished);
++        // (kweb) An animation that has ended goes, unless its last values are to stay
++        // (`animation-fill-mode: forwards`): those were lost with it at the next change
++        // of the element's style, and what had faded in was gone again.
++        animation_set.animations.retain(|animation| {
++            animation.state != AnimationState::Finished || animation.fills_forwards()
++        });
+ 
+         // If the ElementAnimationSet is empty, and don't store it in order to
+         // save memory and to avoid extra processing later.
+@@ -806,6 +850,12 @@
  
          let difference = self.compute_style_difference(old_values, new_values, pseudo);
  
@@ -45,6 +85,445 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
          *damage |= difference.damage;
  
          debug!(" > style difference: {:?}", difference);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/longhands.toml b/stylo/properties/longhands.toml
+--- a/stylo/properties/longhands.toml
++++ b/stylo/properties/longhands.toml
+@@ -474,7 +474,7 @@
+ type = "BreakBetween"
+ initial = "computed::BreakBetween::Auto"
+ struct = "box"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://drafts.csswg.org/css-break/#propdef-break-after"
+ animation_type = "discrete"
+ affects = "layout"
+@@ -483,7 +483,7 @@
+ type = "BreakBetween"
+ initial = "computed::BreakBetween::Auto"
+ struct = "box"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://drafts.csswg.org/css-break/#propdef-break-before"
+ animation_type = "discrete"
+ affects = "layout"
+@@ -492,7 +492,7 @@
+ type = "BreakWithin"
+ initial = "computed::BreakWithin::Auto"
+ struct = "box"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://drafts.csswg.org/css-break/#propdef-break-inside"
+ animation_type = "discrete"
+ affects = "layout"
+@@ -546,7 +546,7 @@
+ type = "FillRule"
+ initial = "Default::default()"
+ struct = "inherited_svg"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ animation_type = "discrete"
+ spec = "https://svgwg.org/svg2-draft/masking.html#ClipRuleProperty"
+ affects = "paint"
+@@ -637,7 +637,7 @@
+ type = "ContainIntrinsicSize"
+ initial = "computed::ContainIntrinsicSize::None"
+ struct = "position"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical_group = "contain-intrinsic-size"
+ logical = true
+ spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
+@@ -647,7 +647,7 @@
+ type = "ContainIntrinsicSize"
+ initial = "computed::ContainIntrinsicSize::None"
+ struct = "position"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical_group = "contain-intrinsic-size"
+ spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
+ affects = "layout"
+@@ -656,7 +656,7 @@
+ type = "ContainIntrinsicSize"
+ initial = "computed::ContainIntrinsicSize::None"
+ struct = "position"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical_group = "contain-intrinsic-size"
+ logical = true
+ spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
+@@ -666,7 +666,7 @@
+ type = "ContainIntrinsicSize"
+ initial = "computed::ContainIntrinsicSize::None"
+ struct = "position"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical_group = "contain-intrinsic-size"
+ spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
+ affects = "layout"
+@@ -702,9 +702,11 @@
+ type = "ContentVisibility"
+ initial = "computed::ContentVisibility::Visible"
+ struct = "box"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://drafts.csswg.org/css-contain/#content-visibility"
+ affects = "layout"
++# (kweb: Servo has not what Firefox animates it with.)
++animation_type = "discrete"
+ 
+ [counter-increment]
+ type = "CounterIncrement"
+@@ -730,7 +732,7 @@
+ type = "CounterSet"
+ initial = "Default::default()"
+ struct = "counters"
+-engine = "gecko"
++servo_pref = "layout.css.counters.enabled"
+ animation_type = "discrete"
+ spec = "https://drafts.csswg.org/css-lists-3/#propdef-counter-set"
+ servo_restyle_damage = "rebuild_box"
+@@ -845,7 +847,7 @@
+ type = "Color"
+ initial = "computed::Color::BLACK"
+ struct = "svg"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://drafts.fxtf.org/filter-effects-1/#FloodColorProperty"
+ affects = "paint"
+ 
+@@ -853,7 +855,7 @@
+ type = "Opacity"
+ initial = "1.0"
+ struct = "svg"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://drafts.fxtf.org/filter-effects-1/#FloodOpacityProperty"
+ affects = "paint"
+ 
+@@ -1245,7 +1247,7 @@
+ type = "Color"
+ initial = "computed::Color::WHITE"
+ struct = "svg"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://drafts.fxtf.org/filter-effects-1#LightingColorProperty"
+ affects = "paint"
+ 
+@@ -1290,7 +1292,7 @@
+ type = "url::UrlOrNone"
+ initial = "computed::url::UrlOrNone::none()"
+ struct = "inherited_svg"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ animation_type = "discrete"
+ spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
+ affects = "layout"
+@@ -1299,7 +1301,7 @@
+ type = "url::UrlOrNone"
+ initial = "computed::url::UrlOrNone::none()"
+ struct = "inherited_svg"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ animation_type = "discrete"
+ spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
+ affects = "layout"
+@@ -1308,7 +1310,7 @@
+ type = "url::UrlOrNone"
+ initial = "computed::url::UrlOrNone::none()"
+ struct = "inherited_svg"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ animation_type = "discrete"
+ spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
+ affects = "layout"
+@@ -1656,7 +1658,7 @@
+ type = "SVGPaintOrder"
+ initial = "computed::SVGPaintOrder::normal()"
+ struct = "inherited_svg"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ animation_type = "discrete"
+ spec = "https://svgwg.org/svg2-draft/painting.html#PaintOrder"
+ affects = "paint"
+@@ -1762,7 +1764,7 @@
+ type = "PrintColorAdjust"
+ initial = "computed::PrintColorAdjust::Economy"
+ struct = "inherited_box"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ aliases = ["color-adjust"]
+ spec = "https://drafts.csswg.org/css-color-adjust/#print-color-adjust"
+ animation_type = "discrete"
+@@ -1833,7 +1835,7 @@
+ type = "ScrollSnapAlign"
+ initial = "computed::ScrollSnapAlign::none()"
+ struct = "box"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-align"
+ animation_type = "discrete"
+ affects = "paint"
+@@ -1842,7 +1844,7 @@
+ type = "ScrollSnapStop"
+ initial = "computed::ScrollSnapStop::Normal"
+ struct = "box"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-stop"
+ animation_type = "discrete"
+ affects = "paint"
+@@ -1851,7 +1853,7 @@
+ type = "ScrollSnapType"
+ initial = "computed::ScrollSnapType::none()"
+ struct = "box"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-type"
+ animation_type = "discrete"
+ affects = "paint"
+@@ -1922,7 +1924,7 @@
+ type = "ScrollbarGutter"
+ initial = "computed::ScrollbarGutter::AUTO"
+ struct = "box"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ animation_type = "discrete"
+ spec = "https://drafts.csswg.org/css-overflow-3/#scrollbar-gutter-property"
+ affects = "layout"
+@@ -1965,7 +1967,7 @@
+ type = "Color"
+ initial = "computed::Color::BLACK"
+ struct = "svg"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://svgwg.org/svg2-draft/pservers.html#StopColorProperties"
+ affects = "paint"
+ 
+@@ -1973,7 +1975,7 @@
+ type = "Opacity"
+ initial = "1.0"
+ struct = "svg"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://svgwg.org/svg2-draft/pservers.html#StopOpacityProperty"
+ affects = "paint"
+ 
+@@ -2107,7 +2109,7 @@
+ type = "TransformBox"
+ initial = "computed::TransformBox::ViewBox"
+ struct = "box"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://drafts.csswg.org/css-transforms/#transform-box"
+ animation_type = "discrete"
+ affects = "overflow"
+@@ -2340,7 +2342,7 @@
+ type = "VectorEffect"
+ initial = "computed::VectorEffect::none()"
+ struct = "svg"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ animation_type = "discrete"
+ spec = "https://svgwg.org/svg2-draft/coords.html#VectorEffects"
+ affects = "layout"
+@@ -2615,7 +2617,7 @@
+ type = "TextDecorationSkipInk"
+ initial = "computed::TextDecorationSkipInk::Auto"
+ struct = "inherited_text"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ animation_type = "discrete"
+ spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-skip-ink-property"
+ affects = "overflow"
+@@ -3374,7 +3376,7 @@
+ type = "Length"
+ initial = "computed::Length::zero()"
+ struct = "margin"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical_group = "scroll-margin"
+ gecko_ffi_name = "mScrollMargin.0"
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-top"
+@@ -3384,7 +3386,7 @@
+ type = "Length"
+ initial = "computed::Length::zero()"
+ struct = "margin"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical_group = "scroll-margin"
+ gecko_ffi_name = "mScrollMargin.1"
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-right"
+@@ -3394,7 +3396,7 @@
+ type = "Length"
+ initial = "computed::Length::zero()"
+ struct = "margin"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical_group = "scroll-margin"
+ gecko_ffi_name = "mScrollMargin.2"
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-bottom"
+@@ -3404,7 +3406,7 @@
+ type = "Length"
+ initial = "computed::Length::zero()"
+ struct = "margin"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical_group = "scroll-margin"
+ gecko_ffi_name = "mScrollMargin.3"
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-left"
+@@ -3414,7 +3416,7 @@
+ type = "Length"
+ initial = "computed::Length::zero()"
+ struct = "margin"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical = true
+ logical_group = "scroll-margin"
+ gecko_ffi_name = "mScrollMargin.4"
+@@ -3425,7 +3427,7 @@
+ type = "Length"
+ initial = "computed::Length::zero()"
+ struct = "margin"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical = true
+ logical_group = "scroll-margin"
+ gecko_ffi_name = "mScrollMargin.5"
+@@ -3436,7 +3438,7 @@
+ type = "Length"
+ initial = "computed::Length::zero()"
+ struct = "margin"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical = true
+ logical_group = "scroll-margin"
+ gecko_ffi_name = "mScrollMargin.6"
+@@ -3447,7 +3449,7 @@
+ type = "Length"
+ initial = "computed::Length::zero()"
+ struct = "margin"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical = true
+ logical_group = "scroll-margin"
+ gecko_ffi_name = "mScrollMargin.7"
+@@ -3548,7 +3550,7 @@
+ type = "NonNegativeLengthPercentageOrAuto"
+ initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
+ struct = "padding"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical_group = "scroll-padding"
+ gecko_ffi_name = "mScrollPadding.0"
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-top"
+@@ -3558,7 +3560,7 @@
+ type = "NonNegativeLengthPercentageOrAuto"
+ initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
+ struct = "padding"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical_group = "scroll-padding"
+ gecko_ffi_name = "mScrollPadding.1"
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-right"
+@@ -3568,7 +3570,7 @@
+ type = "NonNegativeLengthPercentageOrAuto"
+ initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
+ struct = "padding"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical_group = "scroll-padding"
+ gecko_ffi_name = "mScrollPadding.2"
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-bottom"
+@@ -3578,7 +3580,7 @@
+ type = "NonNegativeLengthPercentageOrAuto"
+ initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
+ struct = "padding"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical_group = "scroll-padding"
+ gecko_ffi_name = "mScrollPadding.3"
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-left"
+@@ -3588,7 +3590,7 @@
+ type = "NonNegativeLengthPercentageOrAuto"
+ initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
+ struct = "padding"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical = true
+ logical_group = "scroll-padding"
+ gecko_ffi_name = "mScrollPadding.4"
+@@ -3599,7 +3601,7 @@
+ type = "NonNegativeLengthPercentageOrAuto"
+ initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
+ struct = "padding"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical = true
+ logical_group = "scroll-padding"
+ gecko_ffi_name = "mScrollPadding.5"
+@@ -3610,7 +3612,7 @@
+ type = "NonNegativeLengthPercentageOrAuto"
+ initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
+ struct = "padding"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical = true
+ logical_group = "scroll-padding"
+ gecko_ffi_name = "mScrollPadding.6"
+@@ -3621,7 +3623,7 @@
+ type = "NonNegativeLengthPercentageOrAuto"
+ initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
+ struct = "padding"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ logical = true
+ logical_group = "scroll-padding"
+ gecko_ffi_name = "mScrollPadding.7"
+@@ -3884,7 +3886,7 @@
+ 
+ [image-orientation]
+ struct = "inherited_box"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://drafts.csswg.org/css-images/#propdef-image-orientation"
+ animation_type = "discrete"
+ affects = "layout"
+@@ -3893,7 +3895,7 @@
+ 
+ [text-anchor]
+ struct = "inherited_svg"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://svgwg.org/svg2-draft/text.html#TextAnchorProperty"
+ animation_type = "discrete"
+ affects = "layout"
+@@ -3902,7 +3904,7 @@
+ 
+ [color-interpolation]
+ struct = "inherited_svg"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty"
+ animation_type = "discrete"
+ affects = "paint"
+@@ -3911,7 +3913,7 @@
+ 
+ [color-interpolation-filters]
+ struct = "inherited_svg"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationFiltersProperty"
+ animation_type = "discrete"
+ affects = "paint"
+@@ -3920,7 +3922,7 @@
+ 
+ [shape-rendering]
+ struct = "inherited_svg"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://svgwg.org/svg2-draft/painting.html#ShapeRenderingProperty"
+ animation_type = "discrete"
+ affects = "paint"
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/shorthands.rs b/stylo/properties/shorthands.rs
 --- a/stylo/properties/shorthands.rs
 +++ b/stylo/properties/shorthands.rs
@@ -57,9 +536,93 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  pub mod container {
      use super::*;
      pub use crate::properties::generated::shorthands::container::*;
+@@ -1178,7 +1178,7 @@
+     }
+ }
+ 
+-#[cfg(feature = "gecko")]
++// (kweb) Also for Servo.
+ pub mod marker {
+     pub use crate::properties::generated::shorthands::marker::*;
+ 
+@@ -2456,6 +2456,28 @@
+         let mut variant_caps = None;
+         let mut weight = None;
+         let mut width = None;
++        // (kweb) The system fonts (`font: caption`, `menu`, `status-bar` and their like):
++        // Servo did not read them, so a rule with one lost its whole `font`. They stand
++        // for the font of the system's own interface, which here is `system-ui` at the
++        // size browsers give them.
++        #[cfg(feature = "servo")]
++        {
++            let system = input.try_parse(|input| -> Result<&'static str, ParseError> {
++                let ident = input.expect_ident()?;
++                Ok(cssparser::match_ignore_ascii_case! { ident,
++                    "caption" | "icon" | "menu" | "message-box" | "status-bar" => {
++                        "13.3333px system-ui, sans-serif"
++                    },
++                    "small-caption" => "11px system-ui, sans-serif",
++                    _ => return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
++                })
++            });
++            if let Ok(text) = system {
++                let mut text = Parser::new(text);
++                return parse_value(context, &mut text)
++                    .map_err(|_| ParseError::custom(StyleParseErrorKind::UnspecifiedError));
++            }
++        }
+         if let Ok(sys) = input.try_parse(|i| SystemFont::parse(context, i)) {
+             return Ok(Longhands {
+                 font_family: font_family::SpecifiedValue::system_font(sys),
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/shorthands.toml b/stylo/properties/shorthands.toml
 --- a/stylo/properties/shorthands.toml
 +++ b/stylo/properties/shorthands.toml
+@@ -19,19 +19,19 @@
+ kind = "two_properties"
+ 
+ [scroll-margin]
+-engine = "gecko"
++# (kweb: also for Servo.)
+ sub_properties = ["scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left"]
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin"
+ kind = "four_sides"
+ 
+ [scroll-margin-block]
+-engine = "gecko"
++# (kweb: also for Servo.)
+ sub_properties = ["scroll-margin-block-start", "scroll-margin-block-end"]
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-block"
+ kind = "two_properties"
+ 
+ [scroll-margin-inline]
+-engine = "gecko"
++# (kweb: also for Servo.)
+ sub_properties = ["scroll-margin-inline-start", "scroll-margin-inline-end"]
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-inline"
+ kind = "two_properties"
+@@ -55,19 +55,19 @@
+ kind = "two_properties"
+ 
+ [scroll-padding]
+-engine = "gecko"
++# (kweb: also for Servo.)
+ sub_properties = ["scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"]
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding"
+ kind = "four_sides"
+ 
+ [scroll-padding-block]
+-engine = "gecko"
++# (kweb: also for Servo.)
+ sub_properties = ["scroll-padding-block-start", "scroll-padding-block-end"]
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-block"
+ kind = "two_properties"
+ 
+ [scroll-padding-inline]
+-engine = "gecko"
++# (kweb: also for Servo.)
+ sub_properties = ["scroll-padding-inline-start", "scroll-padding-inline-end"]
+ spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-inline"
+ kind = "two_properties"
 @@ -209,7 +209,7 @@
  kind = "two_properties"
  
@@ -69,6 +632,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  sub_properties = ["container-name", "container-type"]
  spec = "https://drafts.csswg.org/css-contain-3/#container-shorthand"
  
+@@ -218,19 +218,19 @@
+ spec = "https://drafts.csswg.org/css-inline-3/#transverse-alignment"
+ 
+ [page-break-before]
+-engine = "gecko"
++# (kweb: also for Servo.)
+ flags = "IS_LEGACY_SHORTHAND"
+ sub_properties = ["break-before"]
+ spec = "https://drafts.csswg.org/css-break-3/#page-break-properties"
+ 
+ [page-break-after]
+-engine = "gecko"
++# (kweb: also for Servo.)
+ flags = "IS_LEGACY_SHORTHAND"
+ sub_properties = ["break-after"]
+ spec = "https://drafts.csswg.org/css-break-3/#page-break-properties"
+ 
+ [page-break-inside]
+-engine = "gecko"
++# (kweb: also for Servo.)
+ flags = "IS_LEGACY_SHORTHAND"
+ sub_properties = ["break-inside"]
+ spec = "https://drafts.csswg.org/css-break-3/#page-break-properties"
+@@ -285,7 +285,7 @@
+ kind = "two_properties"
+ 
+ [contain-intrinsic-size]
+-engine = "gecko"
++# (kweb: also for Servo.)
+ sub_properties = ["contain-intrinsic-width", "contain-intrinsic-height"]
+ spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
+ kind = "two_properties"
+@@ -345,7 +345,7 @@
+ spec = "https://drafts.csswg.org/css-anchor-position-1/#position-try-prop"
+ 
+ [marker]
+-engine = "gecko"
++# (kweb: also for Servo.)
+ sub_properties = ["marker-start", "marker-end", "marker-mid"]
+ spec = "https://svgwg.org/svg2-draft/painting.html#MarkerShorthand"
+ 
 @@ -556,7 +556,6 @@
  derive_serialize = true
  
@@ -77,6 +681,184 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  flags = "IS_LEGACY_SHORTHAND ALLOWS_DISABLED_SUBPROPERTIES"
  sub_properties = ["line-clamp"]
  spec = "https://drafts.csswg.org/css-overflow-4/#webkit-line-clamp"
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/animation.rs b/stylo/servo/animation.rs
+--- a/stylo/servo/animation.rs
++++ b/stylo/servo/animation.rs
+@@ -599,11 +599,50 @@
+     /// Whether or not this animation is new and or has already been tracked
+     /// by the script thread.
+     pub is_new: bool,
++
++    /// (kweb) Whether script made this animation (`element.animate()`, the Web
++    /// Animations interface) and not an `animation-name` of the style: it is not
++    /// started, stopped or told of by what the style says.
++    pub from_script: bool,
++}
++
++/// (kweb) An animation script asks for, to be turned into an [`Animation`] the next time
++/// its element is styled (which is where keyframes can be computed).
++#[derive(Clone, Debug, MallocSizeOf)]
++pub struct ScriptAnimationRequest {
++    /// A name of its own, by which script finds the animation again.
++    pub name: Atom,
++    /// The keyframes.
++    pub keyframes: KeyframesAnimation,
++    /// How long one iteration is, in seconds.
++    pub duration: f64,
++    /// How many iterations, which may be infinite.
++    pub iterations: f64,
++    /// The direction.
++    pub direction: AnimationDirection,
++    /// The fill mode.
++    pub fill_mode: AnimationFillMode,
++    /// Where the animation is to be now, in seconds from the start of its first
++    /// iteration. Negative while it is in its delay.
++    pub at: f64,
++    /// Whether it stands still there.
++    pub paused: bool,
+ }
+ 
+ impl Animation {
++    /// (kweb) Whether the animation's last values stay once it has ended.
++    pub fn fills_forwards(&self) -> bool {
++        matches!(
++            self.fill_mode,
++            AnimationFillMode::Forwards | AnimationFillMode::Both
++        )
++    }
++
+     /// Whether or not this animation is cancelled by changes from a new style.
+     fn is_cancelled_in_new_style(&self, new_style: &Arc<ComputedValues>) -> bool {
++        if self.from_script {
++            return false;
++        }
+         let new_ui = new_style.get_ui();
+         let index = new_ui
+             .animation_name_iter()
+@@ -1187,6 +1226,9 @@
+     /// Whether or not this ElementAnimationSet has had animations or transitions
+     /// which have been added, removed, or had their state changed.
+     pub dirty: bool,
++
++    /// (kweb) Animations script has asked for and that are not started yet.
++    pub script_requests: Vec<ScriptAnimationRequest>,
+ }
+ 
+ impl ElementAnimationSet {
+@@ -1241,7 +1283,7 @@
+     /// Whether this `ElementAnimationSet` is empty, which means it doesn't
+     /// hold any animations in any state.
+     pub fn is_empty(&self) -> bool {
+-        self.animations.is_empty() && self.transitions.is_empty()
++        self.animations.is_empty() && self.transitions.is_empty() && self.script_requests.is_empty()
+     }
+ 
+     /// Whether or not this state needs animation ticks for its transitions
+@@ -1807,6 +1849,96 @@
+     properties_that_transition
+ }
+ 
++/// (kweb) Starts the animations script has asked for on this element.
++pub fn start_script_animations<E>(
++    element: E,
++    context: &SharedStyleContext,
++    new_style: &Arc<ComputedValues>,
++    animation_state: &mut ElementAnimationSet,
++    resolver: &mut StyleResolverForElement<E>,
++) where
++    E: TElement,
++{
++    for request in std::mem::take(&mut animation_state.script_requests) {
++        // Asked for again (paused, moved, sped up): the one there was goes.
++        animation_state
++            .animations
++            .retain(|animation| animation.name != request.name);
++        animation_state.dirty = true;
++        if !(request.duration > 0.) {
++            continue;
++        }
++
++        let iteration_state = if request.iterations.is_infinite() {
++            KeyframesIterationState::Infinite(0.0)
++        } else {
++            KeyframesIterationState::Finite(0.0, request.iterations)
++        };
++        let initial_direction = match request.direction {
++            AnimationDirection::Normal | AnimationDirection::Alternate => {
++                AnimationDirection::Normal
++            },
++            AnimationDirection::Reverse | AnimationDirection::AlternateReverse => {
++                AnimationDirection::Reverse
++            },
++        };
++        let now = context.current_time_for_animations;
++        let started_at = now - request.at;
++        let starting_progress = request.at / request.duration;
++
++        let mut animating_properties = PropertyDeclarationIdSet::default();
++        let mut number_of_animating_properties = 0;
++        for property in request.keyframes.properties_changed.iter() {
++            if animating_properties.insert(property.to_physical(new_style.writing_mode)) {
++                number_of_animating_properties += 1;
++            }
++        }
++        // (Between two keyframes of a script's animation the pace is even unless the
++        // keyframe says otherwise, where a style sheet's default is `ease`.)
++        let computed_steps = ComputedKeyframe::generate_for_keyframes(
++            element,
++            &request.keyframes,
++            context,
++            new_style,
++            TimingFunction::Keyword(crate::values::generics::easing::TimingKeyword::Linear),
++            AnimationComposition::Replace,
++            resolver,
++            animating_properties,
++            number_of_animating_properties,
++        );
++
++        let mut animation = Animation {
++            name: request.name.clone(),
++            properties_changed: request.keyframes.properties_changed.clone(),
++            computed_steps,
++            started_at,
++            duration: request.duration,
++            fill_mode: request.fill_mode,
++            delay: 0.,
++            iteration_state,
++            state: if request.paused {
++                AnimationState::Paused(starting_progress)
++            } else if started_at <= now {
++                AnimationState::Running
++            } else {
++                AnimationState::Pending
++            },
++            direction: request.direction,
++            current_direction: initial_direction,
++            number_of_animating_properties,
++            is_new: true,
++            from_script: true,
++        };
++        if starting_progress > 0. {
++            let done = animation.iterate_by(starting_progress);
++            if let AnimationState::Paused(progress) = &mut animation.state {
++                *progress -= done;
++            }
++        }
++        animation_state.animations.push(animation);
++    }
++}
++
+ /// Triggers animations for a given node looking at the animation property
+ /// values.
+ pub fn maybe_start_animations<E>(
+@@ -1907,6 +2039,7 @@
+             current_direction: initial_direction,
+             number_of_animating_properties,
+             is_new: true,
++            from_script: false,
+         };
+ 
+         // If we started with a negative delay, make sure we iterate the animation if
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/media_features.rs b/stylo/servo/media_features.rs
 --- a/stylo/servo/media_features.rs
 +++ b/stylo/servo/media_features.rs
@@ -268,7 +1050,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              PseudoElement::ServoAnonymousBox
              | PseudoElement::ServoAnonymousTable
              | PseudoElement::ServoAnonymousTableCell
-@@ -377,6 +386,8 @@
+@@ -372,11 +381,21 @@
+     Active,
+     AnyLink,
+     Autofill,
++    /// (kweb) Pseudo-classes for what this engine has none of, so that they are known and
++    /// match nothing, which is what they say here: no element is shown picture in
++    /// picture, there is no XR overlay, and nothing is a WebVTT cue that is past or to
++    /// come. (A rule with a selector that is not known is dropped whole.)
++    PictureInPicture,
++    XrOverlay,
++    Past,
++    Future,
+     Checked,
+     /// The :state` pseudo-class.
      CustomState(CustomState),
      Default,
      Defined,
@@ -277,7 +1072,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      Disabled,
      Enabled,
      Focus,
-@@ -440,6 +451,9 @@
+@@ -440,11 +459,18 @@
              serialize_identifier(lang, dest)?;
              return dest.write_char(')');
          }
@@ -287,7 +1082,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          dest.write_str(match *self {
              Self::Active => ":active",
-@@ -483,7 +497,7 @@
+             Self::AnyLink => ":any-link",
+             Self::Autofill => ":autofill",
++            Self::PictureInPicture => ":picture-in-picture",
++            Self::XrOverlay => ":xr-overlay",
++            Self::Past => ":past",
++            Self::Future => ":future",
+             Self::Checked => ":checked",
+             Self::CustomState(ref state) => {
+                 dest.write_str(":state(")?;
+@@ -483,7 +509,7 @@
              Self::UserValid => ":user-valid",
              Self::Valid => ":valid",
              Self::Visited => ":visited",
@@ -296,16 +1100,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          })
      }
  }
-@@ -528,7 +542,7 @@
+@@ -528,7 +554,14 @@
              Self::UserValid => ElementState::USER_VALID,
              Self::Valid => ElementState::VALID,
              Self::Visited => ElementState::VISITED,
 -            Self::CustomState(_) | Self::Lang(_) | Self::ServoNonZeroBorder => {
-+            Self::CustomState(_) | Self::Lang(_) | Self::Dir(_) | Self::ServoNonZeroBorder => {
++            Self::CustomState(_)
++            | Self::Lang(_)
++            | Self::Dir(_)
++            | Self::PictureInPicture
++            | Self::XrOverlay
++            | Self::Past
++            | Self::Future
++            | Self::ServoNonZeroBorder => {
                  ElementState::empty()
              },
          }
-@@ -619,6 +633,11 @@
+@@ -619,6 +652,15 @@
              "active" => NonTSPseudoClass::Active,
              "any-link" => NonTSPseudoClass::AnyLink,
              "autofill" => NonTSPseudoClass::Autofill,
@@ -314,10 +1125,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +            "-webkit-any-link" => NonTSPseudoClass::AnyLink,
 +            "-webkit-autofill" => NonTSPseudoClass::Autofill,
 +            "in-range" => NonTSPseudoClass::InRange,
++            "picture-in-picture" => NonTSPseudoClass::PictureInPicture,
++            "xr-overlay" => NonTSPseudoClass::XrOverlay,
++            "past" => NonTSPseudoClass::Past,
++            "future" => NonTSPseudoClass::Future,
              "checked" => NonTSPseudoClass::Checked,
              "default" => NonTSPseudoClass::Default,
              "defined" => NonTSPseudoClass::Defined,
-@@ -685,6 +704,12 @@
+@@ -685,6 +727,12 @@
                  let result = AtomIdent::from(parser.expect_ident()?.as_ref());
                  NonTSPseudoClass::CustomState(CustomState(result))
              },
@@ -330,7 +1145,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              _ => return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent)),
          };
  
-@@ -757,7 +782,16 @@
+@@ -757,7 +805,16 @@
                  }
                  ServoTableWrapper
              },
@@ -361,6 +1176,58 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
              "supports" => Self::Supports,
              "keyframes" => Self::Keyframes(None),
              "-webkit-keyframes" => Self::Keyframes(Some(VendorPrefix::WebKit)),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/box.rs b/stylo/values/specified/box.rs
+--- a/stylo/values/specified/box.rs
++++ b/stylo/values/specified/box.rs
+@@ -937,8 +937,10 @@
+ #[repr(C)]
+ #[typed(todo_derive_fields)]
+ pub struct ScrollSnapType {
+-    axis: ScrollSnapAxis,
+-    strictness: ScrollSnapStrictness,
++    /// (kweb: readable outside, for Servo's script side that snaps.)
++    pub axis: ScrollSnapAxis,
++    /// (kweb: as above.)
++    pub strictness: ScrollSnapStrictness,
+ }
+ 
+ impl ScrollSnapType {
+@@ -1031,8 +1033,10 @@
+ #[repr(C)]
+ #[typed(todo_derive_fields)]
+ pub struct ScrollSnapAlign {
+-    block: ScrollSnapAlignKeyword,
+-    inline: ScrollSnapAlignKeyword,
++    /// (kweb: readable outside, for Servo's script side that snaps.)
++    pub block: ScrollSnapAlignKeyword,
++    /// (kweb: as above.)
++    pub inline: ScrollSnapAlignKeyword,
+ }
+ 
+ impl ScrollSnapAlign {
+@@ -2485,6 +2489,9 @@
+ #[repr(u8)]
+ pub enum ImageOrientation {
+     FromImage,
++    // (kweb: Servo turns a picture the way its file says when it decodes it, which is
++    // `from-image`. It cannot leave one unturned.)
++    #[cfg(feature = "gecko")]
+     None,
+ }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/counters.rs b/stylo/values/specified/counters.rs
+--- a/stylo/values/specified/counters.rs
++++ b/stylo/values/specified/counters.rs
+@@ -137,7 +137,8 @@
+         input
+             .try_parse(|input| {
+                 input.expect_comma()?;
+-                CounterStyle::parse(context, input, CounterStyleParsingFlags::empty())
++                // (kweb: also `none`, which writes nothing, as the standard has it.)
++                CounterStyle::parse(context, input, CounterStyleParsingFlags::ALLOW_NONE)
+             })
+             .unwrap_or_else(|_| CounterStyle::decimal())
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/length.rs b/stylo/values/specified/length.rs
 --- a/stylo/values/specified/length.rs
 +++ b/stylo/values/specified/length.rs
@@ -383,3 +1250,57 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              _ => return Err(()),
          })
      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/text.rs b/stylo/values/specified/text.rs
+--- a/stylo/values/specified/text.rs
++++ b/stylo/values/specified/text.rs
+@@ -1042,6 +1042,9 @@
+ pub enum TextDecorationSkipInk {
+     Auto,
+     None,
++    // (kweb: `auto` leaves it to the browser whether a line stops for the letters that
++    // cross it, and Servo's lines never do; `all` says they must.)
++    #[cfg(feature = "gecko")]
+     All,
+ }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/transform.rs b/stylo/values/specified/transform.rs
+--- a/stylo/values/specified/transform.rs
++++ b/stylo/values/specified/transform.rs
+@@ -44,7 +44,8 @@
+ 
+ #[cfg(feature = "servo")]
+ fn all_transform_boxes_are_enabled(_context: &ParserContext) -> bool {
+-    false
++    // (kweb: layout takes the box asked for, see `calculate_transform_matrix`.)
++    true
+ }
+ 
+ /// The specified value of `transform-box`.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/ui.rs b/stylo/values/specified/ui.rs
+--- a/stylo/values/specified/ui.rs
++++ b/stylo/values/specified/ui.rs
+@@ -274,21 +274,16 @@
+ pub enum PointerEvents {
+     Auto,
+     None,
+-    #[cfg(feature = "gecko")]
++    // (kweb: the values of SVG, also for Servo. On a box of HTML each of them is
++    // `auto`, as the standard has it; what is in an <svg> is drawn as one picture and
++    // has no pointer events of its own with any value.)
+     Visiblepainted,
+-    #[cfg(feature = "gecko")]
+     Visiblefill,
+-    #[cfg(feature = "gecko")]
+     Visiblestroke,
+-    #[cfg(feature = "gecko")]
+     Visible,
+-    #[cfg(feature = "gecko")]
+     Painted,
+-    #[cfg(feature = "gecko")]
+     Fill,
+-    #[cfg(feature = "gecko")]
+     Stroke,
+-    #[cfg(feature = "gecko")]
+     All,
+ }
+ 
