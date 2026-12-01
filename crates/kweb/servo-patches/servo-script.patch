@@ -1888,6 +1888,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              } else if let Some(rule) = self.downcast::<CSSStyleRule>() {
                  rule.ensure_rules()
              } else {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssimagevalue.rs b/servo-script/dom/css/cssimagevalue.rs
+--- a/servo-script/dom/css/cssimagevalue.rs
++++ b/servo-script/dom/css/cssimagevalue.rs
+@@ -0,0 +1,36 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::reflect_dom_object;
++
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssstylevalue::CSSStyleValue;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssimagevalue>
++///
++/// (kweb) A value that is a picture (`url()`, a gradient): an object that says no
++/// more than that, and is written as the value was.
++#[dom_struct]
++pub(crate) struct CSSImageValue {
++    style_value: CSSStyleValue,
++}
++
++impl CSSImageValue {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        text: &str,
++    ) -> DomRoot<CSSImageValue> {
++        reflect_dom_object(
++            cx,
++            Box::new(CSSImageValue {
++                style_value: CSSStyleValue::new_inherited(text.to_owned()),
++            }),
++            global,
++        )
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssimportrule.rs b/servo-script/dom/css/cssimportrule.rs
 --- a/servo-script/dom/css/cssimportrule.rs
 +++ b/servo-script/dom/css/cssimportrule.rs
@@ -2059,6 +2099,101 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/css-animations/#dom-csskeyframesrule-appendrule>
      fn AppendRule(&self, no_gc: &NoGC, rule: DOMString) {
          let style_stylesheet = self.css_rule.parent_stylesheet().style_stylesheet();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/csskeywordvalue.rs b/servo-script/dom/css/csskeywordvalue.rs
+--- a/servo-script/dom/css/csskeywordvalue.rs
++++ b/servo-script/dom/css/csskeywordvalue.rs
+@@ -0,0 +1,91 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use cssparser::serialize_identifier;
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::cell::DomRefCell;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++
++use crate::dom::bindings::codegen::Bindings::CSSKeywordValueBinding::CSSKeywordValueMethods;
++use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::USVString;
++use crate::dom::css::cssstylevalue::CSSStyleValue;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#csskeywordvalue>
++///
++/// (kweb) A value that is one word: `auto`, `none`, `inherit`.
++#[dom_struct]
++pub(crate) struct CSSKeywordValue {
++    style_value: CSSStyleValue,
++    value: DomRefCell<String>,
++}
++
++impl CSSKeywordValue {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        value: &str,
++    ) -> DomRoot<CSSKeywordValue> {
++        Self::new_with_proto(cx, global, None, value)
++    }
++
++    fn new_with_proto(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        value: &str,
++    ) -> DomRoot<CSSKeywordValue> {
++        reflect_dom_object_with_proto(
++            cx,
++            Box::new(CSSKeywordValue {
++                style_value: CSSStyleValue::new_inherited(String::new()),
++                value: DomRefCell::new(value.to_owned()),
++            }),
++            global,
++            proto,
++        )
++    }
++
++    pub(crate) fn value(&self) -> String {
++        self.value.borrow().clone()
++    }
++
++    pub(crate) fn serialize(&self) -> String {
++        let mut text = String::new();
++        let _ = serialize_identifier(&self.value.borrow(), &mut text);
++        text
++    }
++}
++
++impl CSSKeywordValueMethods<crate::DomTypeHolder> for CSSKeywordValue {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-csskeywordvalue-csskeywordvalue>
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        value: USVString,
++    ) -> Fallible<DomRoot<CSSKeywordValue>> {
++        if value.0.is_empty() {
++            return Err(Error::Type(c"A keyword is not empty".to_owned()));
++        }
++        Ok(Self::new_with_proto(cx, global, proto, &value.0))
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-csskeywordvalue-value>
++    fn Value(&self) -> USVString {
++        USVString(self.value.borrow().clone())
++    }
++
++    fn SetValue(&self, value: USVString) -> ErrorResult {
++        if value.0.is_empty() {
++            return Err(Error::Type(c"A keyword is not empty".to_owned()));
++        }
++        *self.value.borrow_mut() = value.0;
++        Ok(())
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssmarginrule.rs b/servo-script/dom/css/cssmarginrule.rs
 --- a/servo-script/dom/css/cssmarginrule.rs
 +++ b/servo-script/dom/css/cssmarginrule.rs
@@ -2160,6 +2295,1097 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                CSSModificationAccess::ReadWrite,
 +            )
 +        })
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssmathclamp.rs b/servo-script/dom/css/cssmathclamp.rs
+--- a/servo-script/dom/css/cssmathclamp.rs
++++ b/servo-script/dom/css/cssmathclamp.rs
+@@ -0,0 +1,54 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++
++use crate::dom::bindings::codegen::Bindings::CSSMathClampBinding::CSSMathClampMethods;
++use crate::dom::bindings::codegen::UnionTypes::DoubleOrCSSNumericValue;
++use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssmathvalue::{CSSMathValue, Operation, as_class};
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssmathclamp>
++///
++/// (kweb) `clamp()`. See [`CSSMathValue`], which holds it.
++#[dom_struct]
++pub(crate) struct CSSMathClamp {
++    math: CSSMathValue,
++}
++
++impl CSSMathClamp {
++    pub(crate) fn new_inherited(math: CSSMathValue) -> CSSMathClamp {
++        CSSMathClamp { math }
++    }
++}
++
++impl CSSMathClampMethods<crate::DomTypeHolder> for CSSMathClamp {
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        lower: DoubleOrCSSNumericValue,
++        value: DoubleOrCSSNumericValue,
++        upper: DoubleOrCSSNumericValue,
++    ) -> Fallible<DomRoot<CSSMathClamp>> {
++        CSSMathValue::construct(cx, global, proto, Operation::Clamp, vec![lower, value, upper])
++            .map(as_class)
++    }
++
++    fn Lower(&self) -> DoubleOrCSSNumericValue {
++        self.math.value_at(0)
++    }
++
++    fn Value(&self) -> DoubleOrCSSNumericValue {
++        self.math.value_at(1)
++    }
++
++    fn Upper(&self) -> DoubleOrCSSNumericValue {
++        self.math.value_at(2)
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssmathinvert.rs b/servo-script/dom/css/cssmathinvert.rs
+--- a/servo-script/dom/css/cssmathinvert.rs
++++ b/servo-script/dom/css/cssmathinvert.rs
+@@ -0,0 +1,43 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++
++use crate::dom::bindings::codegen::Bindings::CSSMathInvertBinding::CSSMathInvertMethods;
++use crate::dom::bindings::codegen::UnionTypes::DoubleOrCSSNumericValue;
++use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssmathvalue::{CSSMathValue, Operation, as_class};
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssmathinvert>
++///
++/// (kweb) An inversion: the `/ 2` of `calc(1px / 2)`. See [`CSSMathValue`], which holds it.
++#[dom_struct]
++pub(crate) struct CSSMathInvert {
++    math: CSSMathValue,
++}
++
++impl CSSMathInvert {
++    pub(crate) fn new_inherited(math: CSSMathValue) -> CSSMathInvert {
++        CSSMathInvert { math }
++    }
++}
++
++impl CSSMathInvertMethods<crate::DomTypeHolder> for CSSMathInvert {
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        arg: DoubleOrCSSNumericValue,
++    ) -> Fallible<DomRoot<CSSMathInvert>> {
++        CSSMathValue::construct(cx, global, proto, Operation::Invert, vec![arg]).map(as_class)
++    }
++
++    fn Value(&self) -> DoubleOrCSSNumericValue {
++        self.math.value_at(0)
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssmathmax.rs b/servo-script/dom/css/cssmathmax.rs
+--- a/servo-script/dom/css/cssmathmax.rs
++++ b/servo-script/dom/css/cssmathmax.rs
+@@ -0,0 +1,44 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++
++use crate::dom::bindings::codegen::Bindings::CSSMathMaxBinding::CSSMathMaxMethods;
++use crate::dom::bindings::codegen::UnionTypes::DoubleOrCSSNumericValue;
++use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssmathvalue::{CSSMathValue, Operation, as_class};
++use crate::dom::css::cssnumericarray::CSSNumericArray;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssmathmax>
++///
++/// (kweb) `max()`. See [`CSSMathValue`], which holds it.
++#[dom_struct]
++pub(crate) struct CSSMathMax {
++    math: CSSMathValue,
++}
++
++impl CSSMathMax {
++    pub(crate) fn new_inherited(math: CSSMathValue) -> CSSMathMax {
++        CSSMathMax { math }
++    }
++}
++
++impl CSSMathMaxMethods<crate::DomTypeHolder> for CSSMathMax {
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        args: Vec<DoubleOrCSSNumericValue>,
++    ) -> Fallible<DomRoot<CSSMathMax>> {
++        CSSMathValue::construct(cx, global, proto, Operation::Max, args).map(as_class)
++    }
++
++    fn Values(&self) -> DomRoot<CSSNumericArray> {
++        self.math.array()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssmathmin.rs b/servo-script/dom/css/cssmathmin.rs
+--- a/servo-script/dom/css/cssmathmin.rs
++++ b/servo-script/dom/css/cssmathmin.rs
+@@ -0,0 +1,44 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++
++use crate::dom::bindings::codegen::Bindings::CSSMathMinBinding::CSSMathMinMethods;
++use crate::dom::bindings::codegen::UnionTypes::DoubleOrCSSNumericValue;
++use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssmathvalue::{CSSMathValue, Operation, as_class};
++use crate::dom::css::cssnumericarray::CSSNumericArray;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssmathmin>
++///
++/// (kweb) `min()`. See [`CSSMathValue`], which holds it.
++#[dom_struct]
++pub(crate) struct CSSMathMin {
++    math: CSSMathValue,
++}
++
++impl CSSMathMin {
++    pub(crate) fn new_inherited(math: CSSMathValue) -> CSSMathMin {
++        CSSMathMin { math }
++    }
++}
++
++impl CSSMathMinMethods<crate::DomTypeHolder> for CSSMathMin {
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        args: Vec<DoubleOrCSSNumericValue>,
++    ) -> Fallible<DomRoot<CSSMathMin>> {
++        CSSMathValue::construct(cx, global, proto, Operation::Min, args).map(as_class)
++    }
++
++    fn Values(&self) -> DomRoot<CSSNumericArray> {
++        self.math.array()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssmathnegate.rs b/servo-script/dom/css/cssmathnegate.rs
+--- a/servo-script/dom/css/cssmathnegate.rs
++++ b/servo-script/dom/css/cssmathnegate.rs
+@@ -0,0 +1,43 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++
++use crate::dom::bindings::codegen::Bindings::CSSMathNegateBinding::CSSMathNegateMethods;
++use crate::dom::bindings::codegen::UnionTypes::DoubleOrCSSNumericValue;
++use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssmathvalue::{CSSMathValue, Operation, as_class};
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssmathnegate>
++///
++/// (kweb) A negation: the `- 2em` of `calc(1px - 2em)`. See [`CSSMathValue`], which holds it.
++#[dom_struct]
++pub(crate) struct CSSMathNegate {
++    math: CSSMathValue,
++}
++
++impl CSSMathNegate {
++    pub(crate) fn new_inherited(math: CSSMathValue) -> CSSMathNegate {
++        CSSMathNegate { math }
++    }
++}
++
++impl CSSMathNegateMethods<crate::DomTypeHolder> for CSSMathNegate {
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        arg: DoubleOrCSSNumericValue,
++    ) -> Fallible<DomRoot<CSSMathNegate>> {
++        CSSMathValue::construct(cx, global, proto, Operation::Negate, vec![arg]).map(as_class)
++    }
++
++    fn Value(&self) -> DoubleOrCSSNumericValue {
++        self.math.value_at(0)
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssmathproduct.rs b/servo-script/dom/css/cssmathproduct.rs
+--- a/servo-script/dom/css/cssmathproduct.rs
++++ b/servo-script/dom/css/cssmathproduct.rs
+@@ -0,0 +1,44 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++
++use crate::dom::bindings::codegen::Bindings::CSSMathProductBinding::CSSMathProductMethods;
++use crate::dom::bindings::codegen::UnionTypes::DoubleOrCSSNumericValue;
++use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssmathvalue::{CSSMathValue, Operation, as_class};
++use crate::dom::css::cssnumericarray::CSSNumericArray;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssmathproduct>
++///
++/// (kweb) A product: `calc(2 * 1px)`. See [`CSSMathValue`], which holds it.
++#[dom_struct]
++pub(crate) struct CSSMathProduct {
++    math: CSSMathValue,
++}
++
++impl CSSMathProduct {
++    pub(crate) fn new_inherited(math: CSSMathValue) -> CSSMathProduct {
++        CSSMathProduct { math }
++    }
++}
++
++impl CSSMathProductMethods<crate::DomTypeHolder> for CSSMathProduct {
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        args: Vec<DoubleOrCSSNumericValue>,
++    ) -> Fallible<DomRoot<CSSMathProduct>> {
++        CSSMathValue::construct(cx, global, proto, Operation::Product, args).map(as_class)
++    }
++
++    fn Values(&self) -> DomRoot<CSSNumericArray> {
++        self.math.array()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssmathsum.rs b/servo-script/dom/css/cssmathsum.rs
+--- a/servo-script/dom/css/cssmathsum.rs
++++ b/servo-script/dom/css/cssmathsum.rs
+@@ -0,0 +1,44 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++
++use crate::dom::bindings::codegen::Bindings::CSSMathSumBinding::CSSMathSumMethods;
++use crate::dom::bindings::codegen::UnionTypes::DoubleOrCSSNumericValue;
++use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssmathvalue::{CSSMathValue, Operation, as_class};
++use crate::dom::css::cssnumericarray::CSSNumericArray;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssmathsum>
++///
++/// (kweb) A sum: `calc(1px + 2em)`. See [`CSSMathValue`], which holds it.
++#[dom_struct]
++pub(crate) struct CSSMathSum {
++    math: CSSMathValue,
++}
++
++impl CSSMathSum {
++    pub(crate) fn new_inherited(math: CSSMathValue) -> CSSMathSum {
++        CSSMathSum { math }
++    }
++}
++
++impl CSSMathSumMethods<crate::DomTypeHolder> for CSSMathSum {
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        args: Vec<DoubleOrCSSNumericValue>,
++    ) -> Fallible<DomRoot<CSSMathSum>> {
++        CSSMathValue::construct(cx, global, proto, Operation::Sum, args).map(as_class)
++    }
++
++    fn Values(&self) -> DomRoot<CSSNumericArray> {
++        self.math.array()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssmathvalue.rs b/servo-script/dom/css/cssmathvalue.rs
+--- a/servo-script/dom/css/cssmathvalue.rs
++++ b/servo-script/dom/css/cssmathvalue.rs
+@@ -0,0 +1,193 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++
++use crate::dom::bindings::codegen::Bindings::CSSMathValueBinding::{
++    CSSMathOperator, CSSMathValueMethods,
++};
++use crate::dom::bindings::codegen::UnionTypes::DoubleOrCSSNumericValue;
++use crate::dom::bindings::conversions::DerivedFrom;
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::css::cssmathclamp::CSSMathClamp;
++use crate::dom::css::cssmathinvert::CSSMathInvert;
++use crate::dom::css::cssmathmax::CSSMathMax;
++use crate::dom::css::cssmathmin::CSSMathMin;
++use crate::dom::css::cssmathnegate::CSSMathNegate;
++use crate::dom::css::cssmathproduct::CSSMathProduct;
++use crate::dom::css::cssmathsum::CSSMathSum;
++use crate::dom::css::cssnumericarray::CSSNumericArray;
++use crate::dom::css::cssnumericvalue::CSSNumericValue;
++use crate::dom::css::typed_om::Num;
++use crate::dom::globalscope::GlobalScope;
++
++/// Which calculation a [`CSSMathValue`] is.
++#[derive(Clone, Copy, JSTraceable, MallocSizeOf, PartialEq)]
++pub(crate) enum Operation {
++    Sum,
++    Product,
++    Negate,
++    Invert,
++    Min,
++    Max,
++    Clamp,
++}
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssmathvalue>
++///
++/// (kweb) A calculation of numeric values: what `calc()`, `min()`, `max()` and
++/// `clamp()` are as objects. Its subclasses hold nothing of their own.
++#[dom_struct]
++pub(crate) struct CSSMathValue {
++    numeric: CSSNumericValue,
++    operation: Operation,
++    /// The values of a sum, a product, a `min()` or a `max()`, as the object a script
++    /// reads them from.
++    array: Option<Dom<CSSNumericArray>>,
++    /// The value of a negation or an inversion, or the three of a `clamp()`.
++    values: Vec<Dom<CSSNumericValue>>,
++}
++
++impl CSSMathValue {
++    /// The object for a calculation of these values, which are taken to go together.
++    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
++    pub(crate) fn create(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        operation: Operation,
++        values: &[DomRoot<CSSNumericValue>],
++    ) -> DomRoot<CSSNumericValue> {
++        let listed = matches!(
++            operation,
++            Operation::Sum | Operation::Product | Operation::Min | Operation::Max
++        );
++        let array = listed.then(|| CSSNumericArray::new(cx, global, values));
++        let math = CSSMathValue {
++            numeric: CSSNumericValue::new_inherited(),
++            operation,
++            array: array.as_deref().map(Dom::from_ref),
++            values: if listed {
++                vec![]
++            } else {
++                values.iter().map(|value| Dom::from_ref(&**value)).collect()
++            },
++        };
++        macro_rules! reflect {
++            ($class:ident) => {
++                DomRoot::upcast(reflect_dom_object_with_proto(
++                    cx,
++                    Box::new($class::new_inherited(math)),
++                    global,
++                    proto,
++                ))
++            };
++        }
++        match operation {
++            Operation::Sum => reflect!(CSSMathSum),
++            Operation::Product => reflect!(CSSMathProduct),
++            Operation::Negate => reflect!(CSSMathNegate),
++            Operation::Invert => reflect!(CSSMathInvert),
++            Operation::Min => reflect!(CSSMathMin),
++            Operation::Max => reflect!(CSSMathMax),
++            Operation::Clamp => reflect!(CSSMathClamp),
++        }
++    }
++
++    /// What `new CSSMathSum(...)` and its like do with their arguments.
++    pub(crate) fn construct(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        operation: Operation,
++        arguments: Vec<DoubleOrCSSNumericValue>,
++    ) -> Fallible<DomRoot<CSSNumericValue>> {
++        if arguments.is_empty() {
++            return Err(Error::Syntax(Some("A calculation needs a value".to_owned())));
++        }
++        let values: Vec<DomRoot<CSSNumericValue>> = arguments
++            .into_iter()
++            .map(|argument| CSSNumericValue::rectify(cx, global, argument))
++            .collect();
++        let numbers: Vec<Num> = values.iter().map(|value| value.to_num()).collect();
++        if Self::num_of(operation, numbers).type_of().is_none() {
++            return Err(Error::Type(
++                c"The values of the calculation do not go together".to_owned(),
++            ));
++        }
++        Ok(Self::create(cx, global, proto, operation, &values))
++    }
++
++    fn num_of(operation: Operation, mut values: Vec<Num>) -> Num {
++        let one = |values: &mut Vec<Num>| Box::new(values.remove(0));
++        match operation {
++            Operation::Sum => Num::Sum(values),
++            Operation::Product => Num::Product(values),
++            Operation::Min => Num::Min(values),
++            Operation::Max => Num::Max(values),
++            Operation::Negate => Num::Negate(one(&mut values)),
++            Operation::Invert => Num::Invert(one(&mut values)),
++            Operation::Clamp => {
++                let (lower, value, upper) = (one(&mut values), one(&mut values), one(&mut values));
++                Num::Clamp(lower, value, upper)
++            },
++        }
++    }
++
++    pub(crate) fn operation(&self) -> Operation {
++        self.operation
++    }
++
++    /// The values the calculation is of.
++    pub(crate) fn values(&self) -> Vec<DomRoot<CSSNumericValue>> {
++        match &self.array {
++            Some(array) => array.values(),
++            None => self
++                .values
++                .iter()
++                .map(|value| DomRoot::from_ref(&**value))
++                .collect(),
++        }
++    }
++
++    pub(crate) fn array(&self) -> DomRoot<CSSNumericArray> {
++        DomRoot::from_ref(self.array.as_deref().expect("A calculation with a list of values"))
++    }
++
++    /// The value at a place of a negation, an inversion or a `clamp()`.
++    pub(crate) fn value_at(&self, index: usize) -> DoubleOrCSSNumericValue {
++        DoubleOrCSSNumericValue::CSSNumericValue(DomRoot::from_ref(&*self.values[index]))
++    }
++
++    pub(crate) fn to_num(&self) -> Num {
++        let values = self.values().iter().map(|value| value.to_num()).collect();
++        Self::num_of(self.operation, values)
++    }
++}
++
++impl CSSMathValueMethods<crate::DomTypeHolder> for CSSMathValue {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssmathvalue-operator>
++    fn Operator(&self) -> CSSMathOperator {
++        match self.operation {
++            Operation::Sum => CSSMathOperator::Sum,
++            Operation::Product => CSSMathOperator::Product,
++            Operation::Negate => CSSMathOperator::Negate,
++            Operation::Invert => CSSMathOperator::Invert,
++            Operation::Min => CSSMathOperator::Min,
++            Operation::Max => CSSMathOperator::Max,
++            Operation::Clamp => CSSMathOperator::Clamp,
++        }
++    }
++}
++
++/// (Used by the subclasses: the object as its own class.)
++pub(crate) fn as_class<T: DerivedFrom<CSSNumericValue>>(
++    value: DomRoot<CSSNumericValue>,
++) -> DomRoot<T> {
++    DomRoot::downcast::<T>(value).expect("The class that was asked for")
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssmatrixcomponent.rs b/servo-script/dom/css/cssmatrixcomponent.rs
+--- a/servo-script/dom/css/cssmatrixcomponent.rs
++++ b/servo-script/dom/css/cssmatrixcomponent.rs
+@@ -0,0 +1,70 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++
++use crate::dom::bindings::codegen::Bindings::CSSMatrixComponentBinding::CSSMatrixComponentMethods;
++use crate::dom::bindings::codegen::Bindings::CSSMatrixComponentBinding::CSSMatrixComponentOptions;
++use crate::dom::dommatrix::DOMMatrix;
++use crate::dom::dommatrixreadonly::DOMMatrixReadOnly;
++use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssnumericvalue::CSSNumericValue;
++use crate::dom::css::csstransformcomponent::{CSSTransformComponent, Function};
++use crate::dom::css::typed_om;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssmatrixcomponent>
++///
++/// (kweb) `matrix()` and `matrix3d()`. See [`CSSTransformComponent`], which holds it.
++#[dom_struct]
++pub(crate) struct CSSMatrixComponent {
++    component: CSSTransformComponent,
++}
++
++impl CSSMatrixComponent {
++    pub(crate) fn new_inherited(component: CSSTransformComponent) -> CSSMatrixComponent {
++        CSSMatrixComponent { component }
++    }
++}
++
++/// Whether a value is of the kind a place takes.
++#[allow(unused)]
++fn is(value: &CSSNumericValue, kind: &str) -> bool {
++    typed_om::matches(&value.to_num(), kind)
++}
++
++#[allow(unused)]
++fn made(component: DomRoot<CSSTransformComponent>) -> DomRoot<CSSMatrixComponent> {
++    DomRoot::downcast(component).expect("The class that was asked for")
++}
++
++impl CSSMatrixComponentMethods<crate::DomTypeHolder> for CSSMatrixComponent {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssmatrixcomponent-cssmatrixcomponent>
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        matrix: &DOMMatrixReadOnly,
++        options: &CSSMatrixComponentOptions,
++    ) -> Fallible<DomRoot<CSSMatrixComponent>> {
++        let is_2d = options.is2D.unwrap_or_else(|| matrix.is2D());
++        let component =
++            CSSTransformComponent::create(cx, global, proto, Function::Matrix, is_2d, &[]);
++        let matrix = DOMMatrix::from_readonly(global, matrix, cx);
++        component.set_matrix(&matrix);
++        Ok(made(component))
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssmatrixcomponent-matrix>
++    fn Matrix(&self) -> DomRoot<DOMMatrix> {
++        self.component.matrix()
++    }
++
++    fn SetMatrix(&self, _cx: &mut JSContext, value: &DOMMatrix) {
++        self.component.set_matrix(value);
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssnumericarray.rs b/servo-script/dom/css/cssnumericarray.rs
+--- a/servo-script/dom/css/cssnumericarray.rs
++++ b/servo-script/dom/css/cssnumericarray.rs
+@@ -0,0 +1,56 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::CSSNumericArrayBinding::CSSNumericArrayMethods;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::css::cssnumericvalue::CSSNumericValue;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssnumericarray>
++///
++/// (kweb) The values of a sum, a product, a `min()` or a `max()`.
++#[dom_struct]
++pub(crate) struct CSSNumericArray {
++    reflector: Reflector,
++    values: Vec<Dom<CSSNumericValue>>,
++}
++
++impl CSSNumericArray {
++    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        values: &[DomRoot<CSSNumericValue>],
++    ) -> DomRoot<CSSNumericArray> {
++        reflect_dom_object(
++            cx,
++            Box::new(CSSNumericArray {
++                reflector: Reflector::new(),
++                values: values.iter().map(|value| Dom::from_ref(&**value)).collect(),
++            }),
++            global,
++        )
++    }
++
++    pub(crate) fn values(&self) -> Vec<DomRoot<CSSNumericValue>> {
++        self.values.iter().map(|value| DomRoot::from_ref(&**value)).collect()
++    }
++}
++
++impl CSSNumericArrayMethods<crate::DomTypeHolder> for CSSNumericArray {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssnumericarray-length>
++    fn Length(&self) -> u32 {
++        self.values.len() as u32
++    }
++
++    fn IndexedGetter(&self, index: u32) -> Option<DomRoot<CSSNumericValue>> {
++        self.values
++            .get(index as usize)
++            .map(|value| DomRoot::from_ref(&**value))
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssnumericvalue.rs b/servo-script/dom/css/cssnumericvalue.rs
+--- a/servo-script/dom/css/cssnumericvalue.rs
++++ b/servo-script/dom/css/cssnumericvalue.rs
+@@ -0,0 +1,412 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++
++use crate::dom::bindings::codegen::Bindings::CSSNumericValueBinding::{
++    CSSNumericBaseType, CSSNumericType, CSSNumericValueMethods,
++};
++use crate::dom::bindings::codegen::UnionTypes::DoubleOrCSSNumericValue;
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::USVString;
++use crate::dom::css::cssmathinvert::CSSMathInvert;
++use crate::dom::css::cssmathnegate::CSSMathNegate;
++use crate::dom::css::cssmathsum::CSSMathSum;
++use crate::dom::css::cssmathvalue::{CSSMathValue, Operation, as_class};
++use crate::dom::css::cssstylevalue::CSSStyleValue;
++use crate::dom::css::cssunitvalue::CSSUnitValue;
++use crate::dom::css::typed_om::{self, Num};
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#numeric-value>
++///
++/// (kweb) A number, a length, an angle and their like, or a calculation of them: a
++/// [`CSSUnitValue`] or a [`CSSMathValue`]. What is worked out with them is in
++/// `typed_om.rs`, on the values as a tree; here the objects are put together as the
++/// standard has it, so that a sum holds the very objects that were added.
++#[dom_struct]
++pub(crate) struct CSSNumericValue {
++    style_value: CSSStyleValue,
++}
++
++fn mismatch() -> Error {
++    Error::Type(c"The values do not go together".to_owned())
++}
++
++impl CSSNumericValue {
++    pub(crate) fn new_inherited() -> CSSNumericValue {
++        CSSNumericValue {
++            style_value: CSSStyleValue::new_inherited(String::new()),
++        }
++    }
++
++    /// The value as a tree.
++    pub(crate) fn to_num(&self) -> Num {
++        if let Some(unit) = self.downcast::<CSSUnitValue>() {
++            return Num::Unit(unit.value(), unit.unit().to_owned());
++        }
++        self.downcast::<CSSMathValue>()
++            .expect("A numeric value is a unit value or a math value")
++            .to_num()
++    }
++
++    /// The objects for a tree.
++    pub(crate) fn from_num(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        num: &Num,
++    ) -> DomRoot<CSSNumericValue> {
++        let many = |cx: &mut JSContext, operation, values: &[&Num]| {
++            let values: Vec<DomRoot<CSSNumericValue>> = values
++                .iter()
++                .map(|value| Self::from_num(cx, global, value))
++                .collect();
++            CSSMathValue::create(cx, global, None, operation, &values)
++        };
++        match num {
++            Num::Unit(value, unit) => DomRoot::upcast(CSSUnitValue::new(cx, global, *value, unit)),
++            Num::Sum(values) => many(cx, Operation::Sum, &values.iter().collect::<Vec<_>>()),
++            Num::Product(values) => {
++                many(cx, Operation::Product, &values.iter().collect::<Vec<_>>())
++            },
++            Num::Min(values) => many(cx, Operation::Min, &values.iter().collect::<Vec<_>>()),
++            Num::Max(values) => many(cx, Operation::Max, &values.iter().collect::<Vec<_>>()),
++            Num::Negate(value) => many(cx, Operation::Negate, &[&**value]),
++            Num::Invert(value) => many(cx, Operation::Invert, &[&**value]),
++            Num::Clamp(lower, value, upper) => {
++                many(cx, Operation::Clamp, &[&**lower, &**value, &**upper])
++            },
++        }
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#rectify-a-numberish-value>
++    pub(crate) fn rectify(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        value: DoubleOrCSSNumericValue,
++    ) -> DomRoot<CSSNumericValue> {
++        match value {
++            DoubleOrCSSNumericValue::Double(number) => {
++                DomRoot::upcast(CSSUnitValue::new(cx, global, *number, "number"))
++            },
++            DoubleOrCSSNumericValue::CSSNumericValue(value) => value,
++        }
++    }
++
++    fn rectify_all(
++        &self,
++        cx: &mut JSContext,
++        values: Vec<DoubleOrCSSNumericValue>,
++    ) -> Vec<DomRoot<CSSNumericValue>> {
++        let global = self.global();
++        values
++            .into_iter()
++            .map(|value| Self::rectify(cx, &global, value))
++            .collect()
++    }
++
++    /// This value, or the values it is of where it is the same calculation as the one
++    /// asked for (a sum that is added to is one longer sum).
++    fn opened(&self, operation: Operation) -> Vec<DomRoot<CSSNumericValue>> {
++        match self.downcast::<CSSMathValue>() {
++            Some(math) if math.operation() == operation => math.values(),
++            _ => vec![DomRoot::from_ref(self)],
++        }
++    }
++
++    /// The numbers with units among these, if all of them are.
++    fn units(values: &[DomRoot<CSSNumericValue>]) -> Option<Vec<(f64, String)>> {
++        values
++            .iter()
++            .map(|value| {
++                value
++                    .downcast::<CSSUnitValue>()
++                    .map(|unit| (unit.value(), unit.unit().to_owned()))
++            })
++            .collect()
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssnumericvalue-add>, and
++    /// `min()` and `max()`, which differ in what is done with numbers of one unit.
++    fn combined(
++        &self,
++        cx: &mut JSContext,
++        operation: Operation,
++        values: Vec<DomRoot<CSSNumericValue>>,
++    ) -> Fallible<DomRoot<CSSNumericValue>> {
++        let global = self.global();
++        if let Some(units) = Self::units(&values) &&
++            units.iter().all(|(_, unit)| *unit == units[0].1)
++        {
++            let numbers = units.iter().map(|(value, _)| *value);
++            let value = match operation {
++                Operation::Sum => numbers.sum(),
++                Operation::Min => numbers.fold(f64::INFINITY, f64::min),
++                _ => numbers.fold(f64::NEG_INFINITY, f64::max),
++            };
++            return Ok(DomRoot::upcast(CSSUnitValue::new(cx, &global, value, &units[0].1)));
++        }
++        let numbers = values.iter().map(|value| value.to_num()).collect();
++        if Num::Sum(numbers).type_of().is_none() {
++            return Err(mismatch());
++        }
++        Ok(CSSMathValue::create(cx, &global, None, operation, &values))
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssnumericvalue-mul>
++    fn multiplied(
++        &self,
++        cx: &mut JSContext,
++        values: Vec<DomRoot<CSSNumericValue>>,
++    ) -> Fallible<DomRoot<CSSNumericValue>> {
++        let global = self.global();
++        if let Some(units) = Self::units(&values) {
++            let mut with_units = units.iter().filter(|(_, unit)| unit != "number");
++            let unit = with_units.next().map(|(_, unit)| unit.as_str());
++            if with_units.next().is_none() {
++                let product = units.iter().map(|(value, _)| *value).product();
++                return Ok(DomRoot::upcast(CSSUnitValue::new(
++                    cx,
++                    &global,
++                    product,
++                    unit.unwrap_or("number"),
++                )));
++            }
++        }
++        let numbers = values.iter().map(|value| value.to_num()).collect();
++        if Num::Product(numbers).type_of().is_none() {
++            return Err(mismatch());
++        }
++        Ok(CSSMathValue::create(cx, &global, None, Operation::Product, &values))
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#cssmath-negate>
++    fn negated(&self, cx: &mut JSContext) -> DomRoot<CSSNumericValue> {
++        let global = self.global();
++        if let Some(negation) = self.downcast::<CSSMathNegate>() {
++            return negation.upcast::<CSSMathValue>().values().remove(0);
++        }
++        if let Some(unit) = self.downcast::<CSSUnitValue>() {
++            return DomRoot::upcast(CSSUnitValue::new(cx, &global, -unit.value(), unit.unit()));
++        }
++        CSSMathValue::create(cx, &global, None, Operation::Negate, &[DomRoot::from_ref(self)])
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#cssmath-invert>
++    fn inverted(&self, cx: &mut JSContext) -> Fallible<DomRoot<CSSNumericValue>> {
++        let global = self.global();
++        if let Some(inversion) = self.downcast::<CSSMathInvert>() {
++            return Ok(inversion.upcast::<CSSMathValue>().values().remove(0));
++        }
++        if let Some(unit) = self.downcast::<CSSUnitValue>() &&
++            unit.unit() == "number"
++        {
++            if unit.value() == 0.0 {
++                return Err(Error::Range(c"A division by zero".to_owned()));
++            }
++            return Ok(DomRoot::upcast(CSSUnitValue::new(
++                cx,
++                &global,
++                1.0 / unit.value(),
++                "number",
++            )));
++        }
++        Ok(CSSMathValue::create(
++            cx,
++            &global,
++            None,
++            Operation::Invert,
++            &[DomRoot::from_ref(self)],
++        ))
++    }
++}
++
++impl CSSNumericValueMethods<crate::DomTypeHolder> for CSSNumericValue {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssnumericvalue-add>
++    fn Add(
++        &self,
++        cx: &mut JSContext,
++        values: Vec<DoubleOrCSSNumericValue>,
++    ) -> Fallible<DomRoot<CSSNumericValue>> {
++        let mut all = self.opened(Operation::Sum);
++        all.extend(self.rectify_all(cx, values));
++        self.combined(cx, Operation::Sum, all)
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssnumericvalue-sub>
++    fn Sub(
++        &self,
++        cx: &mut JSContext,
++        values: Vec<DoubleOrCSSNumericValue>,
++    ) -> Fallible<DomRoot<CSSNumericValue>> {
++        let mut all = self.opened(Operation::Sum);
++        for value in self.rectify_all(cx, values) {
++            all.push(value.negated(cx));
++        }
++        self.combined(cx, Operation::Sum, all)
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssnumericvalue-mul>
++    fn Mul(
++        &self,
++        cx: &mut JSContext,
++        values: Vec<DoubleOrCSSNumericValue>,
++    ) -> Fallible<DomRoot<CSSNumericValue>> {
++        let mut all = self.opened(Operation::Product);
++        all.extend(self.rectify_all(cx, values));
++        self.multiplied(cx, all)
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssnumericvalue-div>
++    fn Div(
++        &self,
++        cx: &mut JSContext,
++        values: Vec<DoubleOrCSSNumericValue>,
++    ) -> Fallible<DomRoot<CSSNumericValue>> {
++        let mut all = self.opened(Operation::Product);
++        for value in self.rectify_all(cx, values) {
++            all.push(value.inverted(cx)?);
++        }
++        self.multiplied(cx, all)
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssnumericvalue-min>
++    fn Min(
++        &self,
++        cx: &mut JSContext,
++        values: Vec<DoubleOrCSSNumericValue>,
++    ) -> Fallible<DomRoot<CSSNumericValue>> {
++        let mut all = self.opened(Operation::Min);
++        all.extend(self.rectify_all(cx, values));
++        self.combined(cx, Operation::Min, all)
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssnumericvalue-max>
++    fn Max(
++        &self,
++        cx: &mut JSContext,
++        values: Vec<DoubleOrCSSNumericValue>,
++    ) -> Fallible<DomRoot<CSSNumericValue>> {
++        let mut all = self.opened(Operation::Max);
++        all.extend(self.rectify_all(cx, values));
++        self.combined(cx, Operation::Max, all)
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssnumericvalue-equals>
++    fn Equals(&self, cx: &mut JSContext, values: Vec<DoubleOrCSSNumericValue>) -> bool {
++        let this = self.to_num();
++        self.rectify_all(cx, values)
++            .iter()
++            .all(|value| value.to_num() == this)
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssnumericvalue-to>
++    fn To(&self, cx: &mut JSContext, unit: USVString) -> Fallible<DomRoot<CSSUnitValue>> {
++        let unit = unit.0.to_ascii_lowercase();
++        if !typed_om::is_unit(&unit) {
++            return Err(Error::Syntax(Some("Not a unit".to_owned())));
++        }
++        let converted = typed_om::sum_value(&self.to_num())
++            .filter(|addends| addends.len() == 1)
++            .and_then(|addends| typed_om::addend_as_unit(&addends[0]))
++            .and_then(|(value, from)| typed_om::convert(value, &from, &unit));
++        let Some(value) = converted else {
++            return Err(Error::Type(
++                c"The value cannot be said in that unit".to_owned(),
++            ));
++        };
++        Ok(CSSUnitValue::new(cx, &self.global(), value, &unit))
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssnumericvalue-tosum>
++    fn ToSum(&self, cx: &mut JSContext, units: Vec<USVString>) -> Fallible<DomRoot<CSSMathSum>> {
++        let units: Vec<String> = units
++            .into_iter()
++            .map(|unit| unit.0.to_ascii_lowercase())
++            .collect();
++        if units.iter().any(|unit| !typed_om::is_unit(unit)) {
++            return Err(Error::Syntax(Some("Not a unit".to_owned())));
++        }
++        let failed = || Error::Type(c"The value is no sum of those units".to_owned());
++        let addends = typed_om::sum_value(&self.to_num()).ok_or_else(failed)?;
++        let mut values: Vec<(f64, String)> = addends
++            .iter()
++            .map(typed_om::addend_as_unit)
++            .collect::<Option<_>>()
++            .ok_or_else(failed)?;
++        let result: Vec<(f64, String)> = if units.is_empty() {
++            values.sort_by(|a, b| a.1.cmp(&b.1));
++            values
++        } else {
++            let mut result = vec![];
++            for unit in &units {
++                let mut total = 0.0;
++                values.retain(|(value, from)| match typed_om::convert(*value, from, unit) {
++                    Some(value) => {
++                        total += value;
++                        false
++                    },
++                    None => true,
++                });
++                result.push((total, unit.clone()));
++            }
++            if !values.is_empty() {
++                return Err(failed());
++            }
++            result
++        };
++        let global = self.global();
++        let values: Vec<DomRoot<CSSNumericValue>> = result
++            .iter()
++            .map(|(value, unit)| DomRoot::upcast(CSSUnitValue::new(cx, &global, *value, unit)))
++            .collect();
++        Ok(as_class(CSSMathValue::create(
++            cx,
++            &global,
++            None,
++            Operation::Sum,
++            &values,
++        )))
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssnumericvalue-type>
++    fn Type(&self) -> CSSNumericType {
++        let ty = self.to_num().type_of().unwrap_or_default();
++        let power = |base: usize| (ty.powers[base] != 0).then_some(ty.powers[base]);
++        CSSNumericType {
++            length: power(0),
++            angle: power(1),
++            time: power(2),
++            frequency: power(3),
++            resolution: power(4),
++            flex: power(5),
++            percent: power(6),
++            percentHint: ty.hint.map(|hint| match hint {
++                0 => CSSNumericBaseType::Length,
++                1 => CSSNumericBaseType::Angle,
++                2 => CSSNumericBaseType::Time,
++                3 => CSSNumericBaseType::Frequency,
++                4 => CSSNumericBaseType::Resolution,
++                5 => CSSNumericBaseType::Flex,
++                _ => CSSNumericBaseType::Percent,
++            }),
++        }
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssnumericvalue-parse>
++    fn Parse(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        css_text: USVString,
++    ) -> Fallible<DomRoot<CSSNumericValue>> {
++        match typed_om::parse_numeric(css_text.0.trim()) {
++            Some(num) => Ok(Self::from_num(cx, global, &num)),
++            None => Err(Error::Syntax(Some("Not a numeric value".to_owned()))),
++        }
 +    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/csspagedescriptors.rs b/servo-script/dom/css/csspagedescriptors.rs
@@ -2412,6 +3638,348 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        })
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssperspective.rs b/servo-script/dom/css/cssperspective.rs
+--- a/servo-script/dom/css/cssperspective.rs
++++ b/servo-script/dom/css/cssperspective.rs
+@@ -0,0 +1,101 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++
++use crate::dom::bindings::codegen::Bindings::CSSPerspectiveBinding::CSSPerspectiveMethods;
++use crate::dom::bindings::codegen::UnionTypes::CSSNumericValueOrCSSKeywordValueOrUSVString as Length;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::css::csskeywordvalue::CSSKeywordValue;
++use crate::dom::bindings::error::{ErrorResult, Fallible};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssnumericvalue::CSSNumericValue;
++use crate::dom::css::csstransformcomponent::{CSSTransformComponent, Function, wrong};
++use crate::dom::css::typed_om;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssperspective>
++///
++/// (kweb) `perspective()`. See [`CSSTransformComponent`], which holds it.
++#[dom_struct]
++pub(crate) struct CSSPerspective {
++    component: CSSTransformComponent,
++}
++
++impl CSSPerspective {
++    pub(crate) fn new_inherited(component: CSSTransformComponent) -> CSSPerspective {
++        CSSPerspective { component }
++    }
++}
++
++/// Whether a value is of the kind a place takes.
++#[allow(unused)]
++fn is(value: &CSSNumericValue, kind: &str) -> bool {
++    typed_om::matches(&value.to_num(), kind)
++}
++
++#[allow(unused)]
++fn made(component: DomRoot<CSSTransformComponent>) -> DomRoot<CSSPerspective> {
++    DomRoot::downcast(component).expect("The class that was asked for")
++}
++
++impl CSSPerspectiveMethods<crate::DomTypeHolder> for CSSPerspective {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssperspective-cssperspective>
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        length: Length,
++    ) -> Fallible<DomRoot<CSSPerspective>> {
++        let component =
++            CSSTransformComponent::create(cx, global, proto, Function::Perspective, false, &[]);
++        let perspective: DomRoot<CSSPerspective> = made(component);
++        perspective.set(cx, global, length)?;
++        Ok(perspective)
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssperspective-length>
++    fn Length(&self) -> Length {
++        match self.component.keyword() {
++            Some(keyword) => Length::CSSKeywordValue(keyword),
++            None => Length::CSSNumericValue(self.component.value(0)),
++        }
++    }
++
++    fn SetLength(&self, cx: &mut JSContext, value: Length) -> ErrorResult {
++        let global = self.upcast::<CSSTransformComponent>().global();
++        self.set(cx, &global, value)
++    }
++}
++
++impl CSSPerspective {
++    /// A length, or `none` as a word or as a keyword object.
++    fn set(&self, cx: &mut JSContext, global: &GlobalScope, length: Length) -> ErrorResult {
++        match length {
++            Length::CSSNumericValue(length) => {
++                if !is(&length, "length") {
++                    return Err(wrong(c"Not a length"));
++                }
++                self.component.set_perspective(Some(&length), None);
++            },
++            Length::CSSKeywordValue(keyword) => {
++                if !keyword.value().eq_ignore_ascii_case("none") {
++                    return Err(wrong(c"Not a length, and not none"));
++                }
++                self.component.set_perspective(None, Some(&keyword));
++            },
++            Length::USVString(text) => {
++                if !text.0.eq_ignore_ascii_case("none") {
++                    return Err(wrong(c"Not a length, and not none"));
++                }
++                let keyword = CSSKeywordValue::new(cx, global, "none");
++                self.component.set_perspective(None, Some(&keyword));
++            },
++        }
++        Ok(())
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssrotate.rs b/servo-script/dom/css/cssrotate.rs
+--- a/servo-script/dom/css/cssrotate.rs
++++ b/servo-script/dom/css/cssrotate.rs
+@@ -0,0 +1,126 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++
++use crate::dom::bindings::codegen::Bindings::CSSRotateBinding::CSSRotateMethods;
++use crate::dom::bindings::codegen::UnionTypes::DoubleOrCSSNumericValue;
++use crate::dom::bindings::error::{ErrorResult, Fallible};
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssnumericvalue::CSSNumericValue;
++use crate::dom::css::csstransformcomponent::{CSSTransformComponent, Function, wrong};
++use crate::dom::css::typed_om;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssrotate>
++///
++/// (kweb) `rotate()` and `rotate3d()`. See [`CSSTransformComponent`], which holds it.
++#[dom_struct]
++pub(crate) struct CSSRotate {
++    component: CSSTransformComponent,
++}
++
++impl CSSRotate {
++    pub(crate) fn new_inherited(component: CSSTransformComponent) -> CSSRotate {
++        CSSRotate { component }
++    }
++}
++
++/// Whether a value is of the kind a place takes.
++#[allow(unused)]
++fn is(value: &CSSNumericValue, kind: &str) -> bool {
++    typed_om::matches(&value.to_num(), kind)
++}
++
++#[allow(unused)]
++fn made(component: DomRoot<CSSTransformComponent>) -> DomRoot<CSSRotate> {
++    DomRoot::downcast(component).expect("The class that was asked for")
++}
++
++impl CSSRotateMethods<crate::DomTypeHolder> for CSSRotate {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssrotate-cssrotate>
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        angle: &CSSNumericValue,
++    ) -> Fallible<DomRoot<CSSRotate>> {
++        if !is(angle, "angle") {
++            return Err(wrong(c"Not an angle"));
++        }
++        let zero = CSSNumericValue::from_num(cx, global, &typed_om::Num::number(0.0));
++        let one = CSSNumericValue::from_num(cx, global, &typed_om::Num::number(1.0));
++        Ok(made(CSSTransformComponent::create(
++            cx,
++            global,
++            proto,
++            Function::Rotate,
++            true,
++            &[&zero, &zero, &one, angle],
++        )))
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssrotate-cssrotate-x-y-z-angle>
++    fn Constructor_(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        x: DoubleOrCSSNumericValue,
++        y: DoubleOrCSSNumericValue,
++        z: DoubleOrCSSNumericValue,
++        angle: &CSSNumericValue,
++    ) -> Fallible<DomRoot<CSSRotate>> {
++        let x = CSSNumericValue::rectify(cx, global, x);
++        let y = CSSNumericValue::rectify(cx, global, y);
++        let z = CSSNumericValue::rectify(cx, global, z);
++        if !is(angle, "angle") {
++            return Err(wrong(c"Not an angle"));
++        }
++        if !is(&x, "number") || !is(&y, "number") || !is(&z, "number") {
++            return Err(wrong(c"x, y and z are numbers"));
++        }
++        Ok(made(CSSTransformComponent::create(
++            cx,
++            global,
++            proto,
++            Function::Rotate,
++            false,
++            &[&x, &y, &z, angle],
++        )))
++    }
++
++    fn X(&self) -> DoubleOrCSSNumericValue {
++        self.component.numberish(0)
++    }
++
++    fn SetX(&self, cx: &mut JSContext, value: DoubleOrCSSNumericValue) -> ErrorResult {
++        self.component.set_numberish(cx, 0, value, "number")
++    }
++
++    fn Y(&self) -> DoubleOrCSSNumericValue {
++        self.component.numberish(1)
++    }
++
++    fn SetY(&self, cx: &mut JSContext, value: DoubleOrCSSNumericValue) -> ErrorResult {
++        self.component.set_numberish(cx, 1, value, "number")
++    }
++
++    fn Z(&self) -> DoubleOrCSSNumericValue {
++        self.component.numberish(2)
++    }
++
++    fn SetZ(&self, cx: &mut JSContext, value: DoubleOrCSSNumericValue) -> ErrorResult {
++        self.component.set_numberish(cx, 2, value, "number")
++    }
++
++    fn Angle(&self) -> DomRoot<CSSNumericValue> {
++        self.component.value(3)
++    }
++
++    fn SetAngle(&self, value: &CSSNumericValue) -> ErrorResult {
++        self.component.set_value(3, value, "angle")
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/css.rs b/servo-script/dom/css/css.rs
+--- a/servo-script/dom/css/css.rs
++++ b/servo-script/dom/css/css.rs
+@@ -16,8 +16,11 @@
+ use crate::dom::bindings::codegen::Bindings::CSSBinding::CSSMethods;
+ use crate::dom::bindings::codegen::Bindings::WindowBinding::Window_Binding::WindowMethods;
+ use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::num::Finite;
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::bindings::str::DOMString;
++use crate::dom::css::cssunitvalue::CSSUnitValue;
+ use crate::dom::window::Window;
+ use crate::dom::worklet::Worklet;
+ 
+@@ -27,6 +30,16 @@
+     reflector_: Reflector,
+ }
+ 
++macro_rules! unit_factories {
++    ($($name:ident => $unit:expr,)*) => {
++        $(
++            fn $name(cx: &mut JSContext, window: &Window, value: Finite<f64>) -> DomRoot<CSSUnitValue> {
++                CSSUnitValue::new(cx, window.upcast(), *value, $unit)
++            }
++        )*
++    };
++}
++
+ impl CSSMethods<crate::DomTypeHolder> for CSS {
+     /// <https://drafts.csswg.org/cssom/#the-css.escape()-method>
+     fn Escape(_: &Window, ident: DOMString) -> Fallible<DOMString> {
+@@ -69,6 +82,74 @@
+         cond.eval(&mut context)
+     }
+ 
++    // <https://drafts.css-houdini.org/css-typed-om-1/#numeric-factory> (kweb):
++    // `CSS.px(5)` and its like, a number with a unit as an object.
++    unit_factories! {
++        Number => "number",
++        Percent => "percent",
++        Em => "em",
++        Rem => "rem",
++        Ex => "ex",
++        Rex => "rex",
++        Cap => "cap",
++        Rcap => "rcap",
++        Ch => "ch",
++        Rch => "rch",
++        Ic => "ic",
++        Ric => "ric",
++        Lh => "lh",
++        Rlh => "rlh",
++        Vw => "vw",
++        Vh => "vh",
++        Vi => "vi",
++        Vb => "vb",
++        Vmin => "vmin",
++        Vmax => "vmax",
++        Svw => "svw",
++        Svh => "svh",
++        Svi => "svi",
++        Svb => "svb",
++        Svmin => "svmin",
++        Svmax => "svmax",
++        Lvw => "lvw",
++        Lvh => "lvh",
++        Lvi => "lvi",
++        Lvb => "lvb",
++        Lvmin => "lvmin",
++        Lvmax => "lvmax",
++        Dvw => "dvw",
++        Dvh => "dvh",
++        Dvi => "dvi",
++        Dvb => "dvb",
++        Dvmin => "dvmin",
++        Dvmax => "dvmax",
++        Cqw => "cqw",
++        Cqh => "cqh",
++        Cqi => "cqi",
++        Cqb => "cqb",
++        Cqmin => "cqmin",
++        Cqmax => "cqmax",
++        Cm => "cm",
++        Mm => "mm",
++        Q => "q",
++        In => "in",
++        Pt => "pt",
++        Pc => "pc",
++        Px => "px",
++        Deg => "deg",
++        Grad => "grad",
++        Rad => "rad",
++        Turn => "turn",
++        S => "s",
++        Ms => "ms",
++        Hz => "hz",
++        KHz => "khz",
++        Dpi => "dpi",
++        Dpcm => "dpcm",
++        Dppx => "dppx",
++        Fr => "fr",
++    }
++
+     /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
+     fn PaintWorklet(cx: &mut JSContext, win: &Window) -> DomRoot<Worklet> {
+         win.paint_worklet(cx)
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssrule.rs b/servo-script/dom/css/cssrule.rs
 --- a/servo-script/dom/css/cssrule.rs
 +++ b/servo-script/dom/css/cssrule.rs
@@ -2586,6 +4154,106 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              StyleCssRule::PositionTry(_) => unimplemented!(), // TODO
              StyleCssRule::CustomMedia(_) => unimplemented!(), // TODO
              StyleCssRule::NestedDeclarations(s) => {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssscale.rs b/servo-script/dom/css/cssscale.rs
+--- a/servo-script/dom/css/cssscale.rs
++++ b/servo-script/dom/css/cssscale.rs
+@@ -0,0 +1,96 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++
++use crate::dom::bindings::codegen::Bindings::CSSScaleBinding::CSSScaleMethods;
++use crate::dom::bindings::codegen::UnionTypes::DoubleOrCSSNumericValue;
++use crate::dom::bindings::error::{ErrorResult, Fallible};
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssnumericvalue::CSSNumericValue;
++use crate::dom::css::csstransformcomponent::{CSSTransformComponent, Function, wrong};
++use crate::dom::css::typed_om;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssscale>
++///
++/// (kweb) `scale()` and `scale3d()`. See [`CSSTransformComponent`], which holds it.
++#[dom_struct]
++pub(crate) struct CSSScale {
++    component: CSSTransformComponent,
++}
++
++impl CSSScale {
++    pub(crate) fn new_inherited(component: CSSTransformComponent) -> CSSScale {
++        CSSScale { component }
++    }
++}
++
++/// Whether a value is of the kind a place takes.
++#[allow(unused)]
++fn is(value: &CSSNumericValue, kind: &str) -> bool {
++    typed_om::matches(&value.to_num(), kind)
++}
++
++#[allow(unused)]
++fn made(component: DomRoot<CSSTransformComponent>) -> DomRoot<CSSScale> {
++    DomRoot::downcast(component).expect("The class that was asked for")
++}
++
++impl CSSScaleMethods<crate::DomTypeHolder> for CSSScale {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssscale-cssscale>
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        x: DoubleOrCSSNumericValue,
++        y: DoubleOrCSSNumericValue,
++        z: Option<DoubleOrCSSNumericValue>,
++    ) -> Fallible<DomRoot<CSSScale>> {
++        let x = CSSNumericValue::rectify(cx, global, x);
++        let y = CSSNumericValue::rectify(cx, global, y);
++        let is_2d = z.is_none();
++        let z = match z {
++            Some(z) => CSSNumericValue::rectify(cx, global, z),
++            None => CSSNumericValue::from_num(cx, global, &typed_om::Num::number(1.0)),
++        };
++        if !is(&x, "number") || !is(&y, "number") || !is(&z, "number") {
++            return Err(wrong(c"x, y and z are numbers"));
++        }
++        Ok(made(CSSTransformComponent::create(
++            cx,
++            global,
++            proto,
++            Function::Scale,
++            is_2d,
++            &[&x, &y, &z],
++        )))
++    }
++
++    fn X(&self) -> DoubleOrCSSNumericValue {
++        self.component.numberish(0)
++    }
++
++    fn SetX(&self, cx: &mut JSContext, value: DoubleOrCSSNumericValue) -> ErrorResult {
++        self.component.set_numberish(cx, 0, value, "number")
++    }
++
++    fn Y(&self) -> DoubleOrCSSNumericValue {
++        self.component.numberish(1)
++    }
++
++    fn SetY(&self, cx: &mut JSContext, value: DoubleOrCSSNumericValue) -> ErrorResult {
++        self.component.set_numberish(cx, 1, value, "number")
++    }
++
++    fn Z(&self) -> DoubleOrCSSNumericValue {
++        self.component.numberish(2)
++    }
++
++    fn SetZ(&self, cx: &mut JSContext, value: DoubleOrCSSNumericValue) -> ErrorResult {
++        self.component.set_numberish(cx, 2, value, "number")
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssscoperule.rs b/servo-script/dom/css/cssscoperule.rs
 --- a/servo-script/dom/css/cssscoperule.rs
 +++ b/servo-script/dom/css/cssscoperule.rs
@@ -2686,6 +4354,235 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .end
 +            .as_ref()
 +            .map(|selectors| selectors.to_css_string().into())
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssskew.rs b/servo-script/dom/css/cssskew.rs
+--- a/servo-script/dom/css/cssskew.rs
++++ b/servo-script/dom/css/cssskew.rs
+@@ -0,0 +1,79 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++
++use crate::dom::bindings::codegen::Bindings::CSSSkewBinding::CSSSkewMethods;
++use crate::dom::bindings::error::{ErrorResult, Fallible};
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssnumericvalue::CSSNumericValue;
++use crate::dom::css::csstransformcomponent::{CSSTransformComponent, Function, wrong};
++use crate::dom::css::typed_om;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssskew>
++///
++/// (kweb) `skew()`. See [`CSSTransformComponent`], which holds it.
++#[dom_struct]
++pub(crate) struct CSSSkew {
++    component: CSSTransformComponent,
++}
++
++impl CSSSkew {
++    pub(crate) fn new_inherited(component: CSSTransformComponent) -> CSSSkew {
++        CSSSkew { component }
++    }
++}
++
++/// Whether a value is of the kind a place takes.
++#[allow(unused)]
++fn is(value: &CSSNumericValue, kind: &str) -> bool {
++    typed_om::matches(&value.to_num(), kind)
++}
++
++#[allow(unused)]
++fn made(component: DomRoot<CSSTransformComponent>) -> DomRoot<CSSSkew> {
++    DomRoot::downcast(component).expect("The class that was asked for")
++}
++
++impl CSSSkewMethods<crate::DomTypeHolder> for CSSSkew {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssskew-cssskew>
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        ax: &CSSNumericValue,
++        ay: &CSSNumericValue,
++    ) -> Fallible<DomRoot<CSSSkew>> {
++        if !is(ax, "angle") || !is(ay, "angle") {
++            return Err(wrong(c"Not an angle"));
++        }
++        Ok(made(CSSTransformComponent::create(
++            cx,
++            global,
++            proto,
++            Function::Skew,
++            true,
++            &[ax, ay],
++        )))
++    }
++
++    fn Ax(&self) -> DomRoot<CSSNumericValue> {
++        self.component.value(0)
++    }
++
++    fn SetAx(&self, value: &CSSNumericValue) -> ErrorResult {
++        self.component.set_value(0, value, "angle")
++    }
++
++    fn Ay(&self) -> DomRoot<CSSNumericValue> {
++        self.component.value(1)
++    }
++
++    fn SetAy(&self, value: &CSSNumericValue) -> ErrorResult {
++        self.component.set_value(1, value, "angle")
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssskewx.rs b/servo-script/dom/css/cssskewx.rs
+--- a/servo-script/dom/css/cssskewx.rs
++++ b/servo-script/dom/css/cssskewx.rs
+@@ -0,0 +1,69 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++
++use crate::dom::bindings::codegen::Bindings::CSSSkewXBinding::CSSSkewXMethods;
++use crate::dom::bindings::error::{ErrorResult, Fallible};
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssnumericvalue::CSSNumericValue;
++use crate::dom::css::csstransformcomponent::{CSSTransformComponent, Function, wrong};
++use crate::dom::css::typed_om;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssskewx>
++///
++/// (kweb) `skewX()`. See [`CSSTransformComponent`], which holds it.
++#[dom_struct]
++pub(crate) struct CSSSkewX {
++    component: CSSTransformComponent,
++}
++
++impl CSSSkewX {
++    pub(crate) fn new_inherited(component: CSSTransformComponent) -> CSSSkewX {
++        CSSSkewX { component }
++    }
++}
++
++/// Whether a value is of the kind a place takes.
++#[allow(unused)]
++fn is(value: &CSSNumericValue, kind: &str) -> bool {
++    typed_om::matches(&value.to_num(), kind)
++}
++
++#[allow(unused)]
++fn made(component: DomRoot<CSSTransformComponent>) -> DomRoot<CSSSkewX> {
++    DomRoot::downcast(component).expect("The class that was asked for")
++}
++
++impl CSSSkewXMethods<crate::DomTypeHolder> for CSSSkewX {
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        angle: &CSSNumericValue,
++    ) -> Fallible<DomRoot<CSSSkewX>> {
++        if !is(angle, "angle") {
++            return Err(wrong(c"Not an angle"));
++        }
++        Ok(made(CSSTransformComponent::create(
++            cx,
++            global,
++            proto,
++            Function::SkewX,
++            true,
++            &[angle],
++        )))
++    }
++
++    fn Ax(&self) -> DomRoot<CSSNumericValue> {
++        self.component.value(0)
++    }
++
++    fn SetAx(&self, value: &CSSNumericValue) -> ErrorResult {
++        self.component.set_value(0, value, "angle")
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssskewy.rs b/servo-script/dom/css/cssskewy.rs
+--- a/servo-script/dom/css/cssskewy.rs
++++ b/servo-script/dom/css/cssskewy.rs
+@@ -0,0 +1,69 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++
++use crate::dom::bindings::codegen::Bindings::CSSSkewYBinding::CSSSkewYMethods;
++use crate::dom::bindings::error::{ErrorResult, Fallible};
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssnumericvalue::CSSNumericValue;
++use crate::dom::css::csstransformcomponent::{CSSTransformComponent, Function, wrong};
++use crate::dom::css::typed_om;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssskewy>
++///
++/// (kweb) `skewY()`. See [`CSSTransformComponent`], which holds it.
++#[dom_struct]
++pub(crate) struct CSSSkewY {
++    component: CSSTransformComponent,
++}
++
++impl CSSSkewY {
++    pub(crate) fn new_inherited(component: CSSTransformComponent) -> CSSSkewY {
++        CSSSkewY { component }
++    }
++}
++
++/// Whether a value is of the kind a place takes.
++#[allow(unused)]
++fn is(value: &CSSNumericValue, kind: &str) -> bool {
++    typed_om::matches(&value.to_num(), kind)
++}
++
++#[allow(unused)]
++fn made(component: DomRoot<CSSTransformComponent>) -> DomRoot<CSSSkewY> {
++    DomRoot::downcast(component).expect("The class that was asked for")
++}
++
++impl CSSSkewYMethods<crate::DomTypeHolder> for CSSSkewY {
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        angle: &CSSNumericValue,
++    ) -> Fallible<DomRoot<CSSSkewY>> {
++        if !is(angle, "angle") {
++            return Err(wrong(c"Not an angle"));
++        }
++        Ok(made(CSSTransformComponent::create(
++            cx,
++            global,
++            proto,
++            Function::SkewY,
++            true,
++            &[angle],
++        )))
++    }
++
++    fn Ay(&self) -> DomRoot<CSSNumericValue> {
++        self.component.value(0)
++    }
++
++    fn SetAy(&self, value: &CSSNumericValue) -> ErrorResult {
++        self.component.set_value(0, value, "angle")
 +    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssstartingstylerule.rs b/servo-script/dom/css/cssstartingstylerule.rs
@@ -2812,6 +4709,1095 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              );
          });
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssstylerule.rs b/servo-script/dom/css/cssstylerule.rs
+--- a/servo-script/dom/css/cssstylerule.rs
++++ b/servo-script/dom/css/cssstylerule.rs
+@@ -34,6 +34,8 @@
+     #[no_trace]
+     style_rule: RefCell<Arc<Locked<StyleRule>>>,
+     style_declaration: MutNullableDom<CSSStyleDeclaration>,
++    /// (kweb) <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssstylerule-stylemap>
++    style_map: MutNullableDom<crate::dom::css::stylepropertymap::StylePropertyMap>,
+ }
+ 
+ impl CSSStyleRule {
+@@ -46,6 +48,7 @@
+             css_grouping_rule: CSSGroupingRule::new_inherited(parent_rule, parent_stylesheet),
+             style_rule: RefCell::new(stylerule),
+             style_declaration: Default::default(),
++            style_map: Default::default(),
+         }
+     }
+ 
+@@ -138,6 +141,15 @@
+         })
+     }
+ 
++    /// (kweb) <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssstylerule-stylemap>
++    fn StyleMap(&self, cx: &mut JSContext) -> DomRoot<crate::dom::css::stylepropertymap::StylePropertyMap> {
++        self.style_map.or_init(|| {
++            let style = self.Style(cx);
++            let global = self.global();
++            crate::dom::css::stylepropertymap::StylePropertyMap::new(cx, &global, &style)
++        })
++    }
++
+     /// <https://drafts.csswg.org/cssom/#dom-cssstylerule-selectortext>
+     fn SelectorText(&self) -> DOMString {
+         let guard = self.css_grouping_rule.shared_lock().read();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssstylevalue.rs b/servo-script/dom/css/cssstylevalue.rs
+--- a/servo-script/dom/css/cssstylevalue.rs
++++ b/servo-script/dom/css/cssstylevalue.rs
+@@ -7,12 +7,30 @@
+ use js::context::JSContext;
+ use script_bindings::reflector::{Reflector, reflect_dom_object};
+ use servo_url::ServoUrl;
++use style::properties::PropertyId;
+ 
++use crate::dom::bindings::codegen::Bindings::CSSBinding::CSSMethods;
+ use crate::dom::bindings::codegen::Bindings::CSSStyleValueBinding::CSSStyleValueMethods;
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::bindings::root::DomRoot;
+-use crate::dom::bindings::str::DOMString;
++use crate::dom::bindings::str::{DOMString, USVString};
++use crate::dom::css::css::CSS;
++use crate::dom::css::cssimagevalue::CSSImageValue;
++use crate::dom::css::csskeywordvalue::CSSKeywordValue;
++use crate::dom::css::cssnumericvalue::CSSNumericValue;
++use crate::dom::css::csstransformvalue::CSSTransformValue;
++use crate::dom::css::cssunparsedvalue::CSSUnparsedValue;
++use crate::dom::css::typed_om::{self, Shape};
+ use crate::dom::globalscope::GlobalScope;
++use crate::dom::window::Window;
+ 
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssstylevalue>
++///
++/// (kweb) The value of a property as an object. Servo had this for paint worklets,
++/// as a string and no more; it is the base of the Typed Object Model's classes now,
++/// and the object itself for a value that none of them shows (a shorthand, a list
++/// with spaces): that is then its text.
+ #[dom_struct]
+ pub(crate) struct CSSStyleValue {
+     reflector: Reflector,
+@@ -20,7 +38,7 @@
+ }
+ 
+ impl CSSStyleValue {
+-    fn new_inherited(value: String) -> CSSStyleValue {
++    pub(crate) fn new_inherited(value: String) -> CSSStyleValue {
+         CSSStyleValue {
+             reflector: Reflector::new(),
+             value,
+@@ -34,12 +52,135 @@
+     ) -> DomRoot<CSSStyleValue> {
+         reflect_dom_object(cx, Box::new(CSSStyleValue::new_inherited(value)), global)
+     }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#stylevalue-serialization>
++    pub(crate) fn serialize(&self) -> String {
++        if let Some(numeric) = self.downcast::<CSSNumericValue>() {
++            numeric.to_num().serialize()
++        } else if let Some(keyword) = self.downcast::<CSSKeywordValue>() {
++            keyword.serialize()
++        } else if let Some(unparsed) = self.downcast::<CSSUnparsedValue>() {
++            unparsed.serialize()
++        } else if let Some(transform) = self.downcast::<CSSTransformValue>() {
++            transform.serialize()
++        } else {
++            self.value.clone()
++        }
++    }
++
++    /// The name of a property as the model takes it: a custom property as written,
++    /// any other in lower case, and only one that there is.
++    pub(crate) fn property_name(property: &str) -> Fallible<String> {
++        if property.starts_with("--") && property.len() > 2 {
++            return Ok(property.to_owned());
++        }
++        let name = property.to_ascii_lowercase();
++        if PropertyId::parse_enabled_for_all_content(&name).is_err() {
++            return Err(Error::Type(c"Not a property".to_owned()));
++        }
++        Ok(name)
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#reify-stylevalue>: the object
++    /// for the text of one value of a property.
++    pub(crate) fn reify(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        property: &str,
++        text: &str,
++    ) -> DomRoot<CSSStyleValue> {
++        let text = text.trim();
++        // What has a `var()` in it, and the value of a custom property, is kept as it
++        // was written.
++        if property.starts_with("--") || text.to_ascii_lowercase().contains("var(") {
++            let segments = typed_om::parse_unparsed(text);
++            return DomRoot::upcast(CSSUnparsedValue::from_segments(cx, global, &segments));
++        }
++        if property == "transform" &&
++            let Some(list) = typed_om::parse_transform(text)
++        {
++            return DomRoot::upcast(CSSTransformValue::from_list(cx, global, &list));
++        }
++        match typed_om::shape_of(text) {
++            Shape::Keyword(keyword) => DomRoot::upcast(CSSKeywordValue::new(cx, global, &keyword)),
++            Shape::Numeric(num) => DomRoot::upcast(CSSNumericValue::from_num(cx, global, &num)),
++            Shape::Image => DomRoot::upcast(CSSImageValue::new(cx, global, text)),
++            Shape::Other => CSSStyleValue::new(cx, global, text.to_owned()),
++        }
++    }
++
++    /// The objects for the text of a property's value: one for each item of a list
++    /// with commas, one for anything else.
++    pub(crate) fn reify_all(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        property: &str,
++        text: &str,
++    ) -> Vec<DomRoot<CSSStyleValue>> {
++        if typed_om::is_list_valued(property) && !text.to_ascii_lowercase().contains("var(") {
++            typed_om::split_list(text)
++                .iter()
++                .map(|item| Self::reify(cx, global, property, item))
++                .collect()
++        } else {
++            vec![Self::reify(cx, global, property, text)]
++        }
++    }
++
++    /// Whether a property takes this text as its value.
++    pub(crate) fn is_valid(global: &GlobalScope, property: &str, text: &str) -> bool {
++        if property.starts_with("--") {
++            return true;
++        }
++        let Some(window) = global.downcast::<Window>() else {
++            return false;
++        };
++        <CSS as CSSMethods<crate::DomTypeHolder>>::Supports(
++            window,
++            DOMString::from(property),
++            DOMString::from(text),
++        )
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssstylevalue-parse>
++    fn parse(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        property: &str,
++        text: &str,
++    ) -> Fallible<Vec<DomRoot<CSSStyleValue>>> {
++        let property = Self::property_name(property)?;
++        if !Self::is_valid(global, &property, text) {
++            return Err(Error::Type(c"Not a value of the property".to_owned()));
++        }
++        Ok(Self::reify_all(cx, global, &property, text))
++    }
+ }
+ 
+ impl CSSStyleValueMethods<crate::DomTypeHolder> for CSSStyleValue {
+     /// <https://drafts.css-houdini.org/css-typed-om-1/#CSSStyleValue-stringification-behavior>
+     fn Stringifier(&self) -> DOMString {
+-        DOMString::from(&*self.value)
++        DOMString::from(self.serialize())
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssstylevalue-parse>
++    fn Parse(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        property: USVString,
++        css_text: USVString,
++    ) -> Fallible<DomRoot<CSSStyleValue>> {
++        Ok(Self::parse(cx, global, &property.0, &css_text.0)?.remove(0))
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssstylevalue-parseall>
++    fn ParseAll(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        property: USVString,
++        css_text: USVString,
++    ) -> Fallible<Vec<DomRoot<CSSStyleValue>>> {
++        Self::parse(cx, global, &property.0, &css_text.0)
+     }
+ }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/csstransformcomponent.rs b/servo-script/dom/css/csstransformcomponent.rs
+--- a/servo-script/dom/css/csstransformcomponent.rs
++++ b/servo-script/dom/css/csstransformcomponent.rs
+@@ -0,0 +1,302 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::cell::Cell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
++
++use crate::dom::bindings::codegen::Bindings::CSSTransformComponentBinding::CSSTransformComponentMethods;
++use crate::dom::bindings::codegen::UnionTypes::DoubleOrCSSNumericValue;
++use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::css::csskeywordvalue::CSSKeywordValue;
++use crate::dom::css::cssmatrixcomponent::CSSMatrixComponent;
++use crate::dom::css::cssnumericvalue::CSSNumericValue;
++use crate::dom::css::cssperspective::CSSPerspective;
++use crate::dom::css::cssrotate::CSSRotate;
++use crate::dom::css::cssscale::CSSScale;
++use crate::dom::css::cssskew::CSSSkew;
++use crate::dom::css::cssskewx::CSSSkewX;
++use crate::dom::css::cssskewy::CSSSkewY;
++use crate::dom::css::csstranslate::CSSTranslate;
++use crate::dom::css::typed_om::{self, Num, Transform};
++use crate::dom::dommatrix::DOMMatrix;
++use crate::dom::globalscope::GlobalScope;
++
++/// Which function a [`CSSTransformComponent`] is.
++#[derive(Clone, Copy, JSTraceable, MallocSizeOf, PartialEq)]
++pub(crate) enum Function {
++    /// x, y, z
++    Translate,
++    /// x, y, z, angle
++    Rotate,
++    /// x, y, z
++    Scale,
++    /// ax, ay
++    Skew,
++    /// ax
++    SkewX,
++    /// ay
++    SkewY,
++    /// length, or the keyword `none`
++    Perspective,
++    Matrix,
++}
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#csstransformcomponent>
++///
++/// (kweb) One function of a `transform`. Its subclasses hold nothing of their own:
++/// the values are here, at the places the list above gives them.
++#[dom_struct]
++pub(crate) struct CSSTransformComponent {
++    reflector: Reflector,
++    function: Function,
++    is_2d: Cell<bool>,
++    first: MutNullableDom<CSSNumericValue>,
++    second: MutNullableDom<CSSNumericValue>,
++    third: MutNullableDom<CSSNumericValue>,
++    fourth: MutNullableDom<CSSNumericValue>,
++    /// `none`, where a perspective is that.
++    keyword: MutNullableDom<CSSKeywordValue>,
++    matrix: MutNullableDom<DOMMatrix>,
++}
++
++pub(crate) fn wrong(what: &'static std::ffi::CStr) -> Error {
++    Error::Type(what.to_owned())
++}
++
++impl CSSTransformComponent {
++    /// The object for a function with these values, which are taken to be of the
++    /// kinds the function asks for.
++    pub(crate) fn create(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        function: Function,
++        is_2d: bool,
++        values: &[&CSSNumericValue],
++    ) -> DomRoot<CSSTransformComponent> {
++        let component = CSSTransformComponent {
++            reflector: Reflector::new(),
++            function,
++            is_2d: Cell::new(is_2d),
++            first: MutNullableDom::new(values.first().copied()),
++            second: MutNullableDom::new(values.get(1).copied()),
++            third: MutNullableDom::new(values.get(2).copied()),
++            fourth: MutNullableDom::new(values.get(3).copied()),
++            keyword: Default::default(),
++            matrix: Default::default(),
++        };
++        macro_rules! reflect {
++            ($class:ident) => {
++                DomRoot::upcast(reflect_dom_object_with_proto(
++                    cx,
++                    Box::new($class::new_inherited(component)),
++                    global,
++                    proto,
++                ))
++            };
++        }
++        match function {
++            Function::Translate => reflect!(CSSTranslate),
++            Function::Rotate => reflect!(CSSRotate),
++            Function::Scale => reflect!(CSSScale),
++            Function::Skew => reflect!(CSSSkew),
++            Function::SkewX => reflect!(CSSSkewX),
++            Function::SkewY => reflect!(CSSSkewY),
++            Function::Perspective => reflect!(CSSPerspective),
++            Function::Matrix => reflect!(CSSMatrixComponent),
++        }
++    }
++
++    /// The object for a function as `typed_om.rs` has taken it from a value's text.
++    pub(crate) fn from_transform(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        transform: &Transform,
++    ) -> DomRoot<CSSTransformComponent> {
++        let make = |cx: &mut JSContext, function, is_2d, values: &[&Num]| {
++            let values: Vec<DomRoot<CSSNumericValue>> = values
++                .iter()
++                .map(|value| CSSNumericValue::from_num(cx, global, value))
++                .collect();
++            let values: Vec<&CSSNumericValue> = values.iter().map(|value| &**value).collect();
++            Self::create(cx, global, None, function, is_2d, &values)
++        };
++        let zero = Num::Unit(0.0, "px".to_owned());
++        let one = Num::number(1.0);
++        match transform {
++            Transform::Translate(x, y, z) => make(
++                cx,
++                Function::Translate,
++                z.is_none(),
++                &[x, y, z.as_ref().unwrap_or(&zero)],
++            ),
++            Transform::Rotate(x, y, z, angle, is_2d) => {
++                make(cx, Function::Rotate, *is_2d, &[x, y, z, angle])
++            },
++            Transform::Scale(x, y, z) => make(
++                cx,
++                Function::Scale,
++                z.is_none(),
++                &[x, y, z.as_ref().unwrap_or(&one)],
++            ),
++            Transform::Skew(ax, ay) => make(cx, Function::Skew, true, &[ax, ay]),
++            Transform::SkewX(ax) => make(cx, Function::SkewX, true, &[ax]),
++            Transform::SkewY(ay) => make(cx, Function::SkewY, true, &[ay]),
++            Transform::Perspective(Some(length)) => {
++                make(cx, Function::Perspective, false, &[length])
++            },
++            Transform::Perspective(None) => {
++                let component = make(cx, Function::Perspective, false, &[]);
++                let none = CSSKeywordValue::new(cx, global, "none");
++                component.keyword.set(Some(&none));
++                component
++            },
++            Transform::Matrix(values, is_2d) => {
++                let component = make(cx, Function::Matrix, *is_2d, &[]);
++                let matrix = DOMMatrix::new(
++                    cx,
++                    global,
++                    *is_2d,
++                    euclid::default::Transform3D::from_array(*values),
++                );
++                component.matrix.set(Some(&matrix));
++                component
++            },
++        }
++    }
++
++    fn slot(&self, index: usize) -> &MutNullableDom<CSSNumericValue> {
++        [&self.first, &self.second, &self.third, &self.fourth][index]
++    }
++
++    /// The value at a place.
++    pub(crate) fn value(&self, index: usize) -> DomRoot<CSSNumericValue> {
++        self.slot(index).get().expect("A value of the function")
++    }
++
++    pub(crate) fn numberish(&self, index: usize) -> DoubleOrCSSNumericValue {
++        DoubleOrCSSNumericValue::CSSNumericValue(self.value(index))
++    }
++
++    /// Sets the value at a place, if it is of the kind the place takes.
++    pub(crate) fn set_value(
++        &self,
++        index: usize,
++        value: &CSSNumericValue,
++        kind: &'static str,
++    ) -> ErrorResult {
++        if !typed_om::matches(&value.to_num(), kind) {
++            return Err(wrong(c"Not a value of the kind this takes"));
++        }
++        self.slot(index).set(Some(value));
++        Ok(())
++    }
++
++    pub(crate) fn set_numberish(
++        &self,
++        cx: &mut JSContext,
++        index: usize,
++        value: DoubleOrCSSNumericValue,
++        kind: &'static str,
++    ) -> ErrorResult {
++        let value = CSSNumericValue::rectify(cx, &self.global(), value);
++        self.set_value(index, &value, kind)
++    }
++
++    pub(crate) fn keyword(&self) -> Option<DomRoot<CSSKeywordValue>> {
++        self.keyword.get()
++    }
++
++    /// Makes a perspective one of a length, or of `none`.
++    pub(crate) fn set_perspective(
++        &self,
++        length: Option<&CSSNumericValue>,
++        keyword: Option<&CSSKeywordValue>,
++    ) {
++        self.first.set(length);
++        self.keyword.set(keyword);
++    }
++
++    pub(crate) fn matrix(&self) -> DomRoot<DOMMatrix> {
++        self.matrix.get().expect("The matrix of a matrix function")
++    }
++
++    pub(crate) fn set_matrix(&self, matrix: &DOMMatrix) {
++        self.matrix.set(Some(matrix));
++    }
++
++    pub(crate) fn is_2d(&self) -> bool {
++        self.is_2d.get()
++    }
++
++    /// The function as `typed_om.rs` works with it.
++    pub(crate) fn to_transform(&self) -> Transform {
++        use crate::dom::bindings::inheritance::Castable;
++        use crate::dom::dommatrixreadonly::DOMMatrixReadOnly;
++
++        let at = |index: usize| self.value(index).to_num();
++        match self.function {
++            Function::Translate => Transform::Translate(at(0), at(1), Some(at(2))),
++            Function::Rotate => Transform::Rotate(at(0), at(1), at(2), at(3), self.is_2d()),
++            Function::Scale => Transform::Scale(at(0), at(1), Some(at(2))),
++            Function::Skew => Transform::Skew(at(0), at(1)),
++            Function::SkewX => Transform::SkewX(at(0)),
++            Function::SkewY => Transform::SkewY(at(0)),
++            Function::Perspective => {
++                Transform::Perspective(self.first.get().map(|length| length.to_num()))
++            },
++            Function::Matrix => Transform::Matrix(
++                self.matrix().upcast::<DOMMatrixReadOnly>().matrix().to_array(),
++                self.is_2d(),
++            ),
++        }
++    }
++
++    pub(crate) fn serialize(&self) -> String {
++        self.to_transform().serialize(self.is_2d())
++    }
++
++    pub(crate) fn to_matrix(&self) -> Option<euclid::default::Transform3D<f64>> {
++        self.to_transform().matrix(self.is_2d())
++    }
++}
++
++impl CSSTransformComponentMethods<crate::DomTypeHolder> for CSSTransformComponent {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#serialize-a-csstransformcomponent>
++    fn Stringifier(&self) -> DOMString {
++        DOMString::from(self.serialize())
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-csstransformcomponent-is2d>
++    fn Is2D(&self) -> bool {
++        self.is_2d()
++    }
++
++    fn SetIs2D(&self, value: bool) {
++        // (A skew is always in the plane and a perspective never, whatever is set.)
++        if matches!(
++            self.function,
++            Function::Translate | Function::Rotate | Function::Scale | Function::Matrix
++        ) {
++            self.is_2d.set(value);
++        }
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-csstransformcomponent-tomatrix>
++    fn ToMatrix(&self, cx: &mut JSContext) -> Fallible<DomRoot<DOMMatrix>> {
++        match self.to_matrix() {
++            Some(matrix) => Ok(DOMMatrix::new(cx, &self.global(), self.is_2d(), matrix)),
++            None => Err(wrong(
++                c"A value of the function is in a unit that is no fixed number of pixels",
++            )),
++        }
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/csstransformvalue.rs b/servo-script/dom/css/csstransformvalue.rs
+--- a/servo-script/dom/css/csstransformvalue.rs
++++ b/servo-script/dom/css/csstransformvalue.rs
+@@ -0,0 +1,116 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++
++use crate::dom::bindings::codegen::Bindings::CSSTransformValueBinding::CSSTransformValueMethods;
++use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::css::cssstylevalue::CSSStyleValue;
++use crate::dom::css::csstransformcomponent::{CSSTransformComponent, wrong};
++use crate::dom::css::typed_om::Transform;
++use crate::dom::dommatrix::DOMMatrix;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#csstransformvalue>
++///
++/// (kweb) The value of `transform`: its functions in their order.
++#[dom_struct]
++pub(crate) struct CSSTransformValue {
++    style_value: CSSStyleValue,
++    components: Vec<Dom<CSSTransformComponent>>,
++}
++
++impl CSSTransformValue {
++    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
++    fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        components: &[DomRoot<CSSTransformComponent>],
++    ) -> DomRoot<CSSTransformValue> {
++        reflect_dom_object_with_proto(
++            cx,
++            Box::new(CSSTransformValue {
++                style_value: CSSStyleValue::new_inherited(String::new()),
++                components: components
++                    .iter()
++                    .map(|component| Dom::from_ref(&**component))
++                    .collect(),
++            }),
++            global,
++            proto,
++        )
++    }
++
++    pub(crate) fn from_list(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        list: &[Transform],
++    ) -> DomRoot<CSSTransformValue> {
++        let components: Vec<DomRoot<CSSTransformComponent>> = list
++            .iter()
++            .map(|transform| CSSTransformComponent::from_transform(cx, global, transform))
++            .collect();
++        Self::new(cx, global, None, &components)
++    }
++
++    pub(crate) fn serialize(&self) -> String {
++        self.components
++            .iter()
++            .map(|component| component.serialize())
++            .collect::<Vec<_>>()
++            .join(" ")
++    }
++}
++
++impl CSSTransformValueMethods<crate::DomTypeHolder> for CSSTransformValue {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-csstransformvalue-csstransformvalue>
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        transforms: Vec<DomRoot<CSSTransformComponent>>,
++    ) -> Fallible<DomRoot<CSSTransformValue>> {
++        if transforms.is_empty() {
++            return Err(wrong(c"A transform has at least one function"));
++        }
++        Ok(Self::new(cx, global, proto, &transforms))
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-csstransformvalue-length>
++    fn Length(&self) -> u32 {
++        self.components.len() as u32
++    }
++
++    fn IndexedGetter(&self, index: u32) -> Option<DomRoot<CSSTransformComponent>> {
++        self.components
++            .get(index as usize)
++            .map(|component| DomRoot::from_ref(&**component))
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-csstransformvalue-is2d>
++    fn Is2D(&self) -> bool {
++        self.components.iter().all(|component| component.is_2d())
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-csstransformvalue-tomatrix>
++    fn ToMatrix(&self, cx: &mut JSContext) -> Fallible<DomRoot<DOMMatrix>> {
++        let mut matrix = euclid::default::Transform3D::identity();
++        for component in &self.components {
++            let Some(of) = component.to_matrix() else {
++                return Err(wrong(
++                    c"A value of the transform is in a unit that is no fixed number of pixels",
++                ));
++            };
++            // (The first function of the list is the last that is done to a point.)
++            matrix = of.then(&matrix);
++        }
++        Ok(DOMMatrix::new(cx, &self.global(), self.Is2D(), matrix))
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/csstranslate.rs b/servo-script/dom/css/csstranslate.rs
+--- a/servo-script/dom/css/csstranslate.rs
++++ b/servo-script/dom/css/csstranslate.rs
+@@ -0,0 +1,92 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++
++use crate::dom::bindings::codegen::Bindings::CSSTranslateBinding::CSSTranslateMethods;
++use crate::dom::bindings::error::{ErrorResult, Fallible};
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::css::cssnumericvalue::CSSNumericValue;
++use crate::dom::css::csstransformcomponent::{CSSTransformComponent, Function, wrong};
++use crate::dom::css::typed_om;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#csstranslate>
++///
++/// (kweb) `translate()` and `translate3d()`. See [`CSSTransformComponent`], which holds it.
++#[dom_struct]
++pub(crate) struct CSSTranslate {
++    component: CSSTransformComponent,
++}
++
++impl CSSTranslate {
++    pub(crate) fn new_inherited(component: CSSTransformComponent) -> CSSTranslate {
++        CSSTranslate { component }
++    }
++}
++
++/// Whether a value is of the kind a place takes.
++#[allow(unused)]
++fn is(value: &CSSNumericValue, kind: &str) -> bool {
++    typed_om::matches(&value.to_num(), kind)
++}
++
++#[allow(unused)]
++fn made(component: DomRoot<CSSTransformComponent>) -> DomRoot<CSSTranslate> {
++    DomRoot::downcast(component).expect("The class that was asked for")
++}
++
++impl CSSTranslateMethods<crate::DomTypeHolder> for CSSTranslate {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-csstranslate-csstranslate>
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        x: &CSSNumericValue,
++        y: &CSSNumericValue,
++        z: Option<&CSSNumericValue>,
++    ) -> Fallible<DomRoot<CSSTranslate>> {
++        if !is(x, "length-percentage") || !is(y, "length-percentage") {
++            return Err(wrong(c"x and y are lengths or percentages"));
++        }
++        if z.is_some_and(|z| !is(z, "length")) {
++            return Err(wrong(c"z is a length"));
++        }
++        let zero = CSSNumericValue::from_num(cx, global, &typed_om::Num::Unit(0.0, "px".to_owned()));
++        Ok(made(CSSTransformComponent::create(
++            cx,
++            global,
++            proto,
++            Function::Translate,
++            z.is_none(),
++            &[x, y, z.unwrap_or(&zero)],
++        )))
++    }
++
++    fn X(&self) -> DomRoot<CSSNumericValue> {
++        self.component.value(0)
++    }
++
++    fn SetX(&self, value: &CSSNumericValue) -> ErrorResult {
++        self.component.set_value(0, value, "length-percentage")
++    }
++
++    fn Y(&self) -> DomRoot<CSSNumericValue> {
++        self.component.value(1)
++    }
++
++    fn SetY(&self, value: &CSSNumericValue) -> ErrorResult {
++        self.component.set_value(1, value, "length-percentage")
++    }
++
++    fn Z(&self) -> DomRoot<CSSNumericValue> {
++        self.component.value(2)
++    }
++
++    fn SetZ(&self, value: &CSSNumericValue) -> ErrorResult {
++        self.component.set_value(2, value, "length")
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssunitvalue.rs b/servo-script/dom/css/cssunitvalue.rs
+--- a/servo-script/dom/css/cssunitvalue.rs
++++ b/servo-script/dom/css/cssunitvalue.rs
+@@ -0,0 +1,98 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::cell::Cell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++
++use crate::dom::bindings::codegen::Bindings::CSSUnitValueBinding::CSSUnitValueMethods;
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::num::Finite;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::USVString;
++use crate::dom::css::cssnumericvalue::CSSNumericValue;
++use crate::dom::css::typed_om;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssunitvalue>
++///
++/// (kweb) A number with a unit: `CSS.px(5)`.
++#[dom_struct]
++pub(crate) struct CSSUnitValue {
++    numeric: CSSNumericValue,
++    value: Cell<f64>,
++    /// In lower case; `number` and `percent` are units here.
++    unit: String,
++}
++
++impl CSSUnitValue {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        value: f64,
++        unit: &str,
++    ) -> DomRoot<CSSUnitValue> {
++        Self::new_with_proto(cx, global, None, value, unit)
++    }
++
++    fn new_with_proto(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        value: f64,
++        unit: &str,
++    ) -> DomRoot<CSSUnitValue> {
++        reflect_dom_object_with_proto(
++            cx,
++            Box::new(CSSUnitValue {
++                numeric: CSSNumericValue::new_inherited(),
++                value: Cell::new(value),
++                unit: unit.to_ascii_lowercase(),
++            }),
++            global,
++            proto,
++        )
++    }
++
++    pub(crate) fn value(&self) -> f64 {
++        self.value.get()
++    }
++
++    pub(crate) fn unit(&self) -> &str {
++        &self.unit
++    }
++}
++
++impl CSSUnitValueMethods<crate::DomTypeHolder> for CSSUnitValue {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssunitvalue-cssunitvalue>
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        value: Finite<f64>,
++        unit: USVString,
++    ) -> Fallible<DomRoot<CSSUnitValue>> {
++        if !typed_om::is_unit(&unit.0.to_ascii_lowercase()) {
++            return Err(Error::Type(c"Not a unit".to_owned()));
++        }
++        Ok(Self::new_with_proto(cx, global, proto, *value, &unit.0))
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssunitvalue-value>
++    fn Value(&self) -> Finite<f64> {
++        Finite::wrap(self.value.get())
++    }
++
++    fn SetValue(&self, value: Finite<f64>) {
++        self.value.set(*value);
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssunitvalue-unit>
++    fn Unit(&self) -> USVString {
++        USVString(self.unit.clone())
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssunparsedvalue.rs b/servo-script/dom/css/cssunparsedvalue.rs
+--- a/servo-script/dom/css/cssunparsedvalue.rs
++++ b/servo-script/dom/css/cssunparsedvalue.rs
+@@ -0,0 +1,145 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::cell::DomRefCell;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++
++use crate::dom::bindings::codegen::Bindings::CSSUnparsedValueBinding::CSSUnparsedValueMethods;
++use crate::dom::bindings::codegen::UnionTypes::USVStringOrCSSVariableReferenceValue as Member;
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::USVString;
++use crate::dom::css::cssstylevalue::CSSStyleValue;
++use crate::dom::css::cssvariablereferencevalue::CSSVariableReferenceValue;
++use crate::dom::css::typed_om::Segment;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssunparsedvalue>
++///
++/// (kweb) A value as it was written: pieces of text and `var()` references. The
++/// value of a custom property, and any value with a `var()` in it.
++#[dom_struct]
++pub(crate) struct CSSUnparsedValue {
++    style_value: CSSStyleValue,
++    /// Each member: its text, or the reference it is.
++    members: DomRefCell<Vec<(String, Option<Dom<CSSVariableReferenceValue>>)>>,
++}
++
++impl CSSUnparsedValue {
++    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
++    fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        members: Vec<Member>,
++    ) -> DomRoot<CSSUnparsedValue> {
++        let members = members
++            .into_iter()
++            .map(|member| match member {
++                Member::USVString(text) => (text.0, None),
++                Member::CSSVariableReferenceValue(reference) => {
++                    (String::new(), Some(Dom::from_ref(&*reference)))
++                },
++            })
++            .collect();
++        reflect_dom_object_with_proto(
++            cx,
++            Box::new(CSSUnparsedValue {
++                style_value: CSSStyleValue::new_inherited(String::new()),
++                members: DomRefCell::new(members),
++            }),
++            global,
++            proto,
++        )
++    }
++
++    pub(crate) fn from_segments(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        segments: &[Segment],
++    ) -> DomRoot<CSSUnparsedValue> {
++        let mut members = vec![];
++        for segment in segments {
++            members.push(match segment {
++                Segment::Text(text) => Member::USVString(USVString(text.clone())),
++                Segment::Var(name, fallback) => {
++                    let fallback = fallback
++                        .as_ref()
++                        .map(|fallback| Self::from_segments(cx, global, fallback));
++                    Member::CSSVariableReferenceValue(CSSVariableReferenceValue::new(
++                        cx,
++                        global,
++                        None,
++                        name,
++                        fallback.as_deref(),
++                    ))
++                },
++            });
++        }
++        Self::new(cx, global, None, members)
++    }
++
++    pub(crate) fn serialize(&self) -> String {
++        self.members
++            .borrow()
++            .iter()
++            .map(|(text, reference)| match reference {
++                Some(reference) => reference.serialize(),
++                None => text.clone(),
++            })
++            .collect()
++    }
++
++    fn member(&self, index: usize) -> Option<Member> {
++        self.members.borrow().get(index).map(|(text, reference)| match reference {
++            Some(reference) => Member::CSSVariableReferenceValue(DomRoot::from_ref(&**reference)),
++            None => Member::USVString(USVString(text.clone())),
++        })
++    }
++}
++
++impl CSSUnparsedValueMethods<crate::DomTypeHolder> for CSSUnparsedValue {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssunparsedvalue-cssunparsedvalue>
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        members: Vec<Member>,
++    ) -> Fallible<DomRoot<CSSUnparsedValue>> {
++        Ok(Self::new(cx, global, proto, members))
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssunparsedvalue-length>
++    fn Length(&self) -> u32 {
++        self.members.borrow().len() as u32
++    }
++
++    fn IndexedGetter(&self, _cx: &mut JSContext, index: u32) -> Option<Member> {
++        self.member(index as usize)
++    }
++
++    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
++    fn IndexedSetter(&self, index: u32, value: Member) -> Fallible<()> {
++        let mut members = self.members.borrow_mut();
++        let index = index as usize;
++        if index > members.len() {
++            return Err(Error::Range(c"Past the end of the value".to_owned()));
++        }
++        let member = match value {
++            Member::USVString(text) => (text.0, None),
++            Member::CSSVariableReferenceValue(reference) => {
++                (String::new(), Some(Dom::from_ref(&*reference)))
++            },
++        };
++        if index == members.len() {
++            members.push(member);
++        } else {
++            members[index] = member;
++        }
++        Ok(())
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssvariablereferencevalue.rs b/servo-script/dom/css/cssvariablereferencevalue.rs
+--- a/servo-script/dom/css/cssvariablereferencevalue.rs
++++ b/servo-script/dom/css/cssvariablereferencevalue.rs
+@@ -0,0 +1,95 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::cell::DomRefCell;
++use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
++
++use crate::dom::bindings::codegen::Bindings::CSSVariableReferenceValueBinding::CSSVariableReferenceValueMethods;
++use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::USVString;
++use crate::dom::css::cssunparsedvalue::CSSUnparsedValue;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssvariablereferencevalue>
++///
++/// (kweb) A `var()` in a value: the custom property it names, and what stands for
++/// it where that has no value.
++#[dom_struct]
++pub(crate) struct CSSVariableReferenceValue {
++    reflector: Reflector,
++    variable: DomRefCell<String>,
++    fallback: Option<Dom<CSSUnparsedValue>>,
++}
++
++fn checked(variable: &str) -> Fallible<String> {
++    let variable = variable.trim();
++    if !variable.starts_with("--") || variable.len() < 3 {
++        return Err(Error::Type(c"Not the name of a custom property".to_owned()));
++    }
++    Ok(variable.to_owned())
++}
++
++impl CSSVariableReferenceValue {
++    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        variable: &str,
++        fallback: Option<&CSSUnparsedValue>,
++    ) -> DomRoot<CSSVariableReferenceValue> {
++        reflect_dom_object_with_proto(
++            cx,
++            Box::new(CSSVariableReferenceValue {
++                reflector: Reflector::new(),
++                variable: DomRefCell::new(variable.to_owned()),
++                fallback: fallback.map(Dom::from_ref),
++            }),
++            global,
++            proto,
++        )
++    }
++
++    pub(crate) fn serialize(&self) -> String {
++        match &self.fallback {
++            Some(fallback) => {
++                format!("var({},{})", self.variable.borrow(), fallback.serialize())
++            },
++            None => format!("var({})", self.variable.borrow()),
++        }
++    }
++}
++
++impl CSSVariableReferenceValueMethods<crate::DomTypeHolder> for CSSVariableReferenceValue {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssvariablereferencevalue-cssvariablereferencevalue>
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        proto: Option<HandleObject>,
++        variable: USVString,
++        fallback: Option<&CSSUnparsedValue>,
++    ) -> Fallible<DomRoot<CSSVariableReferenceValue>> {
++        let variable = checked(&variable.0)?;
++        Ok(Self::new(cx, global, proto, &variable, fallback))
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssvariablereferencevalue-variable>
++    fn Variable(&self) -> USVString {
++        USVString(self.variable.borrow().clone())
++    }
++
++    fn SetVariable(&self, value: USVString) -> ErrorResult {
++        *self.variable.borrow_mut() = checked(&value.0)?;
++        Ok(())
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-cssvariablereferencevalue-fallback>
++    fn GetFallback(&self) -> Option<DomRoot<CSSUnparsedValue>> {
++        self.fallback.as_deref().map(DomRoot::from_ref)
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/mod.rs b/servo-script/dom/css/mod.rs
 --- a/servo-script/dom/css/mod.rs
 +++ b/servo-script/dom/css/mod.rs
@@ -2835,7 +5821,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod csslayerblockrule;
  pub(crate) mod csslayerstatementrule;
  pub(crate) mod cssmediarule;
-@@ -21,6 +26,8 @@
+@@ -21,10 +26,39 @@
  pub(crate) mod csspropertyrule;
  pub(crate) mod cssrule;
  pub(crate) mod cssrulelist;
@@ -2844,6 +5830,363 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod cssstyledeclaration;
  pub(crate) mod cssstylerule;
  pub(crate) mod cssstylesheet;
+ pub(crate) mod cssstylevalue;
++pub(crate) mod typed_om;
++pub(crate) mod cssimagevalue;
++pub(crate) mod csskeywordvalue;
++pub(crate) mod cssmathclamp;
++pub(crate) mod cssmathinvert;
++pub(crate) mod cssmathmax;
++pub(crate) mod cssmathmin;
++pub(crate) mod cssmathnegate;
++pub(crate) mod cssmathproduct;
++pub(crate) mod cssmathsum;
++pub(crate) mod cssmathvalue;
++pub(crate) mod cssnumericarray;
++pub(crate) mod cssnumericvalue;
++pub(crate) mod cssunitvalue;
++pub(crate) mod cssunparsedvalue;
++pub(crate) mod cssvariablereferencevalue;
++pub(crate) mod csstransformvalue;
++pub(crate) mod csstransformcomponent;
++pub(crate) mod csstranslate;
++pub(crate) mod cssrotate;
++pub(crate) mod cssscale;
++pub(crate) mod cssskew;
++pub(crate) mod cssskewx;
++pub(crate) mod cssskewy;
++pub(crate) mod cssperspective;
++pub(crate) mod cssmatrixcomponent;
++pub(crate) mod stylepropertymap;
+ pub(crate) mod csssupportsrule;
+ pub(crate) mod fontface;
+ pub(crate) mod fontfaceset;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/stylepropertymapreadonly.rs b/servo-script/dom/css/stylepropertymapreadonly.rs
+--- a/servo-script/dom/css/stylepropertymapreadonly.rs
++++ b/servo-script/dom/css/stylepropertymapreadonly.rs
+@@ -6,6 +6,10 @@
+ use std::iter::Iterator;
+ 
+ use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::conversions::ToJSValConvertible;
++use js::jsval::UndefinedValue;
++use js::rust::MutableHandleValue;
+ use rustc_hash::FxBuildHasher;
+ use script_bindings::domstring::TracedDOMString;
+ use script_bindings::reflector::{Reflector, reflect_dom_object};
+@@ -13,16 +17,29 @@
+ use stylo_atoms::Atom;
+ 
+ use super::cssstylevalue::CSSStyleValue;
++use crate::dom::bindings::codegen::Bindings::CSSStyleDeclarationBinding::CSSStyleDeclarationMethods;
+ use crate::dom::bindings::codegen::Bindings::StylePropertyMapReadOnlyBinding::StylePropertyMapReadOnlyMethods;
++use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::iterable::Iterable;
++use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+-use crate::dom::bindings::str::DOMString;
++use crate::dom::bindings::str::{DOMString, USVString};
+ use crate::dom::bindings::trace::HashMapTracedValues;
++use crate::dom::css::cssstyledeclaration::CSSStyleDeclaration;
+ use crate::dom::globalscope::GlobalScope;
+ 
++/// <https://drafts.css-houdini.org/css-typed-om-1/#stylepropertymapreadonly>
++///
++/// (kweb) The properties of a style as objects. In a window it is another way to
++/// read a style declaration (an element's `style`, a rule's, a computed style),
++/// which it keeps: each value is taken from the declaration's text when it is asked
++/// for. What Servo had, for paint worklets, is a fixed list of names and values,
++/// and still is that there.
+ #[dom_struct]
+ pub(crate) struct StylePropertyMapReadOnly {
+     reflector: Reflector,
+     entries: HashMapTracedValues<Atom, Dom<CSSStyleValue>, FxBuildHasher>,
++    declaration: Option<Dom<CSSStyleDeclaration>>,
+ }
+ 
+ impl StylePropertyMapReadOnly {
+@@ -33,9 +50,53 @@
+         StylePropertyMapReadOnly {
+             reflector: Reflector::new(),
+             entries: HashMapTracedValues(entries.into_iter().collect()),
++            declaration: None,
+         }
+     }
+ 
++    /// (kweb) A map over a style declaration.
++    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
++    pub(crate) fn new_inherited_for(declaration: &CSSStyleDeclaration) -> StylePropertyMapReadOnly {
++        StylePropertyMapReadOnly {
++            reflector: Reflector::new(),
++            entries: HashMapTracedValues(Default::default()),
++            declaration: Some(Dom::from_ref(declaration)),
++        }
++    }
++
++    pub(crate) fn new_for(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        declaration: &CSSStyleDeclaration,
++    ) -> DomRoot<StylePropertyMapReadOnly> {
++        reflect_dom_object(
++            cx,
++            Box::new(StylePropertyMapReadOnly::new_inherited_for(declaration)),
++            global,
++        )
++    }
++
++    pub(crate) fn declaration(&self) -> Option<&CSSStyleDeclaration> {
++        self.declaration.as_deref()
++    }
++
++    /// The objects of a property's value; none where the property is not set.
++    fn values(&self, cx: &mut JSContext, name: &str) -> Vec<DomRoot<CSSStyleValue>> {
++        let Some(declaration) = &self.declaration else {
++            return self
++                .entries
++                .get(&Atom::from(name))
++                .map(|value| vec![DomRoot::from_ref(&**value)])
++                .unwrap_or_default();
++        };
++        let text = declaration.GetPropertyValue(DOMString::from(name));
++        if text.is_empty() {
++            return vec![];
++        }
++        let text = text.str().to_owned();
++        CSSStyleValue::reify_all(cx, &self.global(), name, &text)
++    }
++
+     pub(crate) fn from_iter<Entries>(
+         cx: &mut js::context::JSContext,
+         global: &GlobalScope,
+@@ -64,19 +125,73 @@
+     }
+ }
+ 
++impl Iterable for StylePropertyMapReadOnly {
++    type Key = USVString;
++    type Value = Vec<DomRoot<CSSStyleValue>>;
++
++    fn get_iterable_length(&self, _cx: &mut JSContext) -> u32 {
++        self.Size()
++    }
++
++    fn get_value_at_index(&self, cx: &mut JSContext, index: u32) -> Vec<DomRoot<CSSStyleValue>> {
++        let name = self.get_key_at_index(cx, index);
++        self.values(cx, &name.0)
++    }
++
++    fn get_key_at_index(&self, _cx: &mut JSContext, index: u32) -> USVString {
++        match &self.declaration {
++            Some(declaration) => USVString(declaration.Item(index).str().to_owned()),
++            None => USVString(
++                self.GetProperties()
++                    .get(index as usize)
++                    .map(|name| name.str().to_owned())
++                    .unwrap_or_default(),
++            ),
++        }
++    }
++}
++
+ impl StylePropertyMapReadOnlyMethods<crate::DomTypeHolder> for StylePropertyMapReadOnly {
+     /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-stylepropertymapreadonly-get>
+-    fn Get(&self, property: DOMString) -> Option<DomRoot<CSSStyleValue>> {
+-        // TODO: avoid constructing an Atom
+-        self.entries
+-            .get(&Atom::from(property))
+-            .map(|value| DomRoot::from_ref(&**value))
++    fn Get(
++        &self,
++        cx: &mut JSContext,
++        property: USVString,
++        mut rval: MutableHandleValue,
++    ) -> Fallible<()> {
++        rval.set(UndefinedValue());
++        let name = CSSStyleValue::property_name(&property.0)?;
++        if let Some(value) = self.values(cx, &name).first() {
++            value.to_jsval(cx, rval);
++        }
++        Ok(())
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-stylepropertymapreadonly-getall>
++    fn GetAll(
++        &self,
++        cx: &mut JSContext,
++        property: USVString,
++    ) -> Fallible<Vec<DomRoot<CSSStyleValue>>> {
++        let name = CSSStyleValue::property_name(&property.0)?;
++        Ok(self.values(cx, &name))
+     }
+ 
+     /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-stylepropertymapreadonly-has>
+-    fn Has(&self, property: DOMString) -> bool {
+-        // TODO: avoid constructing an Atom
+-        self.entries.contains_key(&Atom::from(property))
++    fn Has(&self, property: USVString) -> Fallible<bool> {
++        let name = CSSStyleValue::property_name(&property.0)?;
++        Ok(match &self.declaration {
++            Some(declaration) => !declaration.GetPropertyValue(DOMString::from(name)).is_empty(),
++            None => self.entries.contains_key(&Atom::from(name)),
++        })
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-stylepropertymapreadonly-size>
++    fn Size(&self) -> u32 {
++        match &self.declaration {
++            Some(declaration) => declaration.Length(),
++            None => self.entries.0.len() as u32,
++        }
+     }
+ 
+     /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-stylepropertymapreadonly-getproperties>
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/stylepropertymap.rs b/servo-script/dom/css/stylepropertymap.rs
+--- a/servo-script/dom/css/stylepropertymap.rs
++++ b/servo-script/dom/css/stylepropertymap.rs
+@@ -0,0 +1,141 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::reflect_dom_object;
++
++use crate::dom::bindings::codegen::Bindings::CSSStyleDeclarationBinding::CSSStyleDeclarationMethods;
++use crate::dom::bindings::codegen::Bindings::StylePropertyMapBinding::StylePropertyMapMethods;
++use crate::dom::bindings::codegen::UnionTypes::CSSStyleValueOrUSVString;
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::{DOMString, USVString};
++use crate::dom::css::cssstyledeclaration::CSSStyleDeclaration;
++use crate::dom::css::cssstylevalue::CSSStyleValue;
++use crate::dom::css::stylepropertymapreadonly::StylePropertyMapReadOnly;
++use crate::dom::css::typed_om;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#stylepropertymap>
++///
++/// (kweb) A style that can be set through objects: an element's `attributeStyleMap`
++/// and a style rule's `styleMap`. What is set is written into the style declaration
++/// the map is of, as that declaration's `setProperty()` would.
++#[dom_struct]
++pub(crate) struct StylePropertyMap {
++    map: StylePropertyMapReadOnly,
++}
++
++fn refused(what: &'static std::ffi::CStr) -> Error {
++    Error::Type(what.to_owned())
++}
++
++impl StylePropertyMap {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        declaration: &CSSStyleDeclaration,
++    ) -> DomRoot<StylePropertyMap> {
++        reflect_dom_object(
++            cx,
++            Box::new(StylePropertyMap {
++                map: StylePropertyMapReadOnly::new_inherited_for(declaration),
++            }),
++            global,
++        )
++    }
++
++    fn declaration(&self) -> &CSSStyleDeclaration {
++        self.map
++            .declaration()
++            .expect("A map that can be set is of a style declaration")
++    }
++
++    /// The text of what is to be set, checked against the property.
++    fn text_of(
++        &self,
++        name: &str,
++        values: Vec<CSSStyleValueOrUSVString>,
++        before: &str,
++    ) -> Fallible<String> {
++        if values.is_empty() {
++            return Err(refused(c"No value was given"));
++        }
++        if values.len() > 1 && !typed_om::is_list_valued(name) {
++            return Err(refused(c"The property takes one value"));
++        }
++        let mut texts: Vec<String> = vec![];
++        if !before.is_empty() {
++            texts.push(before.to_owned());
++        }
++        for value in values {
++            texts.push(match value {
++                CSSStyleValueOrUSVString::CSSStyleValue(value) => value.serialize(),
++                CSSStyleValueOrUSVString::USVString(text) => text.0,
++            });
++        }
++        let text = texts.join(", ");
++        if !CSSStyleValue::is_valid(&self.global(), name, &text) {
++            return Err(refused(c"Not a value of the property"));
++        }
++        Ok(text)
++    }
++}
++
++impl StylePropertyMapMethods<crate::DomTypeHolder> for StylePropertyMap {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-stylepropertymap-set>
++    fn Set(
++        &self,
++        cx: &mut JSContext,
++        property: USVString,
++        values: Vec<CSSStyleValueOrUSVString>,
++    ) -> Fallible<()> {
++        let name = CSSStyleValue::property_name(&property.0)?;
++        let text = self.text_of(&name, values, "")?;
++        self.declaration().SetProperty(
++            cx,
++            DOMString::from(name),
++            DOMString::from(text),
++            DOMString::new(),
++        )
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-stylepropertymap-append>
++    fn Append(
++        &self,
++        cx: &mut JSContext,
++        property: USVString,
++        values: Vec<CSSStyleValueOrUSVString>,
++    ) -> Fallible<()> {
++        let name = CSSStyleValue::property_name(&property.0)?;
++        if !typed_om::is_list_valued(&name) {
++            return Err(refused(c"The property is no list"));
++        }
++        let before = self
++            .declaration()
++            .GetPropertyValue(DOMString::from(name.clone()));
++        let text = self.text_of(&name, values, &before.str())?;
++        self.declaration().SetProperty(
++            cx,
++            DOMString::from(name),
++            DOMString::from(text),
++            DOMString::new(),
++        )
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-stylepropertymap-delete>
++    fn Delete(&self, cx: &mut JSContext, property: USVString) -> Fallible<()> {
++        let name = CSSStyleValue::property_name(&property.0)?;
++        self.declaration()
++            .RemoveProperty(cx, DOMString::from(name))
++            .map(|_| ())
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#dom-stylepropertymap-clear>
++    fn Clear(&self, cx: &mut JSContext) {
++        let _ = self.declaration().SetCssText(cx, DOMString::new());
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/stylesheet.rs b/servo-script/dom/css/stylesheet.rs
 --- a/servo-script/dom/css/stylesheet.rs
 +++ b/servo-script/dom/css/stylesheet.rs
@@ -2891,6 +6234,956 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom/#dom-stylesheet-href>
      fn GetHref(&self) -> Option<DOMString> {
          self.href.clone().map(|domstring| domstring.root())
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/typed_om.rs b/servo-script/dom/css/typed_om.rs
+--- a/servo-script/dom/css/typed_om.rs
++++ b/servo-script/dom/css/typed_om.rs
+@@ -0,0 +1,946 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) What the objects of the CSS Typed Object Model work out
++//! (<https://drafts.css-houdini.org/css-typed-om-1/>), without the objects: numeric
++//! values as a tree, their types, what they are in another unit, how they are
++//! written, and how the text of a value is taken apart into them.
++//!
++//! Servo had two of the model's interfaces, for paint worklets only, as a string
++//! with a name.
++
++use cssparser::{ParseError, ParseErrorKind, Parser, Token};
++
++/// A numeric value: a number with a unit, or a calculation of such.
++#[derive(Clone, Debug, PartialEq)]
++pub(crate) enum Num {
++    /// The unit is in lower case; `number` and `percent` are units here.
++    Unit(f64, String),
++    Sum(Vec<Num>),
++    Product(Vec<Num>),
++    Negate(Box<Num>),
++    Invert(Box<Num>),
++    Min(Vec<Num>),
++    Max(Vec<Num>),
++    Clamp(Box<Num>, Box<Num>, Box<Num>),
++}
++
++/// The base types are numbered in the order of `CSSNumericType`'s members: length,
++/// angle, time, frequency, resolution, flex, percent.
++const PERCENT: usize = 6;
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#numeric-typing>: the power of each
++/// base type, and what a percentage is a percentage of.
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++pub(crate) struct Type {
++    pub(crate) powers: [i32; 7],
++    pub(crate) hint: Option<usize>,
++}
++
++/// Which base type a unit is of: `Some(None)` for a plain number, `None` for what is
++/// no unit.
++fn base_type_of_unit(unit: &str) -> Option<Option<usize>> {
++    Some(match unit {
++        "number" => None,
++        "percent" => Some(PERCENT),
++        "em" | "rem" | "ex" | "rex" | "cap" | "rcap" | "ch" | "rch" | "ic" | "ric" | "lh" |
++        "rlh" | "vw" | "vh" | "vi" | "vb" | "vmin" | "vmax" | "svw" | "svh" | "svi" | "svb" |
++        "svmin" | "svmax" | "lvw" | "lvh" | "lvi" | "lvb" | "lvmin" | "lvmax" | "dvw" | "dvh" |
++        "dvi" | "dvb" | "dvmin" | "dvmax" | "cqw" | "cqh" | "cqi" | "cqb" | "cqmin" |
++        "cqmax" | "cm" | "mm" | "q" | "in" | "pt" | "pc" | "px" => Some(0),
++        "deg" | "grad" | "rad" | "turn" => Some(1),
++        "s" | "ms" => Some(2),
++        "hz" | "khz" => Some(3),
++        "dpi" | "dpcm" | "dppx" => Some(4),
++        "fr" => Some(5),
++        _ => return None,
++    })
++}
++
++/// Whether this is a unit, the two that are no units of CSS (`number`, `percent`)
++/// among them.
++pub(crate) fn is_unit(unit: &str) -> bool {
++    base_type_of_unit(unit).is_some()
++}
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssnumericvalue-create-a-type>
++pub(crate) fn type_of_unit(unit: &str) -> Option<Type> {
++    let mut ty = Type::default();
++    if let Some(base) = base_type_of_unit(unit)? {
++        ty.powers[base] = 1;
++    }
++    Some(ty)
++}
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#apply-the-percent-hint>
++fn apply_hint(ty: &mut Type, hint: usize) {
++    ty.powers[hint] += ty.powers[PERCENT];
++    ty.powers[PERCENT] = 0;
++    ty.hint = Some(hint);
++}
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssnumericvalue-add-two-types>
++pub(crate) fn add_types(a: Type, b: Type) -> Option<Type> {
++    let (mut a, mut b) = (a, b);
++    match (a.hint, b.hint) {
++        (Some(one), Some(other)) if one != other => return None,
++        (Some(hint), None) => apply_hint(&mut b, hint),
++        (None, Some(hint)) => apply_hint(&mut a, hint),
++        _ => {},
++    }
++    if a.powers == b.powers {
++        return Some(a);
++    }
++    // A percentage on one side and something that is none on the other: the percentage
++    // may be one of that something.
++    let has_percent = a.powers[PERCENT] != 0 || b.powers[PERCENT] != 0;
++    let has_other = (0..PERCENT).any(|base| a.powers[base] != 0 || b.powers[base] != 0);
++    if has_percent && has_other {
++        for hint in 0..PERCENT {
++            let (mut one, mut other) = (a, b);
++            apply_hint(&mut one, hint);
++            apply_hint(&mut other, hint);
++            if one.powers == other.powers {
++                return Some(one);
++            }
++        }
++    }
++    None
++}
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#cssnumericvalue-multiply-two-types>
++pub(crate) fn multiply_types(a: Type, b: Type) -> Option<Type> {
++    let (mut a, mut b) = (a, b);
++    match (a.hint, b.hint) {
++        (Some(one), Some(other)) if one != other => return None,
++        (Some(hint), None) => apply_hint(&mut b, hint),
++        (None, Some(hint)) => apply_hint(&mut a, hint),
++        _ => {},
++    }
++    for base in 0..7 {
++        a.powers[base] += b.powers[base];
++    }
++    Some(a)
++}
++
++impl Num {
++    pub(crate) fn number(value: f64) -> Num {
++        Num::Unit(value, "number".to_owned())
++    }
++
++    /// The type of the value, `None` where its parts do not go together (a length
++    /// added to an angle).
++    pub(crate) fn type_of(&self) -> Option<Type> {
++        match self {
++            Num::Unit(_, unit) => type_of_unit(unit),
++            Num::Sum(values) | Num::Min(values) | Num::Max(values) => add_all(values.iter()),
++            Num::Clamp(lower, value, upper) => {
++                add_all([&**lower, &**value, &**upper].into_iter())
++            },
++            Num::Product(values) => {
++                let mut ty = Type::default();
++                for value in values {
++                    ty = multiply_types(ty, value.type_of()?)?;
++                }
++                Some(ty)
++            },
++            Num::Negate(value) => value.type_of(),
++            Num::Invert(value) => {
++                let mut ty = value.type_of()?;
++                for power in &mut ty.powers {
++                    *power = -*power;
++                }
++                Some(ty)
++            },
++        }
++    }
++
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#serialize-a-cssnumericvalue>
++    pub(crate) fn serialize(&self) -> String {
++        self.write(false, false)
++    }
++
++    fn write(&self, nested: bool, paren_less: bool) -> String {
++        let open = if paren_less {
++            ""
++        } else if nested {
++            "("
++        } else {
++            "calc("
++        };
++        let close = if paren_less { "" } else { ")" };
++        let list = |name: &str, values: &[&Num]| {
++            let values: Vec<String> = values.iter().map(|value| value.write(true, true)).collect();
++            format!("{name}({})", values.join(", "))
++        };
++        match self {
++            Num::Unit(value, unit) => {
++                let number = number_text(*value);
++                match unit.as_str() {
++                    "number" => number,
++                    "percent" => format!("{number}%"),
++                    unit => format!("{number}{unit}"),
++                }
++            },
++            Num::Min(values) => list("min", &values.iter().collect::<Vec<_>>()),
++            Num::Max(values) => list("max", &values.iter().collect::<Vec<_>>()),
++            Num::Clamp(lower, value, upper) => list("clamp", &[&**lower, &**value, &**upper]),
++            Num::Sum(values) => {
++                let mut text = open.to_owned();
++                for (index, value) in values.iter().enumerate() {
++                    match value {
++                        Num::Negate(inner) if index > 0 => {
++                            text.push_str(" - ");
++                            text.push_str(&inner.write(true, false));
++                        },
++                        _ => {
++                            if index > 0 {
++                                text.push_str(" + ");
++                            }
++                            text.push_str(&value.write(true, false));
++                        },
++                    }
++                }
++                text + close
++            },
++            Num::Product(values) => {
++                let mut text = open.to_owned();
++                for (index, value) in values.iter().enumerate() {
++                    match value {
++                        Num::Invert(inner) if index > 0 => {
++                            text.push_str(" / ");
++                            text.push_str(&inner.write(true, false));
++                        },
++                        _ => {
++                            if index > 0 {
++                                text.push_str(" * ");
++                            }
++                            text.push_str(&value.write(true, false));
++                        },
++                    }
++                }
++                text + close
++            },
++            Num::Negate(value) => format!("{open}-{}{close}", value.write(true, false)),
++            Num::Invert(value) => format!("{open}1 / {}{close}", value.write(true, false)),
++        }
++    }
++}
++
++fn add_all<'a>(mut values: impl Iterator<Item = &'a Num>) -> Option<Type> {
++    let mut ty = values.next()?.type_of()?;
++    for value in values {
++        ty = add_types(ty, value.type_of()?)?;
++    }
++    Some(ty)
++}
++
++/// A number as CSS writes it.
++pub(crate) fn number_text(value: f64) -> String {
++    if value == value.trunc() && value.abs() < 1e15 {
++        // (Also for -0, which is written 0.)
++        format!("{}", value as i64)
++    } else {
++        format!("{value}")
++    }
++}
++
++/// The unit that units of its kind are measured against, and how many of it one of
++/// this unit is: for the units that are fixed multiples of one another.
++fn canonical(unit: &str) -> Option<(&'static str, f64)> {
++    Some(match unit {
++        "px" => ("px", 1.0),
++        "cm" => ("px", 96.0 / 2.54),
++        "mm" => ("px", 96.0 / 25.4),
++        "q" => ("px", 96.0 / 101.6),
++        "in" => ("px", 96.0),
++        "pt" => ("px", 96.0 / 72.0),
++        "pc" => ("px", 16.0),
++        "deg" => ("deg", 1.0),
++        "grad" => ("deg", 0.9),
++        "rad" => ("deg", 180.0 / std::f64::consts::PI),
++        "turn" => ("deg", 360.0),
++        "s" => ("s", 1.0),
++        "ms" => ("s", 0.001),
++        "hz" => ("hz", 1.0),
++        "khz" => ("hz", 1000.0),
++        "dppx" => ("dppx", 1.0),
++        "dpi" => ("dppx", 1.0 / 96.0),
++        "dpcm" => ("dppx", 2.54 / 96.0),
++        _ => return None,
++    })
++}
++
++/// A value of one unit in another, where the two are of one kind and a fixed multiple
++/// apart (<https://drafts.css-houdini.org/css-typed-om-1/#convert-a-cssunitvalue>).
++pub(crate) fn convert(value: f64, from: &str, to: &str) -> Option<f64> {
++    if from == to {
++        return Some(value);
++    }
++    let (from_base, from_factor) = canonical(from)?;
++    let (to_base, to_factor) = canonical(to)?;
++    (from_base == to_base).then(|| value * from_factor / to_factor)
++}
++
++/// One addend of a "sum value": a number, and its units with their powers.
++pub(crate) type Addend = (f64, Vec<(String, i32)>);
++
++fn multiply_units(a: &[(String, i32)], b: &[(String, i32)]) -> Vec<(String, i32)> {
++    let mut units = a.to_vec();
++    for (unit, power) in b {
++        match units.iter_mut().find(|(of, _)| of == unit) {
++            Some((_, of)) => *of += power,
++            None => units.push((unit.clone(), *power)),
++        }
++    }
++    units.retain(|(_, power)| *power != 0);
++    units.sort();
++    units
++}
++
++/// <https://drafts.css-houdini.org/css-typed-om-1/#create-a-sum-value>: the value as a
++/// sum of numbers with units, `None` where it is none (a `min()` of what cannot be
++/// compared, a division by a sum).
++pub(crate) fn sum_value(num: &Num) -> Option<Vec<Addend>> {
++    match num {
++        Num::Unit(value, unit) => {
++            let (unit, value) = match canonical(unit) {
++                Some((base, factor)) => (base, value * factor),
++                None => (unit.as_str(), *value),
++            };
++            Some(vec![(
++                value,
++                if unit == "number" { vec![] } else { vec![(unit.to_owned(), 1)] },
++            )])
++        },
++        Num::Sum(values) => {
++            let mut addends: Vec<Addend> = vec![];
++            for value in values {
++                for (number, units) in sum_value(value)? {
++                    match addends.iter_mut().find(|(_, of)| *of == units) {
++                        Some((of, _)) => *of += number,
++                        None => addends.push((number, units)),
++                    }
++                }
++            }
++            // What is added has to be of one type.
++            let mut ty: Option<Type> = None;
++            for (_, units) in &addends {
++                let mut of = Type::default();
++                for (unit, power) in units {
++                    let mut unit_type = type_of_unit(unit)?;
++                    for base in &mut unit_type.powers {
++                        *base *= power;
++                    }
++                    of = multiply_types(of, unit_type)?;
++                }
++                ty = Some(match ty {
++                    Some(ty) => add_types(ty, of)?,
++                    None => of,
++                });
++            }
++            Some(addends)
++        },
++        Num::Negate(value) => {
++            let mut addends = sum_value(value)?;
++            for (number, _) in &mut addends {
++                *number = -*number;
++            }
++            Some(addends)
++        },
++        Num::Product(values) => {
++            let mut addends: Vec<Addend> = vec![(1.0, vec![])];
++            for value in values {
++                let mut next = vec![];
++                for (number, units) in &addends {
++                    for (by_number, by_units) in sum_value(value)? {
++                        next.push((number * by_number, multiply_units(units, &by_units)));
++                    }
++                }
++                addends = next;
++            }
++            Some(addends)
++        },
++        Num::Invert(value) => {
++            let addends = sum_value(value)?;
++            let [(number, units)] = &addends[..] else {
++                return None;
++            };
++            Some(vec![(
++                1.0 / number,
++                units.iter().map(|(unit, power)| (unit.clone(), -power)).collect(),
++            )])
++        },
++        Num::Min(values) | Num::Max(values) => {
++            let mut chosen: Option<Addend> = None;
++            for value in values {
++                let addends = sum_value(value)?;
++                let [(number, units)] = &addends[..] else {
++                    return None;
++                };
++                chosen = Some(match chosen {
++                    None => (*number, units.clone()),
++                    Some((of, of_units)) => {
++                        if of_units != *units {
++                            return None;
++                        }
++                        let smaller = matches!(num, Num::Min(_));
++                        if (smaller && *number < of) || (!smaller && *number > of) {
++                            (*number, of_units)
++                        } else {
++                            (of, of_units)
++                        }
++                    },
++                });
++            }
++            Some(vec![chosen?])
++        },
++        Num::Clamp(lower, value, upper) => {
++            let one = |num: &Num| -> Option<Addend> {
++                let addends = sum_value(num)?;
++                let [addend] = &addends[..] else {
++                    return None;
++                };
++                Some(addend.clone())
++            };
++            let (lower, value, upper) = (one(lower)?, one(value)?, one(upper)?);
++            if lower.1 != value.1 || upper.1 != value.1 {
++                return None;
++            }
++            Some(vec![(value.0.min(upper.0).max(lower.0), value.1)])
++        },
++    }
++}
++
++/// An addend as a number with one unit
++/// (<https://drafts.css-houdini.org/css-typed-om-1/#create-a-cssunitvalue-from-a-sum-value-item>).
++pub(crate) fn addend_as_unit(addend: &Addend) -> Option<(f64, String)> {
++    match &addend.1[..] {
++        [] => Some((addend.0, "number".to_owned())),
++        [(unit, 1)] => Some((addend.0, unit.clone())),
++        _ => None,
++    }
++}
++
++/// The value in CSS pixels, degrees or as a plain number, for a matrix: `None` where
++/// it is in a unit that depends on where it is used.
++pub(crate) fn resolved(num: &Num, unit: &str) -> Option<f64> {
++    let addends = sum_value(num)?;
++    let [addend] = &addends[..] else {
++        return None;
++    };
++    let (value, of) = addend_as_unit(addend)?;
++    convert(value, &of, unit)
++}
++
++type Parsed<T> = Result<T, ParseError<()>>;
++
++fn refused() -> ParseError<()> {
++    ParseError {
++        kind: ParseErrorKind::Custom(()),
++    }
++}
++
++fn component(input: &mut Parser<'_>) -> Parsed<Num> {
++    // (cssparser keeps numbers as f32; through their text they are the f64 one wrote.)
++    let wide = |value: f32| value.to_string().parse::<f64>().unwrap_or(value as f64);
++    let token = input.next()?.clone();
++    match token {
++        Token::Number { value, .. } => Ok(Num::number(wide(value))),
++        Token::Percentage { unit_value, .. } => Ok(Num::Unit(
++            wide(unit_value * 100.0),
++            "percent".to_owned(),
++        )),
++        Token::Dimension { value, ref unit, .. } => {
++            let unit = unit.to_ascii_lowercase();
++            if !is_unit(&unit) || unit == "number" || unit == "percent" {
++                return Err(refused());
++            }
++            Ok(Num::Unit(wide(value), unit))
++        },
++        Token::ParenthesisBlock => input.parse_nested_block(sum),
++        Token::Function(ref name) => {
++            let name = name.to_ascii_lowercase();
++            input.parse_nested_block(|input| match name.as_str() {
++                // "If an expression has only a single value in it, and no operation,
++                // treat it as an addition node with the single argument."
++                "calc" => Ok(match sum(input)? {
++                    value @ Num::Unit(..) => Num::Sum(vec![value]),
++                    value => value,
++                }),
++                "min" | "max" => {
++                    let values = input.parse_comma_separated(sum)?;
++                    Ok(if name == "min" { Num::Min(values) } else { Num::Max(values) })
++                },
++                "clamp" => {
++                    let lower = sum(input)?;
++                    input.expect_comma()?;
++                    let value = sum(input)?;
++                    input.expect_comma()?;
++                    let upper = sum(input)?;
++                    Ok(Num::Clamp(Box::new(lower), Box::new(value), Box::new(upper)))
++                },
++                _ => Err(refused()),
++            })
++        },
++        _ => Err(refused()),
++    }
++}
++
++fn product(input: &mut Parser<'_>) -> Parsed<Num> {
++    let mut values = vec![component(input)?];
++    loop {
++        let state = input.state();
++        match input.next() {
++            Ok(Token::Delim('*')) => values.push(component(input)?),
++            Ok(Token::Delim('/')) => values.push(Num::Invert(Box::new(component(input)?))),
++            _ => {
++                input.reset(&state);
++                break;
++            },
++        }
++    }
++    Ok(if values.len() == 1 { values.remove(0) } else { Num::Product(values) })
++}
++
++/// A sum as it is in `calc()`: a subtraction is the addition of a negation, a
++/// division the multiplication by an inversion, and both take any number of values.
++fn sum(input: &mut Parser<'_>) -> Parsed<Num> {
++    let mut values = vec![product(input)?];
++    loop {
++        let state = input.state();
++        match input.next() {
++            Ok(Token::Delim('+')) => values.push(product(input)?),
++            Ok(Token::Delim('-')) => values.push(Num::Negate(Box::new(product(input)?))),
++            _ => {
++                input.reset(&state);
++                break;
++            },
++        }
++    }
++    Ok(if values.len() == 1 { values.remove(0) } else { Num::Sum(values) })
++}
++
++/// A number, a percentage, a dimension or a math function, as text.
++pub(crate) fn parse_numeric(text: &str) -> Option<Num> {
++    let mut input = Parser::new(text);
++    let value = component(&mut input).ok()?;
++    input.expect_exhausted().ok()?;
++    Some(value)
++}
++
++/// A piece of a value that is kept as it was written: text, or a `var()`.
++#[derive(Clone, Debug, PartialEq)]
++pub(crate) enum Segment {
++    Text(String),
++    /// The name, and what stands for it where it has no value.
++    Var(String, Option<Vec<Segment>>),
++}
++
++/// A value's text as text and `var()` references.
++pub(crate) fn parse_unparsed(text: &str) -> Vec<Segment> {
++    let bytes = text.as_bytes();
++    let mut segments = vec![];
++    let mut from = 0;
++    let mut at = 0;
++    while at < bytes.len() {
++        match bytes[at] {
++            // A string is passed over whole.
++            quote @ (b'"' | b'\'') => {
++                at += 1;
++                while at < bytes.len() && bytes[at] != quote {
++                    if bytes[at] == b'\\' {
++                        at += 1;
++                    }
++                    at += 1;
++                }
++                at += 1;
++            },
++            b'v' | b'V'
++                if bytes[at..].len() >= 4 &&
++                    bytes[at..at + 4].eq_ignore_ascii_case(b"var(") &&
++                    (at == 0 ||
++                        !(bytes[at - 1].is_ascii_alphanumeric() ||
++                            matches!(bytes[at - 1], b'-' | b'_'))) =>
++            {
++                // To the bracket that closes it.
++                let inside = at + 4;
++                let mut depth = 1;
++                let mut end = inside;
++                let mut comma = None;
++                while end < bytes.len() && depth > 0 {
++                    match bytes[end] {
++                        b'(' => depth += 1,
++                        b')' => depth -= 1,
++                        b',' if depth == 1 && comma.is_none() => comma = Some(end),
++                        _ => {},
++                    }
++                    end += 1;
++                }
++                if depth > 0 {
++                    break;
++                }
++                if from < at {
++                    segments.push(Segment::Text(text[from..at].to_owned()));
++                }
++                let close = end - 1;
++                let name = text[inside..comma.unwrap_or(close)].trim().to_owned();
++                let fallback = comma.map(|comma| parse_unparsed(&text[comma + 1..close]));
++                segments.push(Segment::Var(name, fallback));
++                at = end;
++                from = end;
++            },
++            _ => at += 1,
++        }
++    }
++    if from < text.len() {
++        segments.push(Segment::Text(text[from..].to_owned()));
++    }
++    segments
++}
++
++/// One function of a `transform`.
++#[derive(Clone, Debug, PartialEq)]
++pub(crate) enum Transform {
++    Translate(Num, Num, Option<Num>),
++    /// x, y, z, the angle, and whether it is a turn in the plane.
++    Rotate(Num, Num, Num, Num, bool),
++    Scale(Num, Num, Option<Num>),
++    Skew(Num, Num),
++    SkewX(Num),
++    SkewY(Num),
++    /// `None` for `perspective(none)`.
++    Perspective(Option<Num>),
++    Matrix([f64; 16], bool),
++}
++
++/// The functions of a `transform` value's text; `None` for `none` and for what is no
++/// list of transform functions.
++pub(crate) fn parse_transform(text: &str) -> Option<Vec<Transform>> {
++    let mut input = Parser::new(text);
++    let mut list = vec![];
++    while !input.is_exhausted() {
++        let name = match input.next().ok()?.clone() {
++            Token::Function(name) => name.to_ascii_lowercase(),
++            _ => return None,
++        };
++        let parsed: Parsed<Transform> = input.parse_nested_block(|input| {
++            if name == "perspective" &&
++                input.try_parse(|input| input.expect_ident_matching("none")).is_ok()
++            {
++                return Ok(Transform::Perspective(None));
++            }
++            let mut values = input.parse_comma_separated(sum)?;
++            let px = || Num::Unit(0.0, "px".to_owned());
++            let number = Num::number;
++            let count = values.len();
++            let mut take = || values.remove(0);
++            Ok(match (name.as_str(), count) {
++                ("translate", 1) => Transform::Translate(take(), px(), None),
++                ("translate", 2) => Transform::Translate(take(), take(), None),
++                ("translatex", 1) => Transform::Translate(take(), px(), None),
++                ("translatey", 1) => Transform::Translate(px(), take(), None),
++                ("translatez", 1) => Transform::Translate(px(), px(), Some(take())),
++                ("translate3d", 3) => Transform::Translate(take(), take(), Some(take())),
++                ("rotate", 1) => {
++                    Transform::Rotate(number(0.0), number(0.0), number(1.0), take(), true)
++                },
++                ("rotatex", 1) => {
++                    Transform::Rotate(number(1.0), number(0.0), number(0.0), take(), false)
++                },
++                ("rotatey", 1) => {
++                    Transform::Rotate(number(0.0), number(1.0), number(0.0), take(), false)
++                },
++                ("rotatez", 1) => {
++                    Transform::Rotate(number(0.0), number(0.0), number(1.0), take(), false)
++                },
++                ("rotate3d", 4) => Transform::Rotate(take(), take(), take(), take(), false),
++                ("scale", 1) => {
++                    let by = take();
++                    Transform::Scale(by.clone(), by, None)
++                },
++                ("scale", 2) => Transform::Scale(take(), take(), None),
++                ("scalex", 1) => Transform::Scale(take(), number(1.0), None),
++                ("scaley", 1) => Transform::Scale(number(1.0), take(), None),
++                ("scalez", 1) => Transform::Scale(number(1.0), number(1.0), Some(take())),
++                ("scale3d", 3) => Transform::Scale(take(), take(), Some(take())),
++                ("skew", 1) => Transform::Skew(take(), Num::Unit(0.0, "deg".to_owned())),
++                ("skew", 2) => Transform::Skew(take(), take()),
++                ("skewx", 1) => Transform::SkewX(take()),
++                ("skewy", 1) => Transform::SkewY(take()),
++                ("perspective", 1) => Transform::Perspective(Some(take())),
++                ("matrix", 6) | ("matrix3d", 16) => {
++                    let mut numbers = vec![];
++                    for _ in 0..count {
++                        match take() {
++                            Num::Unit(value, unit) if unit == "number" => numbers.push(value),
++                            _ => return Err(refused()),
++                        }
++                    }
++                    let mut matrix = [0.0; 16];
++                    if count == 6 {
++                        matrix = [
++                            numbers[0], numbers[1], 0.0, 0.0, numbers[2], numbers[3], 0.0, 0.0,
++                            0.0, 0.0, 1.0, 0.0, numbers[4], numbers[5], 0.0, 1.0,
++                        ];
++                    } else {
++                        matrix.copy_from_slice(&numbers);
++                    }
++                    Transform::Matrix(matrix, count == 6)
++                },
++                _ => return Err(refused()),
++            })
++        });
++        list.push(parsed.ok()?);
++    }
++    (!list.is_empty()).then_some(list)
++}
++
++/// What a value's text is made of at its top level, for choosing the object it is
++/// shown as.
++pub(crate) enum Shape {
++    Keyword(String),
++    Numeric(Num),
++    /// A `url()` or a function that makes a picture.
++    Image,
++    Other,
++}
++
++pub(crate) fn shape_of(text: &str) -> Shape {
++    let text = text.trim();
++    if let Some(num) = parse_numeric(text) {
++        return Shape::Numeric(num);
++    }
++    let mut input = Parser::new(text);
++    let first = input.next().ok().cloned();
++    let shape = match first {
++        Some(Token::Ident(ident)) => Shape::Keyword(ident.to_string()),
++        Some(Token::UnquotedUrl(_)) => Shape::Image,
++        Some(Token::Function(name)) => {
++            let name = name.to_ascii_lowercase();
++            let image = matches!(
++                name.as_str(),
++                "url" | "image" | "image-set" | "cross-fade" | "element" | "paint"
++            ) || name.ends_with("-gradient");
++            if !image {
++                return Shape::Other;
++            }
++            if input.parse_nested_block(|input| -> Parsed<()> {
++                while input.next().is_ok() {}
++                Ok(())
++            })
++            .is_err()
++            {
++                return Shape::Other;
++            }
++            Shape::Image
++        },
++        _ => return Shape::Other,
++    };
++    if input.is_exhausted() { shape } else { Shape::Other }
++}
++
++/// The parts of a value's text between its commas at the top level.
++pub(crate) fn split_list(text: &str) -> Vec<String> {
++    let mut parts = vec![];
++    let mut depth = 0;
++    let mut from = 0;
++    let mut quote: Option<char> = None;
++    for (at, character) in text.char_indices() {
++        match (quote, character) {
++            (Some(open), character) if character == open => quote = None,
++            (Some(_), _) => {},
++            (None, '"' | '\'') => quote = Some(character),
++            (None, '(' | '[') => depth += 1,
++            (None, ')' | ']') => depth -= 1,
++            (None, ',') if depth == 0 => {
++                parts.push(text[from..at].trim().to_owned());
++                from = at + 1;
++            },
++            _ => {},
++        }
++    }
++    parts.push(text[from..].trim().to_owned());
++    parts
++}
++
++/// Whether a property's value is a list with commas, of which `getAll()` gives each
++/// item and to which `append()` adds
++/// (<https://drafts.css-houdini.org/css-typed-om-1/#list-valued-properties>).
++pub(crate) fn is_list_valued(property: &str) -> bool {
++    matches!(
++        property,
++        "animation-delay" |
++            "animation-direction" |
++            "animation-duration" |
++            "animation-fill-mode" |
++            "animation-iteration-count" |
++            "animation-name" |
++            "animation-play-state" |
++            "animation-timing-function" |
++            "animation-composition" |
++            "background-attachment" |
++            "background-blend-mode" |
++            "background-clip" |
++            "background-image" |
++            "background-origin" |
++            "background-position-x" |
++            "background-position-y" |
++            "background-repeat" |
++            "background-size" |
++            "mask-clip" |
++            "mask-composite" |
++            "mask-image" |
++            "mask-mode" |
++            "mask-origin" |
++            "mask-position-x" |
++            "mask-position-y" |
++            "mask-repeat" |
++            "mask-size" |
++            "transition-behavior" |
++            "transition-delay" |
++            "transition-duration" |
++            "transition-property" |
++            "transition-timing-function" |
++            "will-change" |
++            "font-family"
++    )
++}
++
++/// Whether a numeric value is of the kind a place asks for: `number`, `length`,
++/// `angle`, or `length-percentage`.
++pub(crate) fn matches(num: &Num, kind: &str) -> bool {
++    let Some(ty) = num.type_of() else {
++        return false;
++    };
++    let only = |base: usize| {
++        (0..7).all(|other| ty.powers[other] == if other == base { 1 } else { 0 })
++    };
++    match kind {
++        "number" => ty.powers == [0; 7],
++        "length" => only(0) && ty.hint.is_none(),
++        "angle" => only(1) && ty.hint.is_none(),
++        "length-percentage" => only(0) || only(PERCENT),
++        _ => false,
++    }
++}
++
++impl Transform {
++    /// <https://drafts.css-houdini.org/css-typed-om-1/#serialize-a-csstransformcomponent>
++    pub(crate) fn serialize(&self, is_2d: bool) -> String {
++        let text = |num: &Num| num.serialize();
++        match self {
++            Transform::Translate(x, y, z) => {
++                if is_2d {
++                    format!("translate({}, {})", text(x), text(y))
++                } else {
++                    format!(
++                        "translate3d({}, {}, {})",
++                        text(x),
++                        text(y),
++                        z.as_ref().map(text).unwrap_or_else(|| "0px".to_owned())
++                    )
++                }
++            },
++            Transform::Rotate(x, y, z, angle, _) => {
++                if is_2d {
++                    format!("rotate({})", text(angle))
++                } else {
++                    format!("rotate3d({}, {}, {}, {})", text(x), text(y), text(z), text(angle))
++                }
++            },
++            Transform::Scale(x, y, z) => {
++                if !is_2d {
++                    format!(
++                        "scale3d({}, {}, {})",
++                        text(x),
++                        text(y),
++                        z.as_ref().map(text).unwrap_or_else(|| "1".to_owned())
++                    )
++                } else if x == y {
++                    format!("scale({})", text(x))
++                } else {
++                    format!("scale({}, {})", text(x), text(y))
++                }
++            },
++            Transform::Skew(ax, ay) => {
++                if matches!(ay, Num::Unit(value, _) if *value == 0.0) {
++                    format!("skew({})", text(ax))
++                } else {
++                    format!("skew({}, {})", text(ax), text(ay))
++                }
++            },
++            Transform::SkewX(ax) => format!("skewX({})", text(ax)),
++            Transform::SkewY(ay) => format!("skewY({})", text(ay)),
++            Transform::Perspective(None) => "perspective(none)".to_owned(),
++            Transform::Perspective(Some(length)) => format!("perspective({})", text(length)),
++            Transform::Matrix(m, _) => {
++                let numbers = |of: &[f64]| {
++                    of.iter().map(|value| number_text(*value)).collect::<Vec<_>>().join(", ")
++                };
++                if is_2d {
++                    format!("matrix({})", numbers(&[m[0], m[1], m[4], m[5], m[12], m[13]]))
++                } else {
++                    format!("matrix3d({})", numbers(m))
++                }
++            },
++        }
++    }
++
++    /// The matrix of the function; `None` where a value of it is in a unit that is
++    /// not a fixed number of pixels or degrees (a percentage, `em`).
++    pub(crate) fn matrix(&self, is_2d: bool) -> Option<euclid::default::Transform3D<f64>> {
++        use euclid::Angle;
++        use euclid::default::Transform3D;
++
++        let px = |num: &Num| resolved(num, "px");
++        let degrees = |num: &Num| resolved(num, "deg").map(Angle::degrees);
++        let number = |num: &Num| resolved(num, "number");
++        Some(match self {
++            Transform::Translate(x, y, z) => Transform3D::translation(
++                px(x)?,
++                px(y)?,
++                match z {
++                    Some(z) if !is_2d => px(z)?,
++                    _ => 0.0,
++                },
++            ),
++            Transform::Rotate(x, y, z, angle, _) => {
++                let angle = degrees(angle)?;
++                if is_2d {
++                    Transform3D::rotation(0.0, 0.0, 1.0, angle)
++                } else {
++                    let (x, y, z) = (number(x)?, number(y)?, number(z)?);
++                    let length = (x * x + y * y + z * z).sqrt();
++                    if length == 0.0 {
++                        Transform3D::identity()
++                    } else {
++                        Transform3D::rotation(x / length, y / length, z / length, angle)
++                    }
++                }
++            },
++            Transform::Scale(x, y, z) => Transform3D::scale(
++                number(x)?,
++                number(y)?,
++                match z {
++                    Some(z) if !is_2d => number(z)?,
++                    _ => 1.0,
++                },
++            ),
++            Transform::Skew(ax, ay) => Transform3D::skew(degrees(ax)?, degrees(ay)?),
++            Transform::SkewX(ax) => Transform3D::skew(degrees(ax)?, Angle::degrees(0.0)),
++            Transform::SkewY(ay) => Transform3D::skew(Angle::degrees(0.0), degrees(ay)?),
++            Transform::Perspective(None) => Transform3D::identity(),
++            Transform::Perspective(Some(length)) => {
++                let depth = px(length)?;
++                if depth <= 0.0 {
++                    Transform3D::identity()
++                } else {
++                    Transform3D::perspective(depth)
++                }
++            },
++            Transform::Matrix(m, _) => Transform3D::from_array(*m),
++        })
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/animation_manager.rs b/servo-script/dom/document/animation_manager.rs
 --- a/servo-script/dom/document/animation_manager.rs
 +++ b/servo-script/dom/document/animation_manager.rs
@@ -3330,7 +7623,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -4780,11 +4876,13 @@
+@@ -4745,6 +4841,21 @@
+         part
+     }
+ 
++    /// (kweb) <https://drafts.css-houdini.org/css-typed-om-1/#dom-element-computedstylemap>:
++    /// the element's computed style, as objects.
++    fn ComputedStyleMap(
++        &self,
++        cx: &mut JSContext,
++    ) -> DomRoot<crate::dom::css::stylepropertymapreadonly::StylePropertyMapReadOnly> {
++        let window = self.owner_window();
++        let style = window.GetComputedStyle(cx, self, None);
++        crate::dom::css::stylepropertymapreadonly::StylePropertyMapReadOnly::new_for(
++            cx,
++            window.upcast(),
++            &style,
++        )
++    }
++
+     /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
+     fn Animate(
+         &self,
+@@ -4780,11 +4891,13 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -3344,7 +7659,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent)
              },
          };
-@@ -4802,14 +4900,39 @@
+@@ -4802,14 +4915,39 @@
              Some(Some(&timeline)),
          );
  
@@ -3386,7 +7701,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +4961,18 @@
+@@ -4838,6 +4976,18 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -3405,7 +7720,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -5075,17 +5210,66 @@
+@@ -5075,17 +5225,66 @@
              s.children_changed(cx, mutation);
          }
  
@@ -3473,7 +7788,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5277,9 @@
+@@ -5093,6 +5292,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -3483,7 +7798,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +5395,11 @@
+@@ -5208,6 +5410,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -3495,7 +7810,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +5512,9 @@
+@@ -5320,6 +5527,9 @@
              return;
          }
  
@@ -5432,6 +9747,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    make_bool_getter!(Compact, "compact");
 +    make_bool_setter!(SetCompact, "compact");
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/htmlelement.rs b/servo-script/dom/html/htmlelement.rs
+--- a/servo-script/dom/html/htmlelement.rs
++++ b/servo-script/dom/html/htmlelement.rs
+@@ -80,6 +80,8 @@
+ pub(crate) struct HTMLElement {
+     element: Element,
+     style_decl: MutNullableDom<CSSStyleDeclaration>,
++    /// (kweb) <https://drafts.css-houdini.org/css-typed-om-1/#dom-elementcssinlinestyle-attributestylemap>
++    attribute_style_map: MutNullableDom<crate::dom::css::stylepropertymap::StylePropertyMap>,
+     dataset: MutNullableDom<DOMStringMap>,
+ }
+ 
+@@ -107,6 +109,7 @@
+                 document,
+             ),
+             style_decl: Default::default(),
++            attribute_style_map: Default::default(),
+             dataset: Default::default(),
+         }
+     }
+@@ -276,6 +279,18 @@
+         })
+     }
+ 
++    /// (kweb) <https://drafts.css-houdini.org/css-typed-om-1/#dom-elementcssinlinestyle-attributestylemap>
++    fn AttributeStyleMap(
++        &self,
++        cx: &mut JSContext,
++    ) -> DomRoot<crate::dom::css::stylepropertymap::StylePropertyMap> {
++        self.attribute_style_map.or_init(|| {
++            let style = self.Style(cx);
++            let global = self.owner_global();
++            crate::dom::css::stylepropertymap::StylePropertyMap::new(cx, &global, &style)
++        })
++    }
++
+     // https://html.spec.whatwg.org/multipage/#attr-title
+     make_getter!(Title, "title");
+     // https://html.spec.whatwg.org/multipage/#attr-title
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/links/mod.rs b/servo-script/dom/html/links/mod.rs
 --- a/servo-script/dom/html/links/mod.rs
 +++ b/servo-script/dom/html/links/mod.rs
@@ -7704,7 +12058,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgelement.rs b/servo-script/dom/svg/svgelement.rs
 --- a/servo-script/dom/svg/svgelement.rs
 +++ b/servo-script/dom/svg/svgelement.rs
-@@ -142,6 +142,28 @@
+@@ -44,6 +44,8 @@
+ pub(crate) struct SVGElement {
+     element: Element,
+     style_decl: MutNullableDom<CSSStyleDeclaration>,
++    /// (kweb) <https://drafts.css-houdini.org/css-typed-om-1/#dom-elementcssinlinestyle-attributestylemap>
++    attribute_style_map: MutNullableDom<crate::dom::css::stylepropertymap::StylePropertyMap>,
+ }
+ 
+ impl SVGElement {
+@@ -64,6 +66,7 @@
+         SVGElement {
+             element: Element::new_inherited_with_state(state, tag_name, ns!(svg), prefix, document),
+             style_decl: Default::default(),
++            attribute_style_map: Default::default(),
+         }
+     }
+ 
+@@ -142,6 +145,28 @@
                  &local_name!("width") |
                  &local_name!("height") |
                  &local_name!("d")
@@ -7733,7 +12104,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ) || self
              .super_type()
              .unwrap()
-@@ -382,6 +404,131 @@
+@@ -164,6 +189,18 @@
+         })
+     }
+ 
++    /// (kweb) <https://drafts.css-houdini.org/css-typed-om-1/#dom-elementcssinlinestyle-attributestylemap>
++    fn AttributeStyleMap(
++        &self,
++        cx: &mut JSContext,
++    ) -> DomRoot<crate::dom::css::stylepropertymap::StylePropertyMap> {
++        self.attribute_style_map.or_init(|| {
++            let style = self.Style(cx);
++            let global = self.owner_global();
++            crate::dom::css::stylepropertymap::StylePropertyMap::new(cx, &global, &style)
++        })
++    }
++
+     // https://html.spec.whatwg.org/multipage/#globaleventhandlers
+     global_event_handlers!();
+ 
+@@ -382,6 +419,131 @@
              push,
          );
  

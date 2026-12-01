@@ -1,7 +1,60 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/Bindings.conf b/servo-script-bindings/codegen/Bindings.conf
 --- a/servo-script-bindings/codegen/Bindings.conf
 +++ b/servo-script-bindings/codegen/Bindings.conf
-@@ -183,8 +183,30 @@
+@@ -160,7 +160,51 @@
+ },
+ 
+ 'CSS': {
+-    'cx': ['PaintWorklet'],
++    'cx': ['PaintWorklet', 'Number', 'Percent', 'Em', 'Rem', 'Ex', 'Rex', 'Cap', 'Rcap', 'Ch', 'Rch', 'Ic', 'Ric', 'Lh', 'Rlh', 'Vw', 'Vh', 'Vi', 'Vb', 'Vmin', 'Vmax', 'Svw', 'Svh', 'Svi', 'Svb', 'Svmin', 'Svmax', 'Lvw', 'Lvh', 'Lvi', 'Lvb', 'Lvmin', 'Lvmax', 'Dvw', 'Dvh', 'Dvi', 'Dvb', 'Dvmin', 'Dvmax', 'Cqw', 'Cqh', 'Cqi', 'Cqb', 'Cqmin', 'Cqmax', 'Cm', 'Mm', 'Q', 'In', 'Pt', 'Pc', 'Px', 'Deg', 'Grad', 'Rad', 'Turn', 'S', 'Ms', 'Hz', 'KHz', 'Dpi', 'Dpcm', 'Dppx', 'Fr'],
++},
++
++'CSSStyleValue': {
++    'cx': ['Parse', 'ParseAll'],
++},
++
++'StylePropertyMapReadOnly': {
++    'cx': ['Get', 'GetAll'],
++},
++
++'StylePropertyMap': {
++    'cx': ['Set', 'Append', 'Delete', 'Clear'],
++},
++
++'CSSUnparsedValue': {
++    'cx': ['IndexedGetter'],
++},
++
++'CSSNumericValue': {
++    'cx': ['Add', 'Sub', 'Mul', 'Div', 'Min', 'Max', 'To', 'ToSum', 'Parse', 'Equals'],
++},
++
++'CSSTransformValue': {
++    'cx': ['ToMatrix'],
++},
++
++'CSSTransformComponent': {
++    'cx': ['ToMatrix'],
++},
++
++'CSSRotate': {
++    'cx': ['SetX', 'SetY', 'SetZ'],
++},
++
++'CSSScale': {
++    'cx': ['SetX', 'SetY', 'SetZ'],
++},
++
++'CSSPerspective': {
++    'cx': ['SetLength'],
++},
++
++'CSSMatrixComponent': {
++    'cx': ['SetMatrix'],
+ },
+ 
+ 'CSSFontFaceDescriptors':  {
+@@ -183,8 +227,30 @@
      'cx': ['Style'],
  },
  
@@ -33,7 +86,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['AppendRule', 'SetName'],
  },
  
-@@ -380,7 +402,7 @@
+@@ -205,7 +271,7 @@
+ },
+ 
+ 'CSSStyleRule': {
+-    'cx': ['Style'],
++    'cx': ['Style', 'StyleMap'],
+     'no_gc': ['SetSelectorText'],
+ },
+ 
+@@ -380,7 +446,7 @@
      'cx': ['FromRect', 'FromQuad', 'GetBounds'],
  },
  'DOMRect': {
@@ -42,7 +104,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  'DOMRectReadOnly': {
      'cx': ['FromRect'],
-@@ -730,7 +752,7 @@
+@@ -396,6 +462,7 @@
+ 
+ 'Element': {
+     'cx': [
++        'ComputedStyleMap',
+         'After',
+         'Animate',
+         'Append',
+@@ -694,6 +761,7 @@
+ 
+ 'HTMLElement': {
+     'cx': [
++        'AttributeStyleMap',
+         'AttachInternals',
+         'Blur',
+         'Click',
+@@ -730,7 +798,7 @@
  },
  
  'HTMLImageElement': {
@@ -51,7 +129,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'HTMLInputElement': {
-@@ -900,6 +922,11 @@
+@@ -900,6 +968,11 @@
      'cx': ['GetKeyframes', 'SetKeyframes']
  },
  
@@ -63,7 +141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'LargestContentfulPaint': {
      'cx': ['PaintTime', 'GetPresentationTime', 'LoadTime', 'RenderTime'],
      'no_gc': ['GetElement', 'Id'],
-@@ -935,6 +962,10 @@
+@@ -935,6 +1008,10 @@
      'cx': ['GetMetadata'],
  },
  
@@ -74,7 +152,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -989,7 +1020,40 @@
+@@ -989,7 +1066,40 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -115,7 +193,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1204,6 +1268,10 @@
+@@ -1204,8 +1314,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -124,9 +202,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +},
 +
  'SVGElement': {
-     'cx': ['Blur', 'Focus', 'Style'],
+-    'cx': ['Blur', 'Focus', 'Style'],
++    'cx': ['Blur', 'Focus', 'Style', 'AttributeStyleMap'],
  },
-@@ -1472,6 +1540,7 @@
+ 
+ #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
+@@ -1472,6 +1586,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -355,6 +436,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +partial interface CSSRule {
 +  const unsigned short COUNTER_STYLE_RULE = 11;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSImageValue.webidl b/servo-script-bindings/webidls/CSSImageValue.webidl
+--- a/servo-script-bindings/webidls/CSSImageValue.webidl
++++ b/servo-script-bindings/webidls/CSSImageValue.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssimagevalue
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSImageValue : CSSStyleValue {
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSImportRule.webidl b/servo-script-bindings/webidls/CSSImportRule.webidl
 --- a/servo-script-bindings/webidls/CSSImportRule.webidl
 +++ b/servo-script-bindings/webidls/CSSImportRule.webidl
@@ -396,6 +490,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
    undefined            appendRule(DOMString rule);
    undefined            deleteRule(DOMString select);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSKeywordValue.webidl b/servo-script-bindings/webidls/CSSKeywordValue.webidl
+--- a/servo-script-bindings/webidls/CSSKeywordValue.webidl
++++ b/servo-script-bindings/webidls/CSSKeywordValue.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#csskeywordvalue
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSKeywordValue : CSSStyleValue {
++    [Throws] constructor(USVString value);
++    [SetterThrows] attribute USVString value;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSMarginRule.webidl b/servo-script-bindings/webidls/CSSMarginRule.webidl
 --- a/servo-script-bindings/webidls/CSSMarginRule.webidl
 +++ b/servo-script-bindings/webidls/CSSMarginRule.webidl
@@ -410,6 +519,222 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +interface CSSMarginRule : CSSRule {
 +  readonly attribute CSSOMString name;
 +  [SameObject, PutForwards=cssText] readonly attribute CSSStyleDeclaration style;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSMathClamp.webidl b/servo-script-bindings/webidls/CSSMathClamp.webidl
+--- a/servo-script-bindings/webidls/CSSMathClamp.webidl
++++ b/servo-script-bindings/webidls/CSSMathClamp.webidl
+@@ -0,0 +1,13 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssmathclamp
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSMathClamp : CSSMathValue {
++    [Throws] constructor(CSSNumberish lower, CSSNumberish value, CSSNumberish upper);
++    readonly attribute CSSNumberish lower;
++    readonly attribute CSSNumberish value;
++    readonly attribute CSSNumberish upper;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSMathInvert.webidl b/servo-script-bindings/webidls/CSSMathInvert.webidl
+--- a/servo-script-bindings/webidls/CSSMathInvert.webidl
++++ b/servo-script-bindings/webidls/CSSMathInvert.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssmathinvert
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSMathInvert : CSSMathValue {
++    [Throws] constructor(CSSNumberish arg);
++    readonly attribute CSSNumberish value;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSMathMax.webidl b/servo-script-bindings/webidls/CSSMathMax.webidl
+--- a/servo-script-bindings/webidls/CSSMathMax.webidl
++++ b/servo-script-bindings/webidls/CSSMathMax.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssmathmax
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSMathMax : CSSMathValue {
++    [Throws] constructor(CSSNumberish... args);
++    readonly attribute CSSNumericArray values;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSMathMin.webidl b/servo-script-bindings/webidls/CSSMathMin.webidl
+--- a/servo-script-bindings/webidls/CSSMathMin.webidl
++++ b/servo-script-bindings/webidls/CSSMathMin.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssmathmin
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSMathMin : CSSMathValue {
++    [Throws] constructor(CSSNumberish... args);
++    readonly attribute CSSNumericArray values;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSMathNegate.webidl b/servo-script-bindings/webidls/CSSMathNegate.webidl
+--- a/servo-script-bindings/webidls/CSSMathNegate.webidl
++++ b/servo-script-bindings/webidls/CSSMathNegate.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssmathnegate
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSMathNegate : CSSMathValue {
++    [Throws] constructor(CSSNumberish arg);
++    readonly attribute CSSNumberish value;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSMathProduct.webidl b/servo-script-bindings/webidls/CSSMathProduct.webidl
+--- a/servo-script-bindings/webidls/CSSMathProduct.webidl
++++ b/servo-script-bindings/webidls/CSSMathProduct.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssmathproduct
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSMathProduct : CSSMathValue {
++    [Throws] constructor(CSSNumberish... args);
++    readonly attribute CSSNumericArray values;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSMathSum.webidl b/servo-script-bindings/webidls/CSSMathSum.webidl
+--- a/servo-script-bindings/webidls/CSSMathSum.webidl
++++ b/servo-script-bindings/webidls/CSSMathSum.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssmathsum
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSMathSum : CSSMathValue {
++    [Throws] constructor(CSSNumberish... args);
++    readonly attribute CSSNumericArray values;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSMathValue.webidl b/servo-script-bindings/webidls/CSSMathValue.webidl
+--- a/servo-script-bindings/webidls/CSSMathValue.webidl
++++ b/servo-script-bindings/webidls/CSSMathValue.webidl
+@@ -0,0 +1,20 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssmathvalue
++// (kweb)
++enum CSSMathOperator {
++    "sum",
++    "product",
++    "negate",
++    "invert",
++    "min",
++    "max",
++    "clamp",
++};
++
++[Exposed=(Window,Worklet)]
++interface CSSMathValue : CSSNumericValue {
++    readonly attribute CSSMathOperator operator;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSMatrixComponent.webidl b/servo-script-bindings/webidls/CSSMatrixComponent.webidl
+--- a/servo-script-bindings/webidls/CSSMatrixComponent.webidl
++++ b/servo-script-bindings/webidls/CSSMatrixComponent.webidl
+@@ -0,0 +1,15 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssmatrixcomponent
++// (kweb)
++dictionary CSSMatrixComponentOptions {
++    boolean is2D;
++};
++
++[Exposed=(Window,Worklet)]
++interface CSSMatrixComponent : CSSTransformComponent {
++    [Throws] constructor(DOMMatrixReadOnly matrix, optional CSSMatrixComponentOptions options = {});
++    attribute DOMMatrix matrix;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSNumericArray.webidl b/servo-script-bindings/webidls/CSSNumericArray.webidl
+--- a/servo-script-bindings/webidls/CSSNumericArray.webidl
++++ b/servo-script-bindings/webidls/CSSNumericArray.webidl
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssnumericarray
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSNumericArray {
++    iterable<CSSNumericValue>;
++    readonly attribute unsigned long length;
++    getter CSSNumericValue (unsigned long index);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSNumericValue.webidl b/servo-script-bindings/webidls/CSSNumericValue.webidl
+--- a/servo-script-bindings/webidls/CSSNumericValue.webidl
++++ b/servo-script-bindings/webidls/CSSNumericValue.webidl
+@@ -0,0 +1,46 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#numeric-value
++// (kweb)
++enum CSSNumericBaseType {
++    "length",
++    "angle",
++    "time",
++    "frequency",
++    "resolution",
++    "flex",
++    "percent",
++};
++
++dictionary CSSNumericType {
++    long length;
++    long angle;
++    long time;
++    long frequency;
++    long resolution;
++    long flex;
++    long percent;
++    CSSNumericBaseType percentHint;
++};
++
++typedef (double or CSSNumericValue) CSSNumberish;
++
++[Exposed=(Window,Worklet)]
++interface CSSNumericValue : CSSStyleValue {
++    [Throws] CSSNumericValue add(CSSNumberish... values);
++    [Throws] CSSNumericValue sub(CSSNumberish... values);
++    [Throws] CSSNumericValue mul(CSSNumberish... values);
++    [Throws] CSSNumericValue div(CSSNumberish... values);
++    [Throws] CSSNumericValue min(CSSNumberish... values);
++    [Throws] CSSNumericValue max(CSSNumberish... values);
++
++    boolean equals(CSSNumberish... value);
++
++    [Throws] CSSUnitValue to(USVString unit);
++    [Throws] CSSMathSum toSum(USVString... units);
++    CSSNumericType type();
++
++    [Throws] static CSSNumericValue parse(USVString cssText);
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSPageDescriptors.webidl b/servo-script-bindings/webidls/CSSPageDescriptors.webidl
 --- a/servo-script-bindings/webidls/CSSPageDescriptors.webidl
@@ -443,6 +768,59 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  attribute CSSOMString selectorText;
 +  [SameObject, PutForwards=cssText] readonly attribute CSSPageDescriptors style;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSPerspective.webidl b/servo-script-bindings/webidls/CSSPerspective.webidl
+--- a/servo-script-bindings/webidls/CSSPerspective.webidl
++++ b/servo-script-bindings/webidls/CSSPerspective.webidl
+@@ -0,0 +1,13 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssperspective
++// (kweb)
++typedef (CSSNumericValue or CSSKeywordValue or USVString) CSSPerspectiveValue;
++
++[Exposed=(Window,Worklet)]
++interface CSSPerspective : CSSTransformComponent {
++    [Throws] constructor(CSSPerspectiveValue length);
++    [SetterThrows] attribute CSSPerspectiveValue length;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSRotate.webidl b/servo-script-bindings/webidls/CSSRotate.webidl
+--- a/servo-script-bindings/webidls/CSSRotate.webidl
++++ b/servo-script-bindings/webidls/CSSRotate.webidl
+@@ -0,0 +1,15 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssrotate
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSRotate : CSSTransformComponent {
++    [Throws] constructor(CSSNumericValue angle);
++    [Throws] constructor(CSSNumberish x, CSSNumberish y, CSSNumberish z, CSSNumericValue angle);
++    [SetterThrows] attribute CSSNumberish x;
++    [SetterThrows] attribute CSSNumberish y;
++    [SetterThrows] attribute CSSNumberish z;
++    [SetterThrows] attribute CSSNumericValue angle;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSScale.webidl b/servo-script-bindings/webidls/CSSScale.webidl
+--- a/servo-script-bindings/webidls/CSSScale.webidl
++++ b/servo-script-bindings/webidls/CSSScale.webidl
+@@ -0,0 +1,13 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssscale
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSScale : CSSTransformComponent {
++    [Throws] constructor(CSSNumberish x, CSSNumberish y, optional CSSNumberish z);
++    [SetterThrows] attribute CSSNumberish x;
++    [SetterThrows] attribute CSSNumberish y;
++    [SetterThrows] attribute CSSNumberish z;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSScopeRule.webidl b/servo-script-bindings/webidls/CSSScopeRule.webidl
 --- a/servo-script-bindings/webidls/CSSScopeRule.webidl
 +++ b/servo-script-bindings/webidls/CSSScopeRule.webidl
@@ -457,6 +835,52 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    readonly attribute DOMString? start;
 +    readonly attribute DOMString? end;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSSkew.webidl b/servo-script-bindings/webidls/CSSSkew.webidl
+--- a/servo-script-bindings/webidls/CSSSkew.webidl
++++ b/servo-script-bindings/webidls/CSSSkew.webidl
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssskew
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSSkew : CSSTransformComponent {
++    [Throws] constructor(CSSNumericValue ax, CSSNumericValue ay);
++    [SetterThrows] attribute CSSNumericValue ax;
++    [SetterThrows] attribute CSSNumericValue ay;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSSkewX.webidl b/servo-script-bindings/webidls/CSSSkewX.webidl
+--- a/servo-script-bindings/webidls/CSSSkewX.webidl
++++ b/servo-script-bindings/webidls/CSSSkewX.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssskewx
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSSkewX : CSSTransformComponent {
++    [Throws] constructor(CSSNumericValue ax);
++    [SetterThrows] attribute CSSNumericValue ax;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSSkewY.webidl b/servo-script-bindings/webidls/CSSSkewY.webidl
+--- a/servo-script-bindings/webidls/CSSSkewY.webidl
++++ b/servo-script-bindings/webidls/CSSSkewY.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssskewy
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSSkewY : CSSTransformComponent {
++    [Throws] constructor(CSSNumericValue ay);
++    [SetterThrows] attribute CSSNumericValue ay;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSStartingStyleRule.webidl b/servo-script-bindings/webidls/CSSStartingStyleRule.webidl
 --- a/servo-script-bindings/webidls/CSSStartingStyleRule.webidl
 +++ b/servo-script-bindings/webidls/CSSStartingStyleRule.webidl
@@ -468,6 +892,212 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// (kweb) https://drafts.csswg.org/css-transitions-2/#the-cssstartingstylerule-interface
 +[Exposed=Window]
 +interface CSSStartingStyleRule : CSSGroupingRule {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSStyleRule.webidl b/servo-script-bindings/webidls/CSSStyleRule.webidl
+--- a/servo-script-bindings/webidls/CSSStyleRule.webidl
++++ b/servo-script-bindings/webidls/CSSStyleRule.webidl
+@@ -7,4 +7,6 @@
+ interface CSSStyleRule : CSSGroupingRule {
+   attribute DOMString selectorText;
+   [SameObject, PutForwards=cssText] readonly attribute CSSStyleDeclaration style;
++  // (kweb) https://drafts.css-houdini.org/css-typed-om-1/#dom-cssstylerule-stylemap
++  [SameObject] readonly attribute StylePropertyMap styleMap;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSStyleValue.webidl b/servo-script-bindings/webidls/CSSStyleValue.webidl
+--- a/servo-script-bindings/webidls/CSSStyleValue.webidl
++++ b/servo-script-bindings/webidls/CSSStyleValue.webidl
+@@ -3,8 +3,10 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://drafts.css-houdini.org/css-typed-om-1/#cssstylevalue
+-// NOTE: should this be exposed to Window?
+-[Pref="dom_worklet_enabled", Exposed=(Worklet)]
++// (kweb: for windows too, with the rest of the model; it was for paint worklets only.)
++[Exposed=(Window,Worklet)]
+ interface CSSStyleValue {
+     stringifier;
++    [Throws] static CSSStyleValue parse(USVString property, USVString cssText);
++    [Throws] static sequence<CSSStyleValue> parseAll(USVString property, USVString cssText);
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSTransformComponent.webidl b/servo-script-bindings/webidls/CSSTransformComponent.webidl
+--- a/servo-script-bindings/webidls/CSSTransformComponent.webidl
++++ b/servo-script-bindings/webidls/CSSTransformComponent.webidl
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#csstransformcomponent
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSTransformComponent {
++    stringifier;
++    attribute boolean is2D;
++    [Throws] DOMMatrix toMatrix();
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSTransformValue.webidl b/servo-script-bindings/webidls/CSSTransformValue.webidl
+--- a/servo-script-bindings/webidls/CSSTransformValue.webidl
++++ b/servo-script-bindings/webidls/CSSTransformValue.webidl
+@@ -0,0 +1,16 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#csstransformvalue
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSTransformValue : CSSStyleValue {
++    [Throws] constructor(sequence<CSSTransformComponent> transforms);
++    iterable<CSSTransformComponent>;
++    readonly attribute unsigned long length;
++    getter CSSTransformComponent (unsigned long index);
++
++    readonly attribute boolean is2D;
++    [Throws] DOMMatrix toMatrix();
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSTranslate.webidl b/servo-script-bindings/webidls/CSSTranslate.webidl
+--- a/servo-script-bindings/webidls/CSSTranslate.webidl
++++ b/servo-script-bindings/webidls/CSSTranslate.webidl
+@@ -0,0 +1,13 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#csstranslate
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSTranslate : CSSTransformComponent {
++    [Throws] constructor(CSSNumericValue x, CSSNumericValue y, optional CSSNumericValue z);
++    [SetterThrows] attribute CSSNumericValue x;
++    [SetterThrows] attribute CSSNumericValue y;
++    [SetterThrows] attribute CSSNumericValue z;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSUnitValue.webidl b/servo-script-bindings/webidls/CSSUnitValue.webidl
+--- a/servo-script-bindings/webidls/CSSUnitValue.webidl
++++ b/servo-script-bindings/webidls/CSSUnitValue.webidl
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssunitvalue
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSUnitValue : CSSNumericValue {
++    [Throws] constructor(double value, USVString unit);
++    attribute double value;
++    readonly attribute USVString unit;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSUnparsedValue.webidl b/servo-script-bindings/webidls/CSSUnparsedValue.webidl
+--- a/servo-script-bindings/webidls/CSSUnparsedValue.webidl
++++ b/servo-script-bindings/webidls/CSSUnparsedValue.webidl
+@@ -0,0 +1,16 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssunparsedvalue
++// (kweb)
++typedef (USVString or CSSVariableReferenceValue) CSSUnparsedSegment;
++
++[Exposed=(Window,Worklet)]
++interface CSSUnparsedValue : CSSStyleValue {
++    [Throws] constructor(sequence<CSSUnparsedSegment> members);
++    iterable<CSSUnparsedSegment>;
++    readonly attribute unsigned long length;
++    getter CSSUnparsedSegment (unsigned long index);
++    [Throws] setter undefined (unsigned long index, CSSUnparsedSegment val);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSVariableReferenceValue.webidl b/servo-script-bindings/webidls/CSSVariableReferenceValue.webidl
+--- a/servo-script-bindings/webidls/CSSVariableReferenceValue.webidl
++++ b/servo-script-bindings/webidls/CSSVariableReferenceValue.webidl
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#cssvariablereferencevalue
++// (kweb)
++[Exposed=(Window,Worklet)]
++interface CSSVariableReferenceValue {
++    [Throws] constructor(USVString variable, optional CSSUnparsedValue? fallback = null);
++    [SetterThrows] attribute USVString variable;
++    readonly attribute CSSUnparsedValue? fallback;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSS.webidl b/servo-script-bindings/webidls/CSS.webidl
+--- a/servo-script-bindings/webidls/CSS.webidl
++++ b/servo-script-bindings/webidls/CSS.webidl
+@@ -34,3 +34,71 @@
+ partial namespace CSS {
+   [Throws] undefined registerProperty(PropertyDefinition definition);
+ };
++
++// https://drafts.css-houdini.org/css-typed-om-1/#numeric-factory
++// (kweb)
++partial namespace CSS {
++    CSSUnitValue number(double value);
++    CSSUnitValue percent(double value);
++    CSSUnitValue em(double value);
++    CSSUnitValue rem(double value);
++    CSSUnitValue ex(double value);
++    CSSUnitValue rex(double value);
++    CSSUnitValue cap(double value);
++    CSSUnitValue rcap(double value);
++    CSSUnitValue ch(double value);
++    CSSUnitValue rch(double value);
++    CSSUnitValue ic(double value);
++    CSSUnitValue ric(double value);
++    CSSUnitValue lh(double value);
++    CSSUnitValue rlh(double value);
++    CSSUnitValue vw(double value);
++    CSSUnitValue vh(double value);
++    CSSUnitValue vi(double value);
++    CSSUnitValue vb(double value);
++    CSSUnitValue vmin(double value);
++    CSSUnitValue vmax(double value);
++    CSSUnitValue svw(double value);
++    CSSUnitValue svh(double value);
++    CSSUnitValue svi(double value);
++    CSSUnitValue svb(double value);
++    CSSUnitValue svmin(double value);
++    CSSUnitValue svmax(double value);
++    CSSUnitValue lvw(double value);
++    CSSUnitValue lvh(double value);
++    CSSUnitValue lvi(double value);
++    CSSUnitValue lvb(double value);
++    CSSUnitValue lvmin(double value);
++    CSSUnitValue lvmax(double value);
++    CSSUnitValue dvw(double value);
++    CSSUnitValue dvh(double value);
++    CSSUnitValue dvi(double value);
++    CSSUnitValue dvb(double value);
++    CSSUnitValue dvmin(double value);
++    CSSUnitValue dvmax(double value);
++    CSSUnitValue cqw(double value);
++    CSSUnitValue cqh(double value);
++    CSSUnitValue cqi(double value);
++    CSSUnitValue cqb(double value);
++    CSSUnitValue cqmin(double value);
++    CSSUnitValue cqmax(double value);
++    CSSUnitValue cm(double value);
++    CSSUnitValue mm(double value);
++    CSSUnitValue Q(double value);
++    CSSUnitValue _in(double value);
++    CSSUnitValue pt(double value);
++    CSSUnitValue pc(double value);
++    CSSUnitValue px(double value);
++    CSSUnitValue deg(double value);
++    CSSUnitValue grad(double value);
++    CSSUnitValue rad(double value);
++    CSSUnitValue turn(double value);
++    CSSUnitValue s(double value);
++    CSSUnitValue ms(double value);
++    CSSUnitValue Hz(double value);
++    CSSUnitValue kHz(double value);
++    CSSUnitValue dpi(double value);
++    CSSUnitValue dpcm(double value);
++    CSSUnitValue dppx(double value);
++    CSSUnitValue fr(double value);
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Document.webidl b/servo-script-bindings/webidls/Document.webidl
 --- a/servo-script-bindings/webidls/Document.webidl
@@ -482,6 +1112,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  // Servo internal API.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ElementCSSInlineStyle.webidl b/servo-script-bindings/webidls/ElementCSSInlineStyle.webidl
+--- a/servo-script-bindings/webidls/ElementCSSInlineStyle.webidl
++++ b/servo-script-bindings/webidls/ElementCSSInlineStyle.webidl
+@@ -7,4 +7,6 @@
+ [Exposed=Window]
+ interface mixin ElementCSSInlineStyle {
+   [SameObject, PutForwards=cssText] readonly attribute CSSStyleDeclaration style;
++  // (kweb) https://drafts.css-houdini.org/css-typed-om-1/#dom-elementcssinlinestyle-attributestylemap
++  [SameObject] readonly attribute StylePropertyMap attributeStyleMap;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLAreaElement.webidl b/servo-script-bindings/webidls/HTMLAreaElement.webidl
 --- a/servo-script-bindings/webidls/HTMLAreaElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLAreaElement.webidl
@@ -1175,6 +1815,56 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Throws] undefined abort();
 +  [Throws] undefined changeType(DOMString type);
 +  [Throws] undefined remove(double start, unrestricted double end);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/StylePropertyMapReadOnly.webidl b/servo-script-bindings/webidls/StylePropertyMapReadOnly.webidl
+--- a/servo-script-bindings/webidls/StylePropertyMapReadOnly.webidl
++++ b/servo-script-bindings/webidls/StylePropertyMapReadOnly.webidl
+@@ -3,14 +3,15 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://drafts.css-houdini.org/css-typed-om-1/#stylepropertymapreadonly
+-// NOTE: should this be exposed to Window?
+-[Pref="dom_worklet_enabled", Exposed=(Worklet)]
++// (kweb: for windows too.)
++[Exposed=(Window,Worklet)]
+ interface StylePropertyMapReadOnly {
+-    CSSStyleValue? get(DOMString property);
+-    // sequence<CSSStyleValue> getAll(DOMString property);
+-    boolean has(DOMString property);
+-    // iterable<DOMString, (CSSStyleValue or sequence<CSSStyleValue>)>;
+-    sequence<DOMString> getProperties();
+-    // https://github.com/w3c/css-houdini-drafts/issues/268
+-    // stringifier;
++    iterable<USVString, sequence<CSSStyleValue>>;
++    // (undefined or CSSStyleValue)
++    [Throws] any get(USVString property);
++    [Throws] sequence<CSSStyleValue> getAll(USVString property);
++    [Throws] boolean has(USVString property);
++    readonly attribute unsigned long size;
++    // What paint worklets have of it in Servo.
++    [Exposed=Worklet] sequence<DOMString> getProperties();
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/StylePropertyMap.webidl b/servo-script-bindings/webidls/StylePropertyMap.webidl
+--- a/servo-script-bindings/webidls/StylePropertyMap.webidl
++++ b/servo-script-bindings/webidls/StylePropertyMap.webidl
+@@ -0,0 +1,18 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://drafts.css-houdini.org/css-typed-om-1/#stylepropertymap
++// (kweb)
++[Exposed=Window]
++interface StylePropertyMap : StylePropertyMapReadOnly {
++    [Throws] undefined set(USVString property, (CSSStyleValue or USVString)... values);
++    [Throws] undefined append(USVString property, (CSSStyleValue or USVString)... values);
++    [Throws] undefined delete(USVString property);
++    undefined clear();
++};
++
++// https://drafts.css-houdini.org/css-typed-om-1/#computed-stylepropertymapreadonly-objects
++partial interface Element {
++    [NewObject] StylePropertyMapReadOnly computedStyleMap();
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/StyleSheet.webidl b/servo-script-bindings/webidls/StyleSheet.webidl
 --- a/servo-script-bindings/webidls/StyleSheet.webidl

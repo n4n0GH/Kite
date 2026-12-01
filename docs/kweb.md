@@ -168,6 +168,9 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - `@counter-style` (`counterstyle.html`): a page's own ways of numbering, for list
   markers and `counter()`, with every system, `range`, `pad`, `negative`, `prefix`,
   `suffix`, `fallback`, and `CSSCounterStyleRule`.
+- The CSS Typed Object Model (`typedom.html`): values as objects one can reckon with
+  (`CSS.px(5).add(CSS.em(1))`, `el.attributeStyleMap.set("width", CSS.px(10))`,
+  `el.computedStyleMap().get("transform").toMatrix()`).
 - `1lh` is the height of a line also where no `line-height` is set (`lh2.html`; it
   was 0), `Animation.commitStyles()`, the `pagereveal` event, `window.viewport`.
 - `viewBox` of an `<svg>`, a `<symbol>` and a `<pattern>` as an object
@@ -407,7 +410,7 @@ kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 wit
 |---|---|---|---|
 | [css3test.com](https://css3test.com) | Whether a property, value, selector or at-rule is *read*, for 1,262 features of 140 specifications of the W3C's CSS working group, drafts no browser has among them. Nothing about whether it is drawn right | 48 % (47 % before that day's work) | — |
 | The HTML standard's own interface test, `html/dom/idlharness` of the Web Platform Tests (the test suite kept with the WHATWG's and W3C's standards) | Whether every interface, property and method the HTML standard defines is there, of the right kind: 6,154 checks | 5,339 (87 %); before that day's work 5,056 (82 %) | Servo's nightly as published on wpt.fyi: 5,287 (86 %). Chrome 158: 5,885 (96 %) |
-| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 58 % (943 of 1,630 features) on 2026-12-01; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
+| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 60 % (972 of 1,630 features) on 2026-12-01; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
 | [html5test.com](https://html5test.com) | 555 points for a list of features drawn up until 2016, standards of then and proposals that have since been dropped among them (HTML imports, `registerElement`, Web SQL, the application cache) | 395 | Not kept up: not a measure of today's standard |
 
 The whole of the Web Platform Tests was not run on kweb. What wpt.fyi publishes for
@@ -448,8 +451,8 @@ What is missing, of what pages meet:
 - **CSS:** multi-column layout (`columns` is read and laid out as one column) and
   everything else that breaks boxes across columns or pages, printing with it; subgrid;
   anchor positioning; `shape-outside`; view transitions; scroll-driven animations;
-  `text-wrap: balance`; hyphenation; `::first-line`; `@counter-style`; the typed object
-  model (`attributeStyleMap`); `overscroll-behavior`; `background-clip: text`;
+  `text-wrap: balance`; hyphenation; `::first-line`; `overscroll-behavior`;
+  `background-clip: text`;
   `text-emphasis`; `appearance` and `accent-color`; `resize`.
 - **SVG:** a picture that is an SVG file (`<img>`, a background, a tab icon) is
   drawn by the SVG renderer, which follows simple rules in the file's `<style>` and
@@ -471,8 +474,8 @@ of forced colours, hints the browser may pass over): those are read and do nothi
 
 Of the 1,404 features it tests one by one, kweb passed 655 and Chromium (QtWebEngine)
 882; 272 passed in Chromium and not in kweb. After the work of 2026-11-29 to 12-01
-kweb passed 739, with none lost; after a second round on 2026-12-01 it passes 755,
-and 174 are left that Chromium has. What was added
+kweb passed 739, with none lost; after a second round on 2026-12-01 it passes 784,
+and 145 are left that Chromium has. What was added
 (`crates/kweb/servo-patches/README.md` has each with its files):
 
 | | What | Left out |
@@ -484,18 +487,18 @@ and 174 are left that Chromium has. What was added
 | Counter styles | `@counter-style` and `CSSCounterStyleRule` | `speak-as`; symbols that are pictures |
 | Second round | `Animation.commitStyles()`, `AnimationTimeline.duration`, `window.viewport`, `pagereveal` and `PageRevealEvent`, `ContentVisibilityAutoStateChangeEvent`; read with no effect: `orphans`, `widows`, `overflow-anchor`, `color-rendering`, `break-before`/`-after` with `column`, `avoid-column`, `avoid-page`, `recto`, `verso`, `forced-color-adjust: preserve-parent-color`, `pointer-events: bounding-box` | Paint worklets (Servo loads them and draws nothing: left off); snap events |
 | Page rules | `@page` with its selectors, `size`, `page-orientation`, the rules for a page's margins (`@top-left` and the like), the `page` property, `CSSPageRule`, `CSSPageDescriptors`, `CSSMarginRule`: read, kept and shown to scripts, with no effect, since nothing is printed | `marks`, `bleed` |
+| Typed Object Model | `CSS.px(5)` and its like, `CSSUnitValue` and the `CSSMath*` classes with their arithmetic (`add`, `sub`, `mul`, `div`, `min`, `max`, `equals`, `to`, `toSum`, `type`), `CSSNumericValue.parse()`, `CSSKeywordValue`, `CSSUnparsedValue` and `CSSVariableReferenceValue`, `CSSTransformValue` with its functions and `toMatrix()`, `CSSStyleValue.parse()`; `element.attributeStyleMap`, `element.computedStyleMap()`, a style rule's `styleMap` (`typedom.html`) | The colour classes (`CSSRGB` and their like, which no browser has); a value that is none of the above (a shorthand, a list with spaces) is a plain `CSSStyleValue` that says its text; `CSSImageValue` says no more than that it is a picture |
 | Counters | `counter()`, `counters()`, `counter-reset`, `counter-increment`, `counter-set` | `@counter-style` |
 | SVG in a page | `paint-order`, `clip-rule`, markers, `text-anchor`, `vector-effect`, `stop-color` and their like, as CSS and as attributes | `transform` set by CSS on what is in an `<svg>` |
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
 | No effect here | The properties of print (`break-*`, `print-color-adjust`), `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
 
-The 190 that are left, by what they would take:
+The 145 that are left, by what they would take:
 
-- **Whole features, each a piece of work of its own:** the typed object model (29
-  features), scroll-driven animations (15), anchor positioning (13), view transitions
-  (19), multi-column rules and fragmentation (12), motion path (6), MathML's properties
-  (5), ruby (4), shapes (3), subgrid (2), the highlight API (3), `@counter-style` (3),
-  `@function` (3).
+- **Whole features, each a piece of work of its own:** view transitions (19),
+  scroll-driven animations (15), anchor positioning (13), multi-column rules and
+  fragmentation (12), motion path (6), MathML's properties (5), ruby (4), shapes (3),
+  subgrid (2), the highlight API (3), `@function` (3).
 - **Need the fonts crate, which kweb does not patch yet:** `font-synthesis`,
   `font-size-adjust`, the other values of `font-variant-caps`, `font-palette`,
   `font-variant-emoji` (16).
