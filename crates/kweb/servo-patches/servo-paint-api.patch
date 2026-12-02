@@ -1,7 +1,20 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint-api/lib.rs b/servo-paint-api/lib.rs
 --- a/servo-paint-api/lib.rs
 +++ b/servo-paint-api/lib.rs
-@@ -713,6 +713,12 @@
+@@ -82,6 +82,12 @@
+     }
+ }
+ 
++/// (kweb) Among the flags of a font instance on its way to the painter: the glyphs
++/// are to be slanted in drawing (a made-up oblique face). WebRender has no flag for
++/// it, only an option beside the flags, so the painter takes this bit out again and
++/// sets that option. The bit is one WebRender does not use on any platform.
++pub const SYNTHETIC_OBLIQUE: FontInstanceFlags = FontInstanceFlags::from_bits_retain(1 << 30);
++
+ /// Messages from (or via) the constellation thread to `Paint`.
+ #[derive(Deserialize, IntoStaticStr, Serialize)]
+ pub enum PaintMessage {
+@@ -713,6 +719,12 @@
      ),
      /// Delete a previously registered image registration.
      DeleteImage(ImageKey),
@@ -14,7 +27,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Update an existing image registration.
      UpdateImage(
          ImageKey,
-@@ -735,6 +741,13 @@
+@@ -735,6 +747,13 @@
                  .field(is_animated_image)
                  .finish(),
              Self::DeleteImage(image_key) => f.debug_tuple("DeleteImage").field(image_key).finish(),

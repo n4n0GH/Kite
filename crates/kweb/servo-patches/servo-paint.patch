@@ -15,3 +15,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
                  ImageUpdate::UpdateImage(key, desc, data, epoch) => {
                      if let Some(epoch) = epoch {
                          self.frame_delayer.update_image(key, epoch);
+@@ -1255,8 +1262,17 @@
+ 
+         let mut transaction = Transaction::new();
+ 
++        // (kweb) A made-up oblique face comes as a bit among the flags.
++        let synthetic_italics = if flags.contains(paint_api::SYNTHETIC_OBLIQUE) {
++            webrender_api::SyntheticItalics::enabled()
++        } else {
++            webrender_api::SyntheticItalics::disabled()
++        };
++        let mut flags = flags;
++        flags.remove(paint_api::SYNTHETIC_OBLIQUE);
+         let font_instance_options = FontInstanceOptions {
+             flags,
++            synthetic_italics,
+             ..Default::default()
+         };
+         transaction.add_font_instance(

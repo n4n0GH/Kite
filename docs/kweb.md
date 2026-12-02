@@ -176,6 +176,16 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   columns (`column-span: all`), and breaks where a page asks for them or forbids
   them (`break-before: column`, `break-inside: avoid`, `orphans`, `widows`).
   Wikipedia's reference lists are in columns.
+- Motion path (`motion1.html`): a box is put on a point of its `offset-path` (a
+  `path()`, a `ray()`, a circle, an ellipse, a rectangle, a polygon, or the edge of
+  a box) by `offset-distance`, turned with the path by `offset-rotate`, about its
+  `offset-anchor`; an animation of the distance moves it along.
+- Font properties (`fonts1.html`, served over HTTP by `kwebt/shotpage.py`, since web
+  fonts do not load from `file:`; `kwebt/motionfonts.py` shows both pages in a Kite
+  tab): the values of `font-variant-caps` with a font's own small capitals or made-up
+  ones, `font-synthesis`, a slanted face made of an upright one, `font-size-adjust`,
+  `size-adjust` of `@font-face`, `font-variant-emoji`, and the events of
+  `document.fonts`.
 - Anchor positioning (`anchor1.html` to `anchor4.html`, and `kwebt/anchor.py` for the
   mouse wheel in a Kite tab): a positioned box that is placed and sized by another
   box, with no script. A menu under its button (`position-area: bottom`), a tooltip
@@ -442,7 +452,7 @@ kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 wit
 |---|---|---|---|
 | [css3test.com](https://css3test.com) | Whether a property, value, selector or at-rule is *read*, for 1,262 features of 140 specifications of the W3C's CSS working group, drafts no browser has among them. Nothing about whether it is drawn right | 48 % (47 % before that day's work) | — |
 | The HTML standard's own interface test, `html/dom/idlharness` of the Web Platform Tests (the test suite kept with the WHATWG's and W3C's standards) | Whether every interface, property and method the HTML standard defines is there, of the right kind: 6,154 checks | 5,339 (87 %); before that day's work 5,056 (82 %) | Servo's nightly as published on wpt.fyi: 5,287 (86 %). Chrome 158: 5,885 (96 %) |
-| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 63 % (1,027 of 1,632 features) on 2026-12-01; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
+| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 64 % (1,045 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
 | [html5test.com](https://html5test.com) | 555 points for a list of features drawn up until 2016, standards of then and proposals that have since been dropped among them (HTML imports, `registerElement`, Web SQL, the application cache) | 395 | Not kept up: not a measure of today's standard |
 
 The whole of the Web Platform Tests was not run on kweb. What wpt.fyi publishes for
@@ -483,7 +493,11 @@ What is missing, of what pages meet:
 - **CSS:** pages, and printing with them; of multi-column layout: columns in a
   vertical writing mode (one column, as before), a break within a table, a flex or
   grid container or a nested multi-column box (they go into a column whole),
-  `column-span` on a box that is not a child of the container; subgrid;
+  `column-span` on a box that is not a child of the container; of motion path:
+  a path that is an element of SVG (`offset-path: url()`) and `shape()`; font
+  palettes (`font-palette`: fonts of coloured layers are drawn in one colour);
+  made-up sub- and superscript glyphs (`font-variant-position` where the font has
+  none); subgrid;
   `shape-outside`; view transitions from one page to the next
   (`@view-transition`) and groups within groups (`view-transition-group`);
   `text-wrap: balance`; hyphenation; `::first-line`; `overscroll-behavior`;
@@ -509,8 +523,9 @@ of forced colours, hints the browser may pass over): those are read and do nothi
 
 Of the 1,404 features it tests one by one, kweb passed 655 and Chromium (QtWebEngine)
 882; 272 passed in Chromium and not in kweb. After the work of 2026-11-29 to 12-01
-kweb passed 739, with none lost; after a second round on 2026-12-01 it passes 832,
-and 98 are left that Chromium has. What was added
+kweb passed 739, with none lost; after a second round on 2026-12-01 it passed 832,
+and with motion path and the font properties on 2026-12-02 it passes 848;
+84 are left that Chromium has. What was added
 (`crates/kweb/servo-patches/README.md` has each with its files):
 
 | | What | Left out |
@@ -527,19 +542,21 @@ and 98 are left that Chromium has. What was added
 | View transitions | `document.startViewTransition()` and `ViewTransition` with its three promises, `skipTransition()` and `types`; `document.activeViewTransition`; `view-transition-name`, `view-transition-class`; `:active-view-transition`, `:active-view-transition-type()`; the pseudo-elements `::view-transition`, `-group()`, `-image-pair()`, `-old()`, `-new()`, styled by the page, animated by CSS and by scripts, read with `getComputedStyle`; the standard's default animation | Groups within groups (`view-transition-group`, `::view-transition-group-children()`); `@view-transition` (transitions between documents) and `CSSViewTransitionRule`; animation events of the pseudo-elements; a group does not take up its element's own transform. While a transition runs, text is drawn without subpixel smoothing |
 | Anchor positioning | `anchor-name`, `position-anchor`, `anchor()` and `anchor-size()` in insets, sizes and margins (in `calc()` too, with fallback values), `position-area`, `anchor-center`, `position-try-fallbacks` with `flip-block`, `flip-inline`, `flip-start`, areas and `@position-try` rules, `position-try-order`, `position-visibility`, `anchor-scope`; `CSSPositionTryRule`; boxes follow their anchors through scrolling | A popover's button as its anchor without being named (there are no popovers); anchors under a transform; anchors and boxes in different shadow trees |
 | Multi-column layout | Columns that content flows through (it was one column): `column-count`, `column-width`, `column-gap`, `column-fill`, `column-rule` and its three properties, `column-span: all`; `break-before` and `break-after` with `column` and `always`, `break-inside: avoid`, `orphans` and `widows` | Vertical writing modes; breaks within tables, flex and grid containers; `column-span` deeper than a child; `break-before: avoid` and its like between two boxes; `::column` |
+| Motion path | `offset-path` with `path()`, `ray()`, `circle()`, `ellipse()`, `inset()`, `rect()`, `xywh()`, `polygon()` and a box alone, in the box of the containing block that the property names; `offset-distance` (a closed path goes round, an open one ends), `offset-rotate`, `offset-anchor`, `offset-position`, the `offset` shorthand; animated like any transform | `url()` (a shape of SVG as the path); `shape()` (off in the style engine, as for `clip-path`); the rounded corners of the containing block where only a box is named |
+| Fonts | All of `font-variant-caps`: a font's own small, petite, unicase and titling capitals where it has them (also for `small-caps`, which was always made up), made up of smaller capitals where not; `font-synthesis` and its four properties: a slanted face is made of an upright one (italic text in a family without italics was upright), and that, made-up small capitals and made-up bold can be forbidden; `font-size-adjust` with every measure and `from-font`; `size-adjust` of `@font-face`; `font-variant-emoji`; `FontFace.variant`; `document.fonts.status`, its `loading`, `loadingdone` and `loadingerror` events and `FontFaceSetLoadEvent` | `font-palette`, `palette-mix()`, `@font-palette-values`; `font-size: math`; `font-synthesis-position` has nothing to forbid (no sub- or superscript glyphs are made up); a load of a font for a style sheet's `@font-face` fires no events of `document.fonts` |
 | Counters | `counter()`, `counters()`, `counter-reset`, `counter-increment`, `counter-set` | `@counter-style` |
 | SVG in a page | `paint-order`, `clip-rule`, markers, `text-anchor`, `vector-effect`, `stop-color` and their like, as CSS and as attributes | `transform` set by CSS on what is in an `<svg>` |
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
 | No effect here | The properties of print (`break-*`, `print-color-adjust`), `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
 
-The 98 that are left, by what they would take:
+The 84 that are left, by what they would take:
 
 - **Whole features, each a piece of work of its own:** view transitions between
-  documents and nested groups (4), motion path (6), MathML's properties (5), ruby (4), shapes (3),
+  documents and nested groups (4), MathML's properties (5), ruby (4), shapes (3),
   subgrid (2), the highlight API (3), `@function` (3).
-- **Need the fonts crate, which kweb does not patch yet:** `font-synthesis`,
-  `font-size-adjust`, the other values of `font-variant-caps`, `font-palette`,
-  `font-variant-emoji` (16).
+- **Need glyphs of coloured layers, which the renderer here draws in one colour:**
+  `font-palette`, `palette-mix()`, `@font-palette-values` and its rule object (4).
+- **Need an element of SVG as a path:** `offset-path: url()` (2).
 - **New in the style engine's own ground:** `calc-size()`, `if()`, `interpolate-size`
   (10), `CSSAnimation` and `CSSTransition` as objects (3).
 - **Need the renderer:** `overscroll-behavior` (5; the renderer chains scrolls),

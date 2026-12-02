@@ -129,7 +129,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'After',
          'Animate',
          'Append',
-@@ -694,6 +771,7 @@
+@@ -509,6 +586,10 @@
+     'cx': ['Add', 'Load', 'Ready', 'Clear', 'Size'],
+ },
+ 
++'FontFaceSetLoadEvent': {
++    'cx': ['Fontfaces'],
++},
++
+ 'FormData': {
+     'cx': ['Append', 'Append_', 'Set', 'Set_'],
+ },
+@@ -694,6 +775,7 @@
  
  'HTMLElement': {
      'cx': [
@@ -137,7 +148,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -730,7 +808,7 @@
+@@ -730,7 +812,7 @@
  },
  
  'HTMLImageElement': {
@@ -146,7 +157,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'HTMLInputElement': {
-@@ -897,7 +975,29 @@
+@@ -897,7 +979,29 @@
  },
  
  'KeyframeEffect': {
@@ -177,7 +188,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -935,6 +1035,10 @@
+@@ -935,6 +1039,10 @@
      'cx': ['GetMetadata'],
  },
  
@@ -188,7 +199,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -989,7 +1093,40 @@
+@@ -989,7 +1097,40 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -229,7 +240,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1204,8 +1341,12 @@
+@@ -1204,8 +1345,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -243,7 +254,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1472,6 +1613,7 @@
+@@ -1472,6 +1617,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -485,6 +496,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +partial interface CSSRule {
 +  const unsigned short COUNTER_STYLE_RULE = 11;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSFontFaceDescriptors.webidl b/servo-script-bindings/webidls/CSSFontFaceDescriptors.webidl
+--- a/servo-script-bindings/webidls/CSSFontFaceDescriptors.webidl
++++ b/servo-script-bindings/webidls/CSSFontFaceDescriptors.webidl
+@@ -36,4 +36,6 @@
+   readonly attribute /* [LegacyNullToEmptyString] */ CSSOMString descent-override;
+   readonly attribute /* [LegacyNullToEmptyString] */ CSSOMString lineGapOverride;
+   readonly attribute /* [LegacyNullToEmptyString] */ CSSOMString line-gap-override;
++  readonly attribute /* [LegacyNullToEmptyString] */ CSSOMString sizeAdjust;
++  readonly attribute /* [LegacyNullToEmptyString] */ CSSOMString size-adjust;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSImageValue.webidl b/servo-script-bindings/webidls/CSSImageValue.webidl
 --- a/servo-script-bindings/webidls/CSSImageValue.webidl
 +++ b/servo-script-bindings/webidls/CSSImageValue.webidl
@@ -1205,6 +1226,76 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  // (kweb) https://drafts.css-houdini.org/css-typed-om-1/#dom-elementcssinlinestyle-attributestylemap
 +  [SameObject] readonly attribute StylePropertyMap attributeStyleMap;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FontFaceSet.webidl b/servo-script-bindings/webidls/FontFaceSet.webidl
+--- a/servo-script-bindings/webidls/FontFaceSet.webidl
++++ b/servo-script-bindings/webidls/FontFaceSet.webidl
+@@ -2,21 +2,18 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-/*
++// (kweb)
+ dictionary FontFaceSetLoadEventInit : EventInit {
+   sequence<FontFace> fontfaces = [];
+ };
+ 
+-[Exposed=(Window,Worker)]
++[Exposed=Window, Pref="dom_fontface_enabled"]
+ interface FontFaceSetLoadEvent : Event {
+   constructor(DOMString type, optional FontFaceSetLoadEventInit eventInitDict = {});
+-  // WebIDL needs to support FrozenArray & SameObject
+-  // [SameObject] readonly attribute FrozenArray<FontFace> fontfaces;
+-  readonly attribute any fontfaces;
++  readonly attribute /* FrozenArray<FontFace> */ any fontfaces;
+ };
+ 
+ enum FontFaceSetLoadStatus { "loading" , "loaded" };
+-*/
+ 
+ // https://drafts.csswg.org/css-font-loading/#FontFaceSet-interface
+ [Exposed=(Window /*, Worker */)]
+@@ -33,9 +30,9 @@
+   undefined clear();
+ 
+   // events for when loading state changes
+-  // attribute EventHandler onloading;
+-  // attribute EventHandler onloadingdone;
+-  // attribute EventHandler onloadingerror;
++  attribute EventHandler onloading;
++  attribute EventHandler onloadingdone;
++  attribute EventHandler onloadingerror;
+ 
+   // check and start loads if appropriate
+   // and fulfill promise when all loads complete
+@@ -50,5 +47,5 @@
+   readonly attribute Promise<FontFaceSet> ready;
+ 
+   // loading state, "loading" while one or more fonts loading, "loaded" otherwise
+-  // readonly attribute FontFaceSetLoadStatus status;
++  readonly attribute FontFaceSetLoadStatus status;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FontFace.webidl b/servo-script-bindings/webidls/FontFace.webidl
+--- a/servo-script-bindings/webidls/FontFace.webidl
++++ b/servo-script-bindings/webidls/FontFace.webidl
+@@ -10,6 +10,7 @@
+   CSSOMString width;
+   CSSOMString stretch = "normal";  // alias for width, sets the same attribute
+   CSSOMString unicodeRange = "U+0-10FFFF";
++  CSSOMString variant = "normal";
+   CSSOMString featureSettings = "normal";
+   CSSOMString variationSettings = "normal";
+   CSSOMString display = "auto";
+@@ -35,6 +36,10 @@
+   attribute CSSOMString width;
+   [SetterThrows]
+   attribute CSSOMString unicodeRange;
++  // (kweb) The older attribute for `font-variant` of the face. No engine draws by
++  // it; it is kept as it is set, if it is a value of `font-variant`.
++  [SetterThrows]
++  attribute CSSOMString variant;
+   [SetterThrows]
+   attribute CSSOMString featureSettings;
+   [SetterThrows]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLAreaElement.webidl b/servo-script-bindings/webidls/HTMLAreaElement.webidl
 --- a/servo-script-bindings/webidls/HTMLAreaElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLAreaElement.webidl

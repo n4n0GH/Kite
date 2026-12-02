@@ -2905,6 +2905,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.set(no_gc, DescriptorId::Fallback, value)
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssfontfacedescriptors.rs b/servo-script/dom/css/cssfontfacedescriptors.rs
+--- a/servo-script/dom/css/cssfontfacedescriptors.rs
++++ b/servo-script/dom/css/cssfontfacedescriptors.rs
+@@ -207,6 +207,16 @@
+             .get_descriptor(DescriptorId::LineGapOverride)
+     }
+ 
++    /// <https://drafts.csswg.org/css-fonts-5/#dom-cssfontfacedescriptors-sizeadjust>
++    fn SizeAdjust(&self) -> DOMString {
++        self.font_face_rule.get_descriptor(DescriptorId::SizeAdjust)
++    }
++
++    /// <https://drafts.csswg.org/css-fonts-5/#dom-cssfontfacedescriptors-size-adjust>
++    fn Size_adjust(&self) -> DOMString {
++        self.font_face_rule.get_descriptor(DescriptorId::SizeAdjust)
++    }
++
+     fn IndexedGetter(&self, index: u32) -> Option<DOMString> {
+         self.font_face_rule.get_descriptor_by_index(index)
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssgroupingrule.rs b/servo-script/dom/css/cssgroupingrule.rs
 --- a/servo-script/dom/css/cssgroupingrule.rs
 +++ b/servo-script/dom/css/cssgroupingrule.rs
@@ -7087,6 +7107,377 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.fallback.as_deref().map(DomRoot::from_ref)
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/fontface.rs b/servo-script/dom/css/fontface.rs
+--- a/servo-script/dom/css/fontface.rs
++++ b/servo-script/dom/css/fontface.rs
+@@ -50,6 +50,11 @@
+     #[no_trace = "Does not contain managed objects"]
+     descriptors: DomRefCell<FontFaceDescriptors>,
+ 
++    /// (kweb) <https://www.w3.org/TR/css-font-loading-3/#dom-fontface-variant>: a
++    /// value of `font-variant`, kept as it was given. Nothing is drawn by it.
++    #[no_trace = "Does not contain managed objects"]
++    variant: DomRefCell<String>,
++
+     /// A reference to the [`FontFaceSet`] that this `FontFace` is a member of, if it has been
+     /// added to one. `None` otherwise. The spec suggests that a `FontFace` can be a member of
+     /// multiple `FontFaceSet`s, but this doesn't seem to be the case in practice, as the
+@@ -267,6 +272,7 @@
+                     weight: DOMString::new(),
+                     width: DOMString::new(),
+                 }),
++                variant: DomRefCell::new("normal".to_owned()),
+                 status: Cell::new(FontFaceLoadStatus::Error),
+                 template: RefCell::default(),
+                 css_font_face_rule: Default::default(),
+@@ -291,6 +297,7 @@
+ 
+             // Set font face’s corresponding attributes to the serialization of the parsed values.
+             descriptors: DomRefCell::new(serialize_parsed_descriptors(descriptors)),
++            variant: DomRefCell::new("normal".to_owned()),
+ 
+             font_face_set: MutNullableDom::default(),
+             family_name: DomRefCell::new(family_name.traced()),
+@@ -336,6 +343,7 @@
+             reflector: Reflector::new(),
+             status: Cell::new(FontFaceLoadStatus::Loading),
+             descriptors: DomRefCell::new(descriptors),
++            variant: DomRefCell::new("normal".to_owned()),
+             font_face_set: MutNullableDom::default(),
+             family_name: DomRefCell::new(family_name.traced()),
+             urls: DomRefCell::new(src),
+@@ -570,6 +578,44 @@
+         self.validate_and_set_descriptors(new_descriptors)
+     }
+ 
++    /// <https://www.w3.org/TR/css-font-loading-3/#dom-fontface-variant>
++    fn Variant(&self) -> DOMString {
++        self.variant.borrow().clone().into()
++    }
++
++    /// <https://www.w3.org/TR/css-font-loading-3/#dom-fontface-variant>
++    fn SetVariant(&self, value: DOMString) -> ErrorResult {
++        let global = self.global();
++        let Some(window) = DomRoot::downcast::<Window>(global) else {
++            return Err(Error::Syntax(None));
++        };
++        let document = window.Document();
++        let url_data = document.url().into_url().into();
++        let parser_context = crate::css::css::parser_context_for_document(
++            &document,
++            CssRuleType::Style,
++            ParsingMode::DEFAULT,
++            &url_data,
++        );
++        let text = value.str().trim().to_owned();
++        let is_a_font_variant = {
++            let mut parser = Parser::new(&text);
++            parser
++                .parse_entirely(|parser| {
++                    style::properties::shorthands::font_variant::parse_value(
++                        &parser_context,
++                        parser,
++                    )
++                })
++                .is_ok()
++        };
++        if !is_a_font_variant {
++            return Err(Error::Syntax(None));
++        }
++        *self.variant.borrow_mut() = text;
++        Ok(())
++    }
++
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-featuresettings>
+     fn FeatureSettings(&self) -> DOMString {
+         self.descriptors.borrow().feature_settings.clone()
+@@ -803,6 +849,9 @@
+             return font_face;
+         }
+ 
++        // (kweb) The `variant` member, if it is a value of `font-variant`.
++        let _ = font_face.SetVariant(descriptors.variant.clone());
++
+         // Step 2. If the source argument was a BufferSource, set font face’s internal
+         // [[Data]] slot to the passed argument.
+         // Step 3. If font face’s [[Data]] slot is not null, queue a task to run the following steps
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/fontfacesetloadevent.rs b/servo-script/dom/css/fontfacesetloadevent.rs
+--- a/servo-script/dom/css/fontfacesetloadevent.rs
++++ b/servo-script/dom/css/fontfacesetloadevent.rs
+@@ -0,0 +1,110 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The event of a `FontFaceSet` for `loading`, `loadingdone` and
++//! `loadingerror`: it carries the font faces concerned.
++//! <https://drafts.csswg.org/css-font-loading/#fontfacesetloadevent>
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::{HandleObject, MutableHandleValue};
++use script_bindings::inheritance::Castable;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
++use crate::dom::bindings::codegen::Bindings::FontFaceSetBinding::{
++    FontFaceSetLoadEventInit, FontFaceSetLoadEventMethods,
++};
++use crate::dom::bindings::frozenarray::CachedFrozenArray;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::event::Event;
++use crate::dom::fontface::FontFace;
++use crate::dom::types::Window;
++
++#[dom_struct]
++pub(crate) struct FontFaceSetLoadEvent {
++    event: Event,
++    /// <https://drafts.csswg.org/css-font-loading/#dom-fontfacesetloadevent-fontfaces>
++    font_faces: Vec<Dom<FontFace>>,
++    #[ignore_malloc_size_of = "mozjs"]
++    frozen_font_faces: CachedFrozenArray,
++}
++
++impl FontFaceSetLoadEvent {
++    fn new_inherited(font_faces: &[DomRoot<FontFace>]) -> Self {
++        Self {
++            event: Event::new_inherited(),
++            font_faces: font_faces
++                .iter()
++                .map(|font_face| Dom::from_ref(&**font_face))
++                .collect(),
++            frozen_font_faces: CachedFrozenArray::new(),
++        }
++    }
++
++    /// An event that does not bubble and cannot be cancelled, as the ones of a
++    /// `FontFaceSet` are.
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        type_: Atom,
++        bubbles: bool,
++        cancelable: bool,
++        font_faces: &[DomRoot<FontFace>],
++    ) -> DomRoot<Self> {
++        let event = reflect_dom_object_with_proto(
++            cx,
++            Box::new(Self::new_inherited(font_faces)),
++            window,
++            proto,
++        );
++        event
++            .upcast::<Event>()
++            .init_event(type_, bubbles, cancelable);
++        event
++    }
++}
++
++impl FontFaceSetLoadEventMethods<crate::DomTypeHolder> for FontFaceSetLoadEvent {
++    /// <https://drafts.csswg.org/css-font-loading/#dom-fontfacesetloadevent-fontfacesetloadevent>
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        type_: DOMString,
++        init: &FontFaceSetLoadEventInit,
++    ) -> DomRoot<Self> {
++        Self::new(
++            cx,
++            window,
++            proto,
++            Atom::from(type_),
++            init.parent.bubbles,
++            init.parent.cancelable,
++            &init.fontfaces,
++        )
++    }
++
++    /// <https://drafts.csswg.org/css-font-loading/#dom-fontfacesetloadevent-fontfaces>
++    fn Fontfaces(&self, cx: &mut JSContext, retval: MutableHandleValue) {
++        self.frozen_font_faces.get_or_init(
++            cx,
++            || {
++                self.font_faces
++                    .iter()
++                    .map(|font_face| DomRoot::from_ref(&**font_face))
++                    .collect()
++            },
++            retval,
++        );
++    }
++
++    /// <https://dom.spec.whatwg.org/#dom-event-istrusted>
++    fn IsTrusted(&self) -> bool {
++        self.event.IsTrusted()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/fontfaceset.rs b/servo-script/dom/css/fontfaceset.rs
+--- a/servo-script/dom/css/fontfaceset.rs
++++ b/servo-script/dom/css/fontfaceset.rs
+@@ -26,7 +26,16 @@
+ use style_traits::ParsingMode;
+ 
+ use crate::css::css::parser_context_for_document;
+-use crate::dom::bindings::codegen::Bindings::FontFaceSetBinding::FontFaceSetMethods;
++use std::cell::Cell;
++
++use script_bindings::inheritance::Castable;
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::codegen::Bindings::FontFaceSetBinding::{
++    FontFaceSetLoadStatus, FontFaceSetMethods,
++};
++use crate::dom::css::fontfacesetloadevent::FontFaceSetLoadEvent;
++use crate::dom::event::Event;
+ use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+ use crate::dom::bindings::error::{Error, Fallible};
+ use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
+@@ -52,6 +61,16 @@
+     promise: DomRefCell<TracedPromise>,
+ 
+     set_entries: DomRefCell<Vec<Dom<FontFace>>>,
++
++    /// (kweb) <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-status>
++    #[ignore_malloc_size_of = "a keyword"]
++    status: Cell<FontFaceSetLoadStatus>,
++
++    /// (kweb) <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-loadedfonts-slot>
++    loaded_fonts: DomRefCell<Vec<Dom<FontFace>>>,
++
++    /// (kweb) <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-failedfonts-slot>
++    failed_fonts: DomRefCell<Vec<Dom<FontFace>>>,
+ }
+ 
+ impl FontFaceSet {
+@@ -60,6 +79,9 @@
+             target: EventTarget::new_inherited(),
+             promise: DomRefCell::new(promise.to_traced()),
+             set_entries: Default::default(),
++            status: Cell::new(FontFaceSetLoadStatus::Loaded),
++            loaded_fonts: Default::default(),
++            failed_fonts: Default::default(),
+         }
+     }
+ 
+@@ -82,7 +104,11 @@
+             FontFaceLoadStatus::Loading => {
+                 self.switch_to_loading(cx);
+             },
++            FontFaceLoadStatus::Error => {
++                self.failed_fonts.borrow_mut().push(Dom::from_ref(font_face));
++            },
+             FontFaceLoadStatus::Loaded => {
++                self.loaded_fonts.borrow_mut().push(Dom::from_ref(font_face));
+                 let Some(window) = DomRoot::downcast::<Window>(self.global()) else {
+                     return;
+                 };
+@@ -106,9 +132,62 @@
+             return false;
+         }
+         promise.resolve_native(cx, self);
++        drop(promise);
++        self.switch_to_loaded(cx);
+         true
+     }
+ 
++    /// (kweb) Queue a task that fires a font load event at this set.
++    fn queue_font_load_event(&self, name: &'static str, font_faces: Vec<DomRoot<FontFace>>) {
++        let this = Trusted::new(self);
++        let font_faces: Vec<_> = font_faces
++            .iter()
++            .map(|font_face| Trusted::new(&**font_face))
++            .collect();
++        self.global()
++            .task_manager()
++            .font_loading_task_source()
++            .queue(task!(fire_font_load_event: move |cx| {
++                let this = this.root();
++                let Some(window) = DomRoot::downcast::<Window>(this.global()) else {
++                    return;
++                };
++                let font_faces: Vec<_> = font_faces.iter().map(|font_face| font_face.root()).collect();
++                let event = FontFaceSetLoadEvent::new(
++                    cx,
++                    &window,
++                    None,
++                    Atom::from(name),
++                    false,
++                    false,
++                    &font_faces,
++                );
++                event.upcast::<Event>().fire(cx, this.upcast::<EventTarget>());
++            }));
++    }
++
++    /// (kweb) The second half of
++    /// <https://drafts.csswg.org/css-font-loading/#switch-the-fontfaceset-to-loaded>,
++    /// when the ready promise has been fulfilled: the events for what was loaded.
++    fn switch_to_loaded(&self, _cx: &mut JSContext) {
++        if self.status.get() != FontFaceSetLoadStatus::Loading {
++            return;
++        }
++        self.status.set(FontFaceSetLoadStatus::Loaded);
++        let take = |list: &DomRefCell<Vec<Dom<FontFace>>>| -> Vec<DomRoot<FontFace>> {
++            list.borrow_mut()
++                .drain(..)
++                .map(|font_face| DomRoot::from_ref(&*font_face))
++                .collect()
++        };
++        let loaded_fonts = take(&self.loaded_fonts);
++        let failed_fonts = take(&self.failed_fonts);
++        self.queue_font_load_event("loadingdone", loaded_fonts);
++        if !failed_fonts.is_empty() {
++            self.queue_font_load_event("loadingerror", failed_fonts);
++        }
++    }
++
+     pub(crate) fn waiting_to_fullfill_promise(&self) -> bool {
+         !self.promise.borrow().is_fulfilled()
+     }
+@@ -136,7 +215,8 @@
+         // Note: This is self.
+ 
+         // Step 2. Set the status attribute of font face set to "loading".
+-        // TODO: Implement the FontFaceSet status attribute.
++        let was_loading = self.status.get() == FontFaceSetLoadStatus::Loading;
++        self.status.set(FontFaceSetLoadStatus::Loading);
+ 
+         // Step 3. If font face set’s [[ReadyPromise]] slot currently holds a fulfilled
+         // promise, replace it with a fresh pending promise.
+@@ -146,7 +226,9 @@
+         }
+ 
+         // Step 4. Queue a task to fire a font load event named loading at font face set.
+-        // TODO: Implement support for font loading events.
++        if !was_loading {
++            self.queue_font_load_event("loading", vec![]);
++        }
+     }
+ 
+     /// Runs the CSS cascade to ensure that new `@font-face` rules have
+@@ -275,6 +357,18 @@
+ 
+ impl FontFaceSetMethods<crate::DomTypeHolder> for FontFaceSet {
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-ready>
++    /// (kweb) <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-status>
++    fn Status(&self) -> FontFaceSetLoadStatus {
++        self.status.get()
++    }
++
++    // <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-onloading>
++    event_handler!(loading, GetOnloading, SetOnloading);
++    // <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-onloadingdone>
++    event_handler!(loadingdone, GetOnloadingdone, SetOnloadingdone);
++    // <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-onloadingerror>
++    event_handler!(loadingerror, GetOnloadingerror, SetOnloadingerror);
++
+     fn Ready(&self, cx: &mut JSContext) -> RootedPromise {
+         if self.promise.borrow().is_fulfilled() {
+             // There may be pending style changes that cause new web fonts to start loading,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/mod.rs b/servo-script/dom/css/mod.rs
 --- a/servo-script/dom/css/mod.rs
 +++ b/servo-script/dom/css/mod.rs
@@ -7112,7 +7503,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod csslayerblockrule;
  pub(crate) mod csslayerstatementrule;
  pub(crate) mod cssmediarule;
-@@ -21,10 +28,39 @@
+@@ -21,13 +28,43 @@
  pub(crate) mod csspropertyrule;
  pub(crate) mod cssrule;
  pub(crate) mod cssrulelist;
@@ -7152,6 +7543,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod csssupportsrule;
  pub(crate) mod fontface;
  pub(crate) mod fontfaceset;
++pub(crate) mod fontfacesetloadevent;
+ pub(crate) mod stylepropertymapreadonly;
+ pub(crate) mod stylesheet;
+ pub(crate) mod stylesheetcontentscache;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/stylepropertymapreadonly.rs b/servo-script/dom/css/stylepropertymapreadonly.rs
 --- a/servo-script/dom/css/stylepropertymapreadonly.rs
 +++ b/servo-script/dom/css/stylepropertymapreadonly.rs
@@ -18021,6 +18416,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/svg_font.rs b/servo-script/event_loop/svg_font.rs
+--- a/servo-script/event_loop/svg_font.rs
++++ b/servo-script/event_loop/svg_font.rs
+@@ -125,6 +125,10 @@
+         variation_settings,
+         synthesis_weight: FontSynthesis::Auto,
+         optical_sizing: FontOpticalSizing::Auto,
++        synthesis_style: style::values::computed::FontSynthesisStyle::Auto,
++        synthesis_small_caps: FontSynthesis::Auto,
++        size_adjust: None,
++        synthesized_caps: false,
+     }
+ }
+ 
+@@ -138,6 +142,10 @@
+         variation_settings: vec![],
+         synthesis_weight: FontSynthesis::Auto,
+         optical_sizing: FontOpticalSizing::Auto,
++        synthesis_style: style::values::computed::FontSynthesisStyle::Auto,
++        synthesis_small_caps: FontSynthesis::Auto,
++        size_adjust: None,
++        synthesized_caps: false,
+     }
+ }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/timers.rs b/servo-script/event_loop/timers.rs
 --- a/servo-script/event_loop/timers.rs
 +++ b/servo-script/event_loop/timers.rs

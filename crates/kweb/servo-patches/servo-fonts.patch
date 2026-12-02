@@ -1,0 +1,560 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/font_context.rs b/servo-fonts/font_context.rs
+--- a/servo-fonts/font_context.rs
++++ b/servo-fonts/font_context.rs
+@@ -14,8 +14,8 @@
+ use content_security_policy::Violation;
+ use fonts_traits::{
+     CSSFontFaceDescriptors, FontDescriptor, FontFaceRuleInfo, FontIdentifier, FontTemplate,
+-    FontTemplateRef, FontTemplateRefMethods, StylesheetWebFontLoadFinishedCallback,
+-    WebFontLoadEvent, WebFontSetDifference,
++    FontTemplateRef, FontTemplateRefMethods, SizeAdjustBasis,
++    StylesheetWebFontLoadFinishedCallback, WebFontLoadEvent, WebFontSetDifference,
+ };
+ use log::{debug, trace};
+ use malloc_size_of::MallocSizeOf;
+@@ -46,7 +46,7 @@
+ use style::shared_lock::StylesheetGuards;
+ use style::stylesheets::{FontFaceRule, LockedFontFaceRule, Origin};
+ use style::stylist::Stylist;
+-use style::values::computed::FontVariantAlternates;
++use style::values::computed::{FontSynthesis, FontVariantAlternates};
+ use style::values::computed::font::{FamilyName, FontFamilyNameSyntax, SingleFontFamily};
+ use style::values::specified::font::VariantAlternates;
+ use url::Url;
+@@ -245,25 +245,98 @@
+         font_template: FontTemplateRef,
+         font_descriptor: &FontDescriptor,
+     ) -> Option<FontRef> {
++        let font_descriptor = self.descriptor_with_adjusted_size(&font_template, font_descriptor);
+         self.get_font_maybe_synthesizing_small_caps(
+             font_template,
+-            font_descriptor,
++            &font_descriptor,
+             true, /* synthesize_small_caps */
+         )
+     }
+ 
++    /// (kweb) The descriptor that a font of this template is made with: the size is
++    /// the one that `size-adjust` of the `@font-face` rule and `font-size-adjust` of
++    /// the element give.
++    ///
++    /// <https://drafts.csswg.org/css-fonts-5/#size-adjust-desc>
++    /// <https://drafts.csswg.org/css-fonts-5/#font-size-adjust-prop>
++    fn descriptor_with_adjusted_size(
++        &self,
++        font_template: &FontTemplateRef,
++        font_descriptor: &FontDescriptor,
++    ) -> FontDescriptor {
++        let mut adjusted = font_descriptor.clone();
++        adjusted.size_adjust = None;
++
++        let scale_of_face = font_template
++            .font_face_rule()
++            .and_then(|rule| {
++                rule.descriptors
++                    .size_adjust
++                    .as_ref()
++                    .and_then(|scale| scale.0.get())
++            });
++        if let Some(scale) = scale_of_face &&
++            scale.is_finite() &&
++            scale >= 0.0
++        {
++            adjusted.pt_size = adjusted.pt_size.scale_by(scale);
++        }
++
++        // > used font size = font size × (font-size-adjust ÷ the font's own value of
++        // > the measure)
++        let Some(size_adjust) = font_descriptor.size_adjust else {
++            return adjusted;
++        };
++        let size = adjusted.pt_size;
++        if size <= Au(0) {
++            return adjusted;
++        }
++        let Some(unadjusted_font) = self.get_font_maybe_synthesizing_small_caps(
++            font_template.clone(),
++            &adjusted,
++            true, /* synthesize_small_caps */
++        ) else {
++            return adjusted;
++        };
++        let metrics = unadjusted_font.metrics();
++        let measure = match size_adjust.basis {
++            SizeAdjustBasis::ExHeight => Some(metrics.x_height),
++            SizeAdjustBasis::CapHeight => unadjusted_font.cap_height().or(Some(metrics.ascent)),
++            SizeAdjustBasis::ChWidth => metrics.zero_horizontal_advance,
++            SizeAdjustBasis::IcWidth | SizeAdjustBasis::IcHeight => {
++                metrics.ic_horizontal_advance
++            },
++        };
++        let Some(measure) = measure.filter(|measure| *measure > Au(0)) else {
++            return adjusted;
++        };
++        let own_ratio = measure.to_f32_px() / size.to_f32_px();
++        let scale = size_adjust.ratio() / own_ratio;
++        if scale.is_finite() && scale >= 0.0 {
++            adjusted.pt_size = size.scale_by(scale);
++        }
++        adjusted
++    }
++
+     fn get_font_maybe_synthesizing_small_caps(
+         &self,
+         font_template: FontTemplateRef,
+         font_descriptor: &FontDescriptor,
+         synthesize_small_caps: bool,
+     ) -> Option<FontRef> {
+-        // TODO: (Bug #3463): Currently we only support fake small-caps
+-        // painting. We should also support true small-caps (where the
+-        // font supports it) in the future.
++        // (kweb) The smaller font that stands in for small capitals where the font has
++        // none of its own (`Font::caps` decides whether it is used). It is not made
++        // where `font-synthesis-small-caps` forbids it, and not for titling capitals,
++        // which nothing stands in for.
++        let may_need_smaller_font = !matches!(
++            font_descriptor.variant,
++            FontVariantCaps::Normal | FontVariantCaps::TitlingCaps
++        ) && font_descriptor.synthesis_small_caps == FontSynthesis::Auto &&
++            !font_descriptor.synthesized_caps;
+         let synthesized_small_caps_font =
+-            if font_descriptor.variant == FontVariantCaps::SmallCaps && synthesize_small_caps {
++            if may_need_smaller_font && synthesize_small_caps {
+                 let mut small_caps_descriptor = font_descriptor.clone();
++                small_caps_descriptor.synthesized_caps = true;
+                 small_caps_descriptor.pt_size =
+                     font_descriptor.pt_size.scale_by(SMALL_CAPS_SCALE_FACTOR);
+                 self.get_font_maybe_synthesizing_small_caps(
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/font.rs b/servo-fonts/font.rs
+--- a/servo-fonts/font.rs
++++ b/servo-fonts/font.rs
+@@ -23,6 +23,8 @@
+ use parking_lot::RwLock;
+ use read_fonts::collections::int_set::Domain;
+ use read_fonts::tables::fvar::Fvar;
++use read_fonts::tables::gsub::Gsub;
++use read_fonts::tables::head::Head;
+ use read_fonts::tables::name::Name as NameTable;
+ use read_fonts::tables::os2::{Os2, SelectionFlags};
+ use read_fonts::types::Tag;
+@@ -42,8 +44,8 @@
+     FamilyName, FontFamilyNameSyntax, GenericFontFamily, SingleFontFamily,
+ };
+ use style::values::computed::{
+-    FontFeatureSettings, FontStyle, FontSynthesis, FontVariantEastAsian, FontVariantLigatures,
+-    FontVariantNumeric, FontWeight, FontWidth,
++    FontFeatureSettings, FontStyle, FontSynthesis, FontSynthesisStyle, FontVariantEastAsian,
++    FontVariantEmoji, FontVariantLigatures, FontVariantNumeric, FontWeight, FontWidth,
+ };
+ use unicode_script::Script;
+ use webrender_api::{
+@@ -62,6 +64,8 @@
+ 
+ pub(crate) const AFRC: Tag = Tag::new(b"afrc");
+ pub(crate) const BASE: Tag = Tag::new(b"BASE");
++pub(crate) const C2PC: Tag = Tag::new(b"c2pc");
++pub(crate) const C2SC: Tag = Tag::new(b"c2sc");
+ pub(crate) const CALT: Tag = Tag::new(b"calt");
+ pub(crate) const CBDT: Tag = Tag::new(b"CBDT");
+ pub(crate) const CLIG: Tag = Tag::new(b"clig");
+@@ -73,6 +77,7 @@
+ pub(crate) const FWID: Tag = Tag::new(b"fwid");
+ pub(crate) const GPOS: Tag = Tag::new(b"GPOS");
+ pub(crate) const GSUB: Tag = Tag::new(b"GSUB");
++pub(crate) const HEAD: Tag = Tag::new(b"head");
+ pub(crate) const HIST: Tag = Tag::new(b"hist");
+ pub(crate) const HLIG: Tag = Tag::new(b"hlig");
+ pub(crate) const ITAL: Tag = Tag::new(b"ital");
+@@ -88,18 +93,23 @@
+ pub(crate) const ONUM: Tag = Tag::new(b"onum");
+ pub(crate) const ORNM: Tag = Tag::new(b"ornm");
+ pub(crate) const ORDN: Tag = Tag::new(b"ordn");
++pub(crate) const OS_2: Tag = Tag::new(b"OS/2");
++pub(crate) const PCAP: Tag = Tag::new(b"pcap");
+ pub(crate) const PNUM: Tag = Tag::new(b"pnum");
+ pub(crate) const PWID: Tag = Tag::new(b"pwid");
+ pub(crate) const RUBY: Tag = Tag::new(b"ruby");
+ pub(crate) const SALT: Tag = Tag::new(b"salt");
+ pub(crate) const SBIX: Tag = Tag::new(b"sbix");
+ pub(crate) const SLNT: Tag = Tag::new(b"slnt");
++pub(crate) const SMCP: Tag = Tag::new(b"smcp");
+ pub(crate) const SMPL: Tag = Tag::new(b"smpl");
+ pub(crate) const SUBS: Tag = Tag::new(b"subs");
+ pub(crate) const SUPS: Tag = Tag::new(b"sups");
+ pub(crate) const SWSH: Tag = Tag::new(b"swsh");
++pub(crate) const TITL: Tag = Tag::new(b"titl");
+ pub(crate) const TNUM: Tag = Tag::new(b"tnum");
+ pub(crate) const TRAD: Tag = Tag::new(b"trad");
++pub(crate) const UNIC: Tag = Tag::new(b"unic");
+ pub(crate) const ZERO: Tag = Tag::new(b"zero");
+ 
+ pub const LAST_RESORT_GLYPH_ADVANCE: FractionalPixel = 10.0;
+@@ -313,6 +323,42 @@
+     /// This is the name as it is declared in the `name` table, *not* the name provided by the system
+     /// font service.
+     family_name: OnceLock<Result<Atom, NoUsableFamilyName>>,
++
++    /// (kweb) How this font does `font-variant-caps`: with features of its own, with
++    /// the smaller font, or not at all.
++    caps: OnceLock<CapsUse>,
++
++    /// (kweb) Whether the glyphs of this font are slanted in drawing, for a style that
++    /// is italic or oblique where the family has no such face.
++    synthetic_oblique: bool,
++}
++
++/// (kweb) How a font does `font-variant-caps`.
++#[derive(Clone, Debug, PartialEq)]
++pub(crate) enum CapsUse {
++    /// Nothing is done: the value is `normal`, or the font cannot do it and nothing
++    /// may be made up.
++    None,
++    /// The font has the features; they are switched on in shaping.
++    Features(&'static [Tag]),
++    /// Capitals of a smaller size stand in: for the small letters, the capital
++    /// letters, or both.
++    Synthesized { small: bool, capital: bool },
++    /// This is that smaller font.
++    SmallerFont,
++}
++
++/// (kweb) The capital letter that stands in for a small letter in small capitals, if
++/// there is exactly one.
++pub(crate) fn capital_of(character: char) -> Option<char> {
++    if !character.is_lowercase() {
++        return None;
++    }
++    let mut capitals = character.to_uppercase();
++    match (capitals.next(), capitals.next()) {
++        (Some(capital), None) if capital != character => Some(capital),
++        _ => None,
++    }
+ }
+ 
+ /// An error indicating that the `name` table contained no usable family names.
+@@ -369,6 +415,23 @@
+         )?;
+         let variation_axes = VariationAxes::from_platform_font(&handle);
+ 
++        // (kweb) A style that is italic or oblique, on a face that is upright and has
++        // no axis for it: the glyphs are slanted in drawing, unless
++        // `font-synthesis-style` forbids it.
++        let synthetic_oblique = descriptor.style != FontStyle::NORMAL &&
++            match descriptor.synthesis_style {
++                FontSynthesisStyle::Auto => true,
++                FontSynthesisStyle::None => false,
++                FontSynthesisStyle::ObliqueOnly => descriptor.style != FontStyle::ITALIC,
++            } &&
++            {
++                let template_descriptor = template.descriptor();
++                template_descriptor.style.0 == FontStyle::NORMAL &&
++                    template_descriptor.style.1 == FontStyle::NORMAL
++            } &&
++            !(servo_config::pref!(layout_css_font_variations_enabled) &&
++                variation_axes.intersects(VariationAxes::ITAL | VariationAxes::SLNT));
++
+         // Compute and apply the OpenType variations
+         let handle = if servo_config::pref!(layout_css_font_variations_enabled) &&
+             variation_axes.contains(VariationAxes::IS_VARIABLE)
+@@ -394,6 +457,8 @@
+             has_color_bitmap_or_colr_table: OnceLock::new(),
+             can_do_fast_shaping: OnceLock::new(),
+             family_name: Default::default(),
++            caps: OnceLock::new(),
++            synthetic_oblique,
+         })
+     }
+ 
+@@ -407,7 +472,96 @@
+     }
+ 
+     pub(crate) fn webrender_font_instance_flags(&self) -> FontInstanceFlags {
+-        self.handle.webrender_font_instance_flags()
++        let mut flags = self.handle.webrender_font_instance_flags();
++        // (A font of colour pictures, such as one of emoji, is not slanted.)
++        if self.synthetic_oblique && !self.has_color_bitmap_or_colr_table() {
++            flags |= paint_api::SYNTHETIC_OBLIQUE;
++        }
++        flags
++    }
++
++    /// (kweb) Whether the font has a feature for substitutions (in `GSUB`) of this name.
++    fn has_substitution_feature(&self, tag: Tag) -> bool {
++        let Some(table) = self.table_for_tag(GSUB) else {
++            return false;
++        };
++        let Ok(gsub) = table.parse_as_specific_table::<Gsub<'_>>() else {
++            return false;
++        };
++        gsub.feature_list().is_ok_and(|features| {
++            features
++                .feature_records()
++                .iter()
++                .any(|record| record.feature_tag() == tag)
++        })
++    }
++
++    /// (kweb) How this font does the `font-variant-caps` of its descriptor.
++    /// <https://drafts.csswg.org/css-fonts-4/#font-variant-caps-prop>
++    pub(crate) fn caps(&self) -> &CapsUse {
++        self.caps.get_or_init(|| {
++            if self.descriptor.synthesized_caps {
++                return CapsUse::SmallerFont;
++            }
++            let may_synthesize = self.synthesized_small_caps.is_some();
++            let synthesized = |small, capital| {
++                if may_synthesize {
++                    CapsUse::Synthesized { small, capital }
++                } else {
++                    CapsUse::None
++                }
++            };
++            let has = |tag| self.has_substitution_feature(tag);
++            match self.descriptor.variant {
++                font_variant_caps::T::Normal => CapsUse::None,
++                font_variant_caps::T::SmallCaps if has(SMCP) => CapsUse::Features(&[SMCP]),
++                font_variant_caps::T::SmallCaps => synthesized(true, false),
++                font_variant_caps::T::AllSmallCaps if has(SMCP) && has(C2SC) => {
++                    CapsUse::Features(&[C2SC, SMCP])
++                },
++                font_variant_caps::T::AllSmallCaps => synthesized(true, true),
++                // > If petite capitals are not available for a given font, user agents
++                // > must display them as small capitals.
++                font_variant_caps::T::PetiteCaps if has(PCAP) => CapsUse::Features(&[PCAP]),
++                font_variant_caps::T::PetiteCaps if has(SMCP) => CapsUse::Features(&[SMCP]),
++                font_variant_caps::T::PetiteCaps => synthesized(true, false),
++                font_variant_caps::T::AllPetiteCaps if has(PCAP) && has(C2PC) => {
++                    CapsUse::Features(&[C2PC, PCAP])
++                },
++                font_variant_caps::T::AllPetiteCaps if has(SMCP) && has(C2SC) => {
++                    CapsUse::Features(&[C2SC, SMCP])
++                },
++                font_variant_caps::T::AllPetiteCaps => synthesized(true, true),
++                // Small capitals for the capital letters, the small letters as they are.
++                font_variant_caps::T::Unicase if has(UNIC) => CapsUse::Features(&[UNIC]),
++                font_variant_caps::T::Unicase => synthesized(false, true),
++                // Nothing stands in for titling capitals.
++                font_variant_caps::T::TitlingCaps if has(TITL) => CapsUse::Features(&[TITL]),
++                font_variant_caps::T::TitlingCaps => CapsUse::None,
++            }
++        })
++    }
++
++    /// (kweb) The height of the capital letters of this font, from its `OS/2` table.
++    pub(crate) fn cap_height(&self) -> Option<Au> {
++        let os2 = self.table_for_tag(OS_2)?;
++        let cap_height = os2
++            .parse_as_specific_table::<Os2<'_>>()
++            .ok()?
++            .s_cap_height()?;
++        let head = self.table_for_tag(HEAD)?;
++        let units_per_em = head
++            .parse_as_specific_table::<Head<'_>>()
++            .ok()?
++            .units_per_em();
++        if cap_height <= 0 || units_per_em == 0 {
++            return None;
++        }
++        Some(
++            self.descriptor
++                .pt_size
++                .scale_by(cap_height as f32 / units_per_em as f32),
++        )
+     }
+ 
+     pub(crate) fn webrender_font_instance_platform_options(&self) -> FontInstancePlatformOptions {
+@@ -522,9 +676,16 @@
+ impl Font {
+     #[servo_tracing::instrument(name = "Font::shape_text", skip_all)]
+     pub fn shape_text(&self, text: &str, options: &ShapingOptions) -> Arc<ShapedText> {
+-        let font_features =
+-            compute_used_font_features(options, self.template.borrow().font_face_rule.as_deref())
+-                .collect();
++        let caps_features: &[Tag] = match self.caps() {
++            CapsUse::Features(features) => features,
++            _ => &[],
++        };
++        let font_features = compute_used_font_features(
++            options,
++            self.template.borrow().font_face_rule.as_deref(),
++            caps_features,
++        )
++        .collect();
+         let lookup_key = ShapeCacheEntry {
+             text: text.to_owned(),
+             letter_spacing: options.letter_spacing,
+@@ -629,18 +790,15 @@
+                 return *glyph;
+             }
+         }
+-        let codepoint = match self.descriptor.variant {
+-            font_variant_caps::T::SmallCaps => codepoint.to_ascii_uppercase(),
+-            font_variant_caps::T::Normal => codepoint,
+-            // The other values are behind `layout.css.font-variant-caps.all-values.enabled`
+-            // which Servo does not enable, so they are never parsed.
+-            font_variant_caps::T::AllSmallCaps |
+-            font_variant_caps::T::PetiteCaps |
+-            font_variant_caps::T::AllPetiteCaps |
+-            font_variant_caps::T::Unicase |
+-            font_variant_caps::T::TitlingCaps => unreachable!(),
++        // (kweb) Only the smaller font that stands in for small capitals shows a small
++        // letter as its capital; a font that has small capitals of its own, or may
++        // not make them up, keeps the letter.
++        let shown = if self.descriptor.synthesized_caps {
++            capital_of(codepoint).unwrap_or(codepoint)
++        } else {
++            codepoint
+         };
+-        let glyph_index = self.handle.glyph_index(codepoint);
++        let glyph_index = self.handle.glyph_index(shown);
+ 
+         let mut cache = self.cached_shape_data.write();
+         cache.glyph_indices.insert(codepoint, glyph_index);
+@@ -802,6 +960,10 @@
+     /// It's unclear if this is the right thing to do. Perhaps fallbacks should
+     /// always be stored here as it's quite likely that they will be used again.
+     fallbacks: RwLock<HashMap<FallbackKey, FontRef>>,
++    /// (kweb) `font-variant-emoji`: whether a character that can be shown either way
++    /// is shown as text or as an emoji.
++    #[ignore_malloc_size_of = "a keyword"]
++    variant_emoji: FontVariantEmoji,
+ }
+ 
+ impl FontGroup {
+@@ -817,6 +979,7 @@
+             descriptor,
+             families,
+             fallbacks: Default::default(),
++            variant_emoji: style.font_variant_emoji,
+         }
+     }
+ 
+@@ -839,12 +1002,18 @@
+             _ => codepoint,
+         };
+ 
+-        let options = FallbackFontSelectionOptions::new(codepoint, next_codepoint, language);
++        let mut options = FallbackFontSelectionOptions::new(codepoint, next_codepoint, language);
++        options.apply_font_variant_emoji(next_codepoint, self.variant_emoji);
+ 
+-        let should_look_for_small_caps = self.descriptor.variant == font_variant_caps::T::SmallCaps &&
+-            options.character.is_ascii_lowercase();
++        // (kweb) A font that makes up small capitals hands the letters concerned to
++        // its smaller font.
++        let is_small_letter = capital_of(options.character).is_some();
++        let is_capital_letter = options.character.is_uppercase();
+         let font_or_synthesized_small_caps = |font: FontRef| {
+-            if should_look_for_small_caps && font.synthesized_small_caps.is_some() {
++            if let CapsUse::Synthesized { small, capital } = *font.caps() &&
++                ((small && is_small_letter) || (capital && is_capital_letter)) &&
++                font.synthesized_small_caps.is_some()
++            {
+                 return font.synthesized_small_caps.clone();
+             }
+             Some(font)
+@@ -889,11 +1058,11 @@
+             &char_in_template,
+             &font_has_glyph_and_presentation,
+         ) {
+-            let fallback = font_or_synthesized_small_caps(font);
+-            if let Some(fallback) = fallback.clone() {
+-                self.fallbacks.write().insert(fallback_key, fallback);
+-            }
+-            return fallback;
++            // (kweb) The font itself is remembered, not the smaller one that stands in
++            // for its small capitals: that one used to be handed out for the capital
++            // letters after it, which came out small as well.
++            self.fallbacks.write().insert(fallback_key, font.clone());
++            return font_or_synthesized_small_caps(font);
+         }
+ 
+         let first_font = self.first(font_context);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/lib.rs b/servo-fonts/lib.rs
+--- a/servo-fonts/lib.rs
++++ b/servo-fonts/lib.rs
+@@ -93,6 +93,34 @@
+             language,
+         }
+     }
++
++    /// (kweb) `font-variant-emoji`: `text` and `emoji` show a character that has both
++    /// forms as if the selector for that form came after it. A selector that is in
++    /// the text goes first, and `normal` and `unicode` leave it to the character.
++    /// <https://drafts.csswg.org/css-fonts-4/#font-variant-emoji-prop>
++    pub(crate) fn apply_font_variant_emoji(
++        &mut self,
++        next_character: Option<char>,
++        variant: style::values::computed::FontVariantEmoji,
++    ) {
++        use style::values::computed::FontVariantEmoji;
++        let has_selector = next_character.is_some_and(|next_character| {
++            emoji::is_emoji_presentation_selector(next_character) ||
++                emoji::is_text_presentation_selector(next_character)
++        });
++        if has_selector || !self.character.is_emoji_char() {
++            return;
++        }
++        match variant {
++            FontVariantEmoji::Text => {
++                self.presentation_preference = EmojiPresentationPreference::Text
++            },
++            FontVariantEmoji::Emoji => {
++                self.presentation_preference = EmojiPresentationPreference::Emoji
++            },
++            FontVariantEmoji::Normal | FontVariantEmoji::Unicode => {},
++        }
++    }
+ }
+ 
+ pub(crate) fn float_to_fixed(before: usize, f: f64) -> i32 {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/shapers/mod.rs b/servo-fonts/shapers/mod.rs
+--- a/servo-fonts/shapers/mod.rs
++++ b/servo-fonts/shapers/mod.rs
+@@ -78,6 +78,7 @@
+ pub(crate) fn compute_used_font_features(
+     options: &ShapingOptions,
+     font_face_rule: Option<&FontFaceRuleInfo>,
++    caps_features: &[Tag],
+ ) -> impl Iterator<Item = (Tag, u32)> {
+     let mut features = FxHashMap::default();
+ 
+@@ -235,6 +236,11 @@
+         }
+     }
+ 
++    // (kweb) `font-variant-caps`, where the font has the features for it.
++    for tag in caps_features {
++        add_feature(*tag, 1);
++    }
++
+     match options.position {
+         FontVariantPosition::Normal => {},
+         FontVariantPosition::Sub => add_feature(SUBS, 1),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/tests/font_context.rs b/servo-fonts/tests/font_context.rs
+--- a/servo-fonts/tests/font_context.rs
++++ b/servo-fonts/tests/font_context.rs
+@@ -337,6 +337,10 @@
+             variation_settings: vec![],
+             synthesis_weight: FontSynthesis::Auto,
+             optical_sizing: FontOpticalSizing::Auto,
++            synthesis_style: style::values::computed::FontSynthesisStyle::Auto,
++            synthesis_small_caps: FontSynthesis::Auto,
++            size_adjust: None,
++            synthesized_caps: false,
+         };
+ 
+         let family = SingleFontFamily::FamilyName(FamilyName {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/tests/font.rs b/servo-fonts/tests/font.rs
+--- a/servo-fonts/tests/font.rs
++++ b/servo-fonts/tests/font.rs
+@@ -46,6 +46,10 @@
+         variation_settings: vec![],
+         synthesis_weight: FontSynthesis::Auto,
+         optical_sizing: FontOpticalSizing::Auto,
++        synthesis_style: style::values::computed::FontSynthesisStyle::Auto,
++        synthesis_small_caps: FontSynthesis::Auto,
++        size_adjust: None,
++        synthesized_caps: false,
+     };
+     Font::new(FontTemplateRef::new(template), descriptor, Some(data), None).unwrap()
+ }

@@ -442,6 +442,66 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
  affects = "layout"
+@@ -1421,10 +1432,10 @@
+ type = "PositionOrAuto"
+ initial = "computed::PositionOrAuto::auto()"
+ struct = "box"
+-engine = "gecko"
++servo_pref = "layout.css.motion-path.enabled"
+ flags = "CAN_ANIMATE_ON_COMPOSITOR SCROLL_LINKED_EFFECTIVE"
+ spec = "https://drafts.fxtf.org/motion-1/#offset-anchor-property"
+-servo_restyle_damage = "rebuild_box"
++servo_restyle_damage = "recalculate_overflow"
+ boxed = true
+ affects = "overflow"
+ 
+@@ -1432,10 +1443,10 @@
+ type = "LengthPercentage"
+ initial = "computed::LengthPercentage::zero()"
+ struct = "box"
+-engine = "gecko"
++servo_pref = "layout.css.motion-path.enabled"
+ flags = "CAN_ANIMATE_ON_COMPOSITOR SCROLL_LINKED_EFFECTIVE"
+ spec = "https://drafts.fxtf.org/motion-1/#offset-distance-property"
+-servo_restyle_damage = "rebuild_box"
++servo_restyle_damage = "recalculate_overflow"
+ affects = "overflow"
+ 
+ [offset-path]
+@@ -1445,17 +1456,17 @@
+ servo_pref = "layout.css.motion-path.enabled"
+ flags = "CAN_ANIMATE_ON_COMPOSITOR SCROLL_LINKED_EFFECTIVE"
+ spec = "https://drafts.fxtf.org/motion-1/#offset-path-property"
+-servo_restyle_damage = "rebuild_box"
++servo_restyle_damage = "recalculate_overflow"
+ affects = "overflow"
+ 
+ [offset-position]
+ type = "OffsetPosition"
+ initial = "computed::OffsetPosition::normal()"
+ struct = "box"
+-engine = "gecko"
++servo_pref = "layout.css.motion-path.enabled"
+ flags = "CAN_ANIMATE_ON_COMPOSITOR SCROLL_LINKED_EFFECTIVE"
+ spec = "https://drafts.fxtf.org/motion-1/#offset-position-property"
+-servo_restyle_damage = "rebuild_box"
++servo_restyle_damage = "recalculate_overflow"
+ boxed = true
+ affects = "overflow"
+ 
+@@ -1463,10 +1474,10 @@
+ type = "OffsetRotate"
+ initial = "computed::OffsetRotate::auto()"
+ struct = "box"
+-engine = "gecko"
++servo_pref = "layout.css.motion-path.enabled"
+ flags = "CAN_ANIMATE_ON_COMPOSITOR SCROLL_LINKED_EFFECTIVE"
+ spec = "https://drafts.fxtf.org/motion-1/#offset-rotate-property"
+-servo_restyle_damage = "rebuild_box"
++servo_restyle_damage = "recalculate_overflow"
+ affects = "overflow"
+ 
+ [opacity]
 @@ -1526,7 +1537,8 @@
  type = "OverflowAnchor"
  initial = "computed::OverflowAnchor::Auto"
@@ -971,6 +1031,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  pub mod container {
      use super::*;
      pub use crate::properties::generated::shorthands::container::*;
+@@ -641,7 +641,7 @@
+     }
+ }
+ 
+-#[cfg(feature = "gecko")]
++// (kweb) For Servo too: kweb's layout moves a box along its path.
+ pub mod offset {
+     use super::*;
+     use crate::Zero;
 @@ -810,7 +810,7 @@
      }
  }
@@ -1112,7 +1181,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  sub_properties = ["container-name", "container-type"]
  spec = "https://drafts.csswg.org/css-contain-3/#container-shorthand"
  
-@@ -218,19 +218,19 @@
+@@ -218,25 +218,25 @@
  spec = "https://drafts.csswg.org/css-inline-3/#transverse-alignment"
  
  [page-break-before]
@@ -1135,6 +1204,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  flags = "IS_LEGACY_SHORTHAND"
  sub_properties = ["break-inside"]
  spec = "https://drafts.csswg.org/css-break-3/#page-break-properties"
+ 
+ [offset]
+-engine = "gecko"
++servo_pref = "layout.css.motion-path.enabled"
+ sub_properties = ["offset-path", "offset-distance", "offset-rotate", "offset-anchor", "offset-position"]
+ spec = "https://drafts.fxtf.org/motion-1/#offset-shorthand"
+ 
 @@ -285,7 +285,7 @@
  kind = "two_properties"
  
@@ -2076,6 +2152,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +pub mod restyled_svg;
  pub mod selector_parser;
  mod shadow_parts;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/restyle_damage.rs b/stylo/servo/restyle_damage.rs
+--- a/stylo/servo/restyle_damage.rs
++++ b/stylo/servo/restyle_damage.rs
+@@ -211,5 +211,7 @@
+             || self.translate != GenericTranslate::None
+             || self.perspective != Perspective::None
+             || self.transform_style == TransformStyle::Preserve3d
++            // (kweb) A box with a path is moved by a transform as well.
++            || !matches!(self.offset_path, crate::values::generics::motion::OffsetPath::None)
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/restyled_svg.rs b/stylo/servo/restyled_svg.rs
 --- a/stylo/servo/restyled_svg.rs
 +++ b/stylo/servo/restyled_svg.rs

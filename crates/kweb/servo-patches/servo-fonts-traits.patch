@@ -1,0 +1,93 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts-traits/font_descriptor.rs b/servo-fonts-traits/font_descriptor.rs
+--- a/servo-fonts-traits/font_descriptor.rs
++++ b/servo-fonts-traits/font_descriptor.rs
+@@ -14,7 +14,10 @@
+ };
+ use style::properties::style_structs::Font as FontStyleStruct;
+ use style::stylesheets::FontFaceRule;
+-use style::values::computed::{Au, FontStyle, FontSynthesis, FontWeight, FontWidth};
++use style::values::computed::font::FontSizeAdjust;
++use style::values::computed::{
++    Au, FontStyle, FontSynthesis, FontSynthesisStyle, FontWeight, FontWidth,
++};
+ use webrender_api::FontVariation;
+ 
+ /// `FontDescriptor` describes the parameters of a `Font`. It represents rendering a given font
+@@ -34,10 +37,66 @@
+     pub variation_settings: Vec<FontVariation>,
+     pub synthesis_weight: FontSynthesis,
+     pub optical_sizing: FontOpticalSizing,
++    /// (kweb) `font-synthesis-style`: whether a slanted face may be made of an upright one.
++    #[ignore_malloc_size_of = "a keyword"]
++    pub synthesis_style: FontSynthesisStyle,
++    /// (kweb) `font-synthesis-small-caps`: whether small capitals may be made of
++    /// smaller capitals, when the font has none of its own.
++    pub synthesis_small_caps: FontSynthesis,
++    /// (kweb) `font-size-adjust`. A font is made with the size this gives, and has
++    /// `None` here in its own descriptor.
++    pub size_adjust: Option<SizeAdjust>,
++    /// (kweb) Whether this is the smaller font that stands in for small capitals: its
++    /// glyph for a small letter is the one of the capital letter.
++    pub synthesized_caps: bool,
+ }
+ 
+ impl Eq for FontDescriptor {}
+ 
++/// (kweb) The measure of a font that `font-size-adjust` goes by.
++#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, MallocSizeOf, PartialEq, Serialize)]
++pub enum SizeAdjustBasis {
++    ExHeight,
++    CapHeight,
++    ChWidth,
++    IcWidth,
++    IcHeight,
++}
++
++/// (kweb) `font-size-adjust` as a font takes it: a measure of the font, and the ratio
++/// of that measure to the font size that the text is to have.
++#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, MallocSizeOf, PartialEq, Serialize)]
++pub struct SizeAdjust {
++    pub basis: SizeAdjustBasis,
++    /// The ratio as the bits of an `f32`, so that a descriptor can be a key.
++    ratio: u32,
++}
++
++impl SizeAdjust {
++    pub fn new(basis: SizeAdjustBasis, ratio: f32) -> Self {
++        Self {
++            basis,
++            ratio: ratio.to_bits(),
++        }
++    }
++
++    pub fn ratio(&self) -> f32 {
++        f32::from_bits(self.ratio)
++    }
++
++    fn from_style(value: &FontSizeAdjust) -> Option<Self> {
++        let (basis, ratio) = match value {
++            FontSizeAdjust::None => return None,
++            FontSizeAdjust::ExHeight(ratio) => (SizeAdjustBasis::ExHeight, ratio),
++            FontSizeAdjust::CapHeight(ratio) => (SizeAdjustBasis::CapHeight, ratio),
++            FontSizeAdjust::ChWidth(ratio) => (SizeAdjustBasis::ChWidth, ratio),
++            FontSizeAdjust::IcWidth(ratio) => (SizeAdjustBasis::IcWidth, ratio),
++            FontSizeAdjust::IcHeight(ratio) => (SizeAdjustBasis::IcHeight, ratio),
++        };
++        Some(Self::new(basis, ratio.0))
++    }
++}
++
+ impl<'a> From<&'a FontStyleStruct> for FontDescriptor {
+     fn from(style: &'a FontStyleStruct) -> Self {
+         let variation_settings = &style.font_variation_settings.0;
+@@ -57,6 +116,10 @@
+             variation_settings,
+             synthesis_weight: style.font_synthesis_weight,
+             optical_sizing: style.font_optical_sizing,
++            synthesis_style: style.font_synthesis_style,
++            synthesis_small_caps: style.font_synthesis_small_caps,
++            size_adjust: SizeAdjust::from_style(&style.font_size_adjust),
++            synthesized_caps: false,
+         }
+     }
+ }

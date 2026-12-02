@@ -10,3 +10,5 @@ servo-media-player 0.8.0 fd072c0c9456f27cd17e9b3a752bf3a6e570468e806bc7d085d1a52
 servo-media-gstreamer 0.8.0 7bb5bc60a53436a224a57f23059a494bf84296119f1c6e8f5bbba8a2af3fa96f
 servo-paint 0.8.0 06e4bddf028b69849fe310dfcbdc2707d0eaef1cdc49e48adad60bdffdcc703c
 servo-paint-api 0.8.0 facd09d6c26721642286d9323f52aa06f2c70494a4b237e68866f131b06e33c1
+servo-fonts 0.8.0 908148cafdbb232f4ac59b6e0fb0ac8b31f97c80f1ad98beeddb4ed689cddae0
+servo-fonts-traits 0.8.0 6ee68596af5e88e51cf5e9b8deda7243f706f7a0c6b697c5cd0231341dd1ffcf

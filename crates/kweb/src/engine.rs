@@ -159,6 +159,17 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // (`anchor-name`, `anchor()`, `position-area`, `@position-try`; `positioned/anchor.rs`
     // in the patched layout).
     stylo_static_prefs::set_pref!("layout.css.anchor-positioning.enabled", true);
+    // Motion path: kweb's layout moves a box along its `offset-path`
+    // (`servo-layout/motion_path.rs`).
+    stylo_static_prefs::set_pref!("layout.css.motion-path.enabled", true);
+    // The font properties that kweb's patches to Servo's font code carry out: all
+    // values of `font-variant-caps` (with the font's own small capitals where it has
+    // them), `font-synthesis` (a slanted face is made of an upright one, and that
+    // can be forbidden), `font-size-adjust` and `font-variant-emoji`.
+    stylo_static_prefs::set_pref!("layout.css.font-variant-caps.all-values.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.font-synthesis.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.font-size-adjust.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.font-variant-emoji.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.starting-style-at-rules.enabled", true);
 

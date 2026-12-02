@@ -28,6 +28,8 @@ opt-level = 3
 # are taken from third_party/servo, which `crates/kweb/servo-patches/prepare.sh` makes
 # from the published crates and the patches; it is not in git.
 [patch.crates-io]
+servo-fonts = { path = "third_party/servo/servo-fonts" }
+servo-fonts-traits = { path = "third_party/servo/servo-fonts-traits" }
 servo-layout = { path = "third_party/servo/servo-layout" }
 servo-layout-api = { path = "third_party/servo/servo-layout-api" }
 servo-media-gstreamer = { path = "third_party/servo/servo-media-gstreamer" }

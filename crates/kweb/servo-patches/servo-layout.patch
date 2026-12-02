@@ -2224,7 +2224,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let containing_block = if clip_id.is_some() || spatial_id.is_some() {
              if let Some(clip_id) = clip_id {
-@@ -967,6 +1131,10 @@
+@@ -893,6 +1057,9 @@
+         stacking_context: &mut StackingContext,
+         parent_info: &StackingContextParentInfo,
+     ) {
++        // (kweb) Motion path: see `tell_children_the_boxes_of_their_paths`.
++        self.tell_children_the_boxes_of_their_paths();
++
+         let style = self.style();
+         let establishes_containing_block_for_all_descendants =
+             style.establishes_containing_block_for_all_descendants(self.base.flags);
+@@ -967,6 +1134,10 @@
          };
  
          let parent_info_for_children = parent_info.for_children(self, new_perspective_node);
@@ -2235,7 +2245,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for child in &self.children {
              child.build_stacking_context_tree(
                  stacking_context_tree,
-@@ -1388,6 +1556,23 @@
+@@ -1388,6 +1559,23 @@
      ) -> Option<LayoutTransform> {
          let style = self.style();
          let list = &style.get_box().transform;
@@ -2259,11 +2269,64 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let length_rect = au_rect_to_length_rect(border_rect);
          // https://drafts.csswg.org/css-transforms-2/#individual-transforms
          let rotate = match style.get_rotate() {
-@@ -1432,7 +1617,11 @@
+@@ -1416,10 +1604,6 @@
+         let transform_base = list
+             .to_transform_3d_matrix(Some(&length_rect.to_untyped()))
+             .ok()?;
+-        let transform = LayoutTransform::from_untyped(&transform_base.0)
+-            .then_rotate(rotate.0, rotate.1, rotate.2, angle)
+-            .then_scale(scale.0, scale.1, scale.2)
+-            .then(&translation);
+ 
+         let transform_origin = &style.get_box().transform_origin;
+         let transform_origin_x = transform_origin
+@@ -1432,7 +1616,53 @@
              .to_f32_px();
          let transform_origin_z = transform_origin.depth.px();
  
 -        Some(transform.change_basis(transform_origin_x, transform_origin_y, transform_origin_z))
++        // (kweb) Motion path: the box goes to its point of the path and is turned
++        // about its anchor. The path is in the boxes of what holds this box; where
++        // those have not been told (nothing has taken the overflow yet), the border
++        // box of this one stands in, so that the box at least stays where it is.
++        let origin_in_box = (
++            reference_offset.0 + transform_origin_x,
++            reference_offset.1 + transform_origin_y,
++        );
++        let motion = crate::motion_path::has_path(&style)
++            .then(|| {
++                let own_border_rect = self.border_rect();
++                let reference = self.motion_reference().unwrap_or_else(|| {
++                    crate::motion_path::MotionReference::of_one_rect(own_border_rect)
++                });
++                crate::motion_path::motion(&style, &own_border_rect, &reference, origin_in_box)
++            })
++            .flatten()
++            .map(|motion| {
++                LayoutTransform::rotation(0., 0., 1., euclid::Angle::radians(motion.rotate))
++                    .change_basis(
++                        motion.anchor.0 - origin_in_box.0,
++                        motion.anchor.1 - origin_in_box.1,
++                        0.,
++                    )
++                    .then_translate(euclid::Vector3D::new(
++                        motion.translate.0,
++                        motion.translate.1,
++                        0.,
++                    ))
++            })
++            .unwrap_or_else(LayoutTransform::identity);
++
++        // <https://drafts.csswg.org/css-transforms-2/#ctm>: a point goes through
++        // `transform`, the motion path, `scale`, `rotate` and `translate`, in this
++        // order. (kweb: `scale` used to come after `rotate`, which is the other way
++        // round and shows with a scale that differs between the axes.)
++        let transform = LayoutTransform::from_untyped(&transform_base.0)
++            .then(&motion)
++            .then_scale(scale.0, scale.1, scale.2)
++            .then_rotate(rotate.0, rotate.1, rotate.2, angle)
++            .then(&translation);
++
 +        Some(transform.change_basis(
 +            reference_offset.0 + transform_origin_x,
 +            reference_offset.1 + transform_origin_y,
@@ -3748,7 +3811,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/fragment_tree/box_fragment.rs b/servo-layout/fragment_tree/box_fragment.rs
 --- a/servo-layout/fragment_tree/box_fragment.rs
 +++ b/servo-layout/fragment_tree/box_fragment.rs
-@@ -80,6 +80,16 @@
+@@ -80,6 +80,20 @@
      /// scroll container.
      pub(crate) resolved_sticky_insets: Option<Box<PhysicalSides<AuOrAuto>>>,
  
@@ -3762,19 +3825,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// fragments of the element is given the pieces.
 +    pub(crate) pieces: Vec<Fragment>,
 +
++    /// (kweb) Motion path: the boxes that the `offset-path` of this box is in, told
++    /// by the fragment that holds it (see `motion_path.rs`).
++    pub(crate) motion_reference: Option<crate::motion_path::MotionReference>,
++
      /// Information that is specific to a layout system (e.g., grid, table, etc.).
      pub specific_layout_info: Option<SpecificLayoutInfo>,
  
-@@ -100,6 +110,8 @@
+@@ -100,6 +114,9 @@
              .map(|info| {
                  OnceBox::with_value(Box::new(AtomicRefCell::new(BoxFragmentRareData {
                      resolved_sticky_insets: None,
 +                    hidden_by_position_visibility: false,
 +                    pieces: Vec::new(),
++                    motion_reference: None,
                      specific_layout_info: Some(info),
                      generated_clip_id: None,
                      generated_scroll_tree_node_id: None,
-@@ -194,6 +206,17 @@
+@@ -167,6 +184,7 @@
+         specific_layout_info: Option<SpecificLayoutInfo>,
+     ) -> Self {
+         let rare_data = BoxFragmentRareData::new(specific_layout_info);
++        crate::motion_path::note_style(&style);
+         Self {
+             base: BaseFragment::new(base_fragment_info, content_rect),
+             style: style.into(),
+@@ -194,6 +212,17 @@
          self.style.borrow()
      }
  
@@ -3792,7 +3868,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn with_style(self: &Arc<Self>) -> BoxFragmentWithStyle<'_> {
          BoxFragmentWithStyle {
              box_fragment: self,
-@@ -280,6 +303,96 @@
+@@ -280,6 +309,124 @@
          self.ensure_rare_data().resolved_sticky_insets = Some(sticky_insets.into());
      }
  
@@ -3882,6 +3958,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            .is_some_and(|rare_data| rare_data.borrow().hidden_by_position_visibility)
 +    }
 +
++    /// (kweb) The boxes that the `offset-path` of this box is in.
++    pub(crate) fn motion_reference(&self) -> Option<crate::motion_path::MotionReference> {
++        self.rare_data
++            .get()
++            .and_then(|rare_data| rare_data.borrow().motion_reference)
++    }
++
++    /// (kweb) Motion path: tell the children that have an `offset-path` the boxes of
++    /// this one, which their paths are in. Done when this box takes its scrollable
++    /// overflow and again when it is drawn, since a child can be made anew with
++    /// neither of the two happening to this box in between.
++    pub(crate) fn tell_children_the_boxes_of_their_paths(&self) {
++        crate::motion_path::tell_children(&self.children, || {
++            let content_origin = self.base.rect().origin.to_vector();
++            crate::motion_path::MotionReference {
++                border: self.border_rect().translate(-content_origin),
++                padding: self.padding_rect().translate(-content_origin),
++                content: self.base.rect().translate(-content_origin),
++            }
++        });
++    }
++
++    pub(crate) fn set_motion_reference(&self, reference: crate::motion_path::MotionReference) {
++        if self.motion_reference() != Some(reference) {
++            self.ensure_rare_data().motion_reference = Some(reference);
++        }
++    }
++
 +    pub(crate) fn set_hidden_by_position_visibility(&self, hidden: bool) {
 +        self.ensure_rare_data().hidden_by_position_visibility = hidden;
 +    }
@@ -3889,7 +3993,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn generated_clip_id(&self) -> Option<ClipId> {
          self.rare_data.get()?.borrow().generated_clip_id
      }
-@@ -321,6 +434,9 @@
+@@ -321,6 +468,9 @@
  
      #[inline]
      pub(crate) fn set_cumulative_content_rect(&self, content_rect: &PhysicalRect<Au>) {
@@ -3899,6 +4003,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.cumulative_parent_content_rect.set(*content_rect);
      }
  
+@@ -631,6 +781,10 @@
+         let physical_padding_rect = self.padding_rect();
+         let content_origin = self.base.rect().origin.to_vector();
+ 
++        // (kweb) Motion path: the children that have an `offset-path` learn the boxes
++        // of this one, which their paths are in, before their own overflow is taken.
++        self.tell_children_the_boxes_of_their_paths();
++
+         // > The scrollable overflow area is the union of:
+         // > * The scroll container’s own padding box.
+         // > * All line boxes directly contained by the scroll container.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/fragment_tree/fragment_tree.rs b/servo-layout/fragment_tree/fragment_tree.rs
+--- a/servo-layout/fragment_tree/fragment_tree.rs
++++ b/servo-layout/fragment_tree/fragment_tree.rs
+@@ -94,6 +94,12 @@
+             return self.initial_containing_block;
+         };
+ 
++        // (kweb) Motion path: the paths of the boxes held by the viewport are in the
++        // initial containing block.
++        crate::motion_path::tell_children(&self.root_fragments, || {
++            crate::motion_path::MotionReference::of_one_rect(self.initial_containing_block)
++        });
++
+         let scrollable_overflow =
+             self.root_fragments
+                 .iter()
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/layout_impl.rs b/servo-layout/layout_impl.rs
 --- a/servo-layout/layout_impl.rs
 +++ b/servo-layout/layout_impl.rs
@@ -4414,6 +4545,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  mod display_list;
  mod dom;
  mod dom_traversal;
+@@ -25,6 +28,7 @@
+ mod construct_modern;
+ mod layout_root;
+ mod lists;
++mod motion_path;
+ mod positioned;
+ mod query;
+ mod quotes;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/lists.rs b/servo-layout/lists.rs
 --- a/servo-layout/lists.rs
 +++ b/servo-layout/lists.rs
@@ -4727,6 +4866,722 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        },
 +    }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/motion_path.rs b/servo-layout/motion_path.rs
+--- a/servo-layout/motion_path.rs
++++ b/servo-layout/motion_path.rs
+@@ -0,0 +1,712 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Motion path: a box with `offset-path` is moved to a point on a path and
++//! turned to the direction of the path there.
++//! <https://drafts.fxtf.org/motion-1/>
++//!
++//! The path is in the coordinates of a box of the element that makes the containing
++//! block (`border-box` unless the property names another). A box learns those boxes
++//! from the fragment that holds it, when that fragment takes its scrollable overflow
++//! ([`tell_children`]), which is before anything is drawn. The movement itself is a
++//! transform among the others of the box: `BoxFragment::calculate_transform_matrix`
++//! puts it between `scale` and `transform`.
++
++use std::f64::consts::{FRAC_PI_2, PI};
++use std::sync::atomic::{AtomicBool, Ordering};
++
++use app_units::Au;
++use kurbo::{
++    Arc, BezPath, ParamCurve, ParamCurveArclen, ParamCurveDeriv, PathSeg, Point, SvgArc, Vec2,
++};
++use malloc_size_of_derive::MallocSizeOf;
++use style::properties::ComputedValues;
++use style::values::computed::basic_shape::{BasicShape, PathOrShapeFunction, ShapeCommand};
++use style::values::computed::motion::{OffsetPath, OffsetPathFunction, OffsetPosition};
++use style::values::computed::{Length, LengthPercentage, Position};
++use style::values::generics::basic_shape::{
++    ArcSize, ArcSweep, AxisEndPoint, CommandEndPoint, ControlPoint, ControlReference,
++    GenericShapeRadius,
++};
++use style::values::generics::motion::RaySize;
++use style::values::generics::position::GenericPositionOrAuto;
++use style::values::specified::motion::CoordBox;
++use style_traits::CssWriter;
++
++use crate::fragment_tree::Fragment;
++use crate::geom::PhysicalRect;
++
++/// How closely a curve is measured, in CSS pixels.
++const ACCURACY: f64 = 0.01;
++
++/// Whether any box of any page has had an `offset-path`. Until one has, the fragments
++/// are not looked through for such boxes.
++static IN_USE: AtomicBool = AtomicBool::new(false);
++
++/// Whether this style has a path to move its box along.
++pub(crate) fn has_path(style: &ComputedValues) -> bool {
++    !matches!(style.get_box().offset_path, OffsetPath::None)
++}
++
++/// A box is made with this style: remember if it has a path.
++pub(crate) fn note_style(style: &ComputedValues) {
++    if has_path(style) && !IN_USE.load(Ordering::Relaxed) {
++        IN_USE.store(true, Ordering::Relaxed);
++    }
++}
++
++/// The boxes of the element that makes the containing block of a box with a path, in
++/// the coordinates that the rectangle of the box itself is in.
++#[derive(Clone, Copy, Debug, MallocSizeOf, PartialEq)]
++pub(crate) struct MotionReference {
++    pub border: PhysicalRect<Au>,
++    pub padding: PhysicalRect<Au>,
++    pub content: PhysicalRect<Au>,
++}
++
++impl MotionReference {
++    /// One rectangle for all three, where no more is known.
++    pub(crate) fn of_one_rect(rect: PhysicalRect<Au>) -> Self {
++        Self {
++            border: rect,
++            padding: rect,
++            content: rect,
++        }
++    }
++
++    fn translate(&self, by: euclid::default::Vector2D<Au>) -> Self {
++        let by = by.cast_unit();
++        Self {
++            border: self.border.translate(by),
++            padding: self.padding.translate(by),
++            content: self.content.translate(by),
++        }
++    }
++
++    fn coord_box(&self, coord_box: CoordBox) -> Rect {
++        // > For CSS contexts, fill-box is treated as content-box, and stroke-box and
++        // > view-box as border-box.
++        let rect = match coord_box {
++            CoordBox::ContentBox | CoordBox::FillBox => self.content,
++            CoordBox::PaddingBox => self.padding,
++            CoordBox::BorderBox | CoordBox::StrokeBox | CoordBox::ViewBox => self.border,
++        };
++        Rect {
++            x: rect.origin.x.to_f64_px(),
++            y: rect.origin.y.to_f64_px(),
++            width: rect.size.width.to_f64_px(),
++            height: rect.size.height.to_f64_px(),
++        }
++    }
++}
++
++/// Tell the boxes among these fragments that have a path which boxes their paths are
++/// in. `reference` gives the boxes of the fragment that holds these, in the
++/// coordinates of its children.
++pub(crate) fn tell_children(children: &[Fragment], reference: impl FnOnce() -> MotionReference) {
++    if !IN_USE.load(Ordering::Relaxed) {
++        return;
++    }
++    tell(children, &reference());
++}
++
++fn tell(children: &[Fragment], reference: &MotionReference) {
++    for child in children {
++        match child {
++            Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
++                if has_path(&box_fragment.style()) {
++                    box_fragment.set_motion_reference(*reference);
++                }
++            },
++            // A box that is laid out on its own (a positioned one, for one).
++            Fragment::LayoutRoot(layout_root) => {
++                let box_fragment = layout_root.inner_box_fragment();
++                if has_path(&box_fragment.style()) {
++                    box_fragment.set_motion_reference(*reference);
++                }
++            },
++            // The fragments of a line or of a column are in the coordinates of the
++            // line or the column.
++            Fragment::Positioning(positioning_fragment) => {
++                let origin = positioning_fragment.base.rect().origin;
++                let reference = reference.translate(-origin.to_vector().to_untyped());
++                tell(&positioning_fragment.children, &reference);
++            },
++            _ => {},
++        }
++    }
++}
++
++/// A rectangle in CSS pixels.
++#[derive(Clone, Copy, Debug)]
++struct Rect {
++    x: f64,
++    y: f64,
++    width: f64,
++    height: f64,
++}
++
++/// How a path moves a box.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(crate) struct Motion {
++    /// How far the box goes from where it lies, in CSS pixels.
++    pub translate: (f32, f32),
++    /// How far it is turned, clockwise, in radians.
++    pub rotate: f32,
++    /// The point of the box that is put on the path and that the box is turned
++    /// about, from the top left corner of its border box.
++    pub anchor: (f32, f32),
++}
++
++/// A path to move along: its curves, and whether it comes back to where it starts.
++struct MotionPath {
++    path: BezPath,
++    closed: bool,
++}
++
++/// The movement of a box by its `offset-*` properties.
++///
++/// `border_rect` is the border box in the coordinates of `reference`, and
++/// `transform_origin` the origin of its transforms from the top left corner of the
++/// border box, which is where `offset-anchor: auto` puts the anchor.
++pub(crate) fn motion(
++    style: &ComputedValues,
++    border_rect: &PhysicalRect<Au>,
++    reference: &MotionReference,
++    transform_origin: (f32, f32),
++) -> Option<Motion> {
++    let box_style = style.get_box();
++    let (function, coord_box) = match &box_style.offset_path {
++        OffsetPath::None => return None,
++        OffsetPath::OffsetPath { path, coord_box } => (Some(&**path), *coord_box),
++        OffsetPath::CoordBox(coord_box) => (None, *coord_box),
++    };
++    let coord_rect = reference.coord_box(coord_box);
++    let box_rect = Rect {
++        x: border_rect.origin.x.to_f64_px(),
++        y: border_rect.origin.y.to_f64_px(),
++        width: border_rect.size.width.to_f64_px(),
++        height: border_rect.size.height.to_f64_px(),
++    };
++
++    // <https://drafts.fxtf.org/motion-1/#offset-anchor-property>
++    let anchor = match &box_style.offset_anchor {
++        GenericPositionOrAuto::Auto => (transform_origin.0 as f64, transform_origin.1 as f64),
++        GenericPositionOrAuto::Position(position) => (
++            resolve(&position.horizontal, box_rect.width),
++            resolve(&position.vertical, box_rect.height),
++        ),
++    };
++
++    // The offset starting position, in the coordinates of the path's box: where a
++    // ray, a circle or an ellipse begins that names no position of its own.
++    // <https://drafts.fxtf.org/motion-1/#offset-position-property>
++    let starting_position = match &box_style.offset_position {
++        OffsetPosition::Normal => None,
++        OffsetPosition::Auto => Some(Point::new(
++            box_rect.x - coord_rect.x,
++            box_rect.y - coord_rect.y,
++        )),
++        OffsetPosition::Position(position) => Some(Point::new(
++            resolve(&position.horizontal, coord_rect.width),
++            resolve(&position.vertical, coord_rect.height),
++        )),
++    };
++    let position_or_default = |position: &GenericPositionOrAuto<Position>| match position {
++        GenericPositionOrAuto::Position(position) => Point::new(
++            resolve(&position.horizontal, coord_rect.width),
++            resolve(&position.vertical, coord_rect.height),
++        ),
++        GenericPositionOrAuto::Auto => starting_position
++            .unwrap_or_else(|| Point::new(coord_rect.width / 2.0, coord_rect.height / 2.0)),
++    };
++
++    let distance = &box_style.offset_distance;
++    let (point, direction) = match function {
++        Some(OffsetPathFunction::Ray(ray)) => {
++            let origin = position_or_default(&ray.position);
++            let length = ray_length(ray.size, origin, &coord_rect, ray.angle.radians64());
++            let mut used_distance = resolve(distance, length);
++            if ray.contain {
++                // > the path’s length is reduced by half the width or half the height
++                // > of the element’s border box, whichever is larger, and floored at zero
++                used_distance =
++                    (used_distance - box_rect.width.max(box_rect.height) / 2.0).max(0.0);
++            }
++            // 0deg points up, and the angle goes clockwise.
++            let angle = ray.angle.radians64();
++            let direction = Vec2::new(angle.sin(), -angle.cos());
++            (origin + direction * used_distance, angle - FRAC_PI_2)
++        },
++        Some(OffsetPathFunction::Shape(shape)) => {
++            let motion_path = path_of_shape(shape, &coord_rect, &position_or_default)?;
++            point_on_path(&motion_path, distance)
++        },
++        // A reference to an element of SVG: not read by the style engine here.
++        Some(OffsetPathFunction::Url(_)) => return None,
++        // Only a box is named: its edge is the path.
++        None => {
++            let mut path = BezPath::new();
++            path.move_to((0.0, 0.0));
++            path.line_to((coord_rect.width, 0.0));
++            path.line_to((coord_rect.width, coord_rect.height));
++            path.line_to((0.0, coord_rect.height));
++            path.close_path();
++            point_on_path(&MotionPath { path, closed: true }, distance)
++        },
++    };
++
++    let rotate = &box_style.offset_rotate;
++    let angle = if rotate.auto {
++        direction + rotate.angle.radians64()
++    } else {
++        rotate.angle.radians64()
++    };
++
++    // The anchor of the box goes to the point of the path.
++    let translate = (
++        coord_rect.x + point.x - (box_rect.x + anchor.0),
++        coord_rect.y + point.y - (box_rect.y + anchor.1),
++    );
++    let finite = |value: f64| if value.is_finite() { value as f32 } else { 0.0 };
++    Some(Motion {
++        translate: (finite(translate.0), finite(translate.1)),
++        rotate: finite(angle),
++        anchor: (finite(anchor.0), finite(anchor.1)),
++    })
++}
++
++fn resolve(value: &LengthPercentage, basis: f64) -> f64 {
++    value.resolve(Length::new(basis as f32)).px() as f64
++}
++
++/// <https://drafts.fxtf.org/motion-1/#valdef-ray-size>
++fn ray_length(size: RaySize, origin: Point, coord_rect: &Rect, angle: f64) -> f64 {
++    let left = origin.x.abs();
++    let right = (coord_rect.width - origin.x).abs();
++    let top = origin.y.abs();
++    let bottom = (coord_rect.height - origin.y).abs();
++    match size {
++        RaySize::ClosestSide => left.min(right).min(top).min(bottom),
++        RaySize::FarthestSide => left.max(right).max(top).max(bottom),
++        RaySize::ClosestCorner => left.min(right).hypot(top.min(bottom)),
++        RaySize::FarthestCorner => left.max(right).hypot(top.max(bottom)),
++        // > The distance is measured between the ray’s starting point and the point
++        // > where the ray intersects the box. If the starting point is on or outside
++        // > the box, the distance is zero.
++        RaySize::Sides => {
++            let inside = origin.x > 0.0 &&
++                origin.x < coord_rect.width &&
++                origin.y > 0.0 &&
++                origin.y < coord_rect.height;
++            if !inside {
++                return 0.0;
++            }
++            let direction = Vec2::new(angle.sin(), -angle.cos());
++            let along = |from: f64, by: f64, low: f64, high: f64| {
++                if by > 1e-9 {
++                    (high - from) / by
++                } else if by < -1e-9 {
++                    (low - from) / by
++                } else {
++                    f64::INFINITY
++                }
++            };
++            along(origin.x, direction.x, 0.0, coord_rect.width)
++                .min(along(origin.y, direction.y, 0.0, coord_rect.height))
++        },
++    }
++}
++
++/// The path of a basic shape, in the coordinates of the path's box.
++fn path_of_shape(
++    shape: &BasicShape,
++    coord_rect: &Rect,
++    position_or_default: &impl Fn(&GenericPositionOrAuto<Position>) -> Point,
++) -> Option<MotionPath> {
++    let (width, height) = (coord_rect.width, coord_rect.height);
++    let radius = |radius: &GenericShapeRadius<LengthPercentage>, center: Point, horizontal| {
++        let (to_min, to_max, side) = if horizontal {
++            (center.x.abs(), (width - center.x).abs(), width)
++        } else {
++            (center.y.abs(), (height - center.y).abs(), height)
++        };
++        match radius {
++            GenericShapeRadius::Length(length) => resolve(&length.0, side),
++            GenericShapeRadius::ClosestSide => to_min.min(to_max),
++            GenericShapeRadius::FarthestSide => to_min.max(to_max),
++            // Never for the one axis of an ellipse; a circle is done below.
++            GenericShapeRadius::ClosestCorner | GenericShapeRadius::FarthestCorner => {
++                to_min.max(to_max)
++            },
++        }
++    };
++    let path = match shape {
++        // inset(), rect() and xywh(): from the end of the top left corner, clockwise.
++        BasicShape::Rect(rect) => {
++            let top = resolve(&rect.rect.0, height);
++            let right = resolve(&rect.rect.1, width);
++            let bottom = resolve(&rect.rect.2, height);
++            let left = resolve(&rect.rect.3, width);
++            let w = (width - left - right).max(0.0);
++            let h = (height - top - bottom).max(0.0);
++            let corner = |corner: &style::values::computed::BorderCornerRadius| {
++                (
++                    resolve(&corner.0.width.0, width).max(0.0),
++                    resolve(&corner.0.height.0, height).max(0.0),
++                )
++            };
++            let mut top_left = corner(&rect.round.top_left);
++            let mut top_right = corner(&rect.round.top_right);
++            let mut bottom_right = corner(&rect.round.bottom_right);
++            let mut bottom_left = corner(&rect.round.bottom_left);
++            // Corners that would overlap are made smaller together.
++            let fit = |sum: f64, side: f64| if sum > side && sum > 0.0 { side / sum } else { 1.0 };
++            let scale = fit(top_left.0 + top_right.0, w)
++                .min(fit(bottom_left.0 + bottom_right.0, w))
++                .min(fit(top_left.1 + bottom_left.1, h))
++                .min(fit(top_right.1 + bottom_right.1, h));
++            for corner in [&mut top_left, &mut top_right, &mut bottom_right, &mut bottom_left] {
++                corner.0 *= scale;
++                corner.1 *= scale;
++            }
++            let mut path = BezPath::new();
++            let round = |path: &mut BezPath, center: (f64, f64), radii: (f64, f64), from| {
++                if radii.0 > 0.0 && radii.1 > 0.0 {
++                    let arc = Arc::new(center, radii, from, FRAC_PI_2, 0.0);
++                    arc.to_cubic_beziers(ACCURACY, |p1, p2, p3| path.curve_to(p1, p2, p3));
++                }
++            };
++            path.move_to((left + top_left.0, top));
++            path.line_to((left + w - top_right.0, top));
++            round(
++                &mut path,
++                (left + w - top_right.0, top + top_right.1),
++                top_right,
++                -FRAC_PI_2,
++            );
++            path.line_to((left + w, top + h - bottom_right.1));
++            round(
++                &mut path,
++                (left + w - bottom_right.0, top + h - bottom_right.1),
++                bottom_right,
++                0.0,
++            );
++            path.line_to((left + bottom_left.0, top + h));
++            round(
++                &mut path,
++                (left + bottom_left.0, top + h - bottom_left.1),
++                bottom_left,
++                FRAC_PI_2,
++            );
++            path.line_to((left, top + top_left.1));
++            round(&mut path, (left + top_left.0, top + top_left.1), top_left, PI);
++            path.close_path();
++            MotionPath { path, closed: true }
++        },
++        // From the rightmost point, clockwise.
++        BasicShape::Circle(circle) => {
++            let center = position_or_default(&circle.position);
++            let r = match &circle.radius {
++                GenericShapeRadius::ClosestCorner => center
++                    .x
++                    .abs()
++                    .min((width - center.x).abs())
++                    .hypot(center.y.abs().min((height - center.y).abs())),
++                GenericShapeRadius::FarthestCorner => center
++                    .x
++                    .abs()
++                    .max((width - center.x).abs())
++                    .hypot(center.y.abs().max((height - center.y).abs())),
++                GenericShapeRadius::Length(length) => {
++                    // <https://www.w3.org/TR/css-shapes/#direction-agnostic-size>
++                    resolve(&length.0, width.hypot(height) / std::f64::consts::SQRT_2)
++                },
++                GenericShapeRadius::ClosestSide => {
++                    radius(&circle.radius, center, true).min(radius(&circle.radius, center, false))
++                },
++                GenericShapeRadius::FarthestSide => {
++                    radius(&circle.radius, center, true).max(radius(&circle.radius, center, false))
++                },
++            };
++            MotionPath {
++                path: ellipse_path(center, r, r),
++                closed: true,
++            }
++        },
++        BasicShape::Ellipse(ellipse) => {
++            let center = position_or_default(&ellipse.position);
++            let rx = radius(&ellipse.semiaxis_x, center, true);
++            let ry = radius(&ellipse.semiaxis_y, center, false);
++            MotionPath {
++                path: ellipse_path(center, rx, ry),
++                closed: true,
++            }
++        },
++        BasicShape::Polygon(polygon) => {
++            let mut path = BezPath::new();
++            for (index, coordinate) in polygon.coordinates.iter().enumerate() {
++                let point = (resolve(&coordinate.0, width), resolve(&coordinate.1, height));
++                if index == 0 {
++                    path.move_to(point);
++                } else {
++                    path.line_to(point);
++                }
++            }
++            if polygon.coordinates.is_empty() {
++                return None;
++            }
++            path.close_path();
++            MotionPath { path, closed: true }
++        },
++        BasicShape::PathOrShape(PathOrShapeFunction::Path(svg_path)) => {
++            // The path data goes to the curve library as text, in the syntax of SVG.
++            let mut text = String::new();
++            svg_path
++                .path
++                .to_css(&mut CssWriter::new(&mut text), false)
++                .ok()?;
++            let path = BezPath::from_svg(&text).ok()?;
++            let closed = matches!(path.elements().last(), Some(kurbo::PathEl::ClosePath));
++            MotionPath { path, closed }
++        },
++        BasicShape::PathOrShape(PathOrShapeFunction::Shape(shape)) => {
++            path_of_shape_function(shape.commands(), width, height)
++        },
++    };
++    Some(path)
++}
++
++/// An ellipse as a path from its rightmost point, clockwise.
++fn ellipse_path(center: Point, rx: f64, ry: f64) -> BezPath {
++    let mut path = BezPath::new();
++    path.move_to((center.x + rx, center.y));
++    if rx > 0.0 && ry > 0.0 {
++        let arc = Arc::new(center, (rx, ry), 0.0, 2.0 * PI, 0.0);
++        arc.to_cubic_beziers(ACCURACY, |p1, p2, p3| path.curve_to(p1, p2, p3));
++    }
++    path.close_path();
++    path
++}
++
++/// The path of `shape()`. <https://drafts.csswg.org/css-shapes-2/#shape-function>
++fn path_of_shape_function(commands: &[ShapeCommand], width: f64, height: f64) -> MotionPath {
++    let position = |position: &Position| {
++        Point::new(
++            resolve(&position.horizontal, width),
++            resolve(&position.vertical, height),
++        )
++    };
++    let end_point = |point: &CommandEndPoint<Position, LengthPercentage>, current: Point| match point
++    {
++        CommandEndPoint::ToPosition(to) => position(to),
++        CommandEndPoint::ByCoordinate(by) => {
++            current + Vec2::new(resolve(&by.x, width), resolve(&by.y, height))
++        },
++    };
++    // A control point given by a pair of lengths is counted from the start of the
++    // curve, from its end, or from the corner of the box; where it does not say, from
++    // the start for a curve that ends `by` and from the corner for one that ends `to`.
++    let control_point = |control: &ControlPoint<Position, LengthPercentage>,
++                         start: Point,
++                         end: Point,
++                         end_is_absolute: bool| match control {
++        ControlPoint::Absolute(to) => position(to),
++        ControlPoint::Relative(relative) => {
++            let offset = Vec2::new(
++                resolve(&relative.coord.x, width),
++                resolve(&relative.coord.y, height),
++            );
++            match relative.reference {
++                ControlReference::Start => start + offset,
++                ControlReference::End => end + offset,
++                ControlReference::Origin if end_is_absolute => Point::ORIGIN + offset,
++                ControlReference::Origin => Point::ORIGIN + offset,
++            }
++        },
++    };
++
++    let mut path = BezPath::new();
++    let mut current = Point::ORIGIN;
++    let mut subpath_start = Point::ORIGIN;
++    // The last control point, for the smooth curves that mirror it.
++    let mut last_cubic_control: Option<Point> = None;
++    let mut last_quad_control: Option<Point> = None;
++    let mut closed = false;
++    for command in commands {
++        closed = false;
++        let mut cubic_control = None;
++        let mut quad_control = None;
++        match command {
++            ShapeCommand::Move { point } => {
++                current = end_point(point, current);
++                subpath_start = current;
++                path.move_to(current);
++            },
++            ShapeCommand::Line { point } => {
++                current = end_point(point, current);
++                path.line_to(current);
++            },
++            ShapeCommand::HLine { x } => {
++                current.x = match x {
++                    AxisEndPoint::ToPosition(to) => resolve(to, width),
++                    AxisEndPoint::ByCoordinate(by) => current.x + resolve(by, width),
++                };
++                path.line_to(current);
++            },
++            ShapeCommand::VLine { y } => {
++                current.y = match y {
++                    AxisEndPoint::ToPosition(to) => resolve(to, height),
++                    AxisEndPoint::ByCoordinate(by) => current.y + resolve(by, height),
++                };
++                path.line_to(current);
++            },
++            ShapeCommand::CubicCurve {
++                point,
++                control1,
++                control2,
++            } => {
++                let end = end_point(point, current);
++                let first = control_point(control1, current, end, point.is_abs());
++                let second = control_point(control2, current, end, point.is_abs());
++                path.curve_to(first, second, end);
++                cubic_control = Some(second);
++                current = end;
++            },
++            ShapeCommand::QuadCurve { point, control1 } => {
++                let end = end_point(point, current);
++                let control = control_point(control1, current, end, point.is_abs());
++                path.quad_to(control, end);
++                quad_control = Some(control);
++                current = end;
++            },
++            ShapeCommand::SmoothCubic { point, control2 } => {
++                let end = end_point(point, current);
++                let first = last_cubic_control
++                    .map(|control| current + (current - control))
++                    .unwrap_or(current);
++                let second = control_point(control2, current, end, point.is_abs());
++                path.curve_to(first, second, end);
++                cubic_control = Some(second);
++                current = end;
++            },
++            ShapeCommand::SmoothQuad { point } => {
++                let end = end_point(point, current);
++                let control = last_quad_control
++                    .map(|control| current + (current - control))
++                    .unwrap_or(current);
++                path.quad_to(control, end);
++                quad_control = Some(control);
++                current = end;
++            },
++            ShapeCommand::Arc {
++                point,
++                radii,
++                arc_sweep,
++                arc_size,
++                rotate,
++            } => {
++                let end = end_point(point, current);
++                let rx = resolve(&radii.rx, width);
++                let ry = match &radii.ry {
++                    style::values::generics::Optional::Some(ry) => resolve(ry, height),
++                    style::values::generics::Optional::None => rx,
++                };
++                let svg_arc = SvgArc {
++                    from: current,
++                    to: end,
++                    radii: Vec2::new(rx.abs(), ry.abs()),
++                    x_rotation: rotate.radians64(),
++                    large_arc: matches!(arc_size, ArcSize::Large),
++                    sweep: matches!(arc_sweep, ArcSweep::Cw),
++                };
++                match Arc::from_svg_arc(&svg_arc) {
++                    Some(arc) => {
++                        arc.to_cubic_beziers(ACCURACY, |p1, p2, p3| path.curve_to(p1, p2, p3))
++                    },
++                    // No radius, or no way: a straight line, as in SVG.
++                    None => path.line_to(end),
++                }
++                current = end;
++            },
++            ShapeCommand::Close => {
++                path.close_path();
++                current = subpath_start;
++                closed = true;
++            },
++        }
++        last_cubic_control = cubic_control;
++        last_quad_control = quad_control;
++    }
++    MotionPath { path, closed }
++}
++
++/// The point of the path at `offset-distance`, and the direction of the path there
++/// (the angle of its tangent, clockwise from the x axis).
++/// <https://drafts.fxtf.org/motion-1/#calculating-the-computed-distance-along-a-path>
++fn point_on_path(motion_path: &MotionPath, distance: &LengthPercentage) -> (Point, f64) {
++    let segments: Vec<(PathSeg, f64)> = motion_path
++        .path
++        .segments()
++        .map(|segment| (segment, segment.arclen(ACCURACY)))
++        .collect();
++    let total: f64 = segments.iter().map(|(_, length)| length).sum();
++    let start = match motion_path.path.elements().first() {
++        Some(kurbo::PathEl::MoveTo(point)) => *point,
++        _ => Point::ORIGIN,
++    };
++    if total <= 0.0 || !total.is_finite() {
++        return (start, 0.0);
++    }
++
++    let wanted = resolve(distance, total);
++    let wanted = if motion_path.closed {
++        // > If the path is a closed loop, the distance goes around it.
++        let around = wanted % total;
++        if around < 0.0 { around + total } else { around }
++    } else {
++        wanted.clamp(0.0, total)
++    };
++
++    let mut before = 0.0;
++    let last = segments.len() - 1;
++    for (index, (segment, length)) in segments.iter().enumerate() {
++        if wanted > before + length && index != last {
++            before += length;
++            continue;
++        }
++        if *length <= 0.0 {
++            before += length;
++            if index != last {
++                continue;
++            }
++        }
++        let along = (wanted - before).clamp(0.0, *length);
++        let t = if *length > 0.0 {
++            segment.inv_arclen(along, ACCURACY)
++        } else {
++            0.0
++        };
++        let point = segment.eval(t);
++        let tangent = match segment {
++            PathSeg::Line(line) => line.p1 - line.p0,
++            PathSeg::Quad(quad) => quad.deriv().eval(t).to_vec2(),
++            PathSeg::Cubic(cubic) => cubic.deriv().eval(t).to_vec2(),
++        };
++        // Where the curve stands still (its control point lies on its end), the
++        // direction is the one to a point a little further on.
++        let tangent = if tangent.hypot2() > 1e-18 {
++            tangent
++        } else {
++            let (from, to) = if t < 0.5 {
++                (segment.eval(t), segment.eval((t + 0.01).min(1.0)))
++            } else {
++                (segment.eval((t - 0.01).max(0.0)), segment.eval(t))
++            };
++            to - from
++        };
++        return (point, tangent.y.atan2(tangent.x));
++    }
++    (start, 0.0)
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/positioned.rs b/servo-layout/positioned.rs
 --- a/servo-layout/positioned.rs
 +++ b/servo-layout/positioned.rs
@@ -5537,7 +6392,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  },
              }
          }
-@@ -630,6 +633,106 @@
+@@ -578,7 +581,9 @@
+         !self.get_box().transform.0.is_empty() ||
+             self.get_box().scale != GenericScale::None ||
+             self.get_box().rotate != GenericRotate::None ||
+-            self.get_box().translate != GenericTranslate::None
++            self.get_box().translate != GenericTranslate::None ||
++            // (kweb) A box with an `offset-path` is moved by a transform as well.
++            crate::motion_path::has_path(self)
+     }
+ 
+     /// Returns true if this style has a transform or perspective property set, and
+@@ -630,6 +635,106 @@
      /// Get the effective overflow of this box. The property only applies to block containers,
      /// flex containers, and grid containers. And some box types only accept a few values.
      /// <https://www.w3.org/TR/css-overflow-3/#overflow-control>
@@ -5644,7 +6510,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn effective_overflow(&self, fragment_flags: FragmentFlags) -> AxesOverflow {
          // https://www.w3.org/TR/css-overflow-3/#overflow-propagation
          // The element from which the value is propagated must then have a used overflow value of visible.
-@@ -684,6 +787,17 @@
+@@ -684,6 +789,17 @@
              return AxesOverflow::default();
          }
  
@@ -5662,7 +6528,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          overflow
      }
  
-@@ -759,8 +873,8 @@
+@@ -759,8 +875,8 @@
              return true;
          }
  
@@ -5673,7 +6539,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Whether or not the `overflow` value of this style establishes a scroll container.
-@@ -781,6 +895,14 @@
+@@ -781,6 +897,14 @@
  
      /// Returns true if this fragment establishes a new stacking context and false otherwise.
      fn establishes_stacking_context(&self, fragment_flags: FragmentFlags) -> bool {
@@ -5688,7 +6554,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // From <https://www.w3.org/TR/css-will-change/#valdef-will-change-custom-ident>:
          // > If any non-initial value of a property would create a stacking context on the element,
          // > specifying that property in will-change must create a stacking context on the element.
-@@ -889,8 +1011,8 @@
+@@ -889,8 +1013,8 @@
              return true;
          }
  
@@ -5699,7 +6565,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Returns true if this style establishes a containing block for absolute
-@@ -936,6 +1058,11 @@
+@@ -936,6 +1060,11 @@
          // > must cause the element to generate a containing block for fixed positioned elements.
          let will_change_bits = self.get_will_change().bits;
  
@@ -5711,7 +6577,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // From <https://drafts.csswg.org/css-transforms-1/#transform-rendering>:
          // > any value other than `none` for the `transform` property also causes the element
          // > to establish a containing block for all descendants.
-@@ -1102,10 +1229,17 @@
+@@ -1102,10 +1231,17 @@
          resolved_auto_value: ItemPlacement,
          resolved_normal_value: AlignFlags,
      ) -> SelfAlignment {
