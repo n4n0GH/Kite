@@ -1810,7 +1810,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ShapeRenderingProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -4325,7 +4408,8 @@
+@@ -3988,6 +4071,7 @@
+ spec = "https://drafts.csswg.org/css-ruby/#ruby-align-property"
+ animation_type = "discrete"
+ affects = "layout"
++servo_restyle_damage = "rebuild_box"
+ type = "RubyAlign"
+ initial = "computed::RubyAlign::SpaceAround"
+ 
+@@ -4325,7 +4409,8 @@
  type = "ScopedName"
  initial = "computed::ScopedName::none()"
  struct = "ui"
@@ -4746,56 +4754,151 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/box.rs b/stylo/values/specified/box.rs
 --- a/stylo/values/specified/box.rs
 +++ b/stylo/values/specified/box.rs
-@@ -161,6 +161,9 @@
+@@ -138,7 +138,6 @@
+     Block,
+     TableCaption,
+     InternalTable,
+-    #[cfg(feature = "gecko")]
+     InternalRuby,
+ }
+ 
+@@ -161,15 +160,13 @@
      TableFooterGroup,
      TableRow,
      TableCell,
+-    #[cfg(feature = "gecko")]
 +    /// (kweb) <https://w3c.github.io/mathml-core/#new-display-math-value>: a MathML
 +    /// element is laid out as its tag name says.
 +    Math,
-     #[cfg(feature = "gecko")]
      Ruby,
+-    #[cfg(feature = "gecko")]
+     RubyBase,
+-    #[cfg(feature = "gecko")]
+     RubyBaseContainer,
+-    #[cfg(feature = "gecko")]
+     RubyText,
+-    #[cfg(feature = "gecko")]
+     RubyTextContainer,
      #[cfg(feature = "gecko")]
-@@ -192,6 +195,8 @@
+     WebkitBox,
+@@ -190,8 +187,9 @@
+     ///     — except for ruby, which defaults to inline.
+     fn default_display_outside(self) -> DisplayOutside {
          match self {
-             #[cfg(feature = "gecko")]
+-            #[cfg(feature = "gecko")]
              DisplayInside::Ruby => DisplayOutside::Inline,
 +            // (kweb) `display: math` is `inline math`.
 +            DisplayInside::Math => DisplayOutside::Inline,
              _ => DisplayOutside::Block,
          }
      }
-@@ -265,6 +270,12 @@
+@@ -265,7 +263,12 @@
      pub const TableCaption: Self = Self(
          ((DisplayOutside::TableCaption as u16) << Self::OUTSIDE_SHIFT) | DisplayInside::Flow as u16,
      );
+-    #[cfg(feature = "gecko")]
 +    /// (kweb) `display: math`, which is `inline math`.
 +    pub const InlineMath: Self =
 +        Self(((DisplayOutside::Inline as u16) << Self::OUTSIDE_SHIFT) | DisplayInside::Math as u16);
 +    /// (kweb) `display: block math`.
 +    pub const BlockMath: Self =
 +        Self(((DisplayOutside::Block as u16) << Self::OUTSIDE_SHIFT) | DisplayInside::Math as u16);
-     #[cfg(feature = "gecko")]
      pub const Ruby: Self =
          Self(((DisplayOutside::Inline as u16) << Self::OUTSIDE_SHIFT) | DisplayInside::Ruby as u16);
-@@ -545,6 +556,7 @@
+     #[cfg(feature = "gecko")]
+@@ -309,22 +312,18 @@
+     );
+ 
+     /// Internal ruby boxes.
+-    #[cfg(feature = "gecko")]
+     pub const RubyBase: Self = Self(
+         ((DisplayOutside::InternalRuby as u16) << Self::OUTSIDE_SHIFT)
+             | DisplayInside::RubyBase as u16,
+     );
+-    #[cfg(feature = "gecko")]
+     pub const RubyBaseContainer: Self = Self(
+         ((DisplayOutside::InternalRuby as u16) << Self::OUTSIDE_SHIFT)
+             | DisplayInside::RubyBaseContainer as u16,
+     );
+-    #[cfg(feature = "gecko")]
+     pub const RubyText: Self = Self(
+         ((DisplayOutside::InternalRuby as u16) << Self::OUTSIDE_SHIFT)
+             | DisplayInside::RubyText as u16,
+     );
+-    #[cfg(feature = "gecko")]
+     pub const RubyTextContainer: Self = Self(
+         ((DisplayOutside::InternalRuby as u16) << Self::OUTSIDE_SHIFT)
+             | DisplayInside::RubyTextContainer as u16,
+@@ -379,7 +378,6 @@
+     /// Returns whether this `display` value is a ruby level container.
+     pub fn is_ruby_level_container(&self) -> bool {
+         match *self {
+-            #[cfg(feature = "gecko")]
+             Display::RubyBaseContainer | Display::RubyTextContainer => true,
+             _ => false,
+         }
+@@ -388,7 +386,6 @@
+     /// Returns whether this `display` value is one of the types for ruby.
+     pub fn is_ruby_type(&self) -> bool {
+         match self.inside() {
+-            #[cfg(feature = "gecko")]
+             DisplayInside::Ruby
+             | DisplayInside::RubyBase
+             | DisplayInside::RubyText
+@@ -517,14 +514,14 @@
+             "table-column-group" => Full(Display::TableColumnGroup),
+             "table-row" => Full(Display::TableRow),
+             "table-cell" => Full(Display::TableCell),
+-            #[cfg(feature = "gecko")]
+-            "ruby-base" => Full(Display::RubyBase),
+-            #[cfg(feature = "gecko")]
+-            "ruby-base-container" => Full(Display::RubyBaseContainer),
+-            #[cfg(feature = "gecko")]
+-            "ruby-text" => Full(Display::RubyText),
+-            #[cfg(feature = "gecko")]
+-            "ruby-text-container" => Full(Display::RubyTextContainer),
++            // (kweb: also for Servo.)
++            "ruby-base" if static_prefs::pref!("layout.css.ruby.enabled") => Full(Display::RubyBase),
++            // (kweb: also for Servo.)
++            "ruby-base-container" if static_prefs::pref!("layout.css.ruby.enabled") => Full(Display::RubyBaseContainer),
++            // (kweb: also for Servo.)
++            "ruby-text" if static_prefs::pref!("layout.css.ruby.enabled") => Full(Display::RubyText),
++            // (kweb: also for Servo.)
++            "ruby-text-container" if static_prefs::pref!("layout.css.ruby.enabled") => Full(Display::RubyTextContainer),
+             #[cfg(feature = "gecko")]
+             "-webkit-box" => Full(Display::WebkitBox),
+             #[cfg(feature = "gecko")]
+@@ -545,8 +542,9 @@
              "table" => Inside(DisplayInside::Table),
              "grid" => Inside(DisplayInside::Grid),
              "grid-lanes" if is_display_grid_lanes_enabled() => Inside(DisplayInside::GridLanes),
+-            #[cfg(feature = "gecko")]
+-            "ruby" => Inside(DisplayInside::Ruby),
 +            "math" if static_prefs::pref!("layout.css.math-properties.enabled") => Inside(DisplayInside::Math),
-             #[cfg(feature = "gecko")]
-             "ruby" => Inside(DisplayInside::Ruby),
++            // (kweb: also for Servo.)
++            "ruby" if static_prefs::pref!("layout.css.ruby.enabled") => Inside(DisplayInside::Ruby),
          })
-@@ -571,6 +583,8 @@
+     }
+ }
+@@ -571,7 +569,8 @@
                  },
                  (DisplayOutside::Inline, DisplayInside::Flex) => dest.write_str("inline-flex"),
                  (DisplayOutside::Inline, DisplayInside::Table) => dest.write_str("inline-table"),
+-                #[cfg(feature = "gecko")]
 +                (DisplayOutside::Inline, DisplayInside::Math) => dest.write_str("math"),
 +                (DisplayOutside::Block, DisplayInside::Math) => dest.write_str("block math"),
-                 #[cfg(feature = "gecko")]
                  (DisplayOutside::Block, DisplayInside::Ruby) => dest.write_str("block ruby"),
                  (_, inside) => {
-@@ -801,23 +815,23 @@
+                     if self.is_list_item() {
+@@ -604,7 +603,6 @@
+         let outside = self.outside();
+         let inside = self.inside();
+ 
+-        #[cfg(feature = "gecko")]
+         if outside == DisplayOutside::Block && inside == DisplayInside::Ruby {
+             return Err(());
+         }
+@@ -801,23 +799,23 @@
      /// Use the text-under baseline.
      TextBottom,
      /// Use the alphabetic baseline.
@@ -4824,7 +4927,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      Hanging,
      /// Use the text-over baseline.
      TextTop,
-@@ -937,8 +951,10 @@
+@@ -937,8 +935,10 @@
  #[repr(C)]
  #[typed(todo_derive_fields)]
  pub struct ScrollSnapType {
@@ -4837,7 +4940,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  }
  
  impl ScrollSnapType {
-@@ -1031,8 +1047,10 @@
+@@ -1031,8 +1031,10 @@
  #[repr(C)]
  #[typed(todo_derive_fields)]
  pub struct ScrollSnapAlign {
@@ -4850,7 +4953,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  }
  
  impl ScrollSnapAlign {
-@@ -1095,6 +1113,32 @@
+@@ -1095,6 +1097,32 @@
      Always,
  }
  
@@ -4883,7 +4986,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  #[allow(missing_docs)]
  #[derive(
      Clone,
-@@ -2015,6 +2059,20 @@
+@@ -2015,6 +2043,20 @@
      Avoid,
      Left,
      Right,
@@ -4904,7 +5007,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  }
  
  impl BreakBetween {
-@@ -2030,6 +2088,13 @@
+@@ -2030,6 +2072,13 @@
              BreakBetween::Auto | BreakBetween::Avoid | BreakBetween::Left | BreakBetween::Right => {
                  Ok(break_value)
              },
@@ -4918,7 +5021,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              BreakBetween::Page => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
          }
      }
-@@ -2048,6 +2113,13 @@
+@@ -2048,6 +2097,13 @@
              },
              BreakBetween::Page => dest.write_str("always"),
              BreakBetween::Always => Ok(()),
@@ -4932,7 +5035,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
          }
      }
  }
-@@ -2266,6 +2338,39 @@
+@@ -2266,6 +2322,39 @@
      Auto,
  }
  
@@ -4972,7 +5075,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  /// https://drafts.csswg.org/cssom-view/#propdef-scroll-behavior
  #[allow(missing_docs)]
  #[derive(
-@@ -2485,6 +2590,9 @@
+@@ -2485,6 +2574,9 @@
  #[repr(u8)]
  pub enum ImageOrientation {
      FromImage,

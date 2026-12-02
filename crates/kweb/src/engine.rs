@@ -200,6 +200,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // soft hyphen shows a hyphen, and `auto` breaks words by the patterns of their
     // language, where the system has them.
     stylo_static_prefs::set_pref!("layout.css.hyphens.enabled", true);
+    // Ruby: `display: ruby` and `ruby-text`, `ruby-position`, `ruby-align`, laid out by
+    // kweb (`ruby.rs` in the layout crate).
+    stylo_static_prefs::set_pref!("layout.css.ruby.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.starting-style-at-rules.enabled", true);
 

@@ -5984,11 +5984,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/formatting_contexts.rs b/servo-layout/formatting_contexts.rs
 --- a/servo-layout/formatting_contexts.rs
 +++ b/servo-layout/formatting_contexts.rs
-@@ -17,12 +17,16 @@
+@@ -17,12 +17,17 @@
  use crate::dom::{LayoutBox, NodeExt, WeakLayoutBox};
  use crate::dom_traversal::{Contents, NodeAndStyleInfo, NonReplacedContents};
  use crate::flexbox::FlexContainer;
 +use crate::mathml::MathContainer;
++use crate::ruby::RubyContainer;
  use crate::flow::BlockFormattingContext;
  use crate::flow::inline::InlineFormattingContext;
  use crate::fragment_tree::{BaseFragmentInfo, FragmentFlags};
@@ -6001,24 +6002,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use crate::sizing::{
      self, ComputeInlineContentSizes, ContentSizes, InlineContentSizesResult, LazySize,
      SizeConstraint,
-@@ -61,6 +65,8 @@
+@@ -61,6 +66,10 @@
      Flex(FlexContainer),
      Grid(TaffyContainer),
      Table(Table),
 +    /// (kweb) An element of a formula, `mathml/mod.rs`.
 +    Math(MathContainer),
++    /// (kweb) A ruby, `ruby.rs`.
++    Ruby(RubyContainer),
      // Other layout modes go here
  }
  
-@@ -80,6 +86,7 @@
+@@ -80,6 +89,8 @@
                  taffy_container.subtree_size()
              },
              IndependentFormattingContextContents::Table(table) => table.subtree_size(),
 +            IndependentFormattingContextContents::Math(math) => math.subtree_size(),
++            IndependentFormattingContextContents::Ruby(ruby) => ruby.subtree_size(),
          }
      }
  }
-@@ -208,6 +215,20 @@
+@@ -208,6 +219,20 @@
          };
  
          match display_inside {
@@ -6039,7 +6043,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              DisplayInside::Flow { is_list_item } | DisplayInside::FlowRoot { is_list_item } => {
                  IndependentFormattingContextContents::Flow(BlockFormattingContext::construct(
                      context,
-@@ -234,6 +255,14 @@
+@@ -234,6 +259,22 @@
                      propagated_data,
                  ))
              },
@@ -6051,10 +6055,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                    propagated_data,
 +                ),
 +            ),
++            DisplayInside::Ruby => IndependentFormattingContextContents::Ruby(
++                RubyContainer::construct(
++                    context,
++                    node_and_style_info,
++                    non_replaced_contents,
++                    propagated_data,
++                ),
++            ),
              DisplayInside::Table => {
                  let table_grid_style = context
                      .style_context
-@@ -295,6 +324,19 @@
+@@ -295,6 +336,19 @@
          layout_context: &LayoutContext,
          constraint_space: &ConstraintSpace,
      ) -> InlineContentSizesResult {
@@ -6074,7 +6086,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.base
              .inline_content_sizes(layout_context, constraint_space, &self.contents)
      }
-@@ -406,6 +448,21 @@
+@@ -406,6 +460,22 @@
              IndependentFormattingContextContents::Table(table) => {
                  table.repair_style(context, new_style, &self.base)
              },
@@ -6084,6 +6096,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                    token.repair_style(context, node, new_style);
 +                }
 +            },
++            IndependentFormattingContextContents::Ruby(ruby) => ruby.repair_style(new_style),
 +        }
 +    }
 +
@@ -6096,7 +6109,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  
-@@ -451,6 +508,37 @@
+@@ -451,6 +521,37 @@
          preferred_aspect_ratio: Option<AspectRatio>,
          lazy_block_size: &LazySize,
      ) -> IndependentFormattingContextLayoutResult {
@@ -6134,7 +6147,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          match &self.contents {
              IndependentFormattingContextContents::Replaced(replaced, widget) => {
                  let mut replaced_layout = replaced.layout(
-@@ -510,6 +598,11 @@
+@@ -510,6 +611,16 @@
                  containing_block_for_children,
                  containing_block,
              ),
@@ -6143,32 +6156,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                positioning_context,
 +                containing_block_for_children,
 +            ),
++            IndependentFormattingContextContents::Ruby(ruby) => ruby.layout(
++                layout_context,
++                positioning_context,
++                containing_block_for_children,
++            ),
          }
      }
  
-@@ -618,6 +711,7 @@
+@@ -618,6 +729,8 @@
              IndependentFormattingContextContents::Flex(fc) => fc.layout_style(),
              IndependentFormattingContextContents::Grid(fc) => fc.layout_style(),
              IndependentFormattingContextContents::Table(fc) => fc.layout_style(None),
 +            IndependentFormattingContextContents::Math(math) => LayoutStyle::Default(&math.style),
++            IndependentFormattingContextContents::Ruby(ruby) => LayoutStyle::Default(&ruby.style),
          }
      }
  
-@@ -654,6 +748,9 @@
+@@ -654,6 +767,12 @@
              IndependentFormattingContextContents::Table(contents) => {
                  contents.attached_to_tree(layout_box)
              },
 +            IndependentFormattingContextContents::Math(contents) => {
 +                contents.attached_to_tree(layout_box)
 +            },
++            IndependentFormattingContextContents::Ruby(contents) => {
++                contents.attached_to_tree(layout_box)
++            },
          }
      }
  
-@@ -704,6 +801,7 @@
+@@ -704,6 +823,8 @@
              Self::Table(inner) => {
                  inner.compute_inline_content_sizes(layout_context, constraint_space)
              },
 +            Self::Math(inner) => inner.inline_content_sizes(layout_context),
++            Self::Ruby(inner) => inner.inline_content_sizes(layout_context),
          }
      }
  }
@@ -7171,11 +7194,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  mod display_list;
  mod dom;
  mod dom_traversal;
-@@ -25,6 +28,8 @@
+@@ -25,6 +28,9 @@
  mod construct_modern;
  mod layout_root;
  mod lists;
 +mod mathml;
++mod ruby;
 +mod motion_path;
  mod positioned;
  mod query;
@@ -9549,7 +9573,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +
 +    /// (The children are held as the items of a flex container are: what the box
 +    /// tree knows of those holds for these.)
-+    fn construct_children(
++    pub(crate) fn construct_children(
 +        context: &LayoutContext,
 +        info: &NodeAndStyleInfo<'_>,
 +        contents: NonReplacedContents,
@@ -11374,6 +11398,331 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          Some(Self {
              base_fragment_info: node.into(),
              kind,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/ruby.rs b/servo-layout/ruby.rs
+--- a/servo-layout/ruby.rs
++++ b/servo-layout/ruby.rs
+@@ -0,0 +1,321 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) CSS Ruby (<https://drafts.csswg.org/css-ruby-1/>): `<ruby>` with its `<rt>`,
++//! the small text that East Asian writing sets over or beside a word to say how it is
++//! read.
++//!
++//! A box with `display: ruby` is laid out here. What is in it is taken in order: text
++//! and boxes that are no annotation are the base, and the annotations that follow
++//! (`display: ruby-text`) belong to the base before them; a base after an annotation
++//! begins the next pair. Each pair is as wide as the wider of its two, the narrower in
++//! the middle of it (or at its start, with `ruby-align: start`), the annotation over
++//! the base or under it as `ruby-position` says. The annotation goes into the room
++//! above the letters of the base, so that a line with a generous `line-height` stays
++//! as high as the others.
++//!
++//! The whole of it is one box on its line (as an `inline-block` is): a ruby is not
++//! broken between its pairs here, which the standard allows a line to do. Of
++//! `ruby-align`, `space-between` and `space-around` are as `center`: the letters of
++//! the narrower part are not spread. The children are held as the items of a flex
++//! container are, as those of a formula.
++
++use std::sync::Arc;
++
++use app_units::Au;
++use malloc_size_of_derive::MallocSizeOf;
++use servo_arc::Arc as ServoArc;
++use style::Zero;
++use style::properties::ComputedValues;
++use style::values::computed::{RubyAlign, RubyPosition};
++use style::values::specified::box_::DisplayInside;
++
++use crate::cell::ArcRefCell;
++use crate::context::LayoutContext;
++use crate::dom::WeakLayoutBox;
++use crate::dom_traversal::{NodeAndStyleInfo, NonReplacedContents};
++use crate::flexbox::FlexLevelBox;
++use crate::formatting_contexts::Baselines;
++use crate::fragment_tree::{BoxFragment, CollapsedBlockMargins, Fragment};
++use crate::geom::PhysicalPoint;
++use crate::layout_box_base::IndependentFormattingContextLayoutResult;
++use crate::mathml::MathContainer;
++use crate::positioned::PositioningContext;
++use crate::sizing::{ContentSizes, InlineContentSizesResult, SizeConstraint};
++use crate::{ContainingBlock, ContainingBlockSize, PropagatedBoxTreeData};
++
++#[derive(Debug, MallocSizeOf)]
++pub(crate) struct RubyContainer {
++    pub(crate) children: Vec<ArcRefCell<FlexLevelBox>>,
++    pub(crate) style: ServoArc<ComputedValues>,
++}
++
++/// A base or an annotation laid out, by its margin box.
++struct Part {
++    owner: ArcRefCell<FlexLevelBox>,
++    fragment: BoxFragment,
++    /// From the top left of the margin box to that of the content box.
++    left: Au,
++    top: Au,
++    width: Au,
++    height: Au,
++    /// From the top of the margin box to the baseline.
++    ascent: Au,
++    over: bool,
++    at_start: bool,
++}
++
++impl Part {
++    /// Puts the part where the top left corner of its margin box is at this place.
++    fn place(self, x: Au, y: Au, fragments: &mut Vec<Fragment>) {
++        self.fragment
++            .base
++            .set_rect_origin(PhysicalPoint::new(x + self.left, y + self.top));
++        let fragment = Arc::new(self.fragment);
++        self.owner
++            .borrow()
++            .with_base(|base| base.set_fragment(Fragment::Box(fragment.clone())));
++        fragments.push(Fragment::Box(fragment));
++    }
++}
++
++#[derive(Default)]
++struct Pair {
++    bases: Vec<Part>,
++    annotations: Vec<Part>,
++}
++
++struct RubyLayout {
++    fragments: Vec<Fragment>,
++    inline_size: Au,
++    ascent: Au,
++    descent: Au,
++}
++
++impl RubyContainer {
++    pub(crate) fn construct(
++        context: &LayoutContext,
++        info: &NodeAndStyleInfo<'_>,
++        contents: NonReplacedContents,
++        propagated_data: PropagatedBoxTreeData,
++    ) -> Self {
++        Self {
++            children: MathContainer::construct_children(context, info, contents, propagated_data),
++            style: info.style.clone(),
++        }
++    }
++
++    pub(crate) fn repair_style(&mut self, new_style: &ServoArc<ComputedValues>) {
++        self.style = new_style.clone();
++    }
++
++    pub(crate) fn subtree_size(&self) -> usize {
++        self.children
++            .iter()
++            .map(|child| child.borrow().with_base(|base| base.subtree_size()))
++            .sum()
++    }
++
++    pub(crate) fn attached_to_tree(&self, layout_box: WeakLayoutBox) {
++        for child in &self.children {
++            child.borrow_mut().with_base_mut(|base| {
++                base.parent_box.replace(layout_box.clone());
++            });
++        }
++    }
++
++    fn layout_ruby(
++        &self,
++        layout_context: &LayoutContext,
++        positioning_context: &mut PositioningContext,
++    ) -> RubyLayout {
++        // What is in a ruby is as wide as it is.
++        let roomy = ContainingBlock {
++            size: ContainingBlockSize {
++                inline: Au::from_px(1 << 20),
++                block: SizeConstraint::default(),
++            },
++            style: &self.style,
++        };
++        let writing_mode = self.style.writing_mode;
++
++        let mut pairs: Vec<Pair> = Vec::new();
++        for child in &self.children {
++            let borrowed = child.borrow();
++            let FlexLevelBox::FlexItem(item) = &*borrowed else {
++                continue;
++            };
++            let context = &item.independent_formatting_context;
++            let style = context.style().clone();
++            let is_annotation = matches!(
++                style.get_box().display.inside(),
++                DisplayInside::RubyText | DisplayInside::RubyTextContainer
++            );
++            let result =
++                context.layout_float_or_atomic_inline(layout_context, positioning_context, &roomy);
++            let sums = result.pbm_sums.to_physical(writing_mode);
++            let size = result.fragment.content_rect().size;
++            let height = size.height + sums.top + sums.bottom;
++            let ascent = match result.baselines.last.or(result.baselines.first) {
++                Some(baseline) => baseline + sums.top,
++                None => height,
++            };
++            let inherited_text = style.get_inherited_text();
++            let part = Part {
++                owner: child.clone(),
++                fragment: result.fragment,
++                left: sums.left,
++                top: sums.top,
++                width: size.width + sums.left + sums.right,
++                height,
++                ascent,
++                over: matches!(
++                    inherited_text.ruby_position,
++                    RubyPosition::Over | RubyPosition::AlternateOver
++                ),
++                at_start: inherited_text.ruby_align == RubyAlign::Start,
++            };
++            if is_annotation {
++                if pairs.is_empty() {
++                    pairs.push(Pair::default());
++                }
++                pairs.last_mut().unwrap().annotations.push(part);
++            } else {
++                if pairs.last().is_none_or(|pair| !pair.annotations.is_empty()) {
++                    pairs.push(Pair::default());
++                }
++                pairs.last_mut().unwrap().bases.push(part);
++            }
++        }
++
++        // How far the letters of the base reach above and below their baseline: the
++        // annotations are set against that, into the room a line leaves about them.
++        let (letters_above, letters_below) = layout_context
++            .font_context
++            .font_group(self.style.clone_font())
++            .first(&layout_context.font_context)
++            .map(|font| {
++                let metrics = font.metrics();
++                (metrics.ascent, metrics.descent)
++            })
++            .unwrap_or_default();
++
++        // Above and below the baseline of the bases, over all pairs.
++        let mut ascent = Au::zero();
++        let mut descent = Au::zero();
++        for pair in &pairs {
++            let mut above = pair.bases.iter().map(|base| base.ascent).max().unwrap_or_default();
++            let mut below = pair
++                .bases
++                .iter()
++                .map(|base| base.height - base.ascent)
++                .max()
++                .unwrap_or_default();
++            let (mut over, mut under) = (letters_above, letters_below);
++            for annotation in &pair.annotations {
++                if annotation.over {
++                    over += annotation.height;
++                } else {
++                    under += annotation.height;
++                }
++            }
++            above.max_assign(over);
++            below.max_assign(under);
++            ascent.max_assign(above);
++            descent.max_assign(below);
++        }
++
++        let mut fragments = Vec::new();
++        let mut x = Au::zero();
++        for pair in pairs {
++            let bases_width: Au = pair.bases.iter().map(|base| base.width).sum();
++            let annotations_width = pair
++                .annotations
++                .iter()
++                .map(|annotation| annotation.width)
++                .max()
++                .unwrap_or_default();
++            let width = bases_width.max(annotations_width);
++            let at_start = pair
++                .bases
++                .first()
++                .or(pair.annotations.first())
++                .is_some_and(|part| part.at_start);
++            let offset_of = |part_width: Au, at_start: bool| {
++                if at_start {
++                    Au::zero()
++                } else {
++                    (width - part_width) / 2
++                }
++            };
++            let mut base_x = x + offset_of(bases_width, at_start);
++            for base in pair.bases {
++                let (base_width, base_ascent) = (base.width, base.ascent);
++                base.place(base_x, ascent - base_ascent, &mut fragments);
++                base_x += base_width;
++            }
++            // The first annotation is the nearest to the base.
++            let mut over = ascent - letters_above;
++            let mut under = ascent + letters_below;
++            for annotation in pair.annotations {
++                let annotation_x = x + offset_of(annotation.width, annotation.at_start);
++                let height = annotation.height;
++                if annotation.over {
++                    over -= height;
++                    annotation.place(annotation_x, over, &mut fragments);
++                } else {
++                    annotation.place(annotation_x, under, &mut fragments);
++                    under += height;
++                }
++            }
++            x += width;
++        }
++        RubyLayout {
++            fragments,
++            inline_size: x,
++            ascent,
++            descent,
++        }
++    }
++
++    pub(crate) fn layout(
++        &self,
++        layout_context: &LayoutContext,
++        positioning_context: &mut PositioningContext,
++        _containing_block: &ContainingBlock,
++    ) -> IndependentFormattingContextLayoutResult {
++        let layout = self.layout_ruby(layout_context, positioning_context);
++        IndependentFormattingContextLayoutResult {
++            fragments: layout.fragments,
++            content_block_size: layout.ascent + layout.descent,
++            collapsible_margins_in_children: CollapsedBlockMargins::zero(),
++            content_inline_size_for_table: None,
++            baselines: Baselines {
++                first: Some(layout.ascent),
++                last: Some(layout.ascent),
++            },
++            depends_on_block_constraints: false,
++            specific_layout_info: None,
++        }
++    }
++
++    /// The width of the content: a ruby is as wide as its pairs are, whatever room
++    /// there is. It is laid out to learn it.
++    pub(crate) fn inline_content_sizes(
++        &self,
++        layout_context: &LayoutContext,
++    ) -> InlineContentSizesResult {
++        let mut positioning_context = PositioningContext::default();
++        let width = self
++            .layout_ruby(layout_context, &mut positioning_context)
++            .inline_size;
++        InlineContentSizesResult {
++            sizes: ContentSizes {
++                min_content: width,
++                max_content: width,
++            },
++            depends_on_block_constraints: false,
++        }
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/sizing.rs b/servo-layout/sizing.rs
 --- a/servo-layout/sizing.rs
 +++ b/servo-layout/sizing.rs
@@ -11410,16 +11759,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      BorderSideWidth, BorderStyle, Color, Inset, ItemPlacement, LengthPercentage, Margin,
      SelfAlignment, TextWrapMode, WhiteSpaceCollapse,
  };
-@@ -134,6 +135,8 @@
+@@ -134,6 +135,10 @@
      Flex,
      Grid,
      Table,
 +    /// (kweb) An element of a formula: laid out as its tag name says (`mathml/`).
 +    Math,
++    /// (kweb) A ruby: bases with their annotations (`ruby.rs`).
++    Ruby,
  }
  
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -350,6 +353,9 @@
+@@ -350,6 +355,9 @@
      fn z_index_applies(&self, fragment_flags: FragmentFlags) -> bool;
      fn effective_z_index(&self, fragment_flags: FragmentFlags) -> i32;
      fn effective_overflow(&self, fragment_flags: FragmentFlags) -> AxesOverflow;
@@ -11429,7 +11780,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn used_transform_style(&self, fragment_flags: FragmentFlags) -> ComputedTransformStyle;
      fn establishes_block_formatting_context(&self, fragment_flags: FragmentFlags) -> bool;
      fn establishes_stacking_context(&self, fragment_flags: FragmentFlags) -> bool;
-@@ -395,11 +401,10 @@
+@@ -395,11 +403,10 @@
              match inset {
                  Inset::LengthPercentage(v) => LengthPercentageOrAuto::LengthPercentage(v),
                  Inset::Auto => LengthPercentageOrAuto::Auto,
@@ -11445,7 +11796,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              }
          }
          let position = self.get_position();
-@@ -518,7 +523,7 @@
+@@ -518,7 +525,7 @@
                  Margin::LengthPercentage(v) => LengthPercentageOrAuto::LengthPercentage(v),
                  Margin::Auto => LengthPercentageOrAuto::Auto,
                  Margin::AnchorSizeFunction(_) | Margin::AnchorContainingCalcFunction(_) => {
@@ -11454,7 +11805,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  },
              }
          }
-@@ -578,7 +583,9 @@
+@@ -578,7 +585,9 @@
          !self.get_box().transform.0.is_empty() ||
              self.get_box().scale != GenericScale::None ||
              self.get_box().rotate != GenericRotate::None ||
@@ -11465,7 +11816,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Returns true if this style has a transform or perspective property set, and
-@@ -630,6 +637,106 @@
+@@ -630,6 +639,106 @@
      /// Get the effective overflow of this box. The property only applies to block containers,
      /// flex containers, and grid containers. And some box types only accept a few values.
      /// <https://www.w3.org/TR/css-overflow-3/#overflow-control>
@@ -11572,7 +11923,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn effective_overflow(&self, fragment_flags: FragmentFlags) -> AxesOverflow {
          // https://www.w3.org/TR/css-overflow-3/#overflow-propagation
          // The element from which the value is propagated must then have a used overflow value of visible.
-@@ -684,6 +791,17 @@
+@@ -684,6 +793,17 @@
              return AxesOverflow::default();
          }
  
@@ -11590,7 +11941,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          overflow
      }
  
-@@ -759,8 +877,8 @@
+@@ -759,8 +879,8 @@
              return true;
          }
  
@@ -11601,7 +11952,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Whether or not the `overflow` value of this style establishes a scroll container.
-@@ -781,6 +899,14 @@
+@@ -781,6 +901,14 @@
  
      /// Returns true if this fragment establishes a new stacking context and false otherwise.
      fn establishes_stacking_context(&self, fragment_flags: FragmentFlags) -> bool {
@@ -11616,7 +11967,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // From <https://www.w3.org/TR/css-will-change/#valdef-will-change-custom-ident>:
          // > If any non-initial value of a property would create a stacking context on the element,
          // > specifying that property in will-change must create a stacking context on the element.
-@@ -889,8 +1015,8 @@
+@@ -889,8 +1017,8 @@
              return true;
          }
  
@@ -11627,7 +11978,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Returns true if this style establishes a containing block for absolute
-@@ -936,6 +1062,11 @@
+@@ -936,6 +1064,11 @@
          // > must cause the element to generate a containing block for fixed positioned elements.
          let will_change_bits = self.get_will_change().bits;
  
@@ -11639,7 +11990,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // From <https://drafts.csswg.org/css-transforms-1/#transform-rendering>:
          // > any value other than `none` for the `transform` property also causes the element
          // > to establish a containing block for all descendants.
-@@ -1102,10 +1233,17 @@
+@@ -1102,10 +1235,17 @@
          resolved_auto_value: ItemPlacement,
          resolved_normal_value: AlignFlags,
      ) -> SelfAlignment {
@@ -11658,11 +12009,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          })
      }
  
-@@ -1389,6 +1527,7 @@
+@@ -1376,6 +1516,17 @@
+                 return Display::Contents;
+             },
+             stylo::DisplayOutside::None => return Display::None,
++            // (kweb) A base or an annotation of a ruby: a box of its own on the line,
++            // which the ruby it is in places (`ruby.rs`). Outside a ruby it is as an
++            // `inline-block` is.
++            stylo::DisplayOutside::InternalRuby => {
++                return Display::GeneratingBox(DisplayGeneratingBox::OutsideInside {
++                    outside: DisplayOutside::Inline,
++                    inside: DisplayInside::FlowRoot {
++                        is_list_item: false,
++                    },
++                });
++            },
+         };
+ 
+         let inside = match inside {
+@@ -1389,6 +1540,14 @@
              stylo::DisplayInside::Grid => DisplayInside::Grid,
              stylo::DisplayInside::GridLanes => unreachable!("Should be disabled behind a pref"),
              stylo::DisplayInside::Table => DisplayInside::Table,
 +            stylo::DisplayInside::Math => DisplayInside::Math,
++            stylo::DisplayInside::Ruby => DisplayInside::Ruby,
++            stylo::DisplayInside::RubyBase |
++            stylo::DisplayInside::RubyBaseContainer |
++            stylo::DisplayInside::RubyText |
++            stylo::DisplayInside::RubyTextContainer => {
++                unreachable!("These are outside what a ruby is of")
++            },
  
              // These should not be values of DisplayInside, but oh well
              stylo::DisplayInside::None => return Display::None,
@@ -11925,6 +12301,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +  from { mix-blend-mode: plus-lighter; }
 +  to { mix-blend-mode: plus-lighter; }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/stylesheets/user-agent.css b/servo-layout/stylesheets/user-agent.css
+--- a/servo-layout/stylesheets/user-agent.css
++++ b/servo-layout/stylesheets/user-agent.css
+@@ -108,7 +108,11 @@
+ sub, sup { line-height: normal; font-size: smaller; }
+ 
+ ruby { display: ruby; }
+-rt { display: ruby-text; }
++/* (kweb: what the standard for HTML has for an annotation beside its display.) */
++rt { display: ruby-text; white-space: nowrap; font-size: 50%; line-height: 1; text-emphasis: none; }
++rb { display: ruby-base; white-space: nowrap; }
++rtc { display: ruby-text-container; font-size: 50%; line-height: 1; white-space: nowrap; }
++rtc > rt { font-size: 100%; }
+ 
+ /*
+  * All tag names that can be links are listed here, because applying pseudo-class selectors
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/table/construct.rs b/servo-layout/table/construct.rs
 --- a/servo-layout/table/construct.rs
 +++ b/servo-layout/table/construct.rs
