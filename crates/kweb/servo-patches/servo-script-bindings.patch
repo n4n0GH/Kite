@@ -104,15 +104,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['SetSelectorText'],
  },
  
-@@ -262,6 +337,7 @@
+@@ -262,6 +337,8 @@
  'Document': {
      'additionalTraits': ["crate::interfaces::DocumentHelpers"],
      'cx': [
++        'CaretPositionFromPoint',
 +        'StartViewTransition',
          'AdoptNode',
          'Anchors',
          'Append',
-@@ -380,7 +456,7 @@
+@@ -380,7 +457,7 @@
      'cx': ['FromRect', 'FromQuad', 'GetBounds'],
  },
  'DOMRect': {
@@ -121,7 +122,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  'DOMRectReadOnly': {
      'cx': ['FromRect'],
-@@ -396,6 +472,7 @@
+@@ -396,6 +473,7 @@
  
  'Element': {
      'cx': [
@@ -129,7 +130,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'After',
          'Animate',
          'Append',
-@@ -509,6 +586,10 @@
+@@ -509,6 +587,10 @@
      'cx': ['Add', 'Load', 'Ready', 'Clear', 'Size'],
  },
  
@@ -140,7 +141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'FormData': {
      'cx': ['Append', 'Append_', 'Set', 'Set_'],
  },
-@@ -694,6 +775,7 @@
+@@ -694,6 +776,7 @@
  
  'HTMLElement': {
      'cx': [
@@ -148,7 +149,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -730,7 +812,7 @@
+@@ -730,7 +813,7 @@
  },
  
  'HTMLImageElement': {
@@ -157,7 +158,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'HTMLInputElement': {
-@@ -897,7 +979,29 @@
+@@ -897,7 +980,29 @@
  },
  
  'KeyframeEffect': {
@@ -188,7 +189,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -915,7 +1019,7 @@
+@@ -915,7 +1020,7 @@
  },
  
  'MathMLElement': {
@@ -197,7 +198,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaDevices': {
-@@ -935,6 +1039,10 @@
+@@ -935,6 +1040,10 @@
      'cx': ['GetMetadata'],
  },
  
@@ -208,7 +209,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -989,7 +1097,40 @@
+@@ -989,7 +1098,40 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -249,7 +250,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1204,8 +1345,12 @@
+@@ -1071,6 +1213,10 @@
+     'no_gc': ['Value', 'IndexedGetter'],
+ },
+ 
++'CaretPosition': {
++    'cx': ['GetClientRect'],
++},
++
+ 'Range': {
+     'weakReferenceable': True,
+     'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
+@@ -1204,8 +1350,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -263,7 +275,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1472,6 +1617,7 @@
+@@ -1472,6 +1622,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -443,6 +455,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +enum AnimationPlayState { "idle", "running", "paused", "finished" };
 +enum AnimationReplaceState { "active", "removed", "persisted" };
 +
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CaretPosition.webidl b/servo-script-bindings/webidls/CaretPosition.webidl
+--- a/servo-script-bindings/webidls/CaretPosition.webidl
++++ b/servo-script-bindings/webidls/CaretPosition.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://drafts.csswg.org/cssom-view/#caretposition
++[Exposed=Window]
++interface CaretPosition {
++  readonly attribute Node offsetNode;
++  readonly attribute unsigned long offset;
++  [NewObject] DOMRect? getClientRect();
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ContentVisibilityAutoStateChangeEvent.webidl b/servo-script-bindings/webidls/ContentVisibilityAutoStateChangeEvent.webidl
 --- a/servo-script-bindings/webidls/ContentVisibilityAutoStateChangeEvent.webidl
 +++ b/servo-script-bindings/webidls/ContentVisibilityAutoStateChangeEvent.webidl
@@ -1215,7 +1242,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Document.webidl b/servo-script-bindings/webidls/Document.webidl
 --- a/servo-script-bindings/webidls/Document.webidl
 +++ b/servo-script-bindings/webidls/Document.webidl
-@@ -228,6 +228,9 @@
+@@ -212,13 +212,14 @@
+ 
+ // https://drafts.csswg.org/cssom-view/#extensions-to-the-document-interface
+ partial interface Document {
+-  // CaretPosition? caretPositionFromPoint(double x, double y, optional CaretPositionFromPointOptions options = {});
++  // (kweb)
++  CaretPosition? caretPositionFromPoint(double x, double y, optional CaretPositionFromPointOptions options = {});
+   readonly attribute Element? scrollingElement;
+ };
+ 
+-// dictionary CaretPositionFromPointOptions {
+-//   sequence<ShadowRoot> shadowRoots = [];
+-// };
++dictionary CaretPositionFromPointOptions {
++  sequence<ShadowRoot> shadowRoots = [];
++};
+ 
+ // https://w3c.github.io/selection-api/#dom-document
+ partial interface Document {
+@@ -228,6 +229,9 @@
  // https://drafts.csswg.org/web-animations-1/#extensions-to-the-document-interface
  partial interface Document {
      readonly attribute DocumentTimeline timeline;

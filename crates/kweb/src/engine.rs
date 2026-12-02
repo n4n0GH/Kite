@@ -181,6 +181,21 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // `math-shift` and the `math` font family, which kweb's layout of formulas
     // (`servo-layout/mathml`) goes by.
     stylo_static_prefs::set_pref!("layout.css.math-properties.enabled", true);
+    // `overscroll-behavior`: kweb's scroll chaining stops at a box that keeps its
+    // scrolls (servo-paint-api's scroll tree, and the keyboard's scrolls in script).
+    stylo_static_prefs::set_pref!("layout.css.overscroll-behavior.enabled", true);
+    // `sibling-index()` and `sibling-count()`: all in the style engine.
+    stylo_static_prefs::set_pref!("layout.css.tree-counting-functions.enabled", true);
+    // `text-emphasis`: marks over the characters, drawn by kweb's layout.
+    stylo_static_prefs::set_pref!("layout.css.text-emphasis.enabled", true);
+    // `text-wrap: balance` and `pretty`: kweb's line layout breaks lines earlier so
+    // that they come out alike (`narrowing_for_wrap_style`).
+    stylo_static_prefs::set_pref!("layout.css.text-wrap-style.balance.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.text-wrap-style.pretty.enabled", true);
+    // `dominant-baseline` (with the kinds of `alignment-baseline` that Servo left to
+    // Firefox) and `text-box-trim`, `text-box-edge`: kweb's line layout.
+    stylo_static_prefs::set_pref!("layout.css.dominant-baseline.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.text-box.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.starting-style-at-rules.enabled", true);
 

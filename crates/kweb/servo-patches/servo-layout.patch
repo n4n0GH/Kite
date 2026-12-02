@@ -1744,7 +1744,58 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Gecko gets the text bounding box based on the ink overflow bounds. Since
          // we don't need to calculate this yet (as we do not implement `contain:
          // paint`), we just need to make sure these boundaries are big enough to
-@@ -1338,10 +1522,17 @@
+@@ -1244,6 +1428,50 @@
+             None,
+         );
+ 
++        // (kweb) `text-emphasis`: a mark over (or under) the middle of each character
++        // that takes one.
++        if let Some(mark) = &fragment.emphasis_mark {
++            builder.glyph_buffer.clear();
++            let mut x = rect.origin.x;
++            let y = (rect.origin.y + mark.baseline_offset).to_f32_px();
++            for shaped_text_slice in &fragment.glyphs {
++                for glyph in shaped_text_slice.glyphs() {
++                    let advance = glyph.advance();
++                    if glyph.takes_emphasis_mark() {
++                        builder.glyph_buffer.push(GlyphInstance {
++                            index: mark.glyph,
++                            point: LayoutPoint::new(
++                                (x + (advance - mark.advance) / 2).to_f32_px(),
++                                y,
++                            ),
++                        });
++                    }
++                    if glyph.char_is_word_separator() {
++                        x += fragment.justification_adjustment;
++                    }
++                    x += advance;
++                }
++            }
++            if !builder.glyph_buffer.is_empty() {
++                let mark_color = parent_style
++                    .get_inherited_text()
++                    .text_emphasis_color
++                    .resolve_to_absolute(&color);
++                let mark_bounds = rect
++                    .inflate(mark.advance, rect.size.height)
++                    .to_webrender();
++                let common = builder.common_properties(state, mark_bounds, &parent_style);
++                builder.webrender_display_list_builder.push_text(
++                    &common,
++                    mark_bounds,
++                    &builder.glyph_buffer,
++                    mark.font_key,
++                    rgba(mark_color),
++                    None,
++                );
++            }
++        }
++
+         if builder
+             .paint_timing_handler
+             .check_if_paintable(glyph_bounds, state.accumulated_opacity)
+@@ -1338,10 +1566,17 @@
  
              let (color, style, y_offset, height) = match text_decoration_line {
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
@@ -1763,7 +1814,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1764,6 +1955,7 @@
+@@ -1764,6 +1999,7 @@
          if !self.fragment.is_table_grid_with_collapsed_borders() {
              self.build_border(builder, state);
          }
@@ -1771,7 +1822,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let overflow = self
              .fragment
-@@ -1823,7 +2015,8 @@
+@@ -1823,7 +2059,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -1781,7 +1832,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1880,6 +2073,42 @@
+@@ -1880,6 +2117,42 @@
          builder.wr().push_backdrop_filter(&common, &filters, &[]);
      }
  
@@ -1824,7 +1875,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1924,9 +2153,152 @@
+@@ -1924,9 +2197,152 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -1977,7 +2028,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2255,8 +2627,17 @@
+@@ -2255,8 +2671,17 @@
              return;
          }
  
@@ -1997,7 +2048,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2421,7 +2802,10 @@
+@@ -2421,7 +2846,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -2400,7 +2451,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn push_reference_frame(
          &mut self,
          origin: LayoutPoint,
-@@ -419,6 +579,8 @@
+@@ -337,6 +497,7 @@
+         clip_rect: LayoutRect,
+         scroll_sensitivity: AxesScrollSensitivity,
+         touch_action: TouchAction,
++        keeps_scroll: (bool, bool),
+     ) -> ScrollTreeNodeId {
+         self.paint_info.scroll_tree.add_scroll_tree_node(
+             Some(parent_scroll_node_id),
+@@ -348,6 +509,8 @@
+                 touch_action,
+                 offset: LayoutVector2D::zero(),
+                 offset_changed: Cell::new(false),
++                keeps_scroll_x: keeps_scroll.0,
++                keeps_scroll_y: keeps_scroll.1,
+             }),
+         )
+     }
+@@ -419,6 +582,8 @@
      pub color: AbsoluteColor,
      pub style: TextDecorationStyle,
      pub thickness: TextDecorationThickness,
@@ -2409,7 +2477,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(Clone, Copy, Debug, Eq, MallocSizeOf, PartialEq)]
-@@ -814,6 +976,12 @@
+@@ -814,6 +979,12 @@
              &new_scroll_frame_size,
              containing_block.established_scroll_frame,
          );
@@ -2422,7 +2490,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let clip_id = with_style.build_clip_frame_if_necessary(
              stacking_context_tree,
-@@ -822,16 +990,36 @@
+@@ -822,16 +993,36 @@
              &containing_block.rect,
          );
  
@@ -2467,7 +2535,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let containing_block = if clip_id.is_some() || spatial_id.is_some() {
              if let Some(clip_id) = clip_id {
-@@ -885,6 +1073,40 @@
+@@ -885,6 +1076,40 @@
  }
  
  impl BoxFragmentWithStyle<'_> {
@@ -2508,7 +2576,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_stacking_context_tree_for_children(
          &self,
          stacking_context_tree: &mut StackingContextTree,
-@@ -893,6 +1115,9 @@
+@@ -893,6 +1118,9 @@
          stacking_context: &mut StackingContext,
          parent_info: &StackingContextParentInfo,
      ) {
@@ -2518,7 +2586,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.style();
          let establishes_containing_block_for_all_descendants =
              style.establishes_containing_block_for_all_descendants(self.base.flags);
-@@ -933,6 +1158,17 @@
+@@ -933,6 +1161,17 @@
              }
          }
  
@@ -2536,7 +2604,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let new_perspective_node = self.build_perspective_frame_if_necessary(
              stacking_context_tree,
              containing_block,
-@@ -967,6 +1203,10 @@
+@@ -967,6 +1206,10 @@
          };
  
          let parent_info_for_children = parent_info.for_children(self, new_perspective_node);
@@ -2547,7 +2615,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for child in &self.children {
              child.build_stacking_context_tree(
                  stacking_context_tree,
-@@ -1388,6 +1628,23 @@
+@@ -1181,6 +1424,18 @@
+             scroll_frame_rect,
+             sensitivity,
+             touch_action,
++            // (kweb) `overscroll-behavior`: `contain` and `none` keep a scroll that
++            // the box cannot take from going on to what the box is in.
++            {
++                use style::values::computed::OverscrollBehavior;
++                let keeps = |behavior| {
++                    matches!(behavior, OverscrollBehavior::Contain | OverscrollBehavior::None)
++                };
++                (
++                    keeps(style.get_box().overscroll_behavior_x),
++                    keeps(style.get_box().overscroll_behavior_y),
++                )
++            },
+         );
+ 
+         Some(OverflowFrameData {
+@@ -1388,6 +1643,23 @@
      ) -> Option<LayoutTransform> {
          let style = self.style();
          let list = &style.get_box().transform;
@@ -2571,7 +2658,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let length_rect = au_rect_to_length_rect(border_rect);
          // https://drafts.csswg.org/css-transforms-2/#individual-transforms
          let rotate = match style.get_rotate() {
-@@ -1416,10 +1673,6 @@
+@@ -1416,10 +1688,6 @@
          let transform_base = list
              .to_transform_3d_matrix(Some(&length_rect.to_untyped()))
              .ok()?;
@@ -2582,7 +2669,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let transform_origin = &style.get_box().transform_origin;
          let transform_origin_x = transform_origin
-@@ -1432,7 +1685,53 @@
+@@ -1432,7 +1700,53 @@
              .to_f32_px();
          let transform_origin_z = transform_origin.depth.px();
  
@@ -2896,7 +2983,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use itertools::Either;
  use servo_base::text::Utf32CodeUnits;
  use style::Zero;
-@@ -952,6 +952,170 @@
+@@ -700,6 +700,11 @@
+             self.layout.layout_context.painter_id,
+             &self.layout.layout_context.font_context,
+         );
++        let emphasis_mark = emphasis_mark(
++            self.layout.layout_context,
++            &text_item.text_fragment_run_data.inline_styles.style.borrow(),
++            font_metrics,
++        );
+ 
+         self.current_state.inline_advance += inline_advance;
+         self.current_state
+@@ -714,6 +719,7 @@
+                     justification_adjustment: self.justification_adjustment,
+                     character_range_in_dom_node: text_item.character_range_in_dom_node,
+                     is_empty_for_text_cursor: text_item.is_empty_for_text_cursor,
++                    emphasis_mark,
+                 })),
+                 content_rect,
+             ));
+@@ -952,6 +958,170 @@
      }
  }
  
@@ -3067,6 +3174,71 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub(super) struct TextRunLineItem {
      pub text_fragment_run_data: Arc<SharedTextRunData>,
      pub info: FontAndScriptInfo,
+@@ -1106,3 +1276,64 @@
+         }
+     }
+ }
++
++/// (kweb) The mark of `text-emphasis` for text of this style, if it has one:
++/// <https://drafts.csswg.org/css-text-decor/#emphasis-marks>. A dot, a circle, a double
++/// circle, a triangle or a sesame, filled or open, or the first character of a string;
++/// in a font of half the size, over the text or under it. (In text that runs down the
++/// page the marks belong beside it; that is not done.)
++fn emphasis_mark(
++    layout_context: &crate::context::LayoutContext,
++    style: &style::properties::ComputedValues,
++    text_metrics: &fonts::FontMetrics,
++) -> Option<crate::fragment_tree::EmphasisMark> {
++    use style::values::computed::text::TextEmphasisStyle;
++    use style::values::specified::text::{
++        TextEmphasisFillMode, TextEmphasisPosition, TextEmphasisShapeKeyword,
++    };
++    let inherited_text = style.get_inherited_text();
++    let character = match &inherited_text.text_emphasis_style {
++        TextEmphasisStyle::None => return None,
++        TextEmphasisStyle::String(string) => string.chars().next()?,
++        TextEmphasisStyle::Keyword { fill, shape } => {
++            let filled = *fill == TextEmphasisFillMode::Filled;
++            match (shape, filled) {
++                (TextEmphasisShapeKeyword::Dot, true) => '\u{2022}',
++                (TextEmphasisShapeKeyword::Dot, false) => '\u{25E6}',
++                (TextEmphasisShapeKeyword::Circle, true) => '\u{25CF}',
++                (TextEmphasisShapeKeyword::Circle, false) => '\u{25CB}',
++                (TextEmphasisShapeKeyword::DoubleCircle, true) => '\u{25C9}',
++                (TextEmphasisShapeKeyword::DoubleCircle, false) => '\u{25CE}',
++                (TextEmphasisShapeKeyword::Triangle, true) => '\u{25B2}',
++                (TextEmphasisShapeKeyword::Triangle, false) => '\u{25B3}',
++                (TextEmphasisShapeKeyword::Sesame, true) => '\u{FE45}',
++                (TextEmphasisShapeKeyword::Sesame, false) => '\u{FE46}',
++            }
++        },
++    };
++    let font_context = &layout_context.font_context;
++    let size: Au = style.get_font().font_size.computed_size().into();
++    let font = font_context
++        .font_group_with_size(style.clone_font(), size / 2)
++        .find_by_codepoint(
++            font_context,
++            character,
++            None,
++            icu_locale_core::subtags::Language::UNKNOWN,
++        )?;
++    let glyph = font.glyph_index(character)?;
++    let mark_metrics = font.metrics();
++    let under = inherited_text
++        .text_emphasis_position
++        .contains(TextEmphasisPosition::UNDER);
++    Some(crate::fragment_tree::EmphasisMark {
++        font_key: font.key(layout_context.painter_id, font_context),
++        glyph,
++        advance: Au::from_f64_px(font.glyph_h_advance(glyph)),
++        baseline_offset: if under {
++            text_metrics.ascent + text_metrics.descent + mark_metrics.ascent
++        } else {
++            -mark_metrics.descent
++        },
++    })
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/mod.rs b/servo-layout/flow/inline/mod.rs
 --- a/servo-layout/flow/inline/mod.rs
 +++ b/servo-layout/flow/inline/mod.rs
@@ -3079,7 +3251,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  mod shaping_queue;
  mod small_kana;
  pub mod text_run;
-@@ -1052,6 +1052,20 @@
+@@ -1052,6 +1052,26 @@
      /// is encountered.
      pub have_deferred_soft_wrap_opportunity: bool,
  
@@ -3091,6 +3263,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    line_clamp: Option<usize>,
 +    /// (kweb) How many lines with something on them are done, for `line_clamp`.
 +    lines_done: usize,
++    /// (kweb) `text-wrap: balance` and `pretty`: from the line of this number on, lines
++    /// are broken as if the box were only this wide. See
++    /// [`InlineFormattingContext::narrowing_for_wrap_style`].
++    narrowed: Option<(usize, Au)>,
++    /// (kweb) How long the last line that was finished is.
++    last_line_inline_size: Au,
 +    /// (kweb) Whether the line being finished is the last there is.
 +    finishing_last_line: bool,
 +    /// (kweb) `text-overflow: ellipsis` on a block that does not show what overflows it:
@@ -3100,7 +3278,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether or not the layout of this InlineFormattingContext depends on the block size
      /// of its container for the purposes of flexbox layout.
      depends_on_block_constraints: bool,
-@@ -1230,10 +1244,12 @@
+@@ -1230,10 +1250,12 @@
  
          // Finally we finish the line itself and convert all of the LineItems into
          // fragments.
@@ -3113,7 +3291,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Finish layout of all inline boxes for the current line. This will gather all
-@@ -1244,6 +1260,34 @@
+@@ -1244,6 +1266,35 @@
          last_line_or_forced_line_break: bool,
          for_block_level: bool,
      ) {
@@ -3143,12 +3321,220 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                }
 +            }
 +            self.lines_done += 1;
++            self.last_line_inline_size = self.current_line.inline_position;
 +        }
 +
          let hanging_white_space = self
              .current_line
              .trim_trailing_white_space_and_calculate_hanging(
-@@ -2330,6 +2374,17 @@
+@@ -1658,6 +1709,17 @@
+                 block: MAX_AU,
+             }
+         };
++        // (kweb) `text-wrap: balance` and `pretty`: lines that are broken earlier.
++        let narrowed_inline_size = self
++            .narrowed
++            .filter(|(from_line, _)| self.lines_done >= *from_line)
++            .map_or(containing_block.size.inline, |(_, inline_size)| {
++                inline_size.min(containing_block.size.inline)
++            });
++        let available_line_space = LogicalVec2 {
++            inline: available_line_space.inline.min(narrowed_inline_size),
++            block: available_line_space.block,
++        };
+ 
+         let inline_would_overflow = potential_line_size.inline > available_line_space.inline;
+         let block_would_overflow = potential_line_size.block > available_line_space.block;
+@@ -1687,7 +1749,7 @@
+ 
+         // If the potential line is larger than the containing block we do not even need to consider
+         // floats. We definitely have to do a linebreak.
+-        if potential_line_size.inline > containing_block.size.inline {
++        if potential_line_size.inline > narrowed_inline_size {
+             return true;
+         }
+ 
+@@ -2286,6 +2348,179 @@
+         collapsible_with_parent_start_margin: CollapsibleWithParentStartMargin,
+         ignore_block_margins_for_stretch: LogicalSides1D<bool>,
+     ) -> IndependentFormattingContextLayoutResult {
++        // (kweb) `text-wrap: balance` and `pretty`. (Not beside floats: where a line
++        // goes among them depends on the lines before it.)
++        let narrowed = if sequential_layout_state.is_none() {
++            self.narrowing_for_wrap_style(
++                layout_context,
++                containing_block,
++                collapsible_with_parent_start_margin,
++                ignore_block_margins_for_stretch,
++            )
++        } else {
++            None
++        };
++        let mut result = self
++            .layout_lines(
++                layout_context,
++                positioning_context,
++                containing_block,
++                sequential_layout_state,
++                collapsible_with_parent_start_margin,
++                ignore_block_margins_for_stretch,
++                narrowed,
++            )
++            .0;
++        self.trim_text_box(layout_context, containing_block.style, &mut result);
++        result
++    }
++
++    /// (kweb) <https://drafts.csswg.org/css-inline-3/#leading-trim>: `text-box-trim`
++    /// takes away what is above the first line's text and below the last line's, down
++    /// to the edge that `text-box-edge` names: the font's ascent and descent (`text`,
++    /// and `auto`), the height of its capitals (`cap`) or of its small letters (`ex`)
++    /// above, the baseline (`alphabetic`) below. So that text is where its letters
++    /// are, whatever the line height: in the middle of a button, at the top of a
++    /// column.
++    ///
++    /// For a block whose lines are its own; a block whose first or last line is in a
++    /// block within it is left as it is.
++    fn trim_text_box(
++        &self,
++        layout_context: &LayoutContext,
++        style: &ComputedValues,
++        result: &mut IndependentFormattingContextLayoutResult,
++    ) {
++        use style::values::computed::{TextBoxEdge, TextBoxTrim};
++        use style::values::specified::text::TextEdgeKeyword;
++        let trim = style.slow_clone_text_box_trim();
++        if trim.is_empty() {
++            return;
++        }
++        let (Some(first_baseline), Some(last_baseline)) =
++            (result.baselines.first, result.baselines.last)
++        else {
++            return;
++        };
++        let Some(font) = layout_context
++            .font_context
++            .font_group(style.clone_font())
++            .first(&layout_context.font_context)
++        else {
++            return;
++        };
++        let metrics = font.metrics();
++        let (over, under) = match style.slow_clone_text_box_edge() {
++            TextBoxEdge::Auto => (TextEdgeKeyword::Text, TextEdgeKeyword::Text),
++            TextBoxEdge::TextEdge(edge) => (edge.over, edge.under),
++        };
++        let above_baseline = match over {
++            TextEdgeKeyword::Cap => font.cap_height().unwrap_or(metrics.ascent),
++            TextEdgeKeyword::Ex => metrics.x_height,
++            _ => metrics.ascent,
++        };
++        let below_baseline = match under {
++            TextEdgeKeyword::Alphabetic => Au::zero(),
++            _ => metrics.descent,
++        };
++        let at_start = if trim.contains(TextBoxTrim::TRIM_START) {
++            (first_baseline - above_baseline).max(Au::zero())
++        } else {
++            Au::zero()
++        };
++        let at_end = if trim.contains(TextBoxTrim::TRIM_END) {
++            (result.content_block_size - last_baseline - below_baseline).max(Au::zero())
++        } else {
++            Au::zero()
++        };
++        if at_start.is_zero() && at_end.is_zero() {
++            return;
++        }
++        if !at_start.is_zero() {
++            for fragment in &result.fragments {
++                if let Some(base) = fragment.base() {
++                    base.translate_rect(crate::geom::PhysicalSize::new(Au::zero(), -at_start));
++                }
++            }
++        }
++        result.content_block_size = (result.content_block_size - at_start - at_end).max(Au::zero());
++        result.baselines = result.baselines.offset(-at_start);
++    }
++
++    /// (kweb) <https://drafts.csswg.org/css-text-4/#text-wrap-style>: how lines are to
++    /// be broken earlier than the box is wide, so that they come out alike.
++    ///
++    /// - `balance`: all lines of a block of two to six lines (a heading) are about
++    ///   as long as one another. They are broken as if the box were as narrow as it
++    ///   can be without taking a line more.
++    /// - `pretty`: the last line is not left with a word or two. Where it is shorter
++    ///   than a third of the box, the line before it is broken as early as it can be
++    ///   without a line more, which brings words down to the last.
++    ///
++    /// The width is found by laying the lines out for trial, halving the range each
++    /// time (about ten times). Returns the number of the first line that is narrowed,
++    /// and the width.
++    fn narrowing_for_wrap_style(
++        &self,
++        layout_context: &LayoutContext,
++        containing_block: &ContainingBlock,
++        collapsible_with_parent_start_margin: CollapsibleWithParentStartMargin,
++        ignore_block_margins_for_stretch: LogicalSides1D<bool>,
++    ) -> Option<(usize, Au)> {
++        use style::values::computed::TextWrapStyle;
++        let style_text = containing_block.style.get_inherited_text();
++        let wrap_style = style_text.text_wrap_style;
++        if !matches!(wrap_style, TextWrapStyle::Balance | TextWrapStyle::Pretty) ||
++            style_text.text_wrap_mode != TextWrapMode::Wrap ||
++            self.contains_floats
++        {
++            return None;
++        }
++        let trial = |narrowed: Option<(usize, Au)>| {
++            let mut positioning_context = PositioningContext::default();
++            let (_, lines, last_line) = self.layout_lines(
++                layout_context,
++                &mut positioning_context,
++                containing_block,
++                None,
++                collapsible_with_parent_start_margin,
++                ignore_block_margins_for_stretch,
++                narrowed,
++            );
++            (lines, last_line)
++        };
++        let available = containing_block.size.inline;
++        let (lines, last_line) = trial(None);
++        let from_line = match wrap_style {
++            TextWrapStyle::Balance if (2..=6).contains(&lines) => 0,
++            TextWrapStyle::Pretty if lines >= 2 && last_line * 3 < available => lines - 2,
++            _ => return None,
++        };
++        let (mut too_narrow, mut wide_enough) = (Au::zero(), available);
++        while wide_enough - too_narrow > Au::from_px(1) {
++            let middle = (too_narrow + wide_enough) / 2;
++            if trial(Some((from_line, middle))).0 <= lines {
++                wide_enough = middle;
++            } else {
++                too_narrow = middle;
++            }
++        }
++        (wide_enough < available).then_some((from_line, wide_enough))
++    }
++
++    /// The layout of the lines; with them, how many lines there are and how long the
++    /// last one is.
++    #[expect(clippy::too_many_arguments)]
++    fn layout_lines(
++        &self,
++        layout_context: &LayoutContext,
++        positioning_context: &mut PositioningContext,
++        containing_block: &ContainingBlock,
++        sequential_layout_state: Option<&mut SequentialLayoutState>,
++        collapsible_with_parent_start_margin: CollapsibleWithParentStartMargin,
++        ignore_block_margins_for_stretch: LogicalSides1D<bool>,
++        narrowed: Option<(usize, Au)>,
++    ) -> (IndependentFormattingContextLayoutResult, usize, Au) {
+         // Clear any cached inline fragments from previous layouts.
+         for inline_box in self.inline_boxes.iter() {
+             inline_box.borrow().base.clear_fragments();
+@@ -2330,6 +2565,19 @@
              caret_placeholder: None,
              deferred_br_clear: Clear::None,
              have_deferred_soft_wrap_opportunity: false,
@@ -3157,6 +3543,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                _ => None,
 +            },
 +            lines_done: 0,
++            narrowed,
++            last_line_inline_size: Au::zero(),
 +            finishing_last_line: false,
 +            ellipsis_for_overflow: matches!(
 +                containing_block.style.get_text().text_overflow.second,
@@ -3166,7 +3554,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              depends_on_block_constraints: false,
              white_space_collapse: style_text.white_space_collapse,
              text_wrap_mode: style_text.text_wrap_mode,
-@@ -2595,8 +2650,13 @@
+@@ -2377,18 +2625,23 @@
+         }
+ 
+         layout.finish_last_line();
++        let (lines, last_line) = (layout.lines_done, layout.last_line_inline_size);
+         let (content_block_size, collapsible_margins_in_children, baselines) =
+             layout.placement_state.finish();
+ 
+-        IndependentFormattingContextLayoutResult {
+-            fragments: layout.fragments,
+-            content_block_size,
+-            collapsible_margins_in_children,
+-            baselines,
+-            depends_on_block_constraints: layout.depends_on_block_constraints,
+-            content_inline_size_for_table: None,
+-            specific_layout_info: None,
+-        }
++        (
++            IndependentFormattingContextLayoutResult {
++                fragments: layout.fragments,
++                content_block_size,
++                collapsible_margins_in_children,
++                baselines,
++                depends_on_block_constraints: layout.depends_on_block_constraints,
++                content_inline_size_for_table: None,
++                specific_layout_info: None,
++            },
++            lines,
++            last_line,
++        )
+     }
+ 
+     pub(crate) fn subtree_size(&self) -> usize {
+@@ -2595,8 +2848,13 @@
          parent_container: Option<&InlineContainerState>,
          default_font: Option<FontRef>,
      ) -> Self {
@@ -3180,6 +3601,69 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              .map(|font| font.metrics().clone())
              .unwrap_or_else(FontMetrics::empty);
          let mut baseline_offset = Au::zero();
+@@ -2739,9 +2997,61 @@
+             &self.font_metrics,
+             &self.font_metrics,
+         );
++        // (kweb) <https://drafts.csswg.org/css-inline-3/#baseline-types>: where a
++        // baseline of a kind is above the alphabetic one, for a box of this height
++        // above and below its alphabetic baseline. The box is set so that its baseline
++        // of the kind is on that of this box. (Of the box that is set only its extent
++        // is known here: its middle line of formulas is taken to be as far up its
++        // extent as this box's is.)
++        let own = &self.font_metrics;
++        let above_alphabetic = |ascent: Au, descent: Au, kind: AlignmentBaseline| match kind {
++            AlignmentBaseline::Ideographic => -descent,
++            AlignmentBaseline::Central => (ascent - descent) / 2,
++            AlignmentBaseline::Hanging => ascent.scale_by(0.8),
++            AlignmentBaseline::Mathematical => {
++                let extent = own.ascent + own.descent;
++                if extent.is_zero() {
++                    Au::zero()
++                } else {
++                    (ascent + descent).scale_by(own.x_height.0 as f32 / 2.0 / extent.0 as f32)
++                }
++            },
++            _ => Au::zero(),
++        };
++        let by_kind = |kind: AlignmentBaseline| {
++            above_alphabetic(
++                child_block_size.size_for_baseline_positioning.ascent,
++                child_block_size.size_for_baseline_positioning.descent,
++                kind,
++            ) - above_alphabetic(own.ascent, own.descent, kind)
++        };
++        // `alignment-baseline: baseline` is the dominant baseline of this box
++        // (`dominant-baseline`), which is the alphabetic one unless it says another.
++        let child_alignment_baseline = match child_alignment_baseline {
++            AlignmentBaseline::Baseline => {
++                use style::values::computed::DominantBaseline;
++                match self.style.slow_clone_dominant_baseline() {
++                    DominantBaseline::Auto | DominantBaseline::Alphabetic => {
++                        AlignmentBaseline::Baseline
++                    },
++                    DominantBaseline::Ideographic => AlignmentBaseline::Ideographic,
++                    DominantBaseline::Middle => AlignmentBaseline::Middle,
++                    DominantBaseline::Central => AlignmentBaseline::Central,
++                    DominantBaseline::Mathematical => AlignmentBaseline::Mathematical,
++                    DominantBaseline::Hanging => AlignmentBaseline::Hanging,
++                    DominantBaseline::TextTop => AlignmentBaseline::TextTop,
++                    DominantBaseline::TextBottom => AlignmentBaseline::TextBottom,
++                }
++            },
++            other => *other,
++        };
+         self.baseline_offset +
+             match child_alignment_baseline {
+-                AlignmentBaseline::Baseline => Au::zero(),
++                AlignmentBaseline::Baseline | AlignmentBaseline::Alphabetic => Au::zero(),
++                kind @ (AlignmentBaseline::Ideographic |
++                AlignmentBaseline::Central |
++                AlignmentBaseline::Mathematical |
++                AlignmentBaseline::Hanging) => by_kind(kind),
+                 AlignmentBaseline::TextTop => {
+                     child_block_size.size_for_baseline_positioning.ascent - self.font_metrics.ascent
+                 },
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/mod.rs b/servo-layout/flow/mod.rs
 --- a/servo-layout/flow/mod.rs
 +++ b/servo-layout/flow/mod.rs
@@ -4546,6 +5030,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // > The scrollable overflow area is the union of:
          // > * The scroll container’s own padding box.
          // > * All line boxes directly contained by the scroll container.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/fragment_tree/fragment.rs b/servo-layout/fragment_tree/fragment.rs
+--- a/servo-layout/fragment_tree/fragment.rs
++++ b/servo-layout/fragment_tree/fragment.rs
+@@ -107,6 +107,19 @@
+     /// Whether or not this [`TextFragment`] is an empty fragment added for the
+     /// benefit of placing a text cursor on an otherwise empty editable line.
+     pub is_empty_for_text_cursor: bool,
++    /// (kweb) The mark that `text-emphasis` sets over or under each character.
++    pub emphasis_mark: Option<EmphasisMark>,
++}
++
++/// (kweb) <https://drafts.csswg.org/css-text-decor/#emphasis-marks>: the glyph of the
++/// mark, in a font of half the size of the text's.
++#[derive(Clone, Copy, MallocSizeOf)]
++pub(crate) struct EmphasisMark {
++    pub font_key: FontInstanceKey,
++    pub glyph: u32,
++    pub advance: Au,
++    /// From the top of the text fragment down to the baseline of the marks.
++    pub baseline_offset: Au,
+ }
+ 
+ #[derive(MallocSizeOf)]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/fragment_tree/fragment_tree.rs b/servo-layout/fragment_tree/fragment_tree.rs
 --- a/servo-layout/fragment_tree/fragment_tree.rs
 +++ b/servo-layout/fragment_tree/fragment_tree.rs

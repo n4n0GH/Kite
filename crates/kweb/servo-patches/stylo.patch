@@ -3875,6 +3875,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
                  #[cfg(feature = "gecko")]
                  (DisplayOutside::Block, DisplayInside::Ruby) => dest.write_str("block ruby"),
                  (_, inside) => {
+@@ -801,23 +815,23 @@
+     /// Use the text-under baseline.
+     TextBottom,
+     /// Use the alphabetic baseline.
+-    #[cfg(feature = "gecko")]
++    // (kweb: also for Servo.)
+     Alphabetic,
+     /// Use the ideographic-under baseline.
+-    #[cfg(feature = "gecko")]
++    // (kweb: also for Servo.)
+     Ideographic,
+     /// In general, use the x-middle baselines; except under text-orientation: upright
+     /// (where the alphabetic and x-height baselines are essentially meaningless) use
+     /// the central baseline instead.
+     Middle,
+     /// Use the central baseline.
+-    #[cfg(feature = "gecko")]
++    // (kweb: also for Servo.)
+     Central,
+     /// Use the math baseline.
+-    #[cfg(feature = "gecko")]
++    // (kweb: also for Servo.)
+     Mathematical,
+     /// Use the hanging baseline.
+-    #[cfg(feature = "gecko")]
++    // (kweb: also for Servo.)
+     Hanging,
+     /// Use the text-over baseline.
+     TextTop,
 @@ -937,8 +951,10 @@
  #[repr(C)]
  #[typed(todo_derive_fields)]

@@ -2438,6 +2438,90 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // Step 1. If namespace is the empty string, then set it to null.
      let namespace = namespace_from_domstring(namespace);
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/caretposition.rs b/servo-script/dom/caretposition.rs
+--- a/servo-script/dom/caretposition.rs
++++ b/servo-script/dom/caretposition.rs
+@@ -0,0 +1,80 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) <https://drafts.csswg.org/cssom-view/#caretposition>: where in the text of a
++//! page a point is, as `document.caretPositionFromPoint()` gives it: the node and the
++//! offset in it that a caret set by a click at the point would be at.
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::inheritance::Castable;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::CaretPositionBinding::CaretPositionMethods;
++use crate::dom::bindings::codegen::Bindings::DOMRectReadOnlyBinding::DOMRectReadOnlyMethods;
++use crate::dom::bindings::codegen::Bindings::RangeBinding::RangeMethods;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::domrect::DOMRect;
++use crate::dom::node::{Node, NodeTraits};
++use crate::dom::range::Range;
++use crate::dom::window::Window;
++
++#[dom_struct]
++pub(crate) struct CaretPosition {
++    reflector_: Reflector,
++    node: Dom<Node>,
++    offset: u32,
++}
++
++impl CaretPosition {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        node: &Node,
++        offset: u32,
++    ) -> DomRoot<CaretPosition> {
++        reflect_dom_object(
++            cx,
++            Box::new(CaretPosition {
++                reflector_: Reflector::new(),
++                node: Dom::from_ref(node),
++                offset,
++            }),
++            window,
++        )
++    }
++}
++
++impl CaretPositionMethods<crate::DomTypeHolder> for CaretPosition {
++    /// <https://drafts.csswg.org/cssom-view/#dom-caretposition-offsetnode>
++    fn OffsetNode(&self) -> DomRoot<Node> {
++        DomRoot::from_ref(&*self.node)
++    }
++
++    /// <https://drafts.csswg.org/cssom-view/#dom-caretposition-offset>
++    fn Offset(&self) -> u32 {
++        self.offset
++    }
++
++    /// <https://drafts.csswg.org/cssom-view/#dom-caretposition-getclientrect>: the box
++    /// of a caret at the position, which is that of a range with nothing in it there.
++    fn GetClientRect(&self, cx: &mut JSContext) -> Option<DomRoot<DOMRect>> {
++        if !self.node.is_connected() {
++            return None;
++        }
++        let document = self.node.owner_document();
++        let offset = self.offset.min(self.node.len());
++        let range = Range::new(cx, &document, &self.node, offset, &self.node, offset);
++        let rect = range.GetBoundingClientRect(cx);
++        let rect_read_only = rect.upcast::<crate::dom::domrectreadonly::DOMRectReadOnly>();
++        if rect_read_only.Width() == 0.0 &&
++            rect_read_only.Height() == 0.0 &&
++            rect_read_only.X() == 0.0 &&
++            rect_read_only.Y() == 0.0
++        {
++            return None;
++        }
++        Some(rect)
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/console.rs b/servo-script/dom/console.rs
 --- a/servo-script/dom/console.rs
 +++ b/servo-script/dom/console.rs
@@ -9012,7 +9096,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document_event_handler.rs b/servo-script/dom/document/document_event_handler.rs
 --- a/servo-script/dom/document/document_event_handler.rs
 +++ b/servo-script/dom/document/document_event_handler.rs
-@@ -2396,7 +2396,10 @@
+@@ -79,7 +79,9 @@
+     CompositionEvent, Element, Event, EventTarget, GlobalScope, HTMLAnchorElement, HTMLAreaElement,
+     HTMLElement, HTMLLabelElement, MouseEvent, Touch, TouchEvent, TouchList, WheelEvent, Window,
+ };
+-use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollRequirement, ScrollingBoxAxis};
++use crate::dom::window::scrolling_box::{
++    ScrollAxisState, ScrollRequirement, ScrollingBoxAxis, ScrollingBoxSource,
++};
+ use crate::drag::drag_gesture::DragGesture;
+ use crate::navigation::navigate;
+ use crate::realms::enter_auto_realm;
+@@ -2321,6 +2323,20 @@
+             if scrolling_box.is_viewport() {
+                 break;
+             }
++            // (kweb) `overscroll-behavior`: a box that keeps its scrolls to itself is
++            // where a scroll by the keyboard ends too.
++            if let ScrollingBoxSource::Element(element) = scrolling_box.target() &&
++                let Some(style) = element.style()
++            {
++                use style::values::computed::OverscrollBehavior;
++                let behavior = match scroll_axis {
++                    ScrollingBoxAxis::X => style.get_box().overscroll_behavior_x,
++                    ScrollingBoxAxis::Y => style.get_box().overscroll_behavior_y,
++                };
++                if matches!(behavior, OverscrollBehavior::Contain | OverscrollBehavior::None) {
++                    return;
++                }
++            }
+             let parent = scrolling_box.parent().unwrap_or_else(|| {
+                 document.viewport_scrolling_box(ScrollContainerQueryFlags::Inclusive)
+             });
+@@ -2396,7 +2412,10 @@
          }
  
          let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta();
@@ -9403,7 +9519,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -7469,6 +7727,53 @@
+@@ -7019,6 +7277,39 @@
+         )
+     }
+ 
++    /// (kweb) <https://drafts.csswg.org/cssom-view/#dom-document-caretpositionfrompoint>:
++    /// where a caret set by a click at the point would be. None for a point outside
++    /// the window; for one that is over no text, the element there and its beginning.
++    /// (Shadow trees are not looked into further than the hit test does: the roots
++    /// that the options name are not read.)
++    fn CaretPositionFromPoint(
++        &self,
++        cx: &mut JSContext,
++        x: Finite<f64>,
++        y: Finite<f64>,
++        _options: &crate::dom::bindings::codegen::Bindings::DocumentBinding::CaretPositionFromPointOptions,
++    ) -> Option<DomRoot<crate::dom::caretposition::CaretPosition>> {
++        if !self.has_browsing_context {
++            return None;
++        }
++        let window = self.window();
++        let size = window.viewport_details().size;
++        if *x < 0.0 || *y < 0.0 || *x > size.width as f64 || *y > size.height as f64 {
++            return None;
++        }
++        let hit = window.hit_test_from_point_in_viewport(
++            layout_api::HitTestFlags::IncludeDomPosition,
++            euclid::Point2D::new(*x as f32, *y as f32),
++        )?;
++        let (node, offset) = match hit.dom_position_for_selection {
++            Some(position) => (position.container, position.offset),
++            None => (hit.node, 0),
++        };
++        Some(crate::dom::caretposition::CaretPosition::new(
++            cx, window, &node, offset,
++        ))
++    }
++
+     /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
+     fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
+         self.document_or_shadow_root.elements_from_point(
+@@ -7469,6 +7760,53 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -13217,7 +13373,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/mod.rs b/servo-script/dom/mod.rs
 --- a/servo-script/dom/mod.rs
 +++ b/servo-script/dom/mod.rs
-@@ -335,6 +335,7 @@
+@@ -309,6 +309,7 @@
+ pub(crate) use self::resizeobserver::*;
+ pub(crate) mod security;
+ pub(crate) use self::security::*;
++pub(crate) mod caretposition;
+ pub(crate) mod selection;
+ pub(crate) mod selection_range;
+ pub(crate) mod serviceworker;
+@@ -335,6 +336,7 @@
  pub(crate) mod url;
  pub(crate) use self::url::*;
  pub(crate) mod userscripts;
@@ -13225,7 +13389,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod values;
  pub(crate) mod visualviewport;
  pub(crate) mod wakelock;
-@@ -361,6 +362,8 @@
+@@ -361,6 +363,8 @@
  pub(crate) use self::webrtc::*;
  pub(crate) mod webvtt;
  pub(crate) use self::webvtt::*;
@@ -19230,6 +19394,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
+@@ -929,6 +1017,18 @@
+         {
+             p.element.insert_selector_flags(flags);
+         }
++
++        // (kweb) `sibling-index()` and `sibling-count()`: the style of this element goes
++        // by its place among its siblings and by how many there are. The style engine
++        // marks the element; nothing here went by that mark, so a child that came or
++        // went left the others as they were. The parent is marked as one whose
++        // children are all styled again when any of them comes or goes.
++        if flags.contains(ElementSelectorFlags::MAY_HAVE_TREE_COUNTING_FUNCTION) &&
++            let Some(p) = self.as_node().parent_element()
++        {
++            p.element
++                .insert_selector_flags(ElementSelectorFlags::HAS_SLOW_SELECTOR);
++        }
+     }
+ 
+     fn add_element_unique_hashes(&self, filter: &mut BloomFilter) -> bool {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/layout_dom/servo_layout_node.rs b/servo-script/layout_dom/servo_layout_node.rs
 --- a/servo-script/layout_dom/servo_layout_node.rs
 +++ b/servo-script/layout_dom/servo_layout_node.rs

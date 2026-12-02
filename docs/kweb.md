@@ -185,6 +185,19 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   columns (`column-span: all`), and breaks where a page asks for them or forbids
   them (`break-before: column`, `break-inside: avoid`, `orphans`, `widows`).
   Wikipedia's reference lists are in columns.
+- Text (`text1.html`, `text2.html`): emphasis marks over or under each character
+  (`text-emphasis`: dots, circles, triangles, sesames or a letter, not over spaces
+  and punctuation); headings whose lines come out alike (`text-wrap: balance`) and
+  paragraphs whose last line is not left with one word (`text-wrap: pretty`); the
+  baselines of css-inline-3 (`dominant-baseline`, and `alignment-baseline` with
+  `central`, `ideographic`, `mathematical`, `hanging`); and `text-box-trim` with
+  `text-box-edge`, which takes away what is above the first line's letters and below
+  the last line's, so that text is where its letters are whatever the line height.
+- `overscroll-behavior` (`overscroll.html` with `kwebt/overscroll.py`): a box that
+  keeps its scrolls does not hand a scroll it cannot take on to the page behind it,
+  by the wheel and by the keyboard. `sibling-index()` and `sibling-count()`
+  (`sibling1.html`), also when siblings come and go. `document.caretPositionFromPoint()`
+  with `CaretPosition`.
 - Formulas (`mathml1.html`): MathML is laid out. Fractions, roots, sub- and
   superscripts, limits under and over a sum, scripts before a base, matrices, spaces
   and padded boxes; fences, braces and root signs grow with what they are around, in
@@ -483,7 +496,7 @@ kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 wit
 |---|---|---|---|
 | [css3test.com](https://css3test.com) | Whether a property, value, selector or at-rule is *read*, for 1,262 features of 140 specifications of the W3C's CSS working group, drafts no browser has among them. Nothing about whether it is drawn right | 48 % (47 % before that day's work) | — |
 | The HTML standard's own interface test, `html/dom/idlharness` of the Web Platform Tests (the test suite kept with the WHATWG's and W3C's standards) | Whether every interface, property and method the HTML standard defines is there, of the right kind: 6,154 checks | 5,339 (87 %); before that day's work 5,056 (82 %) | Servo's nightly as published on wpt.fyi: 5,287 (86 %). Chrome 158: 5,885 (96 %) |
-| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 64 % (1,050 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
+| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 65 % (1,067 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
 | [html5test.com](https://html5test.com) | 555 points for a list of features drawn up until 2016, standards of then and proposals that have since been dropped among them (HTML imports, `registerElement`, Web SQL, the application cache) | 395 | Not kept up: not a measure of today's standard |
 
 The whole of the Web Platform Tests was not run on kweb. What wpt.fyi publishes for
@@ -555,8 +568,8 @@ of forced colours, hints the browser may pass over): those are read and do nothi
 Of the 1,404 features it tests one by one, kweb passed 655 and Chromium (QtWebEngine)
 882; 272 passed in Chromium and not in kweb. After the work of 2026-11-29 to 12-01
 kweb passed 739, with none lost; after a second round on 2026-12-01 it passed 832,
-and with motion path, the font properties and MathML on 2026-12-02 it passes 854;
-78 are left that Chromium has. What was added
+and with motion path, the font properties, MathML and a third round of text and
+scrolling features on 2026-12-02 it passes 874; 63 are left that Chromium has. What was added
 (`crates/kweb/servo-patches/README.md` has each with its files):
 
 | | What | Left out |
@@ -574,6 +587,8 @@ and with motion path, the font properties and MathML on 2026-12-02 it passes 854
 | Anchor positioning | `anchor-name`, `position-anchor`, `anchor()` and `anchor-size()` in insets, sizes and margins (in `calc()` too, with fallback values), `position-area`, `anchor-center`, `position-try-fallbacks` with `flip-block`, `flip-inline`, `flip-start`, areas and `@position-try` rules, `position-try-order`, `position-visibility`, `anchor-scope`; `CSSPositionTryRule`; boxes follow their anchors through scrolling | A popover's button as its anchor without being named (there are no popovers); anchors under a transform; anchors and boxes in different shadow trees |
 | Multi-column layout | Columns that content flows through (it was one column): `column-count`, `column-width`, `column-gap`, `column-fill`, `column-rule` and its three properties, `column-span: all`; `break-before` and `break-after` with `column` and `always`, `break-inside: avoid`, `orphans` and `widows` | Vertical writing modes; breaks within tables, flex and grid containers; `column-span` deeper than a child; `break-before: avoid` and its like between two boxes; `::column` |
 | Scroll state queries | `container-type: scroll-state` (alone or with a size type), `@container scroll-state(…)` with `stuck`, `scrollable`, `snapped` and `scrolled`, their physical and logical values, `none`, the bare name, and `not`, `and`, `or` inside and around; the root element answers for the viewport | The state is noted when the page is drawn, after the layout, and the page laid out once more if a style changes with it (as the standard has it); a script that asks for a style in between gets the state of the last frame. `scrolled` knows the scrolls with a direction: the user's, the keyboard's and `scrollBy()`. `snapped` is the box at the nearest snap position while a box is scrolled (there are no `scrollsnapchanging` events); `block` and `inline` go by the container's writing mode, not its scroller's. `none` is also true of a box that is not sticky, or does not scroll (as in Chromium; the draft says no value is) |
+| Text, third round | `text-emphasis` and its three properties; `text-wrap-style: balance` and `pretty` (and so `text-wrap`); `dominant-baseline`; `alignment-baseline: alphabetic`, `ideographic`, `central`, `mathematical`, `hanging`; `text-box-trim`, `text-box-edge`, `text-box` | Emphasis marks beside text that runs down the page (they are set over it); they take no room, so a tight line may show them in the line above. `balance` is for blocks of two to six lines, and neither it nor `pretty` works beside floats. Of a box set by a baseline other than the alphabetic one only its extent is known, so `mathematical` takes the box's middle line of formulas to be where its parent's is in proportion. `text-box-trim` is for a block whose lines are its own, not for one whose first or last line is in a block within it; the edges `ideographic` and `ideographic-ink` are taken as `text` |
+| Scrolling and counting | `overscroll-behavior` and its four longhands (`contain` and `none` end a scroll at the box; nothing is drawn for an overscroll here, so the two are alike); `sibling-index()`, `sibling-count()`; `CaretPosition` and `document.caretPositionFromPoint()` | A box with `position: fixed` hands no scroll on to the page in any case (it is no part of what the page scrolls). `caretPositionFromPoint()` does not read the shadow roots its options name |
 | MathML | `display: math`, `block math` and `inline math`; `font-size: math`, `math-depth`, `math-style`, `math-shift`; the family `math` (the first installed font with a MATH table); MathML Core's style sheet and its layout: `<math>`, `<mrow>` and its like, `<mi>`, `<mn>`, `<mo>` with the operator dictionary (space around operators, stretching across and along the line, large operators, movable limits, `minsize`, `maxsize`), `<mtext>`, `<ms>`, `<mspace>`, `<mfrac>`, `<msqrt>`, `<mroot>`, `<msub>`, `<msup>`, `<msubsup>`, `<munder>`, `<mover>`, `<munderover>`, `<mmultiscripts>`, `<mpadded>`, `<mphantom>`, `<merror>`, `<mtable>` with its rows and cells; the attributes `displaystyle`, `scriptlevel`, `mathcolor`, `mathbackground`, `mathsize`; `MathMLElement` with `style` | Right-to-left formulas (laid out left to right); `width` and `height` set by a page on an element of a formula (but the attributes of `<mspace>` and `<mpadded>`); `calc()` in the lengths of attributes; `columnspan` of `<mtd>`; a font with no MATH table gives the standard's fallback distances and stretches nothing; a stretched operator is not in a text selection |
 | Motion path | `offset-path` with `path()`, `ray()`, `circle()`, `ellipse()`, `inset()`, `rect()`, `xywh()`, `polygon()` and a box alone, in the box of the containing block that the property names; `offset-distance` (a closed path goes round, an open one ends), `offset-rotate`, `offset-anchor`, `offset-position`, the `offset` shorthand; animated like any transform | `url()` (a shape of SVG as the path); `shape()` (off in the style engine, as for `clip-path`); the rounded corners of the containing block where only a box is named |
 | Fonts | All of `font-variant-caps`: a font's own small, petite, unicase and titling capitals where it has them (also for `small-caps`, which was always made up), made up of smaller capitals where not; `font-synthesis` and its four properties: a slanted face is made of an upright one (italic text in a family without italics was upright), and that, made-up small capitals and made-up bold can be forbidden; `font-size-adjust` with every measure and `from-font`; `size-adjust` of `@font-face`; `font-variant-emoji`; `FontFace.variant`; `document.fonts.status`, its `loading`, `loadingdone` and `loadingerror` events and `FontFaceSetLoadEvent` | `font-palette`, `palette-mix()`, `@font-palette-values`; `font-synthesis-position` has nothing to forbid (no sub- or superscript glyphs are made up); a load of a font for a style sheet's `@font-face` fires no events of `document.fonts` |
@@ -582,7 +597,7 @@ and with motion path, the font properties and MathML on 2026-12-02 it passes 854
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
 | No effect here | The properties of print (`break-*`, `print-color-adjust`), `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
 
-The 78 that are left, by what they would take:
+The 63 that are left, by what they would take:
 
 - **Whole features, each a piece of work of its own:** view transitions between
   documents and nested groups (4), ruby (4), shapes (3),
@@ -591,12 +606,13 @@ The 78 that are left, by what they would take:
   `font-palette`, `palette-mix()`, `@font-palette-values` and its rule object (4).
 - **Need an element of SVG as a path:** `offset-path: url()` (2).
 - **New in the style engine's own ground:** `calc-size()`, `if()`, `interpolate-size`
-  (10), `CSSAnimation` and `CSSTransition` as objects (3).
-- **Need the renderer:** `overscroll-behavior` (5; the renderer chains scrolls),
-  `background-clip: text`, `background-attachment: local`, filters and masks by `url()`.
-- **Need drawing or controls that are not there:** `text-emphasis` (4),
-  `appearance` and `accent-color`, `resize`, `field-sizing`, `text-wrap: balance`,
-  hyphenation.
+  (8), `CSSAnimation` and `CSSTransition` as objects (2).
+- **Need the renderer:** `background-clip: text`, `background-attachment: local`,
+  filters and masks by `url()`.
+- **Need drawing or controls that are not there:** `appearance` and `accent-color`,
+  `resize`, `field-sizing`, hyphenation (a hyphen shown where a line breaks at a
+  soft hyphen, and the properties around it), `initial-letter`, text that runs
+  sideways.
 
 Chromium itself does not pass 477 of the 1,404.
 

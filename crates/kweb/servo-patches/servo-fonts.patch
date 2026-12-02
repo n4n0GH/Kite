@@ -345,7 +345,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +    }
 +
 +    /// (kweb) The height of the capital letters of this font, from its `OS/2` table.
-+    pub(crate) fn cap_height(&self) -> Option<Au> {
++    pub fn cap_height(&self) -> Option<Au> {
 +        let os2 = self.table_for_tag(OS_2)?;
 +        let cap_height = os2
 +            .parse_as_specific_table::<Os2<'_>>()
@@ -473,6 +473,122 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          }
  
          let first_font = self.first(font_context);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/glyph.rs b/servo-fonts/glyph.rs
+--- a/servo-fonts/glyph.rs
++++ b/servo-fonts/glyph.rs
+@@ -139,6 +139,9 @@
+     character_count: Utf32CodeUnits,
+     /// Whether or not the originating character for this glyph was a word separator
+     is_word_separator: bool,
++    /// (kweb) The character is one that `text-emphasis` sets no mark over: see
++    /// [`character_takes_no_emphasis_mark`].
++    takes_no_emphasis_mark: bool,
+ }
+ 
+ // This enum is a proxy that's provided to ShapedText clients when iterating
+@@ -191,6 +194,20 @@
+             GlyphInfo::Detail(entry) => entry.character_count,
+         }
+     }
++
++    /// (kweb) Whether `text-emphasis` sets a mark over this glyph: it is the first of
++    /// a character that is no space, no punctuation and no control character.
++    #[inline]
++    pub fn takes_emphasis_mark(self) -> bool {
++        match self {
++            GlyphInfo::Simple(entry) => !entry.char_is_word_separator(),
++            GlyphInfo::Detail(entry) => {
++                entry.character_count.0 > 0 &&
++                    !entry.is_word_separator &&
++                    !entry.takes_no_emphasis_mark
++            },
++        }
++    }
+ }
+ 
+ /// Stores the glyph data belonging to a text run.
+@@ -356,7 +373,9 @@
+     /// Adds glyph that corresponds to a single character (as far we know) in the originating string.
+     #[inline]
+     pub(crate) fn add_glyph(&mut self, character: char, glyph: &ShapedGlyph) {
+-        if !glyph.can_be_simple_glyph() {
++        // (kweb: a glyph of a character that takes no mark of `text-emphasis` is kept
++        // in detail, where there is room to say so.)
++        if !glyph.can_be_simple_glyph() || character_takes_no_emphasis_mark(character) {
+             self.add_detailed_glyph(glyph, Some(character), Utf32CodeUnits(1));
+             return;
+         }
+@@ -391,6 +410,7 @@
+             offset: shaped_glyph.offset,
+             character_count,
+             is_word_separator,
++            takes_no_emphasis_mark: character.is_some_and(character_takes_no_emphasis_mark),
+         });
+         self.glyphs
+             .push(GlyphEntry::complex(self.detailed_glyphs.len() - 1));
+@@ -444,6 +464,7 @@
+             offset: Default::default(),
+             character_count: Utf32CodeUnits(1),
+             is_word_separator: last_glyph.char_is_word_separator(),
++            takes_no_emphasis_mark: false,
+         });
+ 
+         let detailed_glyph_index = self.detailed_glyphs.len() - 1;
+@@ -497,6 +518,54 @@
+     }
+ }
+ 
++/// (kweb) <https://drafts.csswg.org/css-text-decor-4/#text-emphasis-skip-property>, its
++/// initial value `spaces punctuation`, with what no mark is ever drawn for: separators,
++/// control and format characters, and punctuation but for the signs the standard
++/// names as taking a mark (#, %, &, @, § and their like).
++fn character_takes_no_emphasis_mark(character: char) -> bool {
++    use icu_properties::props::{EnumeratedProperty, GeneralCategory};
++    if character.is_ascii_alphanumeric() {
++        return false;
++    }
++    match GeneralCategory::for_char(character) {
++        GeneralCategory::SpaceSeparator |
++        GeneralCategory::LineSeparator |
++        GeneralCategory::ParagraphSeparator |
++        GeneralCategory::Control |
++        GeneralCategory::Format |
++        GeneralCategory::Unassigned => true,
++        GeneralCategory::ConnectorPunctuation |
++        GeneralCategory::DashPunctuation |
++        GeneralCategory::OpenPunctuation |
++        GeneralCategory::ClosePunctuation |
++        GeneralCategory::InitialPunctuation |
++        GeneralCategory::FinalPunctuation |
++        GeneralCategory::OtherPunctuation => !matches!(
++            character,
++            '#' | '%' |
++                '&' |
++                '@' |
++                '\u{00A7}' |
++                '\u{00B6}' |
++                '\u{066A}' |
++                '\u{2030}' |
++                '\u{2031}' |
++                '\u{204A}' |
++                '\u{204B}' |
++                '\u{2053}' |
++                '\u{FE5F}' |
++                '\u{FE60}' |
++                '\u{FE6A}' |
++                '\u{FE6B}' |
++                '\u{FF03}' |
++                '\u{FF05}' |
++                '\u{FF06}' |
++                '\u{FF20}'
++        ),
++        _ => false,
++    }
++}
++
+ fn character_is_word_separator(character: char) -> bool {
+     // This list is taken from the non-exhaustive list of word separator characters in
+     // the CSS Text Module Level 3 Spec:
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/lib.rs b/servo-fonts/lib.rs
 --- a/servo-fonts/lib.rs
 +++ b/servo-fonts/lib.rs
