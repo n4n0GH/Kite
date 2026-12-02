@@ -1541,6 +1541,175 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(super) fn add_for_clip_path(
          &mut self,
          clip_path: &ClipPath,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/color_glyphs.rs b/servo-layout/display_list/color_glyphs.rs
+--- a/servo-layout/display_list/color_glyphs.rs
++++ b/servo-layout/display_list/color_glyphs.rs
+@@ -0,0 +1,165 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Fonts of coloured layers and their palettes
++//! (<https://drafts.csswg.org/css-fonts-4/#font-palette-prop>).
++//!
++//! A glyph of such a font is several glyphs on top of each other, each in a colour of
++//! a palette of the font (`fonts`' `color_glyphs.rs`). The renderer knows nothing of
++//! that and draws the glyph itself, in the text's colour. So the layers are drawn
++//! from here: where text is put into the display list, a glyph that has layers is
++//! replaced by its layers, each a piece of text in its colour.
++//!
++//! The colours are those of the palette that `font-palette` names: the font's first
++//! (`normal`), the one it has for light or dark backgrounds (`light`, `dark`), the
++//! one an `@font-palette-values` rule makes for the font's family (a palette of the
++//! font with some colours replaced), or two of those mixed (`palette-mix()`).
++//!
++//! What is left out: the rule is looked for by the families of the element's
++//! `font-family`, not by the family of the font a character came to be drawn in;
++//! glyphs painted with gradients (`COLR` version 1) are drawn in one colour as before.
++
++use fonts::{COLOR_GLYPH_FOREGROUND, ColorGlyphs};
++use style::color::AbsoluteColor;
++use style::color::mix::{ColorMixItem, mix_many};
++use style::values::generics::color::ColorMixFlags;
++use style::properties::ComputedValues;
++use style::stylesheets::font_palette_values_rule::FontPaletteBase;
++use style::stylist::Stylist;
++use style::values::computed::font::SingleFontFamily;
++use style::values::specified::font::FontPaletteValue;
++use webrender_api::GlyphInstance;
++
++/// The colours of the palette that `style` asks for, for a font with these layers.
++pub(crate) fn palette(
++    style: &ComputedValues,
++    colors: &ColorGlyphs,
++    stylist: &Stylist,
++) -> Vec<AbsoluteColor> {
++    resolve(&style.get_font().font_palette.value(), style, colors, stylist)
++}
++
++fn resolve(
++    value: &FontPaletteValue,
++    style: &ComputedValues,
++    colors: &ColorGlyphs,
++    stylist: &Stylist,
++) -> Vec<AbsoluteColor> {
++    let of_font = |index: usize| -> Vec<AbsoluteColor> {
++        colors
++            .palettes
++            .get(index)
++            .or(colors.palettes.first())
++            .map(|palette| {
++                palette
++                    .iter()
++                    .map(|[red, green, blue, alpha]| {
++                        AbsoluteColor::srgb_legacy(*red, *green, *blue, *alpha as f32 / 255.0)
++                    })
++                    .collect()
++            })
++            .unwrap_or_default()
++    };
++    match value {
++        FontPaletteValue::Named(name) => {
++            if **name == *"normal" {
++                return of_font(0);
++            }
++            if **name == *"light" {
++                return of_font(colors.light.unwrap_or(0));
++            }
++            if **name == *"dark" {
++                return of_font(colors.dark.unwrap_or(0));
++            }
++            let families = &style.get_font().font_family.families;
++            let rule = stylist.font_palette_values(name, |family| {
++                families.iter().any(|of_style| match of_style {
++                    SingleFontFamily::FamilyName(of_style) => {
++                        (*of_style.name).eq_ignore_ascii_case(family)
++                    },
++                    SingleFontFamily::Generic(_) => false,
++                })
++            });
++            let Some(rule) = rule else {
++                return of_font(0);
++            };
++            let base = match &rule.base_palette {
++                None => 0,
++                Some(FontPaletteBase::Light) => colors.light.unwrap_or(0),
++                Some(FontPaletteBase::Dark) => colors.dark.unwrap_or(0),
++                Some(FontPaletteBase::Index(index)) => {
++                    index.0.resolve().map_or(0, |index| index.max(0) as usize)
++                },
++            };
++            let mut palette = of_font(base);
++            for replaced in &rule.override_colors {
++                if let Some((index, color)) = replaced.index_and_color() &&
++                    let Some(entry) = palette.get_mut(index)
++                {
++                    *entry = color;
++                }
++            }
++            palette
++        },
++        FontPaletteValue::Mix {
++            interpolation,
++            left,
++            left_share,
++            right,
++            right_share,
++        } => {
++            let (left_share, right_share) = FontPaletteValue::shares(*left_share, *right_share);
++            let left = resolve(left, style, colors, stylist);
++            let right = resolve(right, style, colors, stylist);
++            left.into_iter()
++                .zip(right)
++                .map(|(left, right)| {
++                    mix_many(
++                        *interpolation,
++                        [
++                            ColorMixItem::new(left, left_share),
++                            ColorMixItem::new(right, right_share),
++                        ],
++                        ColorMixFlags::empty(),
++                    )
++                })
++                .collect()
++        },
++    }
++}
++
++/// What text with glyphs in layers is drawn as: stretches of glyphs, each in one
++/// colour (`None`: the text's), in the order they are drawn in.
++pub(crate) fn stretches(
++    glyphs: &[GlyphInstance],
++    colors: &ColorGlyphs,
++    palette: &[AbsoluteColor],
++) -> Vec<(Vec<GlyphInstance>, Option<AbsoluteColor>)> {
++    let mut stretches: Vec<(Vec<GlyphInstance>, Option<AbsoluteColor>)> = vec![];
++    let mut push = |glyph: GlyphInstance, color: Option<AbsoluteColor>| match stretches.last_mut()
++    {
++        Some((of_last, color_of_last)) if *color_of_last == color => of_last.push(glyph),
++        _ => stretches.push((vec![glyph], color)),
++    };
++    for glyph in glyphs {
++        match colors.layers.get(&glyph.index) {
++            None => push(*glyph, None),
++            Some(layers) => {
++                for (layer, entry) in layers {
++                    let color = (*entry != COLOR_GLYPH_FOREGROUND)
++                        .then(|| palette.get(*entry as usize).copied())
++                        .flatten();
++                    push(
++                        GlyphInstance {
++                            index: *layer,
++                            point: glyph.point,
++                        },
++                        color,
++                    );
++                }
++            },
++        }
++    }
++    stretches
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/conversions.rs b/servo-layout/display_list/conversions.rs
 --- a/servo-layout/display_list/conversions.rs
 +++ b/servo-layout/display_list/conversions.rs
@@ -1627,7 +1796,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      NonNegativeLengthOrNumber, NumberOrPercentage, OutlineStyle,
  };
  use style::values::generics::NonNegative;
-@@ -70,6 +71,23 @@
+@@ -70,7 +71,25 @@
  use crate::replaced::NaturalSizes;
  use crate::style_ext::{BorderStyleColor, ComputedValuesExt};
  
@@ -1649,12 +1818,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +}
 +
  mod background;
++mod color_glyphs;
  mod clip;
  mod conversions;
-@@ -96,6 +114,16 @@
+ mod gradient;
+@@ -96,6 +115,20 @@
      LazyLock::new(|| AbsoluteColor::srgb_legacy(200, 200, 200, 1.0));
  
  pub(crate) struct DisplayListBuilder<'a> {
++    /// (kweb) The style engine's rules, for the palettes of colour fonts
++    /// (`@font-palette-values`, see `color_glyphs.rs`).
++    stylist: &'a style::stylist::Stylist,
++
 +    /// (kweb) The text that the highlights of the CSS Custom Highlight API mark, by
 +    /// text node.
 +    highlights: &'a rustc_hash::FxHashMap<OpaqueNode, Vec<layout_api::HighlightSegment>>,
@@ -1668,26 +1843,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// The [`FragmentTree`] that we are building a display list for.
      fragment_tree: &'a FragmentTree,
  
-@@ -206,6 +234,8 @@
+@@ -206,6 +239,9 @@
          paint_timing_handler: &mut PaintTimingHandler,
          reflow_statistics: &mut ReflowStatistics,
          frame_focused: bool,
 +        view_transition: Option<&layout_api::ViewTransitionPaint>,
 +        highlights: &rustc_hash::FxHashMap<OpaqueNode, Vec<layout_api::HighlightSegment>>,
++        stylist: &style::stylist::Stylist,
      ) -> BuiltDisplayList {
          // Build the rest of the display list which inclues all of the WebRender primitives.
          let paint_info = &mut stacking_context_tree.paint_info;
-@@ -236,6 +266,9 @@
+@@ -236,6 +272,10 @@
  
          let _span = profile_traits::trace_span!("DisplayListBuilder::build").entered();
          let mut builder = DisplayListBuilder {
++            stylist,
 +            view_transition,
 +            highlights,
 +            painting_view_transition_layer: false,
              fragment_tree,
              current_reference_frame_scroll_node_id: paint_info.root_reference_frame_id,
              webrender_display_list_builder: &mut webrender_display_list_builder,
-@@ -276,7 +309,56 @@
+@@ -276,7 +316,56 @@
              (0, 0), /* tag */
          );
  
@@ -1744,7 +1921,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          builder.paint_dom_inspector_highlight();
  
          webrender_display_list_builder.end().1
-@@ -286,6 +368,106 @@
+@@ -286,6 +375,106 @@
          self.webrender_display_list_builder
      }
  
@@ -1851,7 +2028,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn pipeline_id(&self) -> wr::PipelineId {
          self.paint_info.pipeline_id
      }
-@@ -499,10 +681,13 @@
+@@ -499,10 +688,13 @@
          let mix_blend_mode;
          let mut filters: Vec<_>;
          let mut stacking_context_flags = StackingContextFlags::empty();
@@ -1865,7 +2042,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
                  mix_blend_mode = effects.mix_blend_mode.to_webrender();
  
-@@ -516,7 +701,8 @@
+@@ -516,7 +708,8 @@
  
                  // WebRender only uses the stacking context to apply certain effects. If we don't
                  // actually need to create a stacking context, just avoid creating one.
@@ -1875,7 +2052,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      effects.filter.0.is_empty() &&
                      effects.backdrop_filter.0.is_empty() &&
                      effects.opacity == 1.0 &&
-@@ -540,6 +726,23 @@
+@@ -540,6 +733,23 @@
                          effects.opacity,
                      ));
                  }
@@ -1899,7 +2076,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              // WebRender only needs a stacking context at the root when the root stacking
              // context itself is a blend container.
-@@ -574,7 +777,7 @@
+@@ -574,7 +784,7 @@
              &[], // filter_datas
              wr::RasterSpace::Screen,
              stacking_context_flags,
@@ -1908,7 +2085,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          true
-@@ -828,6 +1031,10 @@
+@@ -828,6 +1038,10 @@
  }
  
  impl PaintTraversalHandler for DisplayListBuilder<'_> {
@@ -1919,7 +2096,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// A tuple composed of the number of real WebRender stacking contexts pushed
      /// and the previous `Self::current_reference_frame_scroll_node_id` value of
      /// the `DisplayListBuilder` when a stacking context was visited (or `None` if
-@@ -1024,8 +1231,25 @@
+@@ -1024,8 +1238,25 @@
          Fragment::build_display_list_for_text_fragment(fragment, self, state, &line_box_rect);
      }
  
@@ -1946,7 +2123,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// This is an implementation of step 3 from:
-@@ -1187,7 +1411,7 @@
+@@ -1187,7 +1418,7 @@
          }
  
          let parent_style = fragment.style();
@@ -1955,7 +2132,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Gecko gets the text bounding box based on the ink overflow bounds. Since
          // we don't need to calculate this yet (as we do not implement `contain:
          // paint`), we just need to make sure these boundaries are big enough to
-@@ -1199,6 +1423,21 @@
+@@ -1199,6 +1430,21 @@
              .to_webrender();
          let common = builder.common_properties(state, glyph_bounds, &parent_style);
  
@@ -1977,10 +2154,56 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
          // back).
          let shadows = &parent_style.get_inherited_text().text_shadow;
-@@ -1244,6 +1483,71 @@
-             None,
-         );
+@@ -1235,14 +1481,126 @@
+             );
+         }
  
+-        builder.webrender_display_list_builder.push_text(
+-            &common,
+-            glyph_bounds,
+-            &builder.glyph_buffer,
+-            fragment.font_key,
+-            rgba(color),
+-            None,
+-        );
++        // (kweb) A font of coloured layers: a glyph that has layers is drawn as its
++        // layers, each in its colour of the palette (`color_glyphs.rs`).
++        let layered = fragment.color_glyphs.as_ref().filter(|colors| {
++            builder
++                .glyph_buffer
++                .iter()
++                .any(|glyph| colors.layers.contains_key(&glyph.index))
++        });
++        let palette = layered
++            .map(|colors| color_glyphs::palette(&parent_style, colors, builder.stylist))
++            .unwrap_or_default();
++        match layered {
++            Some(colors) => {
++                for (glyphs, in_color) in
++                    color_glyphs::stretches(&builder.glyph_buffer, colors, &palette)
++                {
++                    builder.webrender_display_list_builder.push_text(
++                        &common,
++                        glyph_bounds,
++                        &glyphs,
++                        fragment.font_key,
++                        rgba(in_color.unwrap_or(color)),
++                        None,
++                    );
++                }
++            },
++            None => {
++                builder.webrender_display_list_builder.push_text(
++                    &common,
++                    glyph_bounds,
++                    &builder.glyph_buffer,
++                    fragment.font_key,
++                    rgba(color),
++                    None,
++                );
++            },
++        }
++
 +        // (kweb) And marked text in the colour its highlight gives it: the text once
 +        // more, in that colour, within the rectangle of the highlight.
 +        for (highlight_rect, colors) in &highlights {
@@ -1992,6 +2215,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                continue;
 +            };
 +            clipped.clip_rect = clip_rect;
++            // (Of a font of coloured layers, what is in the text's colour.)
++            if let Some(colors) = layered {
++                for (glyphs, in_color) in
++                    color_glyphs::stretches(&builder.glyph_buffer, colors, &palette)
++                {
++                    if in_color.is_none() {
++                        builder.webrender_display_list_builder.push_text(
++                            &clipped,
++                            glyph_bounds,
++                            &glyphs,
++                            fragment.font_key,
++                            rgba(text_color),
++                            None,
++                        );
++                    }
++                }
++                continue;
++            }
 +            builder.webrender_display_list_builder.push_text(
 +                &clipped,
 +                glyph_bounds,
@@ -2045,11 +2286,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                );
 +            }
 +        }
-+
+ 
          if builder
              .paint_timing_handler
-             .check_if_paintable(glyph_bounds, state.accumulated_opacity)
-@@ -1338,10 +1642,17 @@
+@@ -1338,10 +1696,17 @@
  
              let (color, style, y_offset, height) = match text_decoration_line {
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
@@ -2068,7 +2308,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1468,6 +1779,86 @@
+@@ -1468,6 +1833,86 @@
          );
      }
  
@@ -2155,7 +2395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      // TODO: This caret/text selection implementation currently does not account for vertical text
      // and RTL text properly.
      fn build_display_list_for_text_selection(
-@@ -1603,7 +1994,11 @@
+@@ -1603,7 +2048,11 @@
              builder.common_properties(state, insertion_point_rect, &parent_style);
  
          let caret_color = rgba(caret_color);
@@ -2168,7 +2408,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              // It's okay to always use the same property binding key for this pipeline, as
              // there is currently only a single thing that animates in this way (the caret).
              // This code should be updated if we ever add more paint-side animations.
-@@ -1764,6 +2159,7 @@
+@@ -1764,6 +2213,7 @@
          if !self.fragment.is_table_grid_with_collapsed_borders() {
              self.build_border(builder, state);
          }
@@ -2176,7 +2416,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let overflow = self
              .fragment
-@@ -1823,7 +2219,8 @@
+@@ -1823,7 +2273,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -2186,7 +2426,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1866,12 +2263,21 @@
+@@ -1866,12 +2317,21 @@
          }
  
          let current_color = style.get_color();
@@ -2209,7 +2449,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut common = builder.common_properties(state, self.border_rect, style);
          if let Some(clip_chain_id) = self.border_edge_clip(builder, state, false) {
-@@ -1880,6 +2286,42 @@
+@@ -1880,6 +2340,42 @@
          builder.wr().push_backdrop_filter(&common, &filters, &[]);
      }
  
@@ -2252,7 +2492,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1924,9 +2366,184 @@
+@@ -1924,9 +2420,184 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -2437,7 +2677,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2255,8 +2872,17 @@
+@@ -2255,8 +2926,17 @@
              return;
          }
  
@@ -2457,7 +2697,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2388,7 +3014,58 @@
+@@ -2388,7 +3068,58 @@
          true
      }
  
@@ -2516,7 +2756,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.fragment.style();
          let outline = style.get_outline();
          if outline.outline_style.none_or_hidden() {
-@@ -2421,7 +3098,10 @@
+@@ -2421,7 +3152,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -2528,7 +2768,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
-@@ -2742,7 +3422,7 @@
+@@ -2742,7 +3476,7 @@
  }
  
  impl BoxFragment {
@@ -5147,16 +5387,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          self.current_state.inline_advance += inline_advance;
          self.current_state
-@@ -714,6 +722,8 @@
+@@ -714,6 +722,9 @@
                      justification_adjustment: self.justification_adjustment,
                      character_range_in_dom_node: text_item.character_range_in_dom_node,
                      is_empty_for_text_cursor: text_item.is_empty_for_text_cursor,
 +                    on_first_line: text_item.on_first_line,
++                    color_glyphs: text_item.info.font_info.font.color_glyphs(),
 +                    emphasis_mark,
                  })),
                  content_rect,
              ));
-@@ -952,6 +962,193 @@
+@@ -952,6 +963,193 @@
      }
  }
  
@@ -5350,7 +5591,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub(super) struct TextRunLineItem {
      pub text_fragment_run_data: Arc<SharedTextRunData>,
      pub info: FontAndScriptInfo,
-@@ -963,6 +1160,9 @@
+@@ -963,6 +1161,9 @@
      /// Whether or not this [`TextFragment`] is an empty fragment added for the
      /// benefit of placing a text cursor on an otherwise empty editable line.
      pub is_empty_for_text_cursor: bool,
@@ -5360,7 +5601,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  impl TextRunLineItem {
-@@ -1106,3 +1306,64 @@
+@@ -1106,3 +1307,64 @@
          }
      }
  }
@@ -8593,13 +8834,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/fragment_tree/fragment.rs b/servo-layout/fragment_tree/fragment.rs
 --- a/servo-layout/fragment_tree/fragment.rs
 +++ b/servo-layout/fragment_tree/fragment.rs
-@@ -107,6 +107,22 @@
+@@ -107,6 +107,26 @@
      /// Whether or not this [`TextFragment`] is an empty fragment added for the
      /// benefit of placing a text cursor on an otherwise empty editable line.
      pub is_empty_for_text_cursor: bool,
 +    /// (kweb) `::first-line`: whether this text is on the first line of its block and
 +    /// in that line's style.
 +    pub on_first_line: bool,
++    /// (kweb) The coloured layers of the glyphs of this text's font, if it is a font
++    /// with such (`display_list/color_glyphs.rs`).
++    #[ignore_malloc_size_of = "the font's"]
++    pub color_glyphs: Option<Arc<fonts::ColorGlyphs>>,
 +    /// (kweb) The mark that `text-emphasis` sets over or under each character.
 +    pub emphasis_mark: Option<EmphasisMark>,
 +}
@@ -8616,7 +8861,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(MallocSizeOf)]
-@@ -433,6 +449,15 @@
+@@ -433,6 +453,15 @@
  
  impl TextFragment {
      pub(crate) fn style<'a>(&'a self) -> AtomicRef<'a, ServoArc<ComputedValues>> {
@@ -9381,16 +9626,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if damage.contains(LayoutDamage::RebuildStackingContextTree) {
              self.need_new_stacking_context_tree.set(true);
          }
-@@ -1643,6 +2135,8 @@
+@@ -1643,6 +2135,9 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
 +            self.view_transition.borrow().as_ref(),
 +            &self.highlights.borrow(),
++            &self.stylist,
          );
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
-@@ -1713,6 +2207,15 @@
+@@ -1713,6 +2208,15 @@
                  external_scroll_id,
              );
  
@@ -9406,7 +9652,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -1854,6 +2357,7 @@
+@@ -1854,6 +2358,7 @@
                  let user_agent_stylesheets = vec![
                      parse_ua_stylesheet(shared_lock, "user-agent.css", USER_AGENT_CSS),
                      parse_ua_stylesheet(shared_lock, "servo.css", SERVO_CSS),
@@ -9414,7 +9660,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      parse_ua_stylesheet(
                          shared_lock,
                          "presentational-hints.css",
-@@ -1951,7 +2455,7 @@
+@@ -1951,7 +2456,7 @@
          _vertical: bool,
          font: &Font,
          base_size: CSSPixelLength,
@@ -9423,7 +9669,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> FontMetrics {
          let font_context = &self.0;
          let font_group = self
-@@ -1991,17 +2495,40 @@
+@@ -1991,17 +2496,40 @@
              })
              .map(CSSPixelLength::from);
  

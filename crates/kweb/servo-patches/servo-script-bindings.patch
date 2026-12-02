@@ -573,6 +573,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  readonly attribute /* [LegacyNullToEmptyString] */ CSSOMString sizeAdjust;
 +  readonly attribute /* [LegacyNullToEmptyString] */ CSSOMString size-adjust;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSFontPaletteValuesRule.webidl b/servo-script-bindings/webidls/CSSFontPaletteValuesRule.webidl
+--- a/servo-script-bindings/webidls/CSSFontPaletteValuesRule.webidl
++++ b/servo-script-bindings/webidls/CSSFontPaletteValuesRule.webidl
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://drafts.csswg.org/css-fonts-4/#om-fontpalettevalues
++[Exposed=Window]
++interface CSSFontPaletteValuesRule : CSSRule {
++  readonly attribute CSSOMString name;
++  readonly attribute CSSOMString fontFamily;
++  readonly attribute CSSOMString basePalette;
++  readonly attribute CSSOMString overrideColors;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSFunctionDeclarations.webidl b/servo-script-bindings/webidls/CSSFunctionDeclarations.webidl
 --- a/servo-script-bindings/webidls/CSSFunctionDeclarations.webidl
 +++ b/servo-script-bindings/webidls/CSSFunctionDeclarations.webidl

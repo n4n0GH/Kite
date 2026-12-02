@@ -1,3 +1,115 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/color_glyphs.rs b/servo-fonts/color_glyphs.rs
+--- a/servo-fonts/color_glyphs.rs
++++ b/servo-fonts/color_glyphs.rs
+@@ -0,0 +1,108 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The coloured layers of a font: glyphs that are drawn as several glyphs on
++//! top of each other, each in a colour of a palette (the `COLR` table, version 0, and
++//! the `CPAL` table). The renderer draws such a glyph in one colour; the layout draws
++//! the layers itself (`servo-layout`'s `display_list/color_glyphs.rs`), which is what
++//! lets `font-palette` choose the palette.
++//!
++//! What is not read: glyphs that are painted with gradients and the like (`COLR`
++//! version 1), and fonts whose colours are pictures or SVG.
++
++use std::sync::Arc;
++
++use read_fonts::tables::colr::Colr;
++use read_fonts::tables::cpal::{Cpal, PaletteType};
++use read_fonts::types::Tag;
++use read_fonts::{FontData, FontRead};
++use rustc_hash::FxHashMap;
++
++use crate::font::Font;
++use crate::{FontTableMethods, GlyphId};
++
++/// In a layer: the colour is the text's.
++pub const FOREGROUND: u16 = 0xFFFF;
++
++/// See the module.
++#[derive(Debug)]
++pub struct ColorGlyphs {
++    /// For each glyph that is drawn in layers: the layers, the lowest first, each a
++    /// glyph and the entry of the palette that it is drawn in ([`FOREGROUND`]: in the
++    /// colour of the text).
++    pub layers: FxHashMap<GlyphId, Vec<(GlyphId, u16)>>,
++    /// The palettes: the colours of the entries of each, as red, green, blue and
++    /// alpha.
++    pub palettes: Vec<Vec<[u8; 4]>>,
++    /// The first palette that the font says is for a light background, and the first
++    /// for a dark one.
++    pub light: Option<usize>,
++    pub dark: Option<usize>,
++}
++
++impl Font {
++    /// The coloured layers of this font's glyphs, if it has any.
++    pub fn color_glyphs(&self) -> Option<Arc<ColorGlyphs>> {
++        self.color_glyphs
++            .get_or_init(|| self.read_color_glyphs().map(Arc::new))
++            .clone()
++    }
++
++    fn read_color_glyphs(&self) -> Option<ColorGlyphs> {
++        let colr = self.table_for_tag(Tag::new(b"COLR"))?;
++        let cpal = self.table_for_tag(Tag::new(b"CPAL"))?;
++        let colr = Colr::read(FontData::new(colr.buffer())).ok()?;
++        let cpal = Cpal::read(FontData::new(cpal.buffer())).ok()?;
++
++        let layer_records = colr.layer_records()?.ok()?;
++        let mut layers = FxHashMap::default();
++        for base in colr.base_glyph_records()?.ok()? {
++            let first = base.first_layer_index() as usize;
++            let Some(of_base) = layer_records.get(first..first + base.num_layers() as usize)
++            else {
++                continue;
++            };
++            layers.insert(
++                base.glyph_id().to_u32() as GlyphId,
++                of_base
++                    .iter()
++                    .map(|layer| (layer.glyph_id().to_u32() as GlyphId, layer.palette_index()))
++                    .collect(),
++            );
++        }
++        if layers.is_empty() {
++            return None;
++        }
++
++        let colors = cpal.color_records_array()?.ok()?;
++        let entries = cpal.num_palette_entries() as usize;
++        let palettes: Vec<Vec<[u8; 4]>> = cpal
++            .color_record_indices()
++            .iter()
++            .map(|first| {
++                let first = first.get() as usize;
++                colors
++                    .get(first..first + entries)
++                    .unwrap_or_default()
++                    .iter()
++                    .map(|color| [color.red(), color.green(), color.blue(), color.alpha()])
++                    .collect()
++            })
++            .collect();
++        let types: Vec<PaletteType> = cpal
++            .palette_types_array()
++            .and_then(Result::ok)
++            .map(|types| types.iter().map(|kind| kind.get()).collect())
++            .unwrap_or_default();
++        let first_for = |background: PaletteType| {
++            types.iter().position(|kind| kind.contains(background))
++        };
++        Some(ColorGlyphs {
++            layers,
++            light: first_for(PaletteType::USABLE_WITH_LIGHT_BACKGROUND),
++            dark: first_for(PaletteType::USABLE_WITH_DARK_BACKGROUND),
++            palettes,
++        })
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/font_context.rs b/servo-fonts/font_context.rs
 --- a/servo-fonts/font_context.rs
 +++ b/servo-fonts/font_context.rs
@@ -189,7 +301,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  pub(crate) const ZERO: Tag = Tag::new(b"zero");
  
  pub const LAST_RESORT_GLYPH_ADVANCE: FractionalPixel = 10.0;
-@@ -313,6 +323,45 @@
+@@ -313,6 +323,49 @@
      /// This is the name as it is declared in the `name` table, *not* the name provided by the system
      /// font service.
      family_name: OnceLock<Result<Atom, NoUsableFamilyName>>,
@@ -200,6 +312,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +
 +    /// (kweb) What the font says of the layout of formulas, see `math.rs`.
 +    pub(crate) math_constants: OnceLock<Arc<crate::math::MathConstants>>,
++
++    /// (kweb) The coloured layers of this font's glyphs, if it has any
++    /// (`color_glyphs.rs`).
++    pub(crate) color_glyphs: OnceLock<Option<Arc<crate::color_glyphs::ColorGlyphs>>>,
 +
 +    /// (kweb) Whether the glyphs of this font are slanted in drawing, for a style that
 +    /// is italic or oblique where the family has no such face.
@@ -235,7 +351,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  /// An error indicating that the `name` table contained no usable family names.
-@@ -369,6 +418,23 @@
+@@ -369,6 +422,23 @@
          )?;
          let variation_axes = VariationAxes::from_platform_font(&handle);
  
@@ -259,17 +375,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          // Compute and apply the OpenType variations
          let handle = if servo_config::pref!(layout_css_font_variations_enabled) &&
              variation_axes.contains(VariationAxes::IS_VARIABLE)
-@@ -394,6 +460,9 @@
+@@ -394,6 +464,10 @@
              has_color_bitmap_or_colr_table: OnceLock::new(),
              can_do_fast_shaping: OnceLock::new(),
              family_name: Default::default(),
 +            caps: OnceLock::new(),
 +            math_constants: OnceLock::new(),
++            color_glyphs: OnceLock::new(),
 +            synthetic_oblique,
          })
      }
  
-@@ -407,7 +476,107 @@
+@@ -407,7 +481,107 @@
      }
  
      pub(crate) fn webrender_font_instance_flags(&self) -> FontInstanceFlags {
@@ -378,7 +495,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  
      pub(crate) fn webrender_font_instance_platform_options(&self) -> FontInstancePlatformOptions {
-@@ -462,6 +631,16 @@
+@@ -462,6 +636,16 @@
          const RTL_FLAG = 1 << 4;
          /// Set if word-break is set to keep-all.
          const KEEP_ALL_FLAG = 1 << 5;
@@ -395,7 +512,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  }
  
-@@ -522,9 +701,16 @@
+@@ -522,9 +706,16 @@
  impl Font {
      #[servo_tracing::instrument(name = "Font::shape_text", skip_all)]
      pub fn shape_text(&self, text: &str, options: &ShapingOptions) -> Arc<ShapedText> {
@@ -415,7 +532,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          let lookup_key = ShapeCacheEntry {
              text: text.to_owned(),
              letter_spacing: options.letter_spacing,
-@@ -629,18 +815,15 @@
+@@ -629,18 +820,15 @@
                  return *glyph;
              }
          }
@@ -442,7 +559,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
          let mut cache = self.cached_shape_data.write();
          cache.glyph_indices.insert(codepoint, glyph_index);
-@@ -802,6 +985,10 @@
+@@ -802,6 +990,10 @@
      /// It's unclear if this is the right thing to do. Perhaps fallbacks should
      /// always be stored here as it's quite likely that they will be used again.
      fallbacks: RwLock<HashMap<FallbackKey, FontRef>>,
@@ -453,7 +570,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  impl FontGroup {
-@@ -817,6 +1004,7 @@
+@@ -817,6 +1009,7 @@
              descriptor,
              families,
              fallbacks: Default::default(),
@@ -461,7 +578,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          }
      }
  
-@@ -839,12 +1027,18 @@
+@@ -839,12 +1032,18 @@
              _ => codepoint,
          };
  
@@ -484,7 +601,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  return font.synthesized_small_caps.clone();
              }
              Some(font)
-@@ -889,11 +1083,11 @@
+@@ -889,11 +1088,11 @@
              &char_in_template,
              &font_has_glyph_and_presentation,
          ) {
@@ -766,7 +883,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/lib.rs b/servo-fonts/lib.rs
 --- a/servo-fonts/lib.rs
 +++ b/servo-fonts/lib.rs
-@@ -9,6 +9,7 @@
+@@ -4,11 +4,13 @@
+ 
+ #![deny(unsafe_code)]
+ 
++mod color_glyphs;
+ mod font;
+ mod font_context;
  pub mod font_feature_values;
  mod font_store;
  mod glyph;
@@ -774,11 +897,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  #[expect(unsafe_code)]
  pub mod platform; // Public because integration tests need this
  mod shapers;
-@@ -28,7 +29,11 @@
+@@ -28,7 +30,12 @@
  pub use font_store::FontTemplates;
  pub use fonts_traits::*;
  pub(crate) use glyph::*;
 -pub use glyph::{GlyphInfo, ShapedText, ShapedTextSlice, ShapedTextSlicer, TrailingWhiteSpace};
++pub use color_glyphs::{ColorGlyphs, FOREGROUND as COLOR_GLYPH_FOREGROUND};
 +pub use math::{MathConstants, StretchedGlyph};
 +pub use glyph::{
 +    GlyphInfo, ShapedText, ShapedTextSlice, ShapedTextSlicer, TrailingWhiteSpace, is_ideograph,
@@ -787,7 +911,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  use icu_locale_core::subtags::Language;
  pub use platform::font_list::fallback_font_families;
  pub(crate) use shapers::*;
-@@ -93,6 +98,34 @@
+@@ -93,6 +100,34 @@
              language,
          }
      }

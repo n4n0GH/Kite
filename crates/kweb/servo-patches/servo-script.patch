@@ -3493,6 +3493,126 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn IndexedGetter(&self, index: u32) -> Option<DOMString> {
          self.font_face_rule.get_descriptor_by_index(index)
      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssfontpalettevaluesrule.rs b/servo-script/dom/css/cssfontpalettevaluesrule.rs
+--- a/servo-script/dom/css/cssfontpalettevaluesrule.rs
++++ b/servo-script/dom/css/cssfontpalettevaluesrule.rs
+@@ -0,0 +1,116 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) <https://drafts.csswg.org/css-fonts-4/#om-fontpalettevalues>: an
++//! `@font-palette-values` rule, which makes a palette for a colour font from one of
++//! the font's own (`servo-layout`'s `display_list/color_glyphs.rs` draws with it).
++
++use std::cell::RefCell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::reflect_dom_object;
++use servo_arc::Arc;
++use style::shared_lock::ToCssWithGuard;
++use style::stylesheets::{CssRuleType, FontPaletteValuesRule};
++use style_traits::ToCss;
++
++use super::cssrule::{CSSRule, SpecificCSSRule};
++use super::cssstylesheet::CSSStyleSheet;
++use crate::dom::bindings::codegen::Bindings::CSSFontPaletteValuesRuleBinding::CSSFontPaletteValuesRuleMethods;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::cssgroupingrule::CSSGroupingRule;
++use crate::dom::window::Window;
++
++#[dom_struct]
++pub(crate) struct CSSFontPaletteValuesRule {
++    css_rule: CSSRule,
++    #[ignore_malloc_size_of = "Stylo"]
++    #[no_trace]
++    rule: RefCell<Arc<FontPaletteValuesRule>>,
++}
++
++impl CSSFontPaletteValuesRule {
++    fn new_inherited(
++        parent_rule: Option<&CSSGroupingRule>,
++        parent_stylesheet: &CSSStyleSheet,
++        rule: Arc<FontPaletteValuesRule>,
++    ) -> CSSFontPaletteValuesRule {
++        CSSFontPaletteValuesRule {
++            css_rule: CSSRule::new_inherited(parent_rule, parent_stylesheet),
++            rule: RefCell::new(rule),
++        }
++    }
++
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        parent_rule: Option<&CSSGroupingRule>,
++        parent_stylesheet: &CSSStyleSheet,
++        rule: Arc<FontPaletteValuesRule>,
++    ) -> DomRoot<CSSFontPaletteValuesRule> {
++        reflect_dom_object(
++            cx,
++            Box::new(CSSFontPaletteValuesRule::new_inherited(
++                parent_rule,
++                parent_stylesheet,
++                rule,
++            )),
++            window,
++        )
++    }
++
++    pub(crate) fn update_rule(&self, rule: Arc<FontPaletteValuesRule>) {
++        *self.rule.borrow_mut() = rule;
++    }
++}
++
++/// A list as it is written, with commas.
++fn list<T: ToCss>(items: &[T]) -> DOMString {
++    items
++        .iter()
++        .map(|item| item.to_css_string())
++        .collect::<Vec<_>>()
++        .join(", ")
++        .into()
++}
++
++impl CSSFontPaletteValuesRuleMethods<crate::DomTypeHolder> for CSSFontPaletteValuesRule {
++    /// <https://drafts.csswg.org/css-fonts-4/#dom-cssfontpalettevaluesrule-name>
++    fn Name(&self) -> DOMString {
++        self.rule.borrow().name.to_css_string().into()
++    }
++
++    /// <https://drafts.csswg.org/css-fonts-4/#dom-cssfontpalettevaluesrule-fontfamily>
++    fn FontFamily(&self) -> DOMString {
++        list(&self.rule.borrow().family_names)
++    }
++
++    /// <https://drafts.csswg.org/css-fonts-4/#dom-cssfontpalettevaluesrule-basepalette>
++    fn BasePalette(&self) -> DOMString {
++        self.rule
++            .borrow()
++            .base_palette
++            .as_ref()
++            .map(|base| base.to_css_string().into())
++            .unwrap_or_default()
++    }
++
++    /// <https://drafts.csswg.org/css-fonts-4/#dom-cssfontpalettevaluesrule-overridecolors>
++    fn OverrideColors(&self) -> DOMString {
++        list(&self.rule.borrow().override_colors)
++    }
++}
++
++impl SpecificCSSRule for CSSFontPaletteValuesRule {
++    fn ty(&self) -> CssRuleType {
++        CssRuleType::FontPaletteValues
++    }
++
++    fn get_css(&self) -> DOMString {
++        let guard = self.css_rule.shared_lock().read();
++        self.rule.borrow().to_css_string(&guard).into()
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssfunctiondeclarations.rs b/servo-script/dom/css/cssfunctiondeclarations.rs
 --- a/servo-script/dom/css/cssfunctiondeclarations.rs
 +++ b/servo-script/dom/css/cssfunctiondeclarations.rs
@@ -6167,7 +6287,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssrule.rs b/servo-script/dom/css/cssrule.rs
 --- a/servo-script/dom/css/cssrule.rs
 +++ b/servo-script/dom/css/cssrule.rs
-@@ -10,15 +10,23 @@
+@@ -10,15 +10,24 @@
  use style::shared_lock::{SharedRwLock, SharedRwLockReadGuard};
  use style::stylesheets::{CssRule as StyleCssRule, CssRuleType};
  
@@ -6186,12 +6306,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use super::cssstartingstylerule::CSSStartingStyleRule;
  use super::csslayerstatementrule::CSSLayerStatementRule;
  use super::cssmediarule::CSSMediaRule;
++use super::cssfontpalettevaluesrule::CSSFontPaletteValuesRule;
  use super::cssnamespacerule::CSSNamespaceRule;
 +use super::cssfunctionrule::{CSSFunctionDeclarations, CSSFunctionRule};
  use super::cssnesteddeclarations::CSSNestedDeclarations;
  use super::csspropertyrule::CSSPropertyRule;
  use super::cssstylerule::CSSStyleRule;
-@@ -61,6 +69,14 @@
+@@ -61,10 +70,20 @@
              rule as &dyn SpecificCSSRule
          } else if let Some(rule) = self.downcast::<CSSFontFaceRule>() {
              rule as &dyn SpecificCSSRule
@@ -6206,7 +6327,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          } else if let Some(rule) = self.downcast::<CSSKeyframesRule>() {
              rule as &dyn SpecificCSSRule
          } else if let Some(rule) = self.downcast::<CSSMediaRule>() {
-@@ -75,10 +91,20 @@
+             rule as &dyn SpecificCSSRule
++        } else if let Some(rule) = self.downcast::<CSSFontPaletteValuesRule>() {
++            rule as &dyn SpecificCSSRule
+         } else if let Some(rule) = self.downcast::<CSSNamespaceRule>() {
+             rule as &dyn SpecificCSSRule
+         } else if let Some(rule) = self.downcast::<CSSKeyframeRule>() {
+@@ -75,10 +94,20 @@
              rule as &dyn SpecificCSSRule
          } else if let Some(rule) = self.downcast::<CSSLayerBlockRule>() {
              rule as &dyn SpecificCSSRule
@@ -6227,7 +6354,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          } else if let Some(rule) = self.downcast::<CSSPropertyRule>() {
              rule as &dyn SpecificCSSRule
          } else if let Some(rule) = self.downcast::<CSSFontFeatureValuesRule>() {
-@@ -123,7 +149,13 @@
+@@ -123,7 +152,13 @@
              StyleCssRule::FontFeatureValues(rule) => DomRoot::upcast(
                  CSSFontFeatureValuesRule::new(cx, window, parent_rule, parent_stylesheet, rule),
              ),
@@ -6242,7 +6369,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              StyleCssRule::Keyframes(s) => DomRoot::upcast(CSSKeyframesRule::new(
                  cx,
                  window,
-@@ -152,8 +184,20 @@
+@@ -152,8 +187,20 @@
                  parent_stylesheet,
                  s,
              )),
@@ -6265,7 +6392,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              StyleCssRule::Document(_) => unimplemented!(),  // TODO
              StyleCssRule::LayerBlock(s) => DomRoot::upcast(CSSLayerBlockRule::new(
                  cx,
-@@ -177,10 +221,34 @@
+@@ -169,7 +216,13 @@
+                 parent_stylesheet,
+                 s,
+             )),
+-            StyleCssRule::FontPaletteValues(_) => unimplemented!(), // TODO
++            StyleCssRule::FontPaletteValues(s) => DomRoot::upcast(CSSFontPaletteValuesRule::new(
++                cx,
++                window,
++                parent_rule,
++                parent_stylesheet,
++                s,
++            )),
+             StyleCssRule::Property(s) => DomRoot::upcast(CSSPropertyRule::new(
+                 cx,
+                 window,
+@@ -177,10 +230,34 @@
                  parent_stylesheet,
                  s,
              )),
@@ -6304,7 +6446,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              StyleCssRule::CustomMedia(_) => unimplemented!(), // TODO
              StyleCssRule::NestedDeclarations(s) => DomRoot::upcast(CSSNestedDeclarations::new(
                  cx,
-@@ -191,6 +259,22 @@
+@@ -191,6 +268,22 @@
              )),
              StyleCssRule::AppearanceBase(_) => unimplemented!(), // TODO
              StyleCssRule::ViewTransition(_) => unimplemented!(), // TODO
@@ -6327,7 +6469,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -243,7 +327,11 @@
+@@ -243,7 +336,11 @@
                  }
              },
              StyleCssRule::FontFeatureValues(_) => unimplemented!(),
@@ -6340,7 +6482,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              StyleCssRule::Keyframes(s) => {
                  if let Some(rule) = self.downcast::<CSSKeyframesRule>() {
                      rule.update_rule(s.clone(), guard);
-@@ -264,8 +352,16 @@
+@@ -264,8 +361,16 @@
                      rule.update_rule(s.clone(), guard);
                  }
              },
@@ -6359,7 +6501,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              StyleCssRule::Document(_) => unimplemented!(),  // TODO
              StyleCssRule::LayerBlock(s) => {
                  if let Some(rule) = self.downcast::<CSSLayerBlockRule>() {
-@@ -283,10 +379,26 @@
+@@ -277,16 +382,36 @@
+                     rule.update_rule(s.clone());
+                 }
+             },
+-            StyleCssRule::FontPaletteValues(_) => unimplemented!(), // TODO
++            StyleCssRule::FontPaletteValues(s) => {
++                if let Some(rule) = self.downcast::<CSSFontPaletteValuesRule>() {
++                    rule.update_rule(s.clone());
++                }
++            },
+             StyleCssRule::Property(s) => {
+                 if let Some(rule) = self.downcast::<CSSPropertyRule>() {
                      rule.update_rule(s.clone());
                  }
              },
@@ -6390,7 +6543,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              StyleCssRule::CustomMedia(_) => unimplemented!(), // TODO
              StyleCssRule::NestedDeclarations(s) => {
                  if let Some(rule) = self.downcast::<CSSNestedDeclarations>() {
-@@ -295,6 +407,16 @@
+@@ -295,6 +420,16 @@
              },
              StyleCssRule::AppearanceBase(_) => unimplemented!(), // TODO
              StyleCssRule::ViewTransition(_) => unimplemented!(), // TODO
@@ -8433,7 +8586,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod cssfontfacedescriptors;
  pub(crate) mod cssfontfacerule;
  pub(crate) mod cssfontfeaturevaluesmap;
-@@ -12,22 +13,61 @@
+@@ -12,22 +13,62 @@
  pub(crate) mod cssgroupingrule;
  pub(crate) mod cssimportrule;
  pub(crate) mod csskeyframerule;
@@ -8447,6 +8600,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod csslayerblockrule;
  pub(crate) mod csslayerstatementrule;
  pub(crate) mod cssmediarule;
++pub(crate) mod cssfontpalettevaluesrule;
  pub(crate) mod cssnamespacerule;
 +pub(crate) mod cssfunctiondeclarations;
 +pub(crate) mod cssfunctiondescriptors;

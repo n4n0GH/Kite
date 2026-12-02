@@ -203,6 +203,10 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // Ruby: `display: ruby` and `ruby-text`, `ruby-position`, `ruby-align`, laid out by
     // kweb (`ruby.rs` in the layout crate).
     stylo_static_prefs::set_pref!("layout.css.ruby.enabled", true);
+    // `@font-palette-values` (the `font-palette` property needs no switch): the layers
+    // of a colour font are drawn in the palette's colours
+    // (`servo-layout`'s `display_list/color_glyphs.rs`).
+    stylo_static_prefs::set_pref!("layout.css.font-palette.enabled", true);
     // `::first-line`: the first line of a block in a style of its own, which kweb's
     // inline layout does (`flow/inline/first_line.rs`).
     stylo_static_prefs::set_pref!("layout.css.first-line.enabled", true);
