@@ -4849,6 +4849,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              BackgroundOrigin::ViewBox => Self::ViewBox,
          }
      }
+@@ -369,6 +357,6 @@
+ pub enum ImageLayerAttachment {
+     Scroll,
+     Fixed,
+-    #[cfg(feature = "gecko")]
++    // (kweb: also for Servo.)
+     Local,
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/basic_shape.rs b/stylo/values/specified/basic_shape.rs
 --- a/stylo/values/specified/basic_shape.rs
 +++ b/stylo/values/specified/basic_shape.rs

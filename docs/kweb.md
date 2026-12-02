@@ -213,6 +213,9 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - `caret-animation` (`caret2.html` with `kwebt/caret.py`, in a window that has the
   focus): the text cursor blinks, and with `manual` it does not. `text-size-adjust`
   and `dynamic-range-limit` are read (`small1.html`).
+- `background-attachment: local` (`bglocal.html` with `kwebt/bglocal.py`): a
+  background layer that scrolls with what is in its box, as the "scroll shadows" of
+  many pages are made.
 - `resize` (`resize1.html` with `kwebt/resize.py`): a text area, and any box that
   scrolls what is in it and has the property, has a grip in its corner by which the
   user drags it larger and smaller.
@@ -606,8 +609,8 @@ Of the 1,404 features it tests one by one, kweb passed 655 and Chromium (QtWebEn
 kweb passed 739, with none lost; after a second round on 2026-12-01 it passed 832,
 and with motion path, the font properties, MathML, a third round of text and
 scrolling features, hyphenation, the snap events, `accent-color`, the shapes of floats, `if()`, ruby, three
-small properties, `reading-flow`, the highlight API and `resize` on 2026-12-02 it
-passes 900; 40 are left that Chromium has. What was added
+small properties, `reading-flow`, the highlight API, `resize` and local backgrounds on
+2026-12-02 it passes 901; 39 are left that Chromium has. What was added
 (`crates/kweb/servo-patches/README.md` has each with its files):
 
 | | What | Left out |
@@ -632,6 +635,7 @@ passes 900; 40 are left that Chromium has. What was added
 | Form controls and masks | `accent-color`; `mask-clip` and `mask-origin` (which were read and not done), with `fill-box`, `stroke-box`, `view-box` and `no-clip` | The tick of a checkbox is black or white, whichever is read better on the colour. Masks are still only done for an element of one plain colour (see above) |
 | Read, with nothing to do here | `text-size-adjust` (and `-webkit-text-size-adjust`): this browser does not make the text of pages for wide screens larger on a small one. `dynamic-range-limit`: what is drawn is within the standard range in any case | A share of `dynamic-range-limit-mix()` is kept as it computes, `constrained-high` under its newer name `constrained` |
 | The text cursor | `caret-animation` | |
+| Backgrounds | `background-attachment: local` | The layer is placed in all that the box scrolls, from its padding edge, whatever `background-origin` says; on a box that scrolls nothing it is as `scroll` |
 | Resizing by the user | `resize` | The size is written into the element's `style` attribute, as other browsers do, and is not kept from below what the page's own style gave (only from below 20 pixels). The grip is in the lower right corner, or the lower left where lines run from right to left |
 | Highlights | `Highlight`, `HighlightRegistry`, `CSS.highlights`, `::highlight()` | Drawn are `background-color` and `color`; a highlight's `text-decoration` and `text-shadow` are not. The style is that of the rules that match the element the text is directly in: a highlight's style is not handed down from an ancestor's `::highlight()` to the text in its descendants, as the standard would have it. `getComputedStyle(element, "::highlight(name)")` does not tell the names apart. `type` is kept and does nothing, and there is no `highlightsFromPoint()`. In lines that run from left to right, as the selection |
 | The order of reading | `reading-flow`, `reading-order` | For the Tab key. `grid-rows` and `grid-columns` go by where the boxes lie, so a box that spans is where its top left corner is. A `tabindex` above zero inside such a container still comes first, which the standard for HTML would have as zero there. There is no tree for assistive technology in kweb to give the order to |
@@ -646,7 +650,7 @@ passes 900; 40 are left that Chromium has. What was added
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
 | No effect here | The properties of print (`break-*`, `print-color-adjust`), `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
 
-The 40 that are left, by what they would take:
+The 39 that are left, by what they would take:
 
 - **Whole features, each a piece of work of its own:** view transitions between
   documents and nested groups (4),
@@ -656,8 +660,7 @@ The 40 that are left, by what they would take:
 - **Need an element of SVG as a path:** `offset-path: url()` (2).
 - **New in the style engine's own ground:** `calc-size()` and `interpolate-size`
   (4), `CSSAnimation` and `CSSTransition` as objects (2).
-- **Need the renderer:** `background-clip: text`, `background-attachment: local`,
-  filters and masks by `url()`.
+- **Need the renderer:** `background-clip: text`, filters and masks by `url()`.
 - **Need drawing or controls that are not there:** `appearance`,
   `field-sizing`, `initial-letter`, text
   that runs sideways, the spacing of East Asian text (`text-autospace`,

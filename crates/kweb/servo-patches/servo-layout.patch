@@ -1266,7 +1266,61 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/background.rs b/servo-layout/display_list/background.rs
 --- a/servo-layout/display_list/background.rs
 +++ b/servo-layout/display_list/background.rs
-@@ -75,6 +75,10 @@
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use app_units::Au;
++use super::conversions::ToWebRender;
+ use euclid::{Size2D, Vector2D};
+ use style::computed_values::background_attachment::SingleComputedValue as BackgroundAttachment;
+ use style::computed_values::background_blend_mode::SingleComputedValue as BackgroundBlendMode;
+@@ -48,6 +49,35 @@
+ }
+ 
+ impl<'a> BackgroundPainter<'a> {
++    /// (kweb) <https://drafts.csswg.org/css-backgrounds/#valdef-background-attachment-local>:
++    /// for a layer with `background-attachment: local` of a box that scrolls what is in
++    /// it, the area the layer is placed and painted in: all that the box scrolls, in
++    /// which the layer moves with the content. `None` for other layers, and for a box
++    /// that scrolls nothing, where `local` is as `scroll`.
++    fn local_area(
++        &self,
++        fragment_builder: &'a super::BuilderForBoxFragment,
++        layer_index: usize,
++    ) -> Option<units::LayoutRect> {
++        if self.painting_area_override.is_some() || self.positioning_area_override.is_some() {
++            return None;
++        }
++        let background = self.style.get_background();
++        if &BackgroundAttachment::Local !=
++            get_cyclic(&background.background_attachment.0, layer_index)
++        {
++            return None;
++        }
++        let fragment = &fragment_builder.fragment;
++        fragment.generated_scroll_tree_node_id()?;
++        Some(
++            fragment
++                .scrollable_overflow()
++                .translate(fragment_builder.containing_block_origin.to_vector())
++                .to_webrender(),
++        )
++    }
++
+     /// Get the painting area for this background, which is the actual rectangle in the
+     /// current coordinate system that the background will be painted.
+     pub(super) fn painting_area(
+@@ -63,6 +93,9 @@
+         if self.positioning_area_override.is_some() {
+             return fb.border_rect;
+         }
++        if let Some(area) = self.local_area(fragment_builder, layer_index) {
++            return area;
++        }
+ 
+         let background = self.style.get_background();
+         if &BackgroundAttachment::Fixed ==
+@@ -75,6 +108,10 @@
              Clip::ContentBox => *fragment_builder.content_rect(),
              Clip::PaddingBox => *fragment_builder.padding_rect(),
              Clip::BorderBox | Clip::BorderArea | Clip::Text => fragment_builder.border_rect,
@@ -1277,7 +1331,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  
-@@ -104,9 +108,11 @@
+@@ -104,9 +141,11 @@
              Clip::PaddingBox => {
                  fragment_builder.padding_edge_clip(builder, state, force_clip_creation)
              },
@@ -1292,7 +1346,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              Clip::BorderArea | Clip::Text => unreachable!("Should be disabled behind a pref"),
          }
      }
-@@ -159,13 +165,25 @@
+@@ -122,8 +161,19 @@
+         layer_index: usize,
+         painting_area: units::LayoutRect,
+     ) -> wr::CommonItemProperties {
+-        let clip = self.clip(fragment_builder, builder, state, layer_index);
+         let style = fragment_builder.fragment.style();
++        // (kweb) A `local` layer is drawn among what the box scrolls: it moves as that
++        // does, and is cut off where that is, at the padding edge.
++        if self.local_area(fragment_builder, layer_index).is_some() {
++            let fragment = &fragment_builder.fragment;
++            let mut scrolled = state.clone();
++            if let Some(scroll_node) = fragment.generated_scroll_tree_node_id() {
++                scrolled.spatial_id = scroll_node;
++            }
++            scrolled.clip_id = fragment.generated_clip_id().unwrap_or(state.clip_id);
++            return builder.common_properties(&scrolled, painting_area, style);
++        }
++        let clip = self.clip(fragment_builder, builder, state, layer_index);
+         let mut common = builder.common_properties(state, painting_area, style);
+         if let Some(clip_chain_id) = clip {
+             common.clip_chain_id = clip_chain_id;
+@@ -148,24 +198,40 @@
+         if let Some(positioning_area_override) = self.positioning_area_override {
+             return positioning_area_override;
+         }
++        if let Some(area) = self.local_area(fragment_builder, layer_index) {
++            return area;
++        }
+ 
+         match get_cyclic(
+             &self.style.get_background().background_attachment.0,
+             layer_index,
+         ) {
+-            BackgroundAttachment::Scroll => match get_cyclic(
++            // (kweb: `local` on a box that scrolls nothing is as `scroll`.)
++            BackgroundAttachment::Scroll | BackgroundAttachment::Local => match get_cyclic(
+                 &self.style.get_background().background_origin.0,
+                 layer_index,
              ) {
                  Origin::ContentBox => *fragment_builder.content_rect(),
                  Origin::PaddingBox => *fragment_builder.padding_rect(),
@@ -1319,7 +1410,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub(super) fn layout_layer(
      fragment_builder: &super::BuilderForBoxFragment,
      painter: &BackgroundPainter,
-@@ -179,6 +197,31 @@
+@@ -179,6 +245,31 @@
      let common =
          painter.common_properties(fragment_builder, builder, state, layer_index, painting_area);
  
@@ -1351,7 +1442,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      // https://drafts.csswg.org/css-backgrounds/#background-size
      enum ContainOrCover {
          Contain,
-@@ -204,8 +247,7 @@
+@@ -204,8 +295,7 @@
          tile_size
      };
  
@@ -1361,7 +1452,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          Size::Contain => size_contain_or_cover(ContainOrCover::Contain),
          Size::Cover => size_contain_or_cover(ContainOrCover::Cover),
          Size::ExplicitSize { width, height } => {
-@@ -257,11 +299,11 @@
+@@ -257,11 +347,11 @@
          return None;
      }
  
@@ -1375,7 +1466,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          painting_area.min.x - positioning_area.min.x,
          painting_area.size().width,
          positioning_area.size().width,
-@@ -269,7 +311,7 @@
+@@ -269,7 +359,7 @@
      let result_y = layout_1d(
          &mut tile_size.height,
          repeat_y,
@@ -1384,7 +1475,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          painting_area.min.y - positioning_area.min.y,
          painting_area.size().height,
          positioning_area.size().height,
-@@ -280,7 +322,7 @@
+@@ -280,7 +370,7 @@
      );
      let tile_spacing = units::LayoutSize::new(result_x.tile_spacing, result_y.tile_spacing);
  
