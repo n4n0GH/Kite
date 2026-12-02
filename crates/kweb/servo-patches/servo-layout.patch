@@ -2035,7 +2035,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  });
                  Rc::new(new_vector)
              },
-@@ -308,6 +322,134 @@
+@@ -218,6 +232,23 @@
+     /// for things like `overflow`. More clips may be created later during WebRender
+     /// display list construction, but they are never added here.
+     pub clip_store: StackingContextTreeClipStore,
++
++    /// (kweb) The boxes of containers of type `scroll-state`, for container queries of
++    /// the scroll state (`LayoutThread::scroll_state_containers`).
++    #[ignore_malloc_size_of = "small"]
++    pub scroll_state_boxes: Vec<ScrollStateBox>,
++}
++
++/// (kweb) See [`StackingContextTree::scroll_state_boxes`].
++pub(crate) struct ScrollStateBox {
++    pub node: style::dom::OpaqueNode,
++    /// The node of the scroll tree that holds the box in place, if it is a sticky one.
++    pub sticky: Option<ScrollTreeNodeId>,
++    /// The node of the scroll tree that scrolls what is in the box: for the root
++    /// element the viewport's.
++    pub scroller: Option<ScrollTreeNodeId>,
++    /// `scroll-snap-align` is not `none`.
++    pub snaps: bool,
+ }
+ 
+ impl StackingContextTree {
+@@ -284,6 +315,7 @@
+             root_stacking_context: StackingContext::root(root_scroll_node_id),
+             paint_info,
+             clip_store: Default::default(),
++            scroll_state_boxes: vec![],
+         };
+ 
+         let mut root_stacking_context = StackingContext::root(root_scroll_node_id);
+@@ -308,6 +340,134 @@
          stacking_context_tree
      }
  
@@ -2170,7 +2202,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn push_reference_frame(
          &mut self,
          origin: LayoutPoint,
-@@ -419,6 +561,8 @@
+@@ -419,6 +579,8 @@
      pub color: AbsoluteColor,
      pub style: TextDecorationStyle,
      pub thickness: TextDecorationThickness,
@@ -2179,7 +2211,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(Clone, Copy, Debug, Eq, MallocSizeOf, PartialEq)]
-@@ -822,16 +966,36 @@
+@@ -814,6 +976,12 @@
+             &new_scroll_frame_size,
+             containing_block.established_scroll_frame,
+         );
++        // (kweb) `@container scroll-state(stuck: …)` asks whether this holds the box.
++        if let Some(sticky) = spatial_id &&
++            let Some(scroll_state_box) = with_style.scroll_state_box(stacking_context_tree)
++        {
++            scroll_state_box.sticky = Some(sticky);
++        }
+ 
+         let clip_id = with_style.build_clip_frame_if_necessary(
+             stacking_context_tree,
+@@ -822,16 +990,36 @@
              &containing_block.rect,
          );
  
@@ -2224,7 +2269,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let containing_block = if clip_id.is_some() || spatial_id.is_some() {
              if let Some(clip_id) = clip_id {
-@@ -893,6 +1057,9 @@
+@@ -885,6 +1073,40 @@
+ }
+ 
+ impl BoxFragmentWithStyle<'_> {
++    /// (kweb) What is noted of this box for container queries of the scroll state, if
++    /// it is the box of a container of that type.
++    fn scroll_state_box<'tree>(
++        &self,
++        stacking_context_tree: &'tree mut StackingContextTree,
++    ) -> Option<&'tree mut ScrollStateBox> {
++        let style = self.style();
++        let style_box = style.get_box();
++        if !style_box
++            .container_type
++            .contains(style::values::computed::ContainerType::SCROLL_STATE)
++        {
++            return None;
++        }
++        let tag = self.base.tag?;
++        if !tag.pseudo_element_chain.is_empty() || self.base.is_anonymous() {
++            return None;
++        }
++        let boxes = &mut stacking_context_tree.scroll_state_boxes;
++        // (The box is asked for twice in a row: where it may be sticky and where it
++        // may scroll.)
++        if boxes.last().is_none_or(|last| last.node != tag.node) {
++            let align = style_box.scroll_snap_align;
++            boxes.push(ScrollStateBox {
++                node: tag.node,
++                sticky: None,
++                scroller: None,
++                snaps: align.block != style::values::specified::box_::ScrollSnapAlignKeyword::None ||
++                    align.inline != style::values::specified::box_::ScrollSnapAlignKeyword::None,
++            });
++        }
++        boxes.last_mut()
++    }
++
+     fn build_stacking_context_tree_for_children(
+         &self,
+         stacking_context_tree: &mut StackingContextTree,
+@@ -893,6 +1115,9 @@
          stacking_context: &mut StackingContext,
          parent_info: &StackingContextParentInfo,
      ) {
@@ -2234,7 +2320,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.style();
          let establishes_containing_block_for_all_descendants =
              style.establishes_containing_block_for_all_descendants(self.base.flags);
-@@ -967,6 +1134,10 @@
+@@ -933,6 +1158,17 @@
+             }
+         }
+ 
++        // (kweb) `@container scroll-state(scrollable: …)` asks how far what is in the
++        // box is scrolled: by the box itself, and for the root element by the viewport.
++        let root_scroll_node_id = stacking_context_tree.paint_info.root_scroll_node_id;
++        if let Some(scroll_state_box) = self.scroll_state_box(stacking_context_tree) {
++            if new_scroll_node_id != original_scroll_node_id {
++                scroll_state_box.scroller = Some(new_scroll_node_id);
++            } else if self.base.flags.contains(FragmentFlags::IS_ROOT_ELEMENT) {
++                scroll_state_box.scroller = Some(root_scroll_node_id);
++            }
++        }
++
+         let new_perspective_node = self.build_perspective_frame_if_necessary(
+             stacking_context_tree,
+             containing_block,
+@@ -967,6 +1203,10 @@
          };
  
          let parent_info_for_children = parent_info.for_children(self, new_perspective_node);
@@ -2245,7 +2349,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for child in &self.children {
              child.build_stacking_context_tree(
                  stacking_context_tree,
-@@ -1388,6 +1559,23 @@
+@@ -1388,6 +1628,23 @@
      ) -> Option<LayoutTransform> {
          let style = self.style();
          let list = &style.get_box().transform;
@@ -2269,7 +2373,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let length_rect = au_rect_to_length_rect(border_rect);
          // https://drafts.csswg.org/css-transforms-2/#individual-transforms
          let rotate = match style.get_rotate() {
-@@ -1416,10 +1604,6 @@
+@@ -1416,10 +1673,6 @@
          let transform_base = list
              .to_transform_3d_matrix(Some(&length_rect.to_untyped()))
              .ok()?;
@@ -2280,7 +2384,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let transform_origin = &style.get_box().transform_origin;
          let transform_origin_x = transform_origin
-@@ -1432,7 +1616,53 @@
+@@ -1432,7 +1685,53 @@
              .to_f32_px();
          let transform_origin_z = transform_origin.depth.px();
  
@@ -4073,12 +4177,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether or not cumulative containing blocks offsets have been set into the
      /// [`FragmentTree`]. This typically happens during [`StackingContextTree`]
      /// construction, but if a layout query needs these value beforehand, they are
-@@ -223,6 +240,21 @@
+@@ -223,6 +240,24 @@
      /// If this changed, then we need to create a new display list.
      previously_highlighted_dom_node: Cell<Option<OpaqueNode>>,
  
 +    /// (kweb) The containers of container queries this document had at its last layout.
 +    container_nodes: FxHashSet<OpaqueNode>,
++    /// (kweb) The containers whose scroll state the style engine was told, see
++    /// `layout_api::scroll_states`.
++    scroll_state_nodes: FxHashSet<OpaqueNode>,
 +
 +    /// (kweb) CSS counters (see `counters.rs`): whether this document has shown any, the
 +    /// values at the last layout, the boxes that were built showing one, and the
@@ -4095,15 +4202,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Handler for all Paint Timings
      paint_timing_handler: RefCell<Option<PaintTimingHandler>>,
  
-@@ -263,6 +295,7 @@
+@@ -263,6 +298,8 @@
  
  impl Drop for LayoutThread {
      fn drop(&mut self) {
 +        layout_api::container_sizes::forget(&self.container_nodes);
++        layout_api::scroll_states::forget(&self.scroll_state_nodes);
          let (keys, instance_keys) = self
              .font_context
              .collect_unused_webrender_resources(true /* all */);
-@@ -442,6 +475,31 @@
+@@ -442,6 +479,31 @@
      /// Get a `Vec` of bounding boxes of this node's `Fragment`s specific area in the coordinate space of
      /// the Document. This is used to implement `getClientRects()`.
      ///
@@ -4135,7 +4243,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// See <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>.
      #[servo_tracing::instrument(skip_all)]
      fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec {
-@@ -563,6 +621,38 @@
+@@ -563,6 +625,38 @@
          })
      }
  
@@ -4174,7 +4282,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[servo_tracing::instrument(skip_all)]
      fn query_resolved_font_style(
          &self,
-@@ -765,6 +855,16 @@
+@@ -765,6 +859,16 @@
              .scroll_tree
              .set_all_scroll_offsets(scroll_states);
  
@@ -4191,7 +4299,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Accessibility node bounds are relative to the viewport origin, so a renderer scroll
          // makes every one of them stale without any reflow occurring. Requesting an accessibility
          // update schedules a rendering update and prevents that update's reflow from being skipped,
-@@ -795,6 +895,26 @@
+@@ -795,6 +899,94 @@
          self.need_new_display_list.set(true);
      }
  
@@ -4207,6 +4315,74 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        self.anchors_scrolled.get()
 +    }
 +
++    fn scroll_state_containers(&self) -> Vec<layout_api::ScrollStateContainer> {
++        use paint_api::display_list::{ScrollType, SpatialTreeNodeInfo};
++        use style::stylesheets::container_rule::ContainerScrollState as State;
++        let stacking_context_tree = self.stacking_context_tree.borrow();
++        let Some(tree) = stacking_context_tree.as_ref() else {
++            return vec![];
++        };
++        let scroll_tree = &tree.paint_info.scroll_tree;
++        // (Less than this is not a scroll: positions are not whole pixels.)
++        const SLACK: f32 = 0.5;
++        let mut containers: Vec<layout_api::ScrollStateContainer> = vec![];
++        let mut seen: FxHashSet<OpaqueNode> = Default::default();
++        for scroll_state_box in &tree.scroll_state_boxes {
++            // (Of an element in several pieces, the first.)
++            if !seen.insert(scroll_state_box.node) {
++                continue;
++            }
++            let mut state = State::empty();
++            // Stuck: the sticky box is moved from where it would be, to stay inside
++            // the edge it is moved away from.
++            if let Some(sticky) = scroll_state_box.sticky {
++                let before = scroll_tree
++                    .get_node(sticky)
++                    .parent
++                    .map(|parent| scroll_tree.cumulative_sticky_offsets(parent))
++                    .unwrap_or_default();
++                let moved = scroll_tree.cumulative_sticky_offsets(sticky) - before;
++                state.set(State::STUCK_TOP, moved.y > SLACK);
++                state.set(State::STUCK_BOTTOM, moved.y < -SLACK);
++                state.set(State::STUCK_LEFT, moved.x > SLACK);
++                state.set(State::STUCK_RIGHT, moved.x < -SLACK);
++            }
++            // Scrollable: there is something past the edge that the user can scroll to.
++            let mut scroll_id = None;
++            if let Some(scroller) = scroll_state_box.scroller &&
++                let SpatialTreeNodeInfo::Scroll(info) = &scroll_tree.get_node(scroller).info
++            {
++                scroll_id = Some(info.external_id);
++                let range = info.content_rect.size() - info.clip_rect.size();
++                if info.scroll_sensitivity.x.contains(ScrollType::InputEvents) {
++                    state.set(State::SCROLLABLE_LEFT, info.offset.x > SLACK);
++                    state.set(State::SCROLLABLE_RIGHT, info.offset.x < range.width - SLACK);
++                }
++                if info.scroll_sensitivity.y.contains(ScrollType::InputEvents) {
++                    state.set(State::SCROLLABLE_TOP, info.offset.y > SLACK);
++                    state.set(State::SCROLLABLE_BOTTOM, info.offset.y < range.height - SLACK);
++                }
++            }
++            containers.push(layout_api::ScrollStateContainer {
++                node: scroll_state_box.node,
++                state,
++                scroll_id,
++                snaps: scroll_state_box.snaps,
++            });
++        }
++        containers
++    }
++
++    fn set_scroll_states(
++        &mut self,
++        states: FxHashMap<OpaqueNode, style::stylesheets::container_rule::ContainerScrollState>,
++    ) -> Vec<UntrustedNodeAddress> {
++        layout_api::scroll_states::update(&mut self.scroll_state_nodes, states)
++            .into_iter()
++            .map(Into::into)
++            .collect()
++    }
++
 +    fn set_view_transition_style(&self, css: Option<String>) {
 +        let mut current = self.view_transition_css.borrow_mut();
 +        if *current != css {
@@ -4218,7 +4394,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// <https://drafts.css-houdini.org/css-properties-values-api-1/#the-registerproperty-function>
      fn stylist_mut(&mut self) -> &mut Stylist {
          &mut self.stylist
-@@ -904,6 +1024,14 @@
+@@ -904,6 +1096,14 @@
              device_has_changed: false,
              need_containing_block_calculation: Cell::new(false),
              need_new_display_list: Cell::new(false),
@@ -4233,11 +4409,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              need_new_stacking_context_tree: Cell::new(false),
              box_tree: Default::default(),
              fragment_tree: Default::default(),
-@@ -913,6 +1041,12 @@
+@@ -913,6 +1113,13 @@
              resolved_images_cache: Default::default(),
              debug: opts::get().debug.clone(),
              previously_highlighted_dom_node: Cell::new(None),
 +            container_nodes: Default::default(),
++            scroll_state_nodes: Default::default(),
 +            uses_counters: Cell::new(false),
 +            counters_before: Default::default(),
 +            counters_shown: Default::default(),
@@ -4246,7 +4423,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              paint_timing_handler: Default::default(),
              pending_container_timing_records: Default::default(),
              user_stylesheets: config.user_stylesheets,
-@@ -937,7 +1071,8 @@
+@@ -937,7 +1144,8 @@
              stylist: &self.stylist,
              options: GLOBAL_STYLE_DATA.options.clone(),
              guards,
@@ -4256,7 +4433,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
-@@ -1146,11 +1281,36 @@
+@@ -1146,11 +1354,36 @@
                  accessibility_damage.as_mut(),
              );
  
@@ -4297,7 +4474,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          if self.handle_update_scroll_node_request(&reflow_request) {
              reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
-@@ -1187,6 +1347,8 @@
+@@ -1187,6 +1420,8 @@
              .unwrap_or_default();
  
          Some(ReflowResult {
@@ -4306,7 +4483,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              reflow_phases_run,
              pending_images,
              pending_rasterization_images,
-@@ -1203,6 +1365,48 @@
+@@ -1203,6 +1438,48 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -4355,7 +4532,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
-@@ -1245,6 +1449,33 @@
+@@ -1245,6 +1522,33 @@
              self.have_added_user_agent_stylesheets = true;
          }
  
@@ -4389,7 +4566,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if reflow_request.stylesheets_changed() {
              self.stylist
                  .force_stylesheet_origins_dirty(Origin::Author.into());
-@@ -1326,12 +1557,48 @@
+@@ -1326,12 +1630,48 @@
              .invalidation_set
              .process_style(dangerous_root_element, Some(&snapshot_map));
  
@@ -4438,7 +4615,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let layout_context = LayoutContext {
              style_context: self.build_shared_style_context(
                  guards,
-@@ -1351,6 +1618,12 @@
+@@ -1351,6 +1691,12 @@
              parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
              parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
              device_size: reflow_request.viewport_details.device_size.cast_unit(),
@@ -4451,7 +4628,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let restyle = reflow_request
-@@ -1387,7 +1660,8 @@
+@@ -1387,7 +1733,8 @@
          }
  
          let root_node = root_element.as_node();
@@ -4461,7 +4638,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              LayoutDamage::Relayout
          } else {
              LayoutDamage::empty()
-@@ -1415,6 +1689,27 @@
+@@ -1415,6 +1762,27 @@
              }
          };
  
@@ -4489,7 +4666,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if damage.contains(LayoutDamage::RebuildStackingContextTree) {
              self.need_new_stacking_context_tree.set(true);
          }
-@@ -1643,6 +1938,7 @@
+@@ -1643,6 +2011,7 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
@@ -4497,7 +4674,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
-@@ -1713,6 +2009,15 @@
+@@ -1713,6 +2082,15 @@
                  external_scroll_id,
              );
  
@@ -4513,7 +4690,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -2002,6 +2307,16 @@
+@@ -2002,6 +2380,16 @@
          }
      }
  

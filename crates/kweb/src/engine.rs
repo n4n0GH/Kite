@@ -170,6 +170,10 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     stylo_static_prefs::set_pref!("layout.css.font-synthesis.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.font-size-adjust.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.font-variant-emoji.enabled", true);
+    // Container queries of the scroll state (`@container scroll-state(stuck: top)`):
+    // the style engine had the container type behind this switch and no query; the
+    // query and where the state comes from are kweb's (servo-patches/README.md).
+    stylo_static_prefs::set_pref!("layout.css.scroll-state.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.starting-style-at-rules.enabled", true);
 

@@ -69,7 +69,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub trait LayoutFactory: Send + Sync {
      fn create(&self, config: LayoutConfig) -> Box<dyn Layout>;
  }
-@@ -369,6 +415,23 @@
+@@ -369,6 +415,35 @@
      /// Marks that this layout needs to produce a new display list for rendering updates.
      fn set_needs_new_display_list(&self);
  
@@ -77,6 +77,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// page the renderer takes pictures of, and which pictures are drawn over the page.
 +    /// `None` when no transition is at work.
 +    fn set_view_transition(&self, transition: Option<ViewTransitionPaint>);
++
++    /// (kweb) The containers of type `scroll-state` in the boxes as they were last
++    /// built, with what the scroll positions as they are say of them. See
++    /// [`scroll_states`].
++    fn scroll_state_containers(&self) -> Vec<ScrollStateContainer>;
++
++    /// (kweb) Notes the scroll states for the style engine and returns the containers
++    /// whose state is another now.
++    fn set_scroll_states(
++        &mut self,
++        states: FxHashMap<OpaqueNode, style::stylesheets::container_rule::ContainerScrollState>,
++    ) -> Vec<UntrustedNodeAddress>;
 +
 +    /// (kweb) Whether something has scrolled since the last layout that moves an anchor
 +    /// (CSS anchor positioning) against a box that is placed by it: the page is to be
@@ -93,7 +105,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Returns the [`NodeRenderingType`] for this node and pseudo. This is used to determine
      /// if a node is being rendered, delegating its rendering, or not being rendered at all.
      fn node_rendering_type(
-@@ -391,6 +454,14 @@
+@@ -391,6 +466,14 @@
          exclude_transform_and_inline: bool,
      ) -> Option<Rect<Au, CSSPixel>>;
      fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec;
@@ -108,7 +120,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel>;
      fn query_current_css_zoom(&self, node: TrustedNodeAddress) -> f32;
      fn query_element_inner_outer_text(&self, node: TrustedNodeAddress) -> String;
-@@ -411,6 +482,16 @@
+@@ -411,6 +494,16 @@
          animation_timeline_value: f64,
      ) -> String;
  
@@ -125,7 +137,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_accesskit_node(&self, node: TrustedNodeAddress) -> Option<accesskit::Node>;
  
      fn query_resolved_font_style(
-@@ -584,7 +665,8 @@
+@@ -584,7 +677,8 @@
      Element(UntrustedNodeAddress, AxesOverflow),
  }
  
@@ -135,7 +147,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum QueryMsg {
      BoxArea,
      BoxAreas,
-@@ -614,7 +696,8 @@
+@@ -614,7 +708,8 @@
  /// Please do not add any other types of reflows. In general, all reflow should
  /// go through the *update the rendering* step of the HTML specification. Exceptions
  /// should have careful review.
@@ -145,7 +157,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum ReflowGoal {
      /// A reflow has been requesting by the *update the rendering* step of the HTML
      /// event loop. This nominally driven by the display's VSync.
-@@ -662,9 +745,77 @@
+@@ -662,9 +757,143 @@
      }
  }
  
@@ -207,6 +219,72 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            sizes.remove(node);
 +        }
 +    }
++}
++
++/// (kweb) Container queries of the scroll state (`@container scroll-state(stuck: top)`):
++/// what the style engine is told of a container of type `scroll-state`, as it was
++/// noted the last time. Script notes it ([`Layout::set_scroll_states`]) after a layout
++/// and after a scroll, from what the layout knows ([`Layout::scroll_state_containers`])
++/// and what it knows itself, and has what is inside a container whose state is another
++/// now styled again.
++pub mod scroll_states {
++    use std::sync::LazyLock;
++
++    use parking_lot::RwLock;
++    use rustc_hash::{FxHashMap, FxHashSet};
++    use style::dom::OpaqueNode;
++    use style::stylesheets::container_rule::ContainerScrollState;
++
++    static STATES: LazyLock<RwLock<FxHashMap<OpaqueNode, ContainerScrollState>>> =
++        LazyLock::new(Default::default);
++
++    /// The scroll state of a container, for the style engine.
++    pub fn get(node: OpaqueNode) -> ContainerScrollState {
++        STATES.read().get(&node).copied().unwrap_or_default()
++    }
++
++    /// `now` is every container of one document that is in a state, `known` those this
++    /// document had the last time. Returns those whose state is new.
++    pub fn update(
++        known: &mut FxHashSet<OpaqueNode>,
++        now: FxHashMap<OpaqueNode, ContainerScrollState>,
++    ) -> Vec<OpaqueNode> {
++        let mut states = STATES.write();
++        let mut changed = vec![];
++        for gone in known.iter().filter(|node| !now.contains_key(node)) {
++            if states.remove(gone).is_some_and(|state| !state.is_empty()) {
++                changed.push(*gone);
++            }
++        }
++        for (node, state) in &now {
++            if states.insert(*node, *state).unwrap_or_default() != *state {
++                changed.push(*node);
++            }
++        }
++        *known = now.into_keys().collect();
++        changed
++    }
++
++    /// A document goes: so do its containers.
++    pub fn forget(known: &FxHashSet<OpaqueNode>) {
++        let mut states = STATES.write();
++        for node in known {
++            states.remove(node);
++        }
++    }
++}
++
++/// (kweb) A container of type `scroll-state` with a box, and what the layout knows of
++/// its scroll state.
++pub struct ScrollStateContainer {
++    pub node: OpaqueNode,
++    /// Where it is stuck and where it can be scrolled to.
++    pub state: style::stylesheets::container_rule::ContainerScrollState,
++    /// The box it scrolls what is in it with, if it does: for the root element the
++    /// viewport's.
++    pub scroll_id: Option<ExternalScrollId>,
++    /// Whether it says where it wants to be in a box that snaps (`scroll-snap-align`).
++    pub snaps: bool,
 +}
 +
  /// Information derived from a layout pass that needs to be returned to the script thread.

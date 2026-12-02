@@ -9034,7 +9034,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use crate::dom::bindings::domname::{
      self, is_valid_attribute_local_name, is_valid_element_local_name, namespace_from_domstring,
-@@ -409,6 +410,11 @@
+@@ -409,6 +410,14 @@
          /// one more rendering update possibility after this happens, so that any potential screenshot
          /// reflects the up-to-date contents.
          const FontReadyPromiseFulfilled = 1 << 2;
@@ -9043,10 +9043,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        const ScrollDrivenAnimationMoved = 1 << 3;
 +        /// (kweb) A view transition has a step to take at the next frame.
 +        const ViewTransition = 1 << 4;
++        /// (kweb) A box was scrolled in a page with container queries of the scroll
++        /// state: the states are to be noted anew (`dom/window/scroll_state.rs`).
++        const ScrollStateStale = 1 << 5;
      }
  }
  
-@@ -582,6 +588,22 @@
+@@ -582,6 +591,22 @@
      throw_on_dynamic_markup_insertion_counter: Cell<u64>,
      /// <https://html.spec.whatwg.org/multipage/#page-showing>
      page_showing: Cell<bool>,
@@ -9069,7 +9072,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Whether the document is salvageable.
      salvageable: Cell<bool>,
      /// Whether the document was aborted with an active parser
-@@ -737,6 +759,14 @@
+@@ -737,6 +762,14 @@
      /// All websockets created that are associated with this document.
      websockets: DOMTracker<WebSocket>,
  
@@ -9084,7 +9087,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#playing-the-media-resource>
      /// Active media elements that are kept alive while playing or eligible for autoplay.
      active_media_elements: DomRefCell<FxHashSet<Dom<HTMLMediaElement>>>,
-@@ -2832,7 +2862,11 @@
+@@ -2832,7 +2865,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -9096,7 +9099,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,6 +3424,15 @@
+@@ -3390,6 +3427,15 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -9112,7 +9115,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 22: For each doc of docs, update the rendering or user interface of
          // doc and its node navigable to reflect the current state.
          let mut phases = ReflowPhasesRun::empty();
-@@ -4087,6 +4130,16 @@
+@@ -3428,8 +3474,25 @@
+             );
+         }
+ 
+-        let (reflow_phases, statistics) = self.window().reflow(cx, ReflowGoal::UpdateTheRendering);
+-        let phases = phases.union(reflow_phases);
++        let (reflow_phases, mut statistics) =
++            self.window().reflow(cx, ReflowGoal::UpdateTheRendering);
++        let mut phases = phases.union(reflow_phases);
++
++        // (kweb) Container queries of the scroll state: after a layout or a scroll the
++        // states are noted anew, and if what is inside a container is to be styled
++        // again for it, the page is laid out once more (`dom/window/scroll_state.rs`).
++        let scrolled = self.window().take_scroll_states_stale();
++        if (scrolled ||
++            reflow_phases.intersects(
++                ReflowPhasesRun::RanLayout | ReflowPhasesRun::BuiltStackingContextTree,
++            )) &&
++            self.window().update_scroll_states(cx)
++        {
++            let (again, statistics_again) =
++                self.window().reflow(cx, ReflowGoal::UpdateTheRendering);
++            phases = phases.union(again);
++            statistics = statistics_again;
++        }
+ 
+         self.window().paint_api().update_epoch(
+             self.webview_id(),
+@@ -4087,6 +4150,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -9129,7 +9160,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4318,6 +4371,11 @@
+@@ -4318,6 +4391,11 @@
              tti_window: DomRefCell::new(InteractiveWindow::default()),
              throw_on_dynamic_markup_insertion_counter: Cell::new(0),
              page_showing: Cell::new(false),
@@ -9141,7 +9172,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              salvageable: Cell::new(true),
              active_parser_was_aborted: Cell::new(false),
              fired_unload: Cell::new(false),
-@@ -4366,6 +4424,8 @@
+@@ -4366,6 +4444,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -9150,7 +9181,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4807,6 +4867,25 @@
+@@ -4807,6 +4887,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -9176,7 +9207,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +4904,9 @@
+@@ -4825,6 +4924,9 @@
              return;
          }
  
@@ -9186,7 +9217,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5234,14 @@
+@@ -5152,6 +5254,14 @@
              .current_time_in_seconds()
      }
  
@@ -9201,7 +9232,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5305,9 @@
+@@ -5215,6 +5325,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -9211,7 +9242,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +5583,149 @@
+@@ -5490,6 +5603,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -9361,7 +9392,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6281,9 @@
+@@ -6045,7 +6301,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -9372,7 +9403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -7469,6 +7707,53 @@
+@@ -7469,6 +7727,53 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -9624,7 +9655,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -4745,6 +4841,21 @@
+@@ -3441,19 +3537,26 @@
+         let delta_top = options.top.unwrap_or(0.0f64);
+         let left = self.ScrollLeft();
+         let top = self.ScrollTop();
++        // (kweb: a scroll with a direction, see `dom/window/scroll_state.rs`.)
++        let window = self.owner_window();
++        window.set_scroll_is_relative(true);
+         self.scroll(
+             cx,
+             left + delta_left,
+             top + delta_top,
+             options.parent.behavior,
+         );
++        window.set_scroll_is_relative(false);
+     }
+ 
+     /// <https://drafts.csswg.org/cssom-view/#dom-element-scrollby>
+     fn ScrollBy_(&self, cx: &mut JSContext, x: f64, y: f64) {
+         let left = self.ScrollLeft();
+         let top = self.ScrollTop();
++        let window = self.owner_window();
++        window.set_scroll_is_relative(true);
+         self.scroll(cx, left + x, top + y, ScrollBehavior::Auto);
++        window.set_scroll_is_relative(false);
+     }
+ 
+     /// <https://drafts.csswg.org/cssom-view/#dom-element-scrolltop>
+@@ -4745,6 +4848,21 @@
          part
      }
  
@@ -9646,7 +9704,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4780,11 +4891,19 @@
+@@ -4780,11 +4898,19 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -9666,7 +9724,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent)
              },
          };
-@@ -4802,14 +4921,46 @@
+@@ -4802,14 +4928,46 @@
              Some(Some(&timeline)),
          );
  
@@ -9715,7 +9773,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +4989,18 @@
+@@ -4838,6 +4996,18 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -9734,7 +9792,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -5075,17 +5238,66 @@
+@@ -5075,17 +5245,66 @@
              s.children_changed(cx, mutation);
          }
  
@@ -9802,7 +9860,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5305,9 @@
+@@ -5093,6 +5312,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -9812,7 +9870,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +5423,11 @@
+@@ -5208,6 +5430,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -9824,7 +9882,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +5540,9 @@
+@@ -5320,6 +5547,9 @@
              return;
          }
  
@@ -16881,11 +16939,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/mod.rs b/servo-script/dom/window/mod.rs
 --- a/servo-script/dom/window/mod.rs
 +++ b/servo-script/dom/window/mod.rs
-@@ -8,8 +8,10 @@
+@@ -8,8 +8,11 @@
  mod layout_image;
  pub(crate) mod location;
  pub(crate) mod screen;
 +pub(crate) mod scroll_snap;
++mod scroll_state;
  pub(crate) mod scrolling_box;
  pub(crate) mod useractivation;
 +pub(crate) mod viewport;
@@ -16944,7 +17003,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/scroll_snap.rs b/servo-script/dom/window/scroll_snap.rs
 --- a/servo-script/dom/window/scroll_snap.rs
 +++ b/servo-script/dom/window/scroll_snap.rs
-@@ -0,0 +1,362 @@
+@@ -0,0 +1,441 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -16983,6 +17042,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
 +use script_bindings::inheritance::Castable;
 +use script_bindings::root::DomRoot;
++use style::dom::OpaqueNode;
 +use style::properties::ComputedValues;
 +use style::values::specified::box_::{
 +    ScrollSnapAlignKeyword, ScrollSnapAxis, ScrollSnapStop, ScrollSnapStrictness,
@@ -17047,6 +17107,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +struct Stop {
 +    at: f32,
 +    always: bool,
++    /// Where the box would rest if its scroller could be scrolled that far.
++    wanted: f32,
++    /// The box.
++    area: OpaqueNode,
++}
++
++/// The positions a box that snaps can rest at, across and down.
++struct Stops {
++    x: Vec<Stop>,
++    y: Vec<Stop>,
++    /// The size of the box.
++    port: euclid::Size2D<f32, LayoutPixel>,
++    /// Where it is scrolled to.
++    now: Vector2D<f32, LayoutPixel>,
++    /// Whether it snaps only near a position (`proximity`).
++    near: bool,
++}
++
++impl Stops {
++    fn proximity(&self, size: f32) -> Option<f32> {
++        self.near.then_some(size / 3.0)
++    }
 +}
 +
 +/// The position to rest at in one direction.
@@ -17117,15 +17199,71 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        intended: Vector2D<f32, LayoutPixel>,
 +        from: Option<Vector2D<f32, LayoutPixel>>,
 +    ) -> Vector2D<f32, LayoutPixel> {
-+        let Some(container) = self.element_of_scrolling_box(scroll_id, element) else {
++        let Some(stops) = self.snap_stops(cx, scroll_id, element) else {
 +            return intended;
 +        };
-+        let Some(style) = container.style() else {
-+            return intended;
++        Vector2D::new(
++            choose(
++                &stops.x,
++                intended.x,
++                from.map(|from| from.x),
++                stops.proximity(stops.port.width),
++            )
++            .unwrap_or(intended.x),
++            choose(
++                &stops.y,
++                intended.y,
++                from.map(|from| from.y),
++                stops.proximity(stops.port.height),
++            )
++            .unwrap_or(intended.y),
++        )
++    }
++
++    /// The boxes a box that snaps rests at where it is scrolled to now, or would if the
++    /// scroll ended here: across and down. (Of boxes that cannot be scrolled as far as
++    /// they want, those that come nearest.)
++    pub(crate) fn snap_targets(
++        &self,
++        cx: &mut JSContext,
++        scroll_id: ExternalScrollId,
++        element: Option<&Element>,
++    ) -> (Vec<OpaqueNode>, Vec<OpaqueNode>) {
++        let Some(stops) = self.snap_stops(cx, scroll_id, element) else {
++            return Default::default();
 +        };
++        let targets = |stops: &[Stop], now: f32, proximity: Option<f32>| -> Vec<OpaqueNode> {
++            let Some(rest) = choose(stops, now, None, proximity) else {
++                return vec![];
++            };
++            let at_rest = stops.iter().filter(|stop| (stop.at - rest).abs() < 0.5);
++            let nearest = at_rest
++                .clone()
++                .map(|stop| (stop.wanted - rest).abs())
++                .fold(f32::INFINITY, f32::min);
++            at_rest
++                .filter(|stop| (stop.wanted - rest).abs() <= nearest + 0.5)
++                .map(|stop| stop.area)
++                .collect()
++        };
++        (
++            targets(&stops.x, stops.now.x, stops.proximity(stops.port.width)),
++            targets(&stops.y, stops.now.y, stops.proximity(stops.port.height)),
++        )
++    }
++
++    /// Where a box can snap to, if it snaps.
++    fn snap_stops(
++        &self,
++        cx: &mut JSContext,
++        scroll_id: ExternalScrollId,
++        element: Option<&Element>,
++    ) -> Option<Stops> {
++        let container = self.element_of_scrolling_box(scroll_id, element)?;
++        let style = container.style()?;
 +        let snap_type = style.get_box().scroll_snap_type;
 +        if snap_type.strictness == ScrollSnapStrictness::None {
-+            return intended;
++            return None;
 +        }
 +        let horizontal_text = style.writing_mode.is_horizontal();
 +        let (snap_x, snap_y) = match snap_type.axis {
@@ -17146,9 +17284,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            )
 +        } else {
 +            let node = container.upcast::<Node>();
-+            let Some(padding_box) = node.padding_box(cx) else {
-+                return intended;
-+            };
++            let padding_box = node.padding_box(cx)?;
 +            (
 +                Vector2D::new(
 +                    padding_box.origin.x.to_f32_px(),
@@ -17232,25 +17368,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                stops_x.push(Stop {
 +                    at: at.clamp(least.0, most.0),
 +                    always,
++                    wanted: at,
++                    area: node.to_opaque(),
 +                });
 +            }
 +            if let Some(at) = along(align_y, top, bottom, padding[0], padding[2], port.height) {
 +                stops_y.push(Stop {
 +                    at: at.clamp(least.1, most.1),
 +                    always,
++                    wanted: at,
++                    area: node.to_opaque(),
 +                });
 +            }
 +        }
 +
-+        let proximity = |size: f32| {
-+            (snap_type.strictness == ScrollSnapStrictness::Proximity).then_some(size / 3.0)
-+        };
-+        Vector2D::new(
-+            choose(&stops_x, intended.x, from.map(|from| from.x), proximity(port.width))
-+                .unwrap_or(intended.x),
-+            choose(&stops_y, intended.y, from.map(|from| from.y), proximity(port.height))
-+                .unwrap_or(intended.y),
-+        )
++        Some(Stops {
++            x: stops_x,
++            y: stops_y,
++            port,
++            now,
++            near: snap_type.strictness == ScrollSnapStrictness::Proximity,
++        })
 +    }
 +
 +    /// The renderer is about to say that the user scrolled a box (its new position is
@@ -17305,6 +17443,144 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if (rest - now).length() >= 0.5 {
 +            self.perform_a_scroll(cx, rest.x, rest.y, id, ScrollBehavior::Smooth, element.as_deref());
 +        }
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/scroll_state.rs b/servo-script/dom/window/scroll_state.rs
+--- a/servo-script/dom/window/scroll_state.rs
++++ b/servo-script/dom/window/scroll_state.rs
+@@ -0,0 +1,134 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Container queries of the scroll state
++//! (<https://drafts.csswg.org/css-conditional-5/#scroll-state-container>): a style can
++//! ask a container of type `scroll-state` whether it is stuck (a sticky box), where it
++//! can be scrolled to, whether it is what its scroller snaps to, and which way it was
++//! last scrolled:
++//!
++//! ```css
++//! html { container-type: scroll-state }
++//! @container scroll-state(scrollable: top) { .to-top { display: block } }
++//! ```
++//!
++//! The style engine reads the query and answers it from a note of each container's
++//! state (`layout_api::scroll_states`). The note is made here, when the page is drawn
++//! ([`Window::update_scroll_states`], from `Document::update_the_rendering`) after a
++//! layout or a scroll: the layout says where a container is stuck and where it can be
++//! scrolled to, by its scroll tree; what a scroller snaps to is worked out as the snap
++//! itself is (`scroll_snap.rs`), and the direction of the last scroll is noted as the
++//! scrolls come ([`Window::note_scroll_direction`]). What is inside a container whose
++//! state is another now is styled again, and the page laid out once more, before it is
++//! drawn. That is the standard's order: the state is taken after the layout, and holds
++//! for every style until the page is drawn the next time.
++//!
++//! A scroll with a direction (`scrolled`) is one by the user, by the keyboard, and
++//! `scrollBy()`; `scrollTo()` and the like have none.
++
++use euclid::Vector2D;
++use js::context::JSContext;
++use layout_api::ScrollContainerQueryFlags;
++use rustc_hash::FxHashMap;
++use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
++use script_bindings::inheritance::Castable;
++use style::dom::OpaqueNode;
++use style::invalidation::element::restyle_hints::RestyleHint;
++use style::stylesheets::container_rule::ContainerScrollState;
++use webrender_api::ExternalScrollId;
++use webrender_api::units::LayoutPixel;
++
++use crate::dom::element::Element;
++use crate::dom::node::{Node, NodeDamage, from_untrusted_node_address};
++use crate::dom::window::Window;
++use crate::dom::window::scrolling_box::ScrollingBoxSource;
++
++impl Window {
++    /// A box was scrolled from here to there, by a scroll with a direction.
++    pub(crate) fn note_scroll_direction(
++        &self,
++        scroll_id: ExternalScrollId,
++        from: Vector2D<f32, LayoutPixel>,
++        to: Vector2D<f32, LayoutPixel>,
++    ) {
++        let moved = to - from;
++        let mut direction = ContainerScrollState::empty();
++        direction.set(ContainerScrollState::SCROLLED_BOTTOM, moved.y > 0.5);
++        direction.set(ContainerScrollState::SCROLLED_TOP, moved.y < -0.5);
++        direction.set(ContainerScrollState::SCROLLED_RIGHT, moved.x > 0.5);
++        direction.set(ContainerScrollState::SCROLLED_LEFT, moved.x < -0.5);
++        if !direction.is_empty() {
++            self.scroll_directions()
++                .borrow_mut()
++                .insert(scroll_id, direction);
++        }
++    }
++
++    /// Notes the scroll state of every container of type `scroll-state` for the style
++    /// engine, and has what is inside those whose state is another now styled again.
++    /// Returns whether there are any such: the page is to be laid out again then.
++    #[expect(unsafe_code)]
++    pub(crate) fn update_scroll_states(&self, cx: &mut JSContext) -> bool {
++        let containers = self.layout().scroll_state_containers();
++        self.set_has_scroll_state_containers(!containers.is_empty());
++        let mut states: FxHashMap<OpaqueNode, ContainerScrollState> = Default::default();
++        // What each scroller snaps to, across and down; `None` is the viewport.
++        let mut targets: FxHashMap<Option<OpaqueNode>, (Vec<OpaqueNode>, Vec<OpaqueNode>)> =
++            Default::default();
++        for container in containers {
++            let mut state = container.state;
++            if let Some(scroll_id) = container.scroll_id &&
++                let Some(direction) = self.scroll_directions().borrow().get(&scroll_id)
++            {
++                state |= *direction;
++            }
++            if container.snaps {
++                let node = unsafe { from_untrusted_node_address(container.node.into()) };
++                if let Some(element) = node.downcast::<Element>() &&
++                    let Some(scroller) = element.scrolling_box(ScrollContainerQueryFlags::empty())
++                {
++                    let (key, scroll_id, scroller_element) = match scroller.target() {
++                        ScrollingBoxSource::Viewport(_) => {
++                            (None, self.pipeline_id().root_scroll_id(), None)
++                        },
++                        ScrollingBoxSource::Element(by) => (
++                            Some(by.upcast::<Node>().to_opaque()),
++                            self.scroll_id_of(by),
++                            Some(by.clone()),
++                        ),
++                    };
++                    if !targets.contains_key(&key) {
++                        let found = self.snap_targets(cx, scroll_id, scroller_element.as_deref());
++                        targets.insert(key, found);
++                    }
++                    let (across, down) = &targets[&key];
++                    state.set(
++                        ContainerScrollState::SNAPPED_X,
++                        across.contains(&container.node),
++                    );
++                    state.set(ContainerScrollState::SNAPPED_Y, down.contains(&container.node));
++                }
++            }
++            if !state.is_empty() {
++                states.insert(container.node, state);
++            }
++        }
++        let changed = self.layout_mut().set_scroll_states(states);
++        if changed.is_empty() {
++            return false;
++        }
++        let document = self.Document();
++        for address in changed {
++            let node = unsafe { from_untrusted_node_address(address) };
++            if let Some(element) = node.downcast::<Element>() {
++                document
++                    .ensure_pending_restyle(element)
++                    .hint
++                    .insert(RestyleHint::restyle_subtree());
++                node.dirty(cx.no_gc(), NodeDamage::Other);
++            }
++        }
++        true
 +    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/viewport.rs b/servo-script/dom/window/viewport.rs
@@ -17409,7 +17685,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[dom_struct]
  pub(crate) struct Window {
      globalscope: GlobalScope,
-@@ -413,6 +440,19 @@
+@@ -413,6 +440,34 @@
      #[no_trace]
      pending_image_callbacks: DomRefCell<FxHashMap<PendingImageId, Vec<PendingImageCallback>>>,
  
@@ -17425,11 +17701,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (kweb) Set while a scroll with a direction is made by this side (the keyboard's):
 +    /// it snaps like the user's own, and not to what is nearest.
 +    scroll_has_direction: Cell<bool>,
++    /// (kweb) Set while a scroll is one by so much (`scrollBy()`), which like the
++    /// keyboard's has a direction for `@container scroll-state(scrolled: …)`.
++    scroll_is_relative: Cell<bool>,
++    /// (kweb) Which way each box was last scrolled by a scroll with a direction, see
++    /// `scroll_state.rs`.
++    #[no_trace]
++    #[ignore_malloc_size_of = "small"]
++    scroll_directions: RefCell<
++        FxHashMap<ExternalScrollId, style::stylesheets::container_rule::ContainerScrollState>,
++    >,
++    /// (kweb) A box was scrolled since the scroll states were last noted.
++    scroll_states_stale: Cell<bool>,
++    /// (kweb) Whether the page had containers of type `scroll-state` when the states
++    /// were last noted: only then is a scroll a reason to draw the page.
++    has_scroll_state_containers: Cell<bool>,
 +
      /// All of the elements that have an outstanding image request that was
      /// initiated by layout during a reflow. They are stored in the [`ScriptThread`]
      /// to ensure that the element can be marked dirty when the image data becomes
-@@ -428,6 +468,10 @@
+@@ -428,6 +483,10 @@
          HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
      >,
  
@@ -17440,7 +17731,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -453,6 +497,16 @@
+@@ -453,6 +512,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -17457,7 +17748,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -492,6 +546,9 @@
+@@ -492,6 +561,9 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -17467,7 +17758,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -863,6 +920,23 @@
+@@ -863,6 +935,23 @@
          &self.paint_api
      }
  
@@ -17491,7 +17782,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -1692,7 +1766,15 @@
+@@ -1692,7 +1781,15 @@
              return None;
          }
          // Step 7.
@@ -17508,7 +17799,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1897,6 +1979,12 @@
+@@ -1897,6 +1994,12 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -17521,7 +17812,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,6 +2121,26 @@
+@@ -2033,6 +2136,26 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -17548,7 +17839,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = pseudo.map(|mut s| {
              s.make_ascii_lowercase();
              s
-@@ -2631,11 +2739,218 @@
+@@ -2181,7 +2304,10 @@
+         options.top.replace(y + self.ScrollY() as f64);
+ 
+         // Step 5: Act as if the scroll() method was invoked with options as the only argument.
+-        self.Scroll(cx, &options)
++        // (kweb: a scroll with a direction, see `scroll_state.rs`.)
++        self.set_scroll_is_relative(true);
++        self.Scroll(cx, &options);
++        self.set_scroll_is_relative(false);
+     }
+ 
+     /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
+@@ -2631,11 +2757,272 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -17567,6 +17870,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .then(|| self.scroll_offset_of(scroll_id));
 +        let rest = self.snapped(cx, scroll_id, element, Vector2D::new(x, y), from);
 +        let (x, y) = (rest.x, rest.y);
++
++        // (kweb) `@container scroll-state(scrolled: …)`: which way this scroll goes, if
++        // it is one with a direction (`scroll_state.rs`).
++        if self.scroll_has_direction.get() || self.scroll_is_relative.get() {
++            let from = self.scroll_offset_of_without_reflow(scroll_id);
++            self.note_scroll_direction(scroll_id, from, rest);
++        }
 +
 +        // (kweb) Step 5, the smooth scroll: Servo waited for its renderer to learn it
 +        // ("Add smooth scrolling support to WebRender") and jumped. Here the script
@@ -17641,6 +17951,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (kweb) See the field.
 +    pub(crate) fn set_scroll_has_direction(&self, has: bool) {
 +        self.scroll_has_direction.set(has);
++    }
++
++    /// (kweb) See the field.
++    pub(crate) fn set_scroll_is_relative(&self, is: bool) {
++        self.scroll_is_relative.set(is);
++    }
++
++    /// (kweb) See the field.
++    pub(crate) fn scroll_directions(
++        &self,
++    ) -> &RefCell<
++        FxHashMap<ExternalScrollId, style::stylesheets::container_rule::ContainerScrollState>,
++    > {
++        &self.scroll_directions
++    }
++
++    /// (kweb) A box was scrolled: the scroll states are to be noted anew when the page
++    /// is drawn.
++    pub(crate) fn set_scroll_states_stale(&self) {
++        if self.has_scroll_state_containers.get() {
++            self.scroll_states_stale.set(true);
++            self.Document().add_rendering_update_reason(
++                crate::dom::document::RenderingUpdateReason::ScrollStateStale,
++            );
++        }
++    }
++
++    /// (kweb) See the field.
++    pub(crate) fn set_has_scroll_state_containers(&self, has: bool) {
++        self.has_scroll_state_containers.set(has);
++    }
++
++    /// (kweb) Whether a box was scrolled since this was last asked.
++    pub(crate) fn take_scroll_states_stale(&self) -> bool {
++        self.scroll_states_stale.replace(false)
++    }
++
++    /// (kweb) The name the renderer knows the box by that an element scrolls what is
++    /// in it with.
++    pub(crate) fn scroll_id_of(&self, element: &Element) -> ExternalScrollId {
++        ExternalScrollId(
++            combine_id_with_fragment_type(
++                element.upcast::<Node>().to_opaque().id(),
++                FragmentType::FragmentBody,
++            ),
++            self.pipeline_id().into(),
++        )
 +    }
 +
 +    /// (kweb) From where to where a box can be scrolled. (A box whose text runs
@@ -17769,7 +18126,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2827,6 +3142,7 @@
+@@ -2661,6 +3048,8 @@
+             cx,
+             ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
+         );
++        // (kweb) For container queries of the scroll state.
++        self.set_scroll_states_stale();
+         if reflow_phases_run.needs_frame() {
+             self.paint_api()
+                 .generate_frame(vec![self.webview_id().into()]);
+@@ -2827,6 +3216,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -17777,7 +18143,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2888,6 +3204,34 @@
+@@ -2888,6 +3278,34 @@
  
          document.update_animations_post_reflow();
  
@@ -17812,7 +18178,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3411,25 @@
+@@ -3067,6 +3485,25 @@
          );
      }
  
@@ -17838,7 +18204,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3162,6 +3525,41 @@
+@@ -3162,6 +3599,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -17880,7 +18246,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3991,9 +4389,14 @@
+@@ -3991,9 +4463,14 @@
  
          for node in pending_svg_element_for_serialization.into_iter() {
              let node = unsafe { from_untrusted_node_address(node) };
@@ -17898,7 +18264,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -4211,8 +4614,13 @@
+@@ -4211,8 +4688,17 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -17906,13 +18272,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            smooth_scroll_count: Default::default(),
 +            user_scrolls: Default::default(),
 +            scroll_has_direction: Default::default(),
++            scroll_is_relative: Default::default(),
++            scroll_directions: Default::default(),
++            scroll_states_stale: Default::default(),
++            has_scroll_state_containers: Default::default(),
              pending_layout_images: Default::default(),
              pending_images_for_rasterization: Default::default(),
 +            media_source_urls: Default::default(),
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4224,6 +4632,9 @@
+@@ -4224,6 +4710,9 @@
              exists_mut_observer: Cell::new(false),
              paint_api,
              user_scripts,
@@ -17922,7 +18292,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              player_context,
              throttled: Cell::new(false),
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
-@@ -4235,6 +4646,7 @@
+@@ -4235,6 +4724,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -18306,28 +18676,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // TODO: Process top layer removals according to
              // https://drafts.csswg.org/css-position-4/#process-top-layer-removals.
          }
-@@ -2022,6 +2037,10 @@
+@@ -2022,6 +2037,12 @@
              return;
          };
  
 +        // (kweb) Scroll snap, before the layout learns the new position: where the box
 +        // was is where the scroll set out.
 +        window.user_scrolled(scroll_states.scrolled_node);
++        // (kweb) And for `@container scroll-state(scrolled: …)`, which way it goes.
++        let scrolled_from = window.scroll_offset_of_without_reflow(scroll_states.scrolled_node);
 +
          self.profile_event(
              ScriptThreadEventCategory::SetScrollState,
              Some(pipeline_id),
-@@ -2032,6 +2051,9 @@
+@@ -2032,6 +2053,15 @@
              },
          );
  
 +        // (kweb) The user scrolled the box: a smooth scroll of it is over.
 +        window.abort_smooth_scroll(scroll_states.scrolled_node);
++        window.note_scroll_direction(
++            scroll_states.scrolled_node,
++            scrolled_from,
++            window.scroll_offset_of_without_reflow(scroll_states.scrolled_node),
++        );
++        window.set_scroll_states_stale();
 +
          window
              .Document()
              .event_handler()
-@@ -3638,6 +3660,14 @@
+@@ -3638,6 +3668,14 @@
              Some(final_url.clone()),
          );
  
@@ -18342,7 +18720,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +3686,12 @@
+@@ -3656,6 +3694,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -18355,7 +18733,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -4616,18 +4652,53 @@
+@@ -4616,18 +4660,53 @@
              return;
          };
  
@@ -18538,7 +18916,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      fn id(&self) -> Option<&Atom> {
          // Script can't mutate the element while layout runs.
-@@ -463,8 +478,16 @@
+@@ -463,8 +478,23 @@
          self.element.namespace()
      }
  
@@ -18554,10 +18932,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            Some((width, height)) => Size2D::new(Some(width), Some(height)),
 +            None => Size2D::new(None, None),
 +        }
++    }
++
++    fn query_container_scroll_state(
++        &self,
++    ) -> style::stylesheets::container_rule::ContainerScrollState {
++        // (kweb) As script last noted it (`Window::update_scroll_states`).
++        layout_api::scroll_states::get(self.as_node().opaque())
      }
  
      fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {
-@@ -679,6 +702,16 @@
+@@ -679,6 +709,16 @@
          self.as_node().parent_node()?.as_element()
      }
  
@@ -18574,7 +18959,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn parent_node_is_shadow_root(&self) -> bool {
          self.as_node().parent_node().is_some_and(|parent_node| {
              parent_node.node.type_id_for_layout() ==
-@@ -785,15 +818,59 @@
+@@ -785,15 +825,59 @@
      fn match_non_ts_pseudo_class(
          &self,
          pseudo_class: &NonTSPseudoClass,
@@ -18638,7 +19023,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              NonTSPseudoClass::ServoNonZeroBorder => !matches!(
                  self.element
-@@ -807,6 +884,7 @@
+@@ -807,6 +891,7 @@
  
              NonTSPseudoClass::Active |
              NonTSPseudoClass::Autofill |
@@ -18646,7 +19031,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              NonTSPseudoClass::Checked |
              NonTSPseudoClass::Default |
              NonTSPseudoClass::Defined |
-@@ -847,7 +925,10 @@
+@@ -847,7 +932,10 @@
          pseudo: &PseudoElement,
          _context: &mut MatchingContext<Self::Impl>,
      ) -> bool {
