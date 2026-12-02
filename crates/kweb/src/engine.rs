@@ -203,6 +203,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // Ruby: `display: ruby` and `ruby-text`, `ruby-position`, `ruby-align`, laid out by
     // kweb (`ruby.rs` in the layout crate).
     stylo_static_prefs::set_pref!("layout.css.ruby.enabled", true);
+    // `offset-path: url(#shape)`: motion along a shape of SVG in the document, which
+    // kweb's layout looks up.
+    stylo_static_prefs::set_pref!("layout.css.motion-path-url.enabled", true);
     // `text-autospace`: ideographs set a little apart from letters and digits of other
     // writing beside them, in kweb's shaping.
     stylo_static_prefs::set_pref!("layout.css.text-autospace.enabled", true);

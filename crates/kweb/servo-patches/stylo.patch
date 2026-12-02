@@ -3916,7 +3916,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/mod.rs b/stylo/servo/mod.rs
 --- a/stylo/servo/mod.rs
 +++ b/stylo/servo/mod.rs
-@@ -6,11 +6,13 @@
+@@ -6,11 +6,14 @@
  //!
  //! These get compiled out on a Gecko build.
  
@@ -3927,9 +3927,51 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  mod encoding_support;
  pub mod media_features;
  pub mod restyle_damage;
++pub mod motion_urls;
 +pub mod restyled_svg;
  pub mod selector_parser;
  mod shadow_parts;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/motion_urls.rs b/stylo/servo/motion_urls.rs
+--- a/stylo/servo/motion_urls.rs
++++ b/stylo/servo/motion_urls.rs
+@@ -0,0 +1,37 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The addresses that `offset-path: url(…)` names.
++//!
++//! A box is moved along a shape of SVG in its document. The layout looks the shapes
++//! up when it has the document's tree, after styling, and must know by then which
++//! are asked for: every style that is worked out with such a path notes its address
++//! here. (A style can change from one address to another with no new box made, so
++//! the layout's own boxes cannot say.) Addresses are of all documents, and are kept.
++
++use parking_lot::Mutex;
++use std::collections::BTreeSet;
++
++static WANTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
++
++/// A style names this address.
++pub fn note(url: &str) {
++    let mut wanted = WANTED.lock();
++    if !wanted.contains(url) {
++        wanted.insert(url.to_owned());
++    }
++}
++
++/// The addresses noted that begin with this (a document's address with `#`), each
++/// with what comes after it.
++pub fn wanted_in(prefix: &str) -> Vec<(String, String)> {
++    WANTED
++        .lock()
++        .iter()
++        .filter_map(|url| {
++            let id = url.strip_prefix(prefix)?;
++            (!id.is_empty()).then(|| (url.clone(), id.to_owned()))
++        })
++        .collect()
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/restyle_damage.rs b/stylo/servo/restyle_damage.rs
 --- a/stylo/servo/restyle_damage.rs
 +++ b/stylo/servo/restyle_damage.rs
@@ -4626,7 +4668,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sha
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/style_adjuster.rs b/stylo/style_adjuster.rs
 --- a/stylo/style_adjuster.rs
 +++ b/stylo/style_adjuster.rs
-@@ -532,6 +532,124 @@
+@@ -532,6 +532,141 @@
          }
      }
  
@@ -4716,6 +4758,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
 +    #[cfg(not(feature = "servo"))]
 +    fn adjust_for_field_sizing(&mut self) {}
 +
++    /// (kweb) `offset-path: url(#shape)`: the layout is told which shapes are asked
++    /// for, see `servo/motion_urls.rs`. Nothing of the style is changed.
++    #[cfg(feature = "servo")]
++    fn note_motion_url(&self) {
++        use crate::values::computed::motion::{OffsetPath, OffsetPathFunction};
++        use crate::values::computed::url::ComputedUrl;
++
++        if let OffsetPath::OffsetPath { ref path, .. } = self.style.get_box().offset_path {
++            if let OffsetPathFunction::Url(ComputedUrl::Valid(ref url)) = **path {
++                crate::servo::motion_urls::note(url.as_str());
++            }
++        }
++    }
++
++    #[cfg(not(feature = "servo"))]
++    fn note_motion_url(&self) {}
++
 +    /// (kweb) <https://w3c.github.io/mathml-core/#new-display-math-value>: `math` is
 +    /// the display of MathML elements only. For another element it computes to
 +    /// `flow`, and for the elements of a MathML table to what they are in a table.
@@ -4751,17 +4810,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
      /// <textarea>'s editor root needs to inherit the overflow value from its
      /// parent, but we need to make sure it's still scrollable.
      #[cfg(feature = "gecko")]
-@@ -1045,6 +1163,9 @@
+@@ -1045,6 +1180,10 @@
  
          self.adjust_for_visited(element);
          self.adjust_for_prohibited_display_contents(element);
 +        self.adjust_for_display_math(element);
 +        self.adjust_for_accent_color();
 +        self.adjust_for_field_sizing();
++        self.note_motion_url();
          #[cfg(feature = "gecko")]
          {
              self.adjust_for_fieldset_content();
-@@ -1072,6 +1193,15 @@
+@@ -1072,6 +1211,15 @@
          if !try_tactic.is_empty() {
              self.adjust_for_try_tactic(try_tactic);
          }

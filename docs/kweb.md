@@ -238,6 +238,9 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - `if()` in values (`if1.html`): one of several values by conditions on the media
   (`media()`), on what is read (`supports()`) and on the element's custom properties
   (`style()`), in any property and in custom properties.
+- Motion along a shape of SVG (`motion2.html`): `offset-path: url(#shape)` moves a
+  box along a `<path>`, `<circle>`, `<rect>` or another shape of the document, and
+  follows when the shape changes.
 - `field-sizing: content` (`fieldsize1.html`): a text field or text area is as large
   as what is in it, and grows and shrinks with it; `size`, `cols` and `rows` do
   not count then, a width or height of the page's style still does.
@@ -600,7 +603,7 @@ What is missing, of what pages meet:
   vertical writing mode (one column, as before), a break within a table, a flex or
   grid container or a nested multi-column box (they go into a column whole),
   `column-span` on a box that is not a child of the container; of motion path:
-  a path that is an element of SVG (`offset-path: url()`) and `shape()`; font
+  `shape()`; font
   palettes (`font-palette`: fonts of coloured layers are drawn in one colour);
   made-up sub- and superscript glyphs (`font-variant-position` where the font has
   none); subgrid;
@@ -633,8 +636,8 @@ kweb passed 739, with none lost; after a second round on 2026-12-01 it passed 83
 and with motion path, the font properties, MathML, a third round of text and
 scrolling features, hyphenation, the snap events, `accent-color`, the shapes of floats, `if()`, ruby, three
 small properties, `reading-flow`, the highlight API, `resize`, local backgrounds,
-`object-view-box`, the one-way values of `touch-action`, `@function` and `field-sizing`
-on 2026-12-02 it passes 907; 33 are left that Chromium has. What was added
+`object-view-box`, the one-way values of `touch-action`, `@function`, `field-sizing`
+and motion along shapes of SVG on 2026-12-02 it passes 909; 31 are left that Chromium has. What was added
 (`crates/kweb/servo-patches/README.md` has each with its files):
 
 | | What | Left out |
@@ -667,26 +670,26 @@ on 2026-12-02 it passes 907; 33 are left that Chromium has. What was added
 | Highlights | `Highlight`, `HighlightRegistry`, `CSS.highlights`, `::highlight()` | Drawn are `background-color` and `color`; a highlight's `text-decoration` and `text-shadow` are not. The style is that of the rules that match the element the text is directly in: a highlight's style is not handed down from an ancestor's `::highlight()` to the text in its descendants, as the standard would have it. `getComputedStyle(element, "::highlight(name)")` does not tell the names apart. `type` is kept and does nothing, and there is no `highlightsFromPoint()`. In lines that run from left to right, as the selection |
 | The order of reading | `reading-flow`, `reading-order` | For the Tab key. `grid-rows` and `grid-columns` go by where the boxes lie, so a box that spans is where its top left corner is. A `tabindex` above zero inside such a container still comes first, which the standard for HTML would have as zero there. There is no tree for assistive technology in kweb to give the order to |
 | Ruby | `display: ruby`, `ruby-text`, `ruby-base`, `ruby-text-container`, `ruby-base-container`, `block ruby`; `ruby-position`; `ruby-align` | A ruby is one box on its line and is not broken between its pairs. `ruby-align: space-between` and `space-around` are as `center`: the letters of the narrower part are not spread. `ruby-position: alternate` is `over`. A base or annotation that is not in a ruby is as an `inline-block` |
+| Motion along a shape of SVG | `offset-path: url(#shape)`, also in `offset` | The shape is an element of the same document: `path`, `circle`, `ellipse`, `rect`, `line`, `polyline` or `polygon`, by its attributes, in its own units, with no transform and no `viewBox` reckoned in, and lengths in other units than pixels not read. An address written in a style sheet of another address than the document's finds nothing. Another document's shape (`url(shape.svg#id)`) is read and finds nothing, as in the other engines |
 | Text fields | `field-sizing` | An empty field with no placeholder is as wide as its padding, with no room kept for the text cursor. For `<select>` the property changes nothing: the box is as wide as the option that is shown either way |
 | Functions | `@function`, calls `--name(…)` in any value, `CSSFunctionRule`, `CSSFunctionDeclarations`, `CSSFunctionDescriptors` | `@container` in a function. Functions in the style sheets of a shadow tree are not found. A local variable that names itself gives nothing, where the standard lets it mean the parameter of its name. The style object of the declarations holds the local variables; `result` is beside them, an attribute of its own, and not in `cssText` or `length`. Rules put into a function by `insertRule` are read as ordinary rules |
 | `if()` | `if()` with `media()`, `supports()`, `style()`, `else`, and `not`, `and`, `or` | What `style()` asks for is compared as text with the property's value, and a `var()` within the condition is not replaced. What all branches refer to is worked out before the value, so a loop through a branch that is not taken still counts as one. A style with `media()` is worked out anew when the window is resized, as one with `vw` is; not when another media feature alone changes (the colour scheme) |
 | Shapes | `shape-outside` (with `path()`), `shape-margin`, `shape-image-threshold` | A gradient as a shape is read and the float keeps its box. The shape is kept in rows two pixels high, and with a `shape-margin` it may reach a few pixels further than a true outline where that is steep. Not in a block whose lines do not run from the top down. A picture from another site must be allowed to be read (CORS), as the standard asks |
 | MathML | `display: math`, `block math` and `inline math`; `font-size: math`, `math-depth`, `math-style`, `math-shift`; the family `math` (the first installed font with a MATH table); MathML Core's style sheet and its layout: `<math>`, `<mrow>` and its like, `<mi>`, `<mn>`, `<mo>` with the operator dictionary (space around operators, stretching across and along the line, large operators, movable limits, `minsize`, `maxsize`), `<mtext>`, `<ms>`, `<mspace>`, `<mfrac>`, `<msqrt>`, `<mroot>`, `<msub>`, `<msup>`, `<msubsup>`, `<munder>`, `<mover>`, `<munderover>`, `<mmultiscripts>`, `<mpadded>`, `<mphantom>`, `<merror>`, `<mtable>` with its rows and cells; the attributes `displaystyle`, `scriptlevel`, `mathcolor`, `mathbackground`, `mathsize`; `MathMLElement` with `style` | Right-to-left formulas (laid out left to right); `width` and `height` set by a page on an element of a formula (but the attributes of `<mspace>` and `<mpadded>`); `calc()` in the lengths of attributes; `columnspan` of `<mtd>`; a font with no MATH table gives the standard's fallback distances and stretches nothing; a stretched operator is not in a text selection |
-| Motion path | `offset-path` with `path()`, `ray()`, `circle()`, `ellipse()`, `inset()`, `rect()`, `xywh()`, `polygon()` and a box alone, in the box of the containing block that the property names; `offset-distance` (a closed path goes round, an open one ends), `offset-rotate`, `offset-anchor`, `offset-position`, the `offset` shorthand; animated like any transform | `url()` (a shape of SVG as the path); `shape()` (off in the style engine, as for `clip-path`); the rounded corners of the containing block where only a box is named |
+| Motion path | `offset-path` with `path()`, `ray()`, `circle()`, `ellipse()`, `inset()`, `rect()`, `xywh()`, `polygon()` and a box alone, in the box of the containing block that the property names; `offset-distance` (a closed path goes round, an open one ends), `offset-rotate`, `offset-anchor`, `offset-position`, the `offset` shorthand; animated like any transform | `shape()` (off in the style engine, as for `clip-path`); the rounded corners of the containing block where only a box is named |
 | Fonts | All of `font-variant-caps`: a font's own small, petite, unicase and titling capitals where it has them (also for `small-caps`, which was always made up), made up of smaller capitals where not; `font-synthesis` and its four properties: a slanted face is made of an upright one (italic text in a family without italics was upright), and that, made-up small capitals and made-up bold can be forbidden; `font-size-adjust` with every measure and `from-font`; `size-adjust` of `@font-face`; `font-variant-emoji`; `FontFace.variant`; `document.fonts.status`, its `loading`, `loadingdone` and `loadingerror` events and `FontFaceSetLoadEvent` | `font-palette`, `palette-mix()`, `@font-palette-values`; `font-synthesis-position` has nothing to forbid (no sub- or superscript glyphs are made up); a load of a font for a style sheet's `@font-face` fires no events of `document.fonts` |
 | Counters | `counter()`, `counters()`, `counter-reset`, `counter-increment`, `counter-set` | `@counter-style` |
 | SVG in a page | `paint-order`, `clip-rule`, markers, `text-anchor`, `vector-effect`, `stop-color` and their like, as CSS and as attributes | `transform` set by CSS on what is in an `<svg>` |
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
 | No effect here | The properties of print (`break-*`, `print-color-adjust`), `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
 
-The 33 that are left, by what they would take:
+The 31 that are left, by what they would take:
 
 - **Whole features, each a piece of work of its own:** view transitions between
   documents and nested groups (4),
   subgrid (2).
 - **Need glyphs of coloured layers, which the renderer here draws in one colour:**
   `font-palette`, `palette-mix()`, `@font-palette-values` and its rule object (4).
-- **Need an element of SVG as a path:** `offset-path: url()` (2).
 - **New in the style engine's own ground:** `calc-size()` and `interpolate-size`
   (4), `CSSAnimation` and `CSSTransition` as objects (2).
 - **Need the renderer:** `background-clip: text`, filters and masks by `url()`.

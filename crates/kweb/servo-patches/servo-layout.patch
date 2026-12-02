@@ -7342,7 +7342,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
-@@ -1146,11 +1437,36 @@
+@@ -1146,11 +1437,41 @@
                  accessibility_damage.as_mut(),
              );
  
@@ -7355,9 +7355,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                .pending_svg_elements_for_serialization
 +                .lock()
 +                .push(svg.into());
-         }
--        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
--            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
++        }
 +
 +        // (kweb) Container queries: if this layout found containers of another size
 +        // than the styles were worked out with, script styles and lays out again right
@@ -7373,6 +7371,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            .into_iter()
 +            .map(Into::into)
 +            .collect();
++        // (kweb) `offset-path: url()`: the shapes of SVG that boxes are moved along. A
++        // shape that is another now moves its boxes anew.
++        if crate::motion_path::find_shapes_for_urls(root_element.as_node(), self.url.as_url()) {
++            self.need_new_stacking_context_tree.set(true);
+         }
+-        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
+-            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
 +        if container_sizes_changed.is_empty() && counters_changed.is_empty() {
 +            if self.build_stacking_context_tree_for_reflow(&reflow_request) {
 +                reflow_phases_run.insert(ReflowPhasesRun::BuiltStackingContextTree);
@@ -7383,7 +7388,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          if self.handle_update_scroll_node_request(&reflow_request) {
              reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
-@@ -1187,6 +1503,8 @@
+@@ -1187,6 +1508,8 @@
              .unwrap_or_default();
  
          Some(ReflowResult {
@@ -7392,7 +7397,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              reflow_phases_run,
              pending_images,
              pending_rasterization_images,
-@@ -1203,6 +1521,48 @@
+@@ -1203,6 +1526,48 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -7441,7 +7446,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
-@@ -1245,6 +1605,33 @@
+@@ -1245,6 +1610,33 @@
              self.have_added_user_agent_stylesheets = true;
          }
  
@@ -7475,7 +7480,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if reflow_request.stylesheets_changed() {
              self.stylist
                  .force_stylesheet_origins_dirty(Origin::Author.into());
-@@ -1326,12 +1713,48 @@
+@@ -1326,12 +1718,48 @@
              .invalidation_set
              .process_style(dangerous_root_element, Some(&snapshot_map));
  
@@ -7524,7 +7529,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let layout_context = LayoutContext {
              style_context: self.build_shared_style_context(
                  guards,
-@@ -1351,6 +1774,12 @@
+@@ -1351,6 +1779,12 @@
              parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
              parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
              device_size: reflow_request.viewport_details.device_size.cast_unit(),
@@ -7537,7 +7542,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let restyle = reflow_request
-@@ -1387,7 +1816,8 @@
+@@ -1387,7 +1821,8 @@
          }
  
          let root_node = root_element.as_node();
@@ -7547,7 +7552,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              LayoutDamage::Relayout
          } else {
              LayoutDamage::empty()
-@@ -1415,6 +1845,27 @@
+@@ -1415,6 +1850,27 @@
              }
          };
  
@@ -7575,7 +7580,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if damage.contains(LayoutDamage::RebuildStackingContextTree) {
              self.need_new_stacking_context_tree.set(true);
          }
-@@ -1643,6 +2094,8 @@
+@@ -1643,6 +2099,8 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
@@ -7584,7 +7589,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
-@@ -1713,6 +2166,15 @@
+@@ -1713,6 +2171,15 @@
                  external_scroll_id,
              );
  
@@ -7600,7 +7605,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -1854,6 +2316,7 @@
+@@ -1854,6 +2321,7 @@
                  let user_agent_stylesheets = vec![
                      parse_ua_stylesheet(shared_lock, "user-agent.css", USER_AGENT_CSS),
                      parse_ua_stylesheet(shared_lock, "servo.css", SERVO_CSS),
@@ -7608,7 +7613,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      parse_ua_stylesheet(
                          shared_lock,
                          "presentational-hints.css",
-@@ -1951,7 +2414,7 @@
+@@ -1951,7 +2419,7 @@
          _vertical: bool,
          font: &Font,
          base_size: CSSPixelLength,
@@ -7617,7 +7622,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> FontMetrics {
          let font_context = &self.0;
          let font_group = self
-@@ -1991,17 +2454,40 @@
+@@ -1991,17 +2459,40 @@
              })
              .map(CSSPixelLength::from);
  
@@ -10402,7 +10407,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/motion_path.rs b/servo-layout/motion_path.rs
 --- a/servo-layout/motion_path.rs
 +++ b/servo-layout/motion_path.rs
-@@ -0,0 +1,737 @@
+@@ -0,0 +1,938 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -10418,7 +10423,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +//! transform among the others of the box: `BoxFragment::calculate_transform_matrix`
 +//! puts it between `scale` and `transform`.
 +
++use std::collections::BTreeMap;
 +use std::f64::consts::{FRAC_PI_2, PI};
++use std::sync::Mutex;
 +use std::sync::atomic::{AtomicBool, Ordering};
 +
 +use app_units::Au;
@@ -10426,7 +10433,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    Arc, BezPath, ParamCurve, ParamCurveArclen, ParamCurveDeriv, PathSeg, Point, SvgArc, Vec2,
 +};
 +use malloc_size_of_derive::MallocSizeOf;
++use layout_api::{LayoutElement, LayoutNode};
 +use style::properties::ComputedValues;
++use style::values::computed::url::ComputedUrl;
++use url::Url;
++use web_atoms::{LocalName, local_name, ns};
 +use style::values::computed::basic_shape::{BasicShape, PathOrShapeFunction, ShapeCommand};
 +use style::values::computed::motion::{OffsetPath, OffsetPathFunction, OffsetPosition};
 +use style::values::computed::{Length, LengthPercentage, Position};
@@ -10456,8 +10467,195 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +
 +/// A box is made with this style: remember if it has a path.
 +pub(crate) fn note_style(style: &ComputedValues) {
-+    if has_path(style) && !IN_USE.load(Ordering::Relaxed) {
++    if !has_path(style) {
++        return;
++    }
++    if !IN_USE.load(Ordering::Relaxed) {
 +        IN_USE.store(true, Ordering::Relaxed);
++    }
++}
++
++/// The outlines of the shapes of SVG that the paths of boxes name (`offset-path:
++/// url(#shape)`), by their addresses, as of the last layout of their document. (Which
++/// are asked for, the style engine notes: `style::servo::motion_urls`.)
++static URL_PATHS: Mutex<BTreeMap<String, (BezPath, bool)>> = Mutex::new(BTreeMap::new());
++
++/// <https://drafts.fxtf.org/motion-1/#valdef-offset-path-url>: the shapes of SVG in
++/// this document that paths of boxes name are looked up, and their outlines kept for
++/// [`motion`]. Whether any of them is another than at the last layout.
++///
++/// The layout has the tree of the document only here, between styling and drawing:
++/// what moves the boxes afterwards has the styles alone.
++pub(crate) fn find_shapes_for_urls<'dom, Node: LayoutNode<'dom>>(root: Node, document: &Url) -> bool {
++    let mut document = document.clone();
++    document.set_fragment(None);
++    let prefix = format!("{}#", document.as_str());
++    let wanted = style::servo::motion_urls::wanted_in(&prefix);
++    if wanted.is_empty() {
++        return false;
++    }
++
++    let mut found: BTreeMap<String, (BezPath, bool)> = BTreeMap::new();
++    let mut stack = vec![root];
++    while let Some(node) = stack.pop() {
++        if found.len() == wanted.len() {
++            break;
++        }
++        if let Some(element) = node.as_element() {
++            if let Some(id) = element.attribute_as_str(&ns!(), &local_name!("id")) {
++                for (url, wanted_id) in &wanted {
++                    if wanted_id == id && !found.contains_key(url) {
++                        // (The first element of an id is the one that is meant.)
++                        let path = path_of_svg_element(&element).unwrap_or_else(nothing_path);
++                        found.insert(url.clone(), path);
++                    }
++                }
++            }
++        }
++        // The first child is looked at first.
++        let children: Vec<Node> = node.dom_children().collect();
++        stack.extend(children.into_iter().rev());
++    }
++
++    let mut paths = URL_PATHS.lock().unwrap();
++    let mut changed = false;
++    for (url, _) in &wanted {
++        let new = found.remove(url);
++        let same = match (paths.get(url), &new) {
++            (None, None) => true,
++            (Some(old), Some(new)) => {
++                old.1 == new.1 && old.0.elements() == new.0.elements()
++            },
++            _ => false,
++        };
++        if same {
++            continue;
++        }
++        changed = true;
++        match new {
++            Some(new) => {
++                paths.insert(url.clone(), new);
++            },
++            None => {
++                paths.remove(url);
++            },
++        }
++    }
++    changed
++}
++
++/// > If the URL does not reference a shape element, this behaves as path("m 0 0").
++fn nothing_path() -> (BezPath, bool) {
++    let mut path = BezPath::new();
++    path.move_to((0.0, 0.0));
++    (path, false)
++}
++
++/// The outline of a shape element of SVG, in its own user units, and whether it is
++/// closed. <https://svgwg.org/svg2-draft/shapes.html>
++fn path_of_svg_element<'dom, Element: LayoutElement<'dom>>(
++    element: &Element,
++) -> Option<(BezPath, bool)> {
++    // (An element of HTML that happens to be called `path` is none.)
++    if element.is_html_element_in_html_document() {
++        return None;
++    }
++    let text = |name: &LocalName| element.attribute_as_str(&ns!(), name);
++    let number = |name: &LocalName| -> f64 {
++        text(name)
++            .and_then(|value| value.trim().trim_end_matches("px").trim().parse::<f64>().ok())
++            .filter(|value| value.is_finite())
++            .unwrap_or(0.0)
++    };
++    let points = |closed: bool| -> Option<(BezPath, bool)> {
++        let numbers: Vec<f64> = text(&local_name!("points"))?
++            .split(|c: char| c.is_ascii_whitespace() || c == ',')
++            .filter(|part| !part.is_empty())
++            .map(|part| part.parse::<f64>())
++            .collect::<Result<_, _>>()
++            .ok()?;
++        let mut path = BezPath::new();
++        for (index, pair) in numbers.chunks_exact(2).enumerate() {
++            if index == 0 {
++                path.move_to((pair[0], pair[1]));
++            } else {
++                path.line_to((pair[0], pair[1]));
++            }
++        }
++        if path.elements().is_empty() {
++            return None;
++        }
++        if closed {
++            path.close_path();
++        }
++        Some((path, closed))
++    };
++    let name = element.local_name();
++    if *name == local_name!("path") {
++        let path = BezPath::from_svg(text(&local_name!("d"))?.trim()).ok()?;
++        let closed = matches!(path.elements().last(), Some(kurbo::PathEl::ClosePath));
++        Some((path, closed))
++    } else if *name == local_name!("circle") {
++        let r = number(&local_name!("r"));
++        (r > 0.0).then(|| {
++            let center = Point::new(number(&local_name!("cx")), number(&local_name!("cy")));
++            (ellipse_path(center, r, r), true)
++        })
++    } else if *name == local_name!("ellipse") {
++        let (rx, ry) = (number(&local_name!("rx")), number(&local_name!("ry")));
++        (rx > 0.0 && ry > 0.0).then(|| {
++            let center = Point::new(number(&local_name!("cx")), number(&local_name!("cy")));
++            (ellipse_path(center, rx, ry), true)
++        })
++    } else if *name == local_name!("rect") {
++        let (x, y) = (number(&local_name!("x")), number(&local_name!("y")));
++        let (width, height) = (number(&local_name!("width")), number(&local_name!("height")));
++        if width <= 0.0 || height <= 0.0 {
++            return None;
++        }
++        // One radius alone is the other's too.
++        let (rx, ry) = match (text(&local_name!("rx")), text(&local_name!("ry"))) {
++            (None, None) => (0.0, 0.0),
++            (Some(_), None) => (number(&local_name!("rx")), number(&local_name!("rx"))),
++            (None, Some(_)) => (number(&local_name!("ry")), number(&local_name!("ry"))),
++            (Some(_), Some(_)) => (number(&local_name!("rx")), number(&local_name!("ry"))),
++        };
++        let (rx, ry) = (rx.clamp(0.0, width / 2.0), ry.clamp(0.0, height / 2.0));
++        let mut path = BezPath::new();
++        if rx > 0.0 && ry > 0.0 {
++            // From the end of the top left corner, clockwise.
++            let corner = |path: &mut BezPath, center: Point, from: f64| {
++                Arc::new(center, (rx, ry), from, FRAC_PI_2, 0.0)
++                    .to_cubic_beziers(ACCURACY, |p1, p2, p3| path.curve_to(p1, p2, p3));
++            };
++            path.move_to((x + rx, y));
++            path.line_to((x + width - rx, y));
++            corner(&mut path, Point::new(x + width - rx, y + ry), -FRAC_PI_2);
++            path.line_to((x + width, y + height - ry));
++            corner(&mut path, Point::new(x + width - rx, y + height - ry), 0.0);
++            path.line_to((x + rx, y + height));
++            corner(&mut path, Point::new(x + rx, y + height - ry), FRAC_PI_2);
++            path.line_to((x, y + ry));
++            corner(&mut path, Point::new(x + rx, y + ry), PI);
++        } else {
++            path.move_to((x, y));
++            path.line_to((x + width, y));
++            path.line_to((x + width, y + height));
++            path.line_to((x, y + height));
++        }
++        path.close_path();
++        Some((path, true))
++    } else if *name == local_name!("line") {
++        let mut path = BezPath::new();
++        path.move_to((number(&local_name!("x1")), number(&local_name!("y1"))));
++        path.line_to((number(&local_name!("x2")), number(&local_name!("y2"))));
++        Some((path, false))
++    } else if *name == local_name!("polyline") {
++        points(false)
++    } else if *name == local_name!("polygon") {
++        points(true)
++    } else {
++        None
 +    }
 +}
 +
@@ -10648,8 +10846,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            let motion_path = path_of_shape(shape, &coord_rect, &position_or_default)?;
 +            point_on_path(&motion_path, distance)
 +        },
-+        // A reference to an element of SVG: not read by the style engine here.
-+        Some(OffsetPathFunction::Url(_)) => return None,
++        // A shape of SVG in the document, as it was found at the last layout
++        // ([`find_shapes_for_urls`]); a path with nothing on it, if there is none.
++        Some(OffsetPathFunction::Url(url)) => {
++            let found = match url {
++                ComputedUrl::Valid(url) => URL_PATHS.lock().unwrap().get(url.as_str()).cloned(),
++                ComputedUrl::Invalid(_) => None,
++            };
++            let (path, closed) = found.unwrap_or_else(nothing_path);
++            point_on_path(&MotionPath { path, closed }, distance)
++        },
 +        // Only a box is named: its edge is the path.
 +        None => {
 +            let mut path = BezPath::new();
