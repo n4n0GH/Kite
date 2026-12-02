@@ -99,6 +99,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     preferences.dom_visual_viewport_enabled = true;
     preferences.layout_css_columns_enabled = true;
     preferences.layout_css_container_queries_enabled = true;
+    // MathML: its elements are `MathMLElement`s (with `mathcolor`, `displaystyle` and
+    // the like read), now that kweb lays formulas out (`servo-layout/mathml`).
+    preferences.mathml_core_enabled = true;
     preferences.layout_css_font_variations_enabled = true;
     // What Servo has and leaves off as not finished: `backdrop-filter` and vertical
     // writing modes. Pages use them, and both are drawn.
@@ -174,6 +177,10 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // the style engine had the container type behind this switch and no query; the
     // query and where the state comes from are kweb's (servo-patches/README.md).
     stylo_static_prefs::set_pref!("layout.css.scroll-state.enabled", true);
+    // MathML: `display: math`, `font-size: math`, `math-depth`, `math-style`,
+    // `math-shift` and the `math` font family, which kweb's layout of formulas
+    // (`servo-layout/mathml`) goes by.
+    stylo_static_prefs::set_pref!("layout.css.math-properties.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.starting-style-at-rules.enabled", true);
 

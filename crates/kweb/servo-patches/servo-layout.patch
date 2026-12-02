@@ -1710,7 +1710,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1823,7 +2014,8 @@
+@@ -1764,6 +1955,7 @@
+         if !self.fragment.is_table_grid_with_collapsed_borders() {
+             self.build_border(builder, state);
+         }
++        self.build_math_glyphs(builder, state);
+ 
+         let overflow = self
+             .fragment
+@@ -1823,7 +2015,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -1720,7 +1728,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1924,9 +2116,152 @@
+@@ -1880,6 +2073,42 @@
+         builder.wr().push_backdrop_filter(&common, &filters, &[]);
+     }
+ 
++    /// (kweb) The glyphs a formula draws on its own (an operator in a larger form, a
++    /// root sign; `mathml/layout.rs`), in the colour of the text.
++    fn build_math_glyphs(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
++        let layout_info = self.fragment.specific_layout_info();
++        let Some(SpecificLayoutInfo::MathGlyphs(math)) = layout_info.as_deref() else {
++            return;
++        };
++        let style = self.fragment.style();
++        if math.glyphs.is_empty() {
++            return;
++        }
++        let content_rect = *self.content_rect();
++        builder.glyph_buffer.clear();
++        for (glyph, point) in &math.glyphs {
++            builder.glyph_buffer.push(GlyphInstance {
++                index: *glyph,
++                point: LayoutPoint::new(
++                    content_rect.min.x + point.x.to_f32_px(),
++                    content_rect.min.y + point.y.to_f32_px(),
++                ),
++            });
++        }
++        // (Glyphs reach past their advance and past the box they are measured by.)
++        let bounds = content_rect.inflate(content_rect.width().max(8.0), content_rect.height());
++        let common = builder.common_properties(state, bounds, &style);
++        let color = style_for_colors(&style).slow_clone_color();
++        builder.webrender_display_list_builder.push_text(
++            &common,
++            bounds,
++            &builder.glyph_buffer,
++            math.font_key,
++            rgba(color),
++            None,
++        );
++    }
++
+     fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
+         let flags = self.fragment.base.flags;
+ 
+@@ -1924,9 +2153,152 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -1873,7 +1924,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2255,8 +2590,17 @@
+@@ -2255,8 +2627,17 @@
              return;
          }
  
@@ -1893,7 +1944,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2421,7 +2765,10 @@
+@@ -2421,7 +2802,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -2670,6 +2721,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              depends_on_block_constraints,
          }
      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flexbox/mod.rs b/servo-layout/flexbox/mod.rs
+--- a/servo-layout/flexbox/mod.rs
++++ b/servo-layout/flexbox/mod.rs
+@@ -167,6 +167,12 @@
+ }
+ 
+ impl FlexLevelBox {
++    /// (kweb) An item on its own: the children of a formula are held as these are
++    /// (`mathml/mod.rs`).
++    pub(crate) fn new_item(independent_formatting_context: IndependentFormattingContext) -> Self {
++        FlexLevelBox::FlexItem(FlexItemBox::new(independent_formatting_context))
++    }
++
+     pub(crate) fn repair_style(
+         &mut self,
+         context: &SharedStyleContext,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/line.rs b/servo-layout/flow/inline/line.rs
 --- a/servo-layout/flow/inline/line.rs
 +++ b/servo-layout/flow/inline/line.rs
@@ -2856,6 +2923,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/mod.rs b/servo-layout/flow/inline/mod.rs
 --- a/servo-layout/flow/inline/mod.rs
 +++ b/servo-layout/flow/inline/mod.rs
+@@ -73,7 +73,7 @@
+ pub mod inline_box;
+ pub mod line;
+ mod line_breaker;
+-mod mathml_italics;
++pub(crate) mod mathml_italics;
+ mod shaping_queue;
+ mod small_kana;
+ pub mod text_run;
 @@ -1052,6 +1052,20 @@
      /// is encountered.
      pub have_deferred_soft_wrap_opportunity: bool,
@@ -3844,7 +3920,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/formatting_contexts.rs b/servo-layout/formatting_contexts.rs
 --- a/servo-layout/formatting_contexts.rs
 +++ b/servo-layout/formatting_contexts.rs
-@@ -23,6 +23,9 @@
+@@ -17,12 +17,16 @@
+ use crate::dom::{LayoutBox, NodeExt, WeakLayoutBox};
+ use crate::dom_traversal::{Contents, NodeAndStyleInfo, NonReplacedContents};
+ use crate::flexbox::FlexContainer;
++use crate::mathml::MathContainer;
+ use crate::flow::BlockFormattingContext;
+ use crate::flow::inline::InlineFormattingContext;
+ use crate::fragment_tree::{BaseFragmentInfo, FragmentFlags};
  use crate::layout_box_base::{IndependentFormattingContextLayoutResult, LayoutBoxBase};
  use crate::positioned::{LayoutRootLayoutInputs, PositioningContext};
  use crate::replaced::ReplacedContents;
@@ -3854,7 +3937,60 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use crate::sizing::{
      self, ComputeInlineContentSizes, ContentSizes, InlineContentSizesResult, LazySize,
      SizeConstraint,
-@@ -295,6 +298,19 @@
+@@ -61,6 +65,8 @@
+     Flex(FlexContainer),
+     Grid(TaffyContainer),
+     Table(Table),
++    /// (kweb) An element of a formula, `mathml/mod.rs`.
++    Math(MathContainer),
+     // Other layout modes go here
+ }
+ 
+@@ -80,6 +86,7 @@
+                 taffy_container.subtree_size()
+             },
+             IndependentFormattingContextContents::Table(table) => table.subtree_size(),
++            IndependentFormattingContextContents::Math(math) => math.subtree_size(),
+         }
+     }
+ }
+@@ -208,6 +215,20 @@
+         };
+ 
+         match display_inside {
++            // (kweb) A cell of a table of a formula, built anew in place: its content
++            // is a row of the formula, as when the table made it.
++            DisplayInside::Flow { .. } | DisplayInside::FlowRoot { .. }
++                if MathContainer::is_cell_of_a_formula(node_and_style_info) =>
++            {
++                IndependentFormattingContextContents::Math(
++                    MathContainer::construct_anonymous_row(
++                        context,
++                        node_and_style_info,
++                        non_replaced_contents,
++                        propagated_data,
++                    ),
++                )
++            },
+             DisplayInside::Flow { is_list_item } | DisplayInside::FlowRoot { is_list_item } => {
+                 IndependentFormattingContextContents::Flow(BlockFormattingContext::construct(
+                     context,
+@@ -234,6 +255,14 @@
+                     propagated_data,
+                 ))
+             },
++            DisplayInside::Math => IndependentFormattingContextContents::Math(
++                MathContainer::construct(
++                    context,
++                    node_and_style_info,
++                    non_replaced_contents,
++                    propagated_data,
++                ),
++            ),
+             DisplayInside::Table => {
+                 let table_grid_style = context
+                     .style_context
+@@ -295,6 +324,19 @@
          layout_context: &LayoutContext,
          constraint_space: &ConstraintSpace,
      ) -> InlineContentSizesResult {
@@ -3874,15 +4010,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.base
              .inline_content_sizes(layout_context, constraint_space, &self.contents)
      }
-@@ -446,6 +462,37 @@
-         &self,
-         layout_context: &LayoutContext,
-         positioning_context: &mut PositioningContext,
-+        containing_block_for_children: &ContainingBlock,
-+        containing_block: &ContainingBlock,
-+        preferred_aspect_ratio: Option<AspectRatio>,
-+        lazy_block_size: &LazySize,
-+    ) -> IndependentFormattingContextLayoutResult {
+@@ -406,6 +448,21 @@
+             IndependentFormattingContextContents::Table(table) => {
+                 table.repair_style(context, new_style, &self.base)
+             },
++            IndependentFormattingContextContents::Math(math) => {
++                math.repair_style(new_style);
++                if let Some(token) = &mut math.token {
++                    token.repair_style(context, node, new_style);
++                }
++            },
++        }
++    }
++
++    /// (kweb) The formula's box that this is, if it is one.
++    #[inline]
++    pub(crate) fn math(&self) -> Option<&MathContainer> {
++        match &self.contents {
++            IndependentFormattingContextContents::Math(math) => Some(math),
++            _ => None,
+         }
+     }
+ 
+@@ -451,6 +508,37 @@
+         preferred_aspect_ratio: Option<AspectRatio>,
+         lazy_block_size: &LazySize,
+     ) -> IndependentFormattingContextLayoutResult {
 +        // (kweb) Containment (`ComputedValuesExt::containment`): a box whose block size
 +        // is contained is as high as if it were empty, or as `contain-intrinsic-size`
 +        // says, and one with layout containment gives no baseline.
@@ -3909,13 +4062,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        &self,
 +        layout_context: &LayoutContext,
 +        positioning_context: &mut PositioningContext,
-         containing_block_for_children: &ContainingBlock,
-         containing_block: &ContainingBlock,
-         preferred_aspect_ratio: Option<AspectRatio>,
++        containing_block_for_children: &ContainingBlock,
++        containing_block: &ContainingBlock,
++        preferred_aspect_ratio: Option<AspectRatio>,
++        lazy_block_size: &LazySize,
++    ) -> IndependentFormattingContextLayoutResult {
+         match &self.contents {
+             IndependentFormattingContextContents::Replaced(replaced, widget) => {
+                 let mut replaced_layout = replaced.layout(
+@@ -510,6 +598,11 @@
+                 containing_block_for_children,
+                 containing_block,
+             ),
++            IndependentFormattingContextContents::Math(math) => math.layout(
++                layout_context,
++                positioning_context,
++                containing_block_for_children,
++            ),
+         }
+     }
+ 
+@@ -618,6 +711,7 @@
+             IndependentFormattingContextContents::Flex(fc) => fc.layout_style(),
+             IndependentFormattingContextContents::Grid(fc) => fc.layout_style(),
+             IndependentFormattingContextContents::Table(fc) => fc.layout_style(None),
++            IndependentFormattingContextContents::Math(math) => LayoutStyle::Default(&math.style),
+         }
+     }
+ 
+@@ -654,6 +748,9 @@
+             IndependentFormattingContextContents::Table(contents) => {
+                 contents.attached_to_tree(layout_box)
+             },
++            IndependentFormattingContextContents::Math(contents) => {
++                contents.attached_to_tree(layout_box)
++            },
+         }
+     }
+ 
+@@ -704,6 +801,7 @@
+             Self::Table(inner) => {
+                 inner.compute_inline_content_sizes(layout_context, constraint_space)
+             },
++            Self::Math(inner) => inner.inline_content_sizes(layout_context),
+         }
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/fragment_tree/box_fragment.rs b/servo-layout/fragment_tree/box_fragment.rs
 --- a/servo-layout/fragment_tree/box_fragment.rs
 +++ b/servo-layout/fragment_tree/box_fragment.rs
-@@ -80,6 +80,20 @@
+@@ -58,6 +58,8 @@
+     TableCellWithCollapsedBorders,
+     TableGridWithCollapsedBorders(Box<SpecificTableGridInfo>),
+     TableWrapper,
++    /// (kweb) Glyphs that a formula draws on its own, see `mathml/layout.rs`.
++    MathGlyphs(Box<crate::mathml::MathGlyphs>),
+ }
+ 
+ #[derive(Clone, MallocSizeOf)]
+@@ -80,6 +82,20 @@
      /// scroll container.
      pub(crate) resolved_sticky_insets: Option<Box<PhysicalSides<AuOrAuto>>>,
  
@@ -3936,7 +4141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Information that is specific to a layout system (e.g., grid, table, etc.).
      pub specific_layout_info: Option<SpecificLayoutInfo>,
  
-@@ -100,6 +114,9 @@
+@@ -100,6 +116,9 @@
              .map(|info| {
                  OnceBox::with_value(Box::new(AtomicRefCell::new(BoxFragmentRareData {
                      resolved_sticky_insets: None,
@@ -3946,7 +4151,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      specific_layout_info: Some(info),
                      generated_clip_id: None,
                      generated_scroll_tree_node_id: None,
-@@ -167,6 +184,7 @@
+@@ -167,6 +186,7 @@
          specific_layout_info: Option<SpecificLayoutInfo>,
      ) -> Self {
          let rare_data = BoxFragmentRareData::new(specific_layout_info);
@@ -3954,7 +4159,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          Self {
              base: BaseFragment::new(base_fragment_info, content_rect),
              style: style.into(),
-@@ -194,6 +212,17 @@
+@@ -194,6 +214,17 @@
          self.style.borrow()
      }
  
@@ -3972,7 +4177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn with_style(self: &Arc<Self>) -> BoxFragmentWithStyle<'_> {
          BoxFragmentWithStyle {
              box_fragment: self,
-@@ -280,6 +309,124 @@
+@@ -280,6 +311,124 @@
          self.ensure_rare_data().resolved_sticky_insets = Some(sticky_insets.into());
      }
  
@@ -4097,7 +4302,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn generated_clip_id(&self) -> Option<ClipId> {
          self.rare_data.get()?.borrow().generated_clip_id
      }
-@@ -321,6 +468,9 @@
+@@ -321,6 +470,9 @@
  
      #[inline]
      pub(crate) fn set_cumulative_content_rect(&self, content_rect: &PhysicalRect<Au>) {
@@ -4107,7 +4312,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.cumulative_parent_content_rect.set(*content_rect);
      }
  
-@@ -631,6 +781,10 @@
+@@ -631,6 +783,10 @@
          let physical_padding_rect = self.padding_rect();
          let content_origin = self.base.rect().origin.to_vector();
  
@@ -4154,7 +4359,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      process_box_area_request, process_box_areas_request, process_client_rect_request,
      process_containing_block_descendant_query, process_containing_block_query,
      process_current_css_zoom_query, process_effective_overflow_query,
-@@ -182,6 +183,22 @@
+@@ -119,6 +120,9 @@
+ /// A CSS file to style the Servo browser.
+ static SERVO_CSS: &[u8] = include_bytes!("./stylesheets/servo.css");
+ 
++/// (kweb) The style sheet of MathML Core.
++static MATHML_CSS: &[u8] = include_bytes!("./stylesheets/mathml.css");
++
+ /// A CSS file to style the presentational hints.
+ static PRESENTATIONAL_HINTS_CSS: &[u8] = include_bytes!("./stylesheets/presentational-hints.css");
+ 
+@@ -182,6 +186,22 @@
      /// layout trees remain the same.
      need_new_display_list: Cell<bool>,
  
@@ -4177,7 +4392,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether or not cumulative containing blocks offsets have been set into the
      /// [`FragmentTree`]. This typically happens during [`StackingContextTree`]
      /// construction, but if a layout query needs these value beforehand, they are
-@@ -223,6 +240,24 @@
+@@ -223,6 +243,24 @@
      /// If this changed, then we need to create a new display list.
      previously_highlighted_dom_node: Cell<Option<OpaqueNode>>,
  
@@ -4202,7 +4417,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Handler for all Paint Timings
      paint_timing_handler: RefCell<Option<PaintTimingHandler>>,
  
-@@ -263,6 +298,8 @@
+@@ -263,6 +301,8 @@
  
  impl Drop for LayoutThread {
      fn drop(&mut self) {
@@ -4211,7 +4426,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let (keys, instance_keys) = self
              .font_context
              .collect_unused_webrender_resources(true /* all */);
-@@ -442,6 +479,31 @@
+@@ -442,6 +482,31 @@
      /// Get a `Vec` of bounding boxes of this node's `Fragment`s specific area in the coordinate space of
      /// the Document. This is used to implement `getClientRects()`.
      ///
@@ -4243,7 +4458,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// See <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>.
      #[servo_tracing::instrument(skip_all)]
      fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec {
-@@ -563,6 +625,38 @@
+@@ -563,6 +628,38 @@
          })
      }
  
@@ -4282,7 +4497,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[servo_tracing::instrument(skip_all)]
      fn query_resolved_font_style(
          &self,
-@@ -765,6 +859,16 @@
+@@ -765,6 +862,16 @@
              .scroll_tree
              .set_all_scroll_offsets(scroll_states);
  
@@ -4299,7 +4514,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Accessibility node bounds are relative to the viewport origin, so a renderer scroll
          // makes every one of them stale without any reflow occurring. Requesting an accessibility
          // update schedules a rendering update and prevents that update's reflow from being skipped,
-@@ -795,6 +899,94 @@
+@@ -795,6 +902,94 @@
          self.need_new_display_list.set(true);
      }
  
@@ -4394,7 +4609,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// <https://drafts.css-houdini.org/css-properties-values-api-1/#the-registerproperty-function>
      fn stylist_mut(&mut self) -> &mut Stylist {
          &mut self.stylist
-@@ -904,6 +1096,14 @@
+@@ -904,6 +1099,14 @@
              device_has_changed: false,
              need_containing_block_calculation: Cell::new(false),
              need_new_display_list: Cell::new(false),
@@ -4409,7 +4624,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              need_new_stacking_context_tree: Cell::new(false),
              box_tree: Default::default(),
              fragment_tree: Default::default(),
-@@ -913,6 +1113,13 @@
+@@ -913,6 +1116,13 @@
              resolved_images_cache: Default::default(),
              debug: opts::get().debug.clone(),
              previously_highlighted_dom_node: Cell::new(None),
@@ -4423,7 +4638,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              paint_timing_handler: Default::default(),
              pending_container_timing_records: Default::default(),
              user_stylesheets: config.user_stylesheets,
-@@ -937,7 +1144,8 @@
+@@ -937,7 +1147,8 @@
              stylist: &self.stylist,
              options: GLOBAL_STYLE_DATA.options.clone(),
              guards,
@@ -4433,7 +4648,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
-@@ -1146,11 +1354,36 @@
+@@ -1146,11 +1357,36 @@
                  accessibility_damage.as_mut(),
              );
  
@@ -4474,7 +4689,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          if self.handle_update_scroll_node_request(&reflow_request) {
              reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
-@@ -1187,6 +1420,8 @@
+@@ -1187,6 +1423,8 @@
              .unwrap_or_default();
  
          Some(ReflowResult {
@@ -4483,7 +4698,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              reflow_phases_run,
              pending_images,
              pending_rasterization_images,
-@@ -1203,6 +1438,48 @@
+@@ -1203,6 +1441,48 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -4532,7 +4747,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
-@@ -1245,6 +1522,33 @@
+@@ -1245,6 +1525,33 @@
              self.have_added_user_agent_stylesheets = true;
          }
  
@@ -4566,7 +4781,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if reflow_request.stylesheets_changed() {
              self.stylist
                  .force_stylesheet_origins_dirty(Origin::Author.into());
-@@ -1326,12 +1630,48 @@
+@@ -1326,12 +1633,48 @@
              .invalidation_set
              .process_style(dangerous_root_element, Some(&snapshot_map));
  
@@ -4615,7 +4830,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let layout_context = LayoutContext {
              style_context: self.build_shared_style_context(
                  guards,
-@@ -1351,6 +1691,12 @@
+@@ -1351,6 +1694,12 @@
              parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
              parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
              device_size: reflow_request.viewport_details.device_size.cast_unit(),
@@ -4628,7 +4843,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let restyle = reflow_request
-@@ -1387,7 +1733,8 @@
+@@ -1387,7 +1736,8 @@
          }
  
          let root_node = root_element.as_node();
@@ -4638,7 +4853,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              LayoutDamage::Relayout
          } else {
              LayoutDamage::empty()
-@@ -1415,6 +1762,27 @@
+@@ -1415,6 +1765,27 @@
              }
          };
  
@@ -4666,7 +4881,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if damage.contains(LayoutDamage::RebuildStackingContextTree) {
              self.need_new_stacking_context_tree.set(true);
          }
-@@ -1643,6 +2011,7 @@
+@@ -1643,6 +2014,7 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
@@ -4674,7 +4889,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
-@@ -1713,6 +2082,15 @@
+@@ -1713,6 +2085,15 @@
                  external_scroll_id,
              );
  
@@ -4690,7 +4905,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -2002,6 +2380,16 @@
+@@ -1854,6 +2235,7 @@
+                 let user_agent_stylesheets = vec![
+                     parse_ua_stylesheet(shared_lock, "user-agent.css", USER_AGENT_CSS),
+                     parse_ua_stylesheet(shared_lock, "servo.css", SERVO_CSS),
++                    parse_ua_stylesheet(shared_lock, "mathml.css", MATHML_CSS),
+                     parse_ua_stylesheet(
+                         shared_lock,
+                         "presentational-hints.css",
+@@ -1951,7 +2333,7 @@
+         _vertical: bool,
+         font: &Font,
+         base_size: CSSPixelLength,
+-        _flags: QueryFontMetricsFlags,
++        flags: QueryFontMetricsFlags,
+     ) -> FontMetrics {
+         let font_context = &self.0;
+         let font_group = self
+@@ -1991,17 +2373,40 @@
+             })
+             .map(CSSPixelLength::from);
+ 
++        // (kweb) How much smaller the scripts of a formula are, by the font
++        // (`font-size: math`); a font with no table for formulas does not say.
++        let math_scales = flags
++            .contains(QueryFontMetricsFlags::NEEDS_MATH_SCALES)
++            .then(|| font_group.first(font_context))
++            .flatten()
++            .map(|font| font.math_constants())
++            .filter(|constants| constants.of_the_font);
++
+         FontMetrics {
+             x_height,
+             zero_advance_measure,
+             cap_height: None,
+             ic_width,
+             ascent: first_font_metrics.ascent.into(),
+-            script_percent_scale_down: None,
+-            script_script_percent_scale_down: None,
++            script_percent_scale_down: math_scales
++                .as_ref()
++                .map(|constants| constants.script_percent_scale_down),
++            script_script_percent_scale_down: math_scales
++                .as_ref()
++                .map(|constants| constants.script_script_percent_scale_down),
          }
      }
  
@@ -4722,10 +4980,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  mod display_list;
  mod dom;
  mod dom_traversal;
-@@ -25,6 +28,7 @@
+@@ -25,6 +28,8 @@
  mod construct_modern;
  mod layout_root;
  mod lists;
++mod mathml;
 +mod motion_path;
  mod positioned;
  mod query;
@@ -5043,6 +5302,2407 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        },
 +    }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/mathml/layout.rs b/servo-layout/mathml/layout.rs
+--- a/servo-layout/mathml/layout.rs
++++ b/servo-layout/mathml/layout.rs
+@@ -0,0 +1,1672 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The layout algorithms of MathML Core, see `mod.rs`. Each follows the section
++//! of the standard that is named above it. Positions are from the top left of a
++//! box's content, downwards; "ascent" and "descent" are from a baseline, upwards and
++//! downwards.
++
++use std::sync::Arc;
++
++use app_units::Au;
++use fonts::{FontRef, MathConstants, StretchedGlyph};
++use servo_arc::Arc as ServoArc;
++use style::Zero;
++use style::computed_values::text_align::T as TextAlign;
++use style::properties::ComputedValues;
++use style::properties::StyleBuilder;
++use style::values::computed::BorderSideWidth;
++use style::values::computed::font::{MathShift, MathStyle};
++use style::values::specified::align::AlignFlags;
++use style::values::specified::box_::{DisplayInside, DisplayOutside};
++use style::values::specified::text::TextTransform;
++use style::values::specified::BorderStyle;
++use webrender_api::FontInstanceKey;
++
++use super::operator_dictionary::{operator_properties, stretches_along_the_line};
++use super::{Form, MathAttributes, MathContainer, MathKind, MathLength};
++use crate::cell::ArcRefCell;
++use crate::context::LayoutContext;
++use crate::flexbox::FlexLevelBox;
++use crate::formatting_contexts::Baselines;
++use crate::fragment_tree::{
++    BaseFragmentInfo, BoxFragment, CollapsedBlockMargins, Fragment, SpecificLayoutInfo,
++};
++use crate::geom::{
++    LogicalVec2, PhysicalPoint, PhysicalRect, PhysicalSides, PhysicalSize, PhysicalVec,
++};
++use crate::layout_box_base::IndependentFormattingContextLayoutResult;
++use crate::positioned::{AbsolutelyPositionedBox, PositioningContext};
++use crate::sizing::{
++    ComputeInlineContentSizes, ContentSizes, InlineContentSizesResult, LazySize, SizeConstraint,
++};
++use crate::style_ext::ComputedValuesExt;
++use crate::{ConstraintSpace, ContainingBlock, ContainingBlockSize};
++
++/// The glyphs a formula draws on its own: an operator in a larger form, or one put
++/// together of pieces; a root sign. They are painted in the colour of the element.
++#[derive(Clone, Debug, malloc_size_of_derive::MallocSizeOf)]
++pub(crate) struct MathGlyphs {
++    pub font_key: FontInstanceKey,
++    /// Each glyph and where its origin (the left end of its baseline) is, from the
++    /// top left of the box that holds them.
++    pub glyphs: Vec<(u32, PhysicalPoint<Au>)>,
++}
++
++/// The size an operator is to be stretched to, said by what it stands in.
++#[derive(Clone, Copy, Debug)]
++pub(crate) enum Stretch {
++    /// Across the line: to reach this far above and below the baseline.
++    Block { ascent: Au, descent: Au },
++    /// Along the line: to be this wide.
++    Inline(Au),
++}
++
++/// What a box in a formula is told by the one it is in.
++#[derive(Clone, Copy, Debug)]
++pub(crate) struct MathParams {
++    /// Where the box stands if it is an operator (with what is attached to it).
++    pub form: Form,
++    pub stretch: Option<Stretch>,
++}
++
++impl Default for MathParams {
++    fn default() -> Self {
++        Self {
++            form: Form::Infix,
++            stretch: None,
++        }
++    }
++}
++
++/// The content of a box of a formula, laid out.
++pub(crate) struct MathLayout {
++    /// From the top left of the content, whose top is `ascent` above the baseline.
++    pub fragments: Vec<Fragment>,
++    pub inline_size: Au,
++    pub ascent: Au,
++    pub descent: Au,
++    pub ink_ascent: Au,
++    pub ink_descent: Au,
++    pub italic_correction: Au,
++    pub top_accent_attachment: Option<Au>,
++}
++
++impl MathLayout {
++    fn empty() -> Self {
++        Self {
++            fragments: vec![],
++            inline_size: Au(0),
++            ascent: Au(0),
++            descent: Au(0),
++            ink_ascent: Au(0),
++            ink_descent: Au(0),
++            italic_correction: Au(0),
++            top_accent_attachment: None,
++        }
++    }
++}
++
++/// A child laid out, by its margin box. Its fragment waits to be told where it is.
++struct Placed {
++    owner: ArcRefCell<FlexLevelBox>,
++    fragment: BoxFragment,
++    /// From the top left of the margin box to that of the content box.
++    content_offset: PhysicalVec<Au>,
++    width: Au,
++    ascent: Au,
++    descent: Au,
++    ink_ascent: Au,
++    ink_descent: Au,
++    italic_correction: Au,
++    top_accent_attachment: Option<Au>,
++}
++
++impl Placed {
++    /// Puts the child where the left edge of its margin box is `x` and its baseline
++    /// `baseline` from the top left of the content it is in.
++    fn place(self, x: Au, baseline: Au, fragments: &mut Vec<Fragment>) {
++        self.fragment.base.set_rect_origin(PhysicalPoint::new(
++            x + self.content_offset.x,
++            baseline - self.ascent + self.content_offset.y,
++        ));
++        let fragment = Arc::new(self.fragment);
++        self.owner
++            .borrow()
++            .with_base(|base| base.set_fragment(Fragment::Box(fragment.clone())));
++        fragments.push(Fragment::Box(fragment));
++    }
++
++    fn top_accent(&self) -> Au {
++        self.top_accent_attachment.unwrap_or(self.width / 2)
++    }
++}
++
++/// An `<mo>` that a box is, or is built around
++/// (<https://w3c.github.io/mathml-core/#dfn-core-operator>).
++#[derive(Clone)]
++pub(crate) struct CoreOperator {
++    attributes: MathAttributes,
++    style: ServoArc<ComputedValues>,
++}
++
++/// <https://w3c.github.io/mathml-core/#dictionary-based-attributes>, resolved.
++#[derive(Clone, Copy)]
++struct Operator {
++    lspace: Au,
++    rspace: Au,
++    stretchy: bool,
++    symmetric: bool,
++    largeop: bool,
++    movablelimits: bool,
++    /// Stretches along the line (an arrow), not across it (a fence).
++    along_the_line: bool,
++}
++
++impl CoreOperator {
++    /// The one character the operator is, if it is one.
++    fn character(&self) -> Option<char> {
++        let mut characters = self.attributes.text.chars();
++        match (characters.next(), characters.next()) {
++            (Some(character), None) => Some(character),
++            _ => None,
++        }
++    }
++
++    fn resolve(&self, layout_context: &LayoutContext, place: Form) -> Operator {
++        let form = self.attributes.form.unwrap_or(place);
++        let dictionary =
++            operator_properties(&self.attributes.text, form, self.attributes.form.is_some());
++        let em = em_of(&self.style);
++        let x_height = font_of(layout_context, &self.style)
++            .map_or(em / 2, |font| font.metrics().x_height);
++        let space = |attribute: Option<MathLength>, ems: f32| {
++            let of_dictionary = em.scale_by(ems);
++            match attribute {
++                Some(MathLength::Percent(percent)) => of_dictionary.scale_by(percent / 100.0),
++                Some(length) => length.resolve(em, x_height).unwrap_or(of_dictionary),
++                None => of_dictionary,
++            }
++        };
++        Operator {
++            lspace: space(self.attributes.lspace, dictionary.lspace),
++            rspace: space(self.attributes.rspace, dictionary.rspace),
++            stretchy: self.attributes.stretchy.unwrap_or(dictionary.stretchy),
++            symmetric: self.attributes.symmetric.unwrap_or(dictionary.symmetric),
++            largeop: self.attributes.largeop.unwrap_or(dictionary.largeop),
++            movablelimits: self
++                .attributes
++                .movablelimits
++                .unwrap_or(dictionary.movablelimits),
++            along_the_line: self.character().is_some_and(stretches_along_the_line),
++        }
++    }
++}
++
++fn em_of(style: &ComputedValues) -> Au {
++    style.get_font().font_size.computed_size().into()
++}
++
++fn font_of(layout_context: &LayoutContext, style: &ComputedValues) -> Option<FontRef> {
++    layout_context
++        .font_context
++        .font_group(style.clone_font())
++        .first(&layout_context.font_context)
++}
++
++fn constants_of(layout_context: &LayoutContext, style: &ComputedValues) -> Arc<MathConstants> {
++    font_of(layout_context, style).map_or_else(Default::default, |font| font.math_constants())
++}
++
++/// A style for a box that a formula makes on its own (a bar, a glyph): what is
++/// inherited of the element's.
++fn anonymous_style(
++    layout_context: &LayoutContext,
++    style: &ComputedValues,
++    change: impl FnOnce(&mut StyleBuilder),
++) -> ServoArc<ComputedValues> {
++    let stylist = layout_context.style_context.stylist;
++    let mut builder =
++        StyleBuilder::for_inheritance(stylist.device(), Some(stylist), Some(style), None);
++    // (A block: a box that is `inline`, as a style made from nothing is, is painted
++    // only as a part of a line.)
++    builder
++        .mutate_box()
++        .set_display(style::values::computed::Display::Block);
++    change(&mut builder);
++    builder.build()
++}
++
++/// A bar (of a fraction, over a root): a box of no height, drawn by its top border,
++/// which is in the colour of the element's text.
++fn bar(
++    layout_context: &LayoutContext,
++    style: &ComputedValues,
++    left: Au,
++    top: Au,
++    width: Au,
++    thickness: Au,
++) -> Option<Fragment> {
++    if thickness <= Au(0) || width <= Au(0) {
++        return None;
++    }
++    let bar_style = anonymous_style(layout_context, style, |builder| {
++        let border = builder.mutate_border();
++        border.set_border_top_width(BorderSideWidth(thickness));
++        border.set_border_top_style(BorderStyle::Solid);
++    });
++    Some(Fragment::Box(Arc::new(BoxFragment::new(
++        BaseFragmentInfo::anonymous(),
++        bar_style,
++        vec![],
++        PhysicalRect::new(
++            PhysicalPoint::new(left, top + thickness),
++            PhysicalSize::new(width, Au(0)),
++        ),
++        PhysicalSides::zero(),
++        PhysicalSides::new(thickness, Au(0), Au(0), Au(0)),
++        PhysicalSides::zero(),
++        None,
++    ))))
++}
++
++/// The glyphs of a stretched glyph as a box: its baseline is `baseline` below `top`.
++fn glyphs(
++    layout_context: &LayoutContext,
++    style: &ComputedValues,
++    font: &FontRef,
++    stretched: &StretchedGlyph,
++    left: Au,
++    top: Au,
++    baseline: Au,
++) -> Fragment {
++    let font_key = font.key(layout_context.painter_id, &layout_context.font_context);
++    let glyphs = stretched
++        .glyphs
++        .iter()
++        .map(|(glyph, right, up)| (*glyph, PhysicalPoint::new(*right, baseline - *up)))
++        .collect();
++    Fragment::Box(Arc::new(BoxFragment::new(
++        BaseFragmentInfo::anonymous(),
++        anonymous_style(layout_context, style, |_| {}),
++        vec![],
++        PhysicalRect::new(
++            PhysicalPoint::new(left, top),
++            PhysicalSize::new(stretched.width, stretched.ascent + stretched.descent),
++        ),
++        PhysicalSides::zero(),
++        PhysicalSides::zero(),
++        PhysicalSides::zero(),
++        Some(SpecificLayoutInfo::MathGlyphs(Box::new(MathGlyphs {
++            font_key,
++            glyphs,
++        }))),
++    )))
++}
++
++fn move_fragments(fragments: &[Fragment], by: PhysicalSize<Au>) {
++    if by.width.is_zero() && by.height.is_zero() {
++        return;
++    }
++    for fragment in fragments {
++        if let Some(base) = fragment.base() {
++            base.translate_rect(by);
++        }
++    }
++}
++
++struct Ctx<'a, 'b> {
++    layout_context: &'a LayoutContext<'b>,
++    positioning_context: &'a mut PositioningContext,
++}
++
++impl MathContainer {
++    fn in_flow_children(&self) -> Vec<ArcRefCell<FlexLevelBox>> {
++        self.children
++            .iter()
++            .filter(|child| matches!(&*child.borrow(), FlexLevelBox::FlexItem(_)))
++            .cloned()
++            .collect()
++    }
++
++    /// <https://w3c.github.io/mathml-core/#embellished-operators>
++    pub(crate) fn core_operator(&self) -> Option<CoreOperator> {
++        let of_child = |child: &ArcRefCell<FlexLevelBox>| match &*child.borrow() {
++            FlexLevelBox::FlexItem(item) => item
++                .independent_formatting_context
++                .math()
++                .and_then(|math| math.core_operator()),
++            _ => None,
++        };
++        let space_like = |child: &ArcRefCell<FlexLevelBox>| match &*child.borrow() {
++            FlexLevelBox::FlexItem(item) => item
++                .independent_formatting_context
++                .math()
++                .is_some_and(|math| math.is_space_like()),
++            _ => true,
++        };
++        match self.kind {
++            MathKind::Operator => Some(CoreOperator {
++                attributes: self.attributes.clone(),
++                style: self.style.clone(),
++            }),
++            kind if kind.is_scripted() || kind == MathKind::Fraction => {
++                self.in_flow_children().first().and_then(of_child)
++            },
++            MathKind::Math | MathKind::Row | MathKind::Prescripts | MathKind::Padded => {
++                let mut found = None;
++                for child in self.in_flow_children() {
++                    match of_child(&child) {
++                        Some(_) if found.is_some() => return None,
++                        Some(operator) => found = Some(operator),
++                        None if space_like(&child) => {},
++                        None => return None,
++                    }
++                }
++                found
++            },
++            _ => None,
++        }
++    }
++
++    /// <https://w3c.github.io/mathml-core/#dfn-space-like>
++    pub(crate) fn is_space_like(&self) -> bool {
++        match self.kind {
++            MathKind::Text | MathKind::Space => true,
++            MathKind::Math | MathKind::Row | MathKind::Prescripts | MathKind::Padded => self
++                .in_flow_children()
++                .iter()
++                .all(|child| match &*child.borrow() {
++                    FlexLevelBox::FlexItem(item) => item
++                        .independent_formatting_context
++                        .math()
++                        .is_some_and(|math| math.is_space_like()),
++                    _ => true,
++                }),
++            _ => false,
++        }
++    }
++
++    /// The layout of this box for the box it is in when that is no formula: a block, a
++    /// line, a cell of a table.
++    pub(crate) fn layout(
++        &self,
++        layout_context: &LayoutContext,
++        positioning_context: &mut PositioningContext,
++        containing_block: &ContainingBlock,
++    ) -> IndependentFormattingContextLayoutResult {
++        let mut ctx = Ctx {
++            layout_context,
++            positioning_context,
++        };
++        let layout = self.layout_math(&mut ctx, &MathParams::default());
++        // A formula on a line of its own (`<math display="block">`) is in the middle
++        // of it, as elsewhere; what is in a cell of a table is where `text-align`
++        // says, which is the middle by the style sheet for MathML.
++        let room = containing_block.size.inline - layout.inline_size;
++        if room > Au(0) {
++            let outside_block =
++                self.style.get_box().display.outside() == DisplayOutside::Block;
++            let share = match self.kind {
++                MathKind::Math if outside_block => 0.5,
++                MathKind::Row if self.style.get_box().display.inside() != DisplayInside::Math => {
++                    match self.style.slow_clone_text_align() {
++                        TextAlign::Center | TextAlign::MozCenter => 0.5,
++                        TextAlign::Right | TextAlign::MozRight | TextAlign::End => 1.0,
++                        _ => 0.0,
++                    }
++                },
++                _ => 0.0,
++            };
++            move_fragments(
++                &layout.fragments,
++                PhysicalSize::new(room.scale_by(share), Au(0)),
++            );
++        }
++        IndependentFormattingContextLayoutResult {
++            fragments: layout.fragments,
++            content_block_size: layout.ascent + layout.descent,
++            collapsible_margins_in_children: CollapsedBlockMargins::zero(),
++            content_inline_size_for_table: None,
++            baselines: Baselines {
++                first: Some(layout.ascent),
++                last: Some(layout.ascent),
++            },
++            depends_on_block_constraints: false,
++            specific_layout_info: None,
++        }
++    }
++
++    /// The width of the content. (A formula is as wide as it is, whatever room there
++    /// is: it is laid out to learn it.)
++    pub(crate) fn inline_content_sizes(
++        &self,
++        layout_context: &LayoutContext,
++    ) -> InlineContentSizesResult {
++        let mut positioning_context = PositioningContext::default();
++        let mut ctx = Ctx {
++            layout_context,
++            positioning_context: &mut positioning_context,
++        };
++        let width = self.layout_math(&mut ctx, &MathParams::default()).inline_size;
++        InlineContentSizesResult {
++            sizes: ContentSizes {
++                min_content: width,
++                max_content: width,
++            },
++            depends_on_block_constraints: false,
++        }
++    }
++
++    /// The layout of this box by its tag name.
++    fn layout_math(&self, ctx: &mut Ctx, params: &MathParams) -> MathLayout {
++        let children = self.in_flow_children();
++        let count = children.len();
++        let mut layout = match self.kind {
++            MathKind::Token | MathKind::Text => self.layout_token(ctx),
++            MathKind::Operator => self.layout_operator(ctx, params),
++            MathKind::Space => self.layout_space(ctx),
++            MathKind::Fraction if count == 2 => self.layout_fraction(ctx, &children, params),
++            MathKind::Sqrt => self.layout_radical(ctx, &children, None),
++            MathKind::Root if count == 2 => {
++                self.layout_radical(ctx, &children[..1], Some(&children[1]))
++            },
++            MathKind::Sub | MathKind::Sup if count == 2 => {
++                self.layout_scripts(ctx, &children, params)
++            },
++            MathKind::SubSup if count == 3 => self.layout_scripts(ctx, &children, params),
++            MathKind::Under | MathKind::Over if count == 2 => {
++                self.layout_limits(ctx, &children, params)
++            },
++            MathKind::UnderOver if count == 3 => self.layout_limits(ctx, &children, params),
++            MathKind::Multiscripts if self.multiscripts_are_valid(&children) => {
++                self.layout_scripts(ctx, &children, params)
++            },
++            MathKind::Padded => self.layout_padded(ctx, &children, params),
++            _ => self.layout_row(ctx, &children, params),
++        };
++        // What is positioned out of the flow is placed by the box it is positioned in;
++        // where it would have been is the corner of this one.
++        for child in &self.children {
++            if let FlexLevelBox::OutOfFlowAbsolutelyPositionedBox(positioned) = &*child.borrow() {
++                let hoisted = AbsolutelyPositionedBox::to_hoisted(
++                    positioned.clone(),
++                    PhysicalRect::zero(),
++                    LogicalVec2 {
++                        inline: AlignFlags::START,
++                        block: AlignFlags::START,
++                    },
++                    self.style.writing_mode,
++                );
++                let fragment = hoisted.fragment.clone();
++                ctx.positioning_context.push(hoisted);
++                layout
++                    .fragments
++                    .push(Fragment::AbsoluteOrFixedPositionedPlaceholder(fragment));
++            }
++        }
++        layout
++    }
++
++    /// A child, laid out: its margin box.
++    fn layout_child(
++        &self,
++        ctx: &mut Ctx,
++        child: &ArcRefCell<FlexLevelBox>,
++        params: &MathParams,
++    ) -> Placed {
++        let borrowed = child.borrow();
++        let FlexLevelBox::FlexItem(item) = &*borrowed else {
++            unreachable!("Only children in the flow are laid out here");
++        };
++        let context = &item.independent_formatting_context;
++        // (Percentages of what is around the content have nothing to be of: a formula
++        // is as wide as what is in it.)
++        let containing_block = ContainingBlock {
++            size: ContainingBlockSize {
++                inline: Au(0),
++                block: SizeConstraint::default(),
++            },
++            style: &self.style,
++        };
++        let mut positioning_context = PositioningContext::default();
++        let placed = match context.math() {
++            Some(math) => {
++                let mut child_ctx = Ctx {
++                    layout_context: ctx.layout_context,
++                    positioning_context: &mut positioning_context,
++                };
++                let layout = math.layout_math(&mut child_ctx, params);
++                let style = context.style();
++                let pbm = context
++                    .layout_style()
++                    .content_box_sizes_and_padding_border_margin(&(&containing_block).into())
++                    .pbm;
++                let writing_mode = self.style.writing_mode;
++                let padding = pbm.padding.to_physical(writing_mode);
++                let border = pbm.border.to_physical(writing_mode);
++                let margin = pbm.margin.auto_is(Au::zero).to_physical(writing_mode);
++                let (left, right) = (
++                    padding.left + border.left + margin.left,
++                    padding.right + border.right + margin.right,
++                );
++                let (top, bottom) = (
++                    padding.top + border.top + margin.top,
++                    padding.bottom + border.bottom + margin.bottom,
++                );
++                let mut fragment = BoxFragment::new(
++                    context.base_fragment_info(),
++                    style.clone(),
++                    layout.fragments,
++                    PhysicalRect::new(
++                        PhysicalPoint::zero(),
++                        PhysicalSize::new(layout.inline_size, layout.ascent + layout.descent),
++                    ),
++                    padding,
++                    border,
++                    margin,
++                    None,
++                )
++                .with_baselines(Baselines {
++                    first: Some(layout.ascent),
++                    last: Some(layout.ascent),
++                });
++                if style
++                    .establishes_containing_block_for_absolute_descendants(fragment.base.flags)
++                {
++                    positioning_context
++                        .layout_collected_children(ctx.layout_context, &mut fragment);
++                }
++                Placed {
++                    owner: child.clone(),
++                    fragment,
++                    content_offset: PhysicalVec::new(left, top),
++                    width: layout.inline_size + left + right,
++                    ascent: layout.ascent + top,
++                    descent: layout.descent + bottom,
++                    ink_ascent: layout.ink_ascent + top,
++                    ink_descent: layout.ink_descent + bottom,
++                    italic_correction: layout.italic_correction,
++                    top_accent_attachment: layout.top_accent_attachment.map(|at| at + left),
++                }
++            },
++            None => {
++                // Another kind of box in a formula: a table (`<mtable>`), or what a
++                // page gave another `display`. It is as wide as its content.
++                let roomy = ContainingBlock {
++                    size: ContainingBlockSize {
++                        inline: Au::from_px(1 << 20),
++                        block: SizeConstraint::default(),
++                    },
++                    style: &self.style,
++                };
++                let result = context.layout_float_or_atomic_inline(
++                    ctx.layout_context,
++                    &mut positioning_context,
++                    &roomy,
++                );
++                let writing_mode = self.style.writing_mode;
++                let sums = result.pbm_sums.to_physical(writing_mode);
++                let size = result.fragment.content_rect().size;
++                let height = size.height + sums.top + sums.bottom;
++                // A table is in the middle of the line of the fraction bars; another
++                // box stands on its last line, or on its lower edge.
++                let ascent = if context.is_table() {
++                    height / 2 + constants_of(ctx.layout_context, &self.style).axis_height
++                } else {
++                    match result.baselines.last.or(result.baselines.first) {
++                        Some(baseline) => baseline + sums.top,
++                        None => height,
++                    }
++                };
++                Placed {
++                    owner: child.clone(),
++                    fragment: result.fragment,
++                    content_offset: PhysicalVec::new(sums.left, sums.top),
++                    width: size.width + sums.left + sums.right,
++                    ascent,
++                    descent: height - ascent,
++                    ink_ascent: ascent,
++                    ink_descent: height - ascent,
++                    italic_correction: Au(0),
++                    top_accent_attachment: None,
++                }
++            },
++        };
++        ctx.positioning_context.append(positioning_context);
++        placed
++    }
++
++    /// The core operator of a child with what it is like at a place, if the child is
++    /// an operator or built around one.
++    fn operator_of(
++        &self,
++        ctx: &Ctx,
++        child: &ArcRefCell<FlexLevelBox>,
++        place: Form,
++    ) -> Option<Operator> {
++        match &*child.borrow() {
++            FlexLevelBox::FlexItem(item) => item
++                .independent_formatting_context
++                .math()
++                .and_then(|math| math.core_operator())
++                .map(|operator| operator.resolve(ctx.layout_context, place)),
++            _ => None,
++        }
++    }
++
++    fn child_is_space_like(child: &ArcRefCell<FlexLevelBox>) -> bool {
++        match &*child.borrow() {
++            FlexLevelBox::FlexItem(item) => item
++                .independent_formatting_context
++                .math()
++                .is_some_and(|math| math.is_space_like()),
++            _ => true,
++        }
++    }
++
++    /// <https://w3c.github.io/mathml-core/#layout-of-mrow>
++    fn layout_row(
++        &self,
++        ctx: &mut Ctx,
++        children: &[ArcRefCell<FlexLevelBox>],
++        params: &MathParams,
++    ) -> MathLayout {
++        // Where each child stands if it is an operator: the first of several is
++        // before what it applies to, the last after, and those between are between.
++        // (Children that are like a space do not count.)
++        let significant: Vec<usize> = children
++            .iter()
++            .enumerate()
++            .filter(|(_, child)| !Self::child_is_space_like(child))
++            .map(|(index, _)| index)
++            .collect();
++        let place = |index: usize| {
++            if significant.len() > 1 && significant.first() == Some(&index) {
++                Form::Prefix
++            } else if significant.len() > 1 && significant.last() == Some(&index) {
++                Form::Postfix
++            } else {
++                Form::Infix
++            }
++        };
++        // A row that is itself built around an operator hands on what it was told,
++        // and adds no space of its own around that operator.
++        let embellished = self.core_operator().is_some();
++        let operators: Vec<Option<Operator>> = children
++            .iter()
++            .enumerate()
++            .map(|(index, child)| {
++                let place = if embellished { params.form } else { place(index) };
++                self.operator_of(ctx, child, place)
++            })
++            .collect();
++        let params_of = |index: usize, stretch: Option<Stretch>| MathParams {
++            form: if embellished { params.form } else { place(index) },
++            stretch,
++        };
++
++        // <https://w3c.github.io/mathml-core/#algorithm-for-stretching-operators-along-the-block-axis>
++        let mut placed: Vec<Option<Placed>> = children.iter().map(|_| None).collect();
++        if embellished {
++            for (index, child) in children.iter().enumerate() {
++                let stretch = operators[index].and(params.stretch);
++                placed[index] = Some(self.layout_child(ctx, child, &params_of(index, stretch)));
++            }
++        } else {
++            let stretches = |index: usize| {
++                operators[index]
++                    .is_some_and(|operator| operator.stretchy && !operator.along_the_line)
++            };
++            let (mut ascent, mut descent) = (Au(0), Au(0));
++            for (index, child) in children.iter().enumerate() {
++                if !stretches(index) {
++                    let child = self.layout_child(ctx, child, &params_of(index, None));
++                    ascent.max_assign(child.ink_ascent);
++                    descent.max_assign(child.ink_descent);
++                    placed[index] = Some(child);
++                }
++            }
++            for (index, child) in children.iter().enumerate() {
++                if stretches(index) {
++                    let stretch = Some(Stretch::Block { ascent, descent });
++                    placed[index] =
++                        Some(self.layout_child(ctx, child, &params_of(index, stretch)));
++                }
++            }
++        }
++
++        let add_space = self.kind == MathKind::Math || !embellished;
++        let mut layout = MathLayout::empty();
++        for child in placed.iter().flatten() {
++            layout.ascent.max_assign(child.ascent);
++            layout.descent.max_assign(child.descent);
++            layout.ink_ascent.max_assign(child.ink_ascent);
++            layout.ink_descent.max_assign(child.ink_descent);
++        }
++        let mut offset = Au(0);
++        let mut previous_italic_correction = Au(0);
++        for (index, child) in placed.into_iter().enumerate() {
++            let Some(child) = child else { continue };
++            let operator = operators[index];
++            let slanted = operator.is_none() && !child.italic_correction.is_zero();
++            if !slanted {
++                offset += previous_italic_correction;
++            }
++            if let Some(operator) = operator.filter(|_| add_space) {
++                offset += operator.lspace;
++            }
++            let width = child.width;
++            previous_italic_correction = if slanted { child.italic_correction } else { Au(0) };
++            child.place(offset, layout.ascent, &mut layout.fragments);
++            offset += width;
++            if let Some(operator) = operator.filter(|_| add_space) {
++                offset += operator.rspace;
++            }
++        }
++        layout.inline_size = offset + previous_italic_correction;
++        layout.italic_correction = previous_italic_correction;
++        layout
++    }
++
++    /// The text of a token as it is shown: one letter of an `<mi>` in its italic form.
++    fn shown_text(&self) -> String {
++        let text = &self.attributes.text;
++        let mut characters = text.chars();
++        if self
++            .style
++            .get_text_transform()
++            .intersects(TextTransform::MATH_AUTO) &&
++            let (Some(first), None) = (characters.next(), characters.next()) &&
++            let Some(italic) = crate::flow::inline::mathml_italics::ITALICS_MAPPINGS.get(&first)
++        {
++            return italic.to_string();
++        }
++        text.clone()
++    }
++
++    /// <https://w3c.github.io/mathml-core/#layout-of-mtext>
++    fn layout_token(&self, ctx: &mut Ctx) -> MathLayout {
++        let Some(token) = &self.token else {
++            return MathLayout::empty();
++        };
++        let constraint_space = ConstraintSpace::new(SizeConstraint::default(), &self.style, None);
++        let inline_size = token
++            .contents
++            .compute_inline_content_sizes(ctx.layout_context, &constraint_space)
++            .sizes
++            .max_content;
++        let containing_block = ContainingBlock {
++            size: ContainingBlockSize {
++                inline: inline_size,
++                block: SizeConstraint::default(),
++            },
++            style: &self.style,
++        };
++        let result = token.layout(
++            ctx.layout_context,
++            ctx.positioning_context,
++            &containing_block,
++            &LazySize::intrinsic(),
++            None,
++        );
++        let block_size = result.content_block_size;
++        let baseline = result.baselines.first.unwrap_or(block_size);
++        let mut layout = MathLayout {
++            fragments: result.fragments,
++            inline_size,
++            ascent: baseline,
++            descent: block_size - baseline,
++            ink_ascent: baseline,
++            ink_descent: block_size - baseline,
++            italic_correction: Au(0),
++            top_accent_attachment: None,
++        };
++        // Text alone: the box is that of its ink, which is what the distances in a
++        // formula are measured from, and the line that the block laid out is moved
++        // into it.
++        if !self.attributes.plain_text {
++            return layout;
++        }
++        let Some(font) = font_of(ctx.layout_context, &self.style) else {
++            return layout;
++        };
++        let text = self.shown_text();
++        let (mut ink_ascent, mut ink_descent) = (None::<Au>, None::<Au>);
++        let mut glyphs = vec![];
++        for character in text.chars().filter(|character| !character.is_whitespace()) {
++            let (ascent, descent) = match font.glyph_index(character) {
++                Some(glyph) => {
++                    glyphs.push(glyph);
++                    let (ascent, descent, _) = font.math_glyph_extent(glyph);
++                    (ascent, descent)
++                },
++                // (A character of another font: as high as the letter x, at least.)
++                None => (font.metrics().x_height, Au(0)),
++            };
++            ink_ascent = Some(ink_ascent.map_or(ascent, |most| most.max(ascent)));
++            ink_descent = Some(ink_descent.map_or(descent, |most| most.max(descent)));
++        }
++        let (Some(ink_ascent), Some(ink_descent)) = (ink_ascent, ink_descent) else {
++            return layout;
++        };
++        move_fragments(
++            &layout.fragments,
++            PhysicalSize::new(Au(0), ink_ascent - baseline),
++        );
++        layout.ascent = ink_ascent;
++        layout.descent = ink_descent;
++        layout.ink_ascent = ink_ascent;
++        layout.ink_descent = ink_descent;
++        if let [glyph] = glyphs[..] {
++            layout.italic_correction = font.math_italic_correction(glyph);
++            layout.top_accent_attachment = font.math_top_accent_attachment(glyph);
++        }
++        layout
++    }
++
++    /// A glyph in a larger form as the content of a box, moved down by `shift`.
++    fn layout_stretched(
++        &self,
++        ctx: &mut Ctx,
++        font: &FontRef,
++        stretched: &StretchedGlyph,
++        shift: Au,
++    ) -> MathLayout {
++        let ascent = stretched.ascent - shift;
++        let descent = stretched.descent + shift;
++        // (A box cannot begin below its baseline or end above it.)
++        let top = ascent.max(Au(0));
++        MathLayout {
++            fragments: vec![glyphs(
++                ctx.layout_context,
++                &self.style,
++                font,
++                stretched,
++                Au(0),
++                top - ascent,
++                stretched.ascent,
++            )],
++            inline_size: stretched.width,
++            ascent: top,
++            descent: descent.max(Au(0)),
++            ink_ascent: top,
++            ink_descent: descent.max(Au(0)),
++            italic_correction: stretched.italic_correction,
++            top_accent_attachment: None,
++        }
++    }
++
++    /// <https://w3c.github.io/mathml-core/#layout-of-operators>
++    fn layout_operator(&self, ctx: &mut Ctx, params: &MathParams) -> MathLayout {
++        let core = CoreOperator {
++            attributes: self.attributes.clone(),
++            style: self.style.clone(),
++        };
++        let operator = core.resolve(ctx.layout_context, params.form);
++        let (Some(character), Some(font)) =
++            (core.character(), font_of(ctx.layout_context, &self.style))
++        else {
++            return self.layout_token(ctx);
++        };
++        let Some(glyph) = font.glyph_index(character) else {
++            return self.layout_token(ctx);
++        };
++        let constants = font.math_constants();
++        let axis = constants.axis_height;
++
++        if operator.stretchy {
++            if operator.along_the_line {
++                let Some(Stretch::Inline(target)) = params.stretch else {
++                    return self.layout_token(ctx);
++                };
++                return match font.math_stretched_glyph(glyph, true, target) {
++                    Some(stretched) => self.layout_stretched(ctx, &font, &stretched, Au(0)),
++                    None => self.layout_token(ctx),
++                };
++            }
++            if !font.math_can_stretch(glyph, false) {
++                return self.layout_token(ctx);
++            }
++            let Some(Stretch::Block {
++                ascent: asked_ascent,
++                descent: asked_descent,
++            }) = params.stretch
++            else {
++                return self.layout_token(ctx);
++            };
++            let (mut target_ascent, mut target_descent) = (asked_ascent, asked_descent);
++            if operator.symmetric {
++                let half = (asked_ascent - axis).max(asked_descent + axis);
++                target_ascent = half + axis;
++                target_descent = half - axis;
++            }
++            // `minsize` and `maxsize`; a percentage is of the glyph as it is.
++            let (glyph_ascent, glyph_descent, _) = font.math_glyph_extent(glyph);
++            let unstretched = glyph_ascent + glyph_descent;
++            let em = em_of(&self.style);
++            let x_height = font.metrics().x_height;
++            let size_of = |length: Option<MathLength>, otherwise: Option<Au>| match length {
++                Some(MathLength::Percent(percent)) => Some(unstretched.scale_by(percent / 100.0)),
++                Some(length) => length.resolve(em, x_height),
++                None => otherwise,
++            };
++            let least = size_of(self.attributes.minsize, Some(unstretched))
++                .unwrap_or(unstretched)
++                .max(Au(0));
++            let most = size_of(self.attributes.maxsize, None).map(|most| most.max(least));
++            let target = target_ascent + target_descent;
++            if target <= Au(0) {
++                target_ascent = least / 2 + axis;
++                target_descent = least - target_ascent;
++            } else if target < least {
++                let scale = least.0 as f32 / target.0 as f32;
++                target_ascent = ((target_ascent - axis).scale_by(scale) + axis).max(Au(0));
++                target_descent = least - target_ascent;
++            } else if let Some(most) = most.filter(|most| *most < target) {
++                let scale = most.0 as f32 / target.0 as f32;
++                target_ascent = ((target_ascent - axis).scale_by(scale) + axis).max(Au(0));
++                target_descent = most - target_ascent;
++            }
++            let Some(stretched) =
++                font.math_stretched_glyph(glyph, false, target_ascent + target_descent)
++            else {
++                return self.layout_token(ctx);
++            };
++            // Its middle on the middle of what it was to cover.
++            let shift =
++                ((stretched.ascent - stretched.descent) - (target_ascent - target_descent)) / 2;
++            return self.layout_stretched(ctx, &font, &stretched, shift);
++        }
++
++        if operator.largeop && self.style.slow_clone_math_style() == MathStyle::Normal {
++            let Some(stretched) =
++                font.math_stretched_glyph(glyph, false, constants.display_operator_min_height)
++            else {
++                return self.layout_token(ctx);
++            };
++            let shift = if operator.symmetric {
++                ((stretched.ascent - stretched.descent) - axis * 2) / 2
++            } else {
++                Au(0)
++            };
++            return self.layout_stretched(ctx, &font, &stretched, shift);
++        }
++        self.layout_token(ctx)
++    }
++
++    /// The lengths of the attributes `width`, `height` and `depth`, where they are
++    /// there and no percentage.
++    fn attribute_lengths(&self, ctx: &Ctx) -> [Option<Au>; 5] {
++        let em = em_of(&self.style);
++        let x_height =
++            font_of(ctx.layout_context, &self.style).map_or(em / 2, |font| font.metrics().x_height);
++        let length = |length: Option<MathLength>| length.and_then(|l| l.resolve(em, x_height));
++        [
++            length(self.attributes.width),
++            length(self.attributes.height),
++            length(self.attributes.depth),
++            length(self.attributes.lspace),
++            length(self.attributes.voffset),
++        ]
++    }
++
++    /// <https://w3c.github.io/mathml-core/#space-mspace>
++    fn layout_space(&self, ctx: &mut Ctx) -> MathLayout {
++        let [width, height, depth, ..] = self.attribute_lengths(ctx);
++        let ascent = height.unwrap_or(Au(0)).max(Au(0));
++        let descent = depth.unwrap_or(Au(0)).max(Au(0));
++        MathLayout {
++            inline_size: width.unwrap_or(Au(0)).max(Au(0)),
++            ascent,
++            descent,
++            ink_ascent: ascent,
++            ink_descent: descent,
++            ..MathLayout::empty()
++        }
++    }
++
++    /// <https://w3c.github.io/mathml-core/#adjust-space-around-content-mpadded>
++    fn layout_padded(
++        &self,
++        ctx: &mut Ctx,
++        children: &[ArcRefCell<FlexLevelBox>],
++        params: &MathParams,
++    ) -> MathLayout {
++        let inner = self.layout_row(ctx, children, params);
++        let [width, height, depth, lspace, voffset] = self.attribute_lengths(ctx);
++        let lspace = lspace.unwrap_or(Au(0)).max(Au(0));
++        let voffset = voffset.unwrap_or(Au(0));
++        let ascent = height.map_or(inner.ascent, |height| height.max(Au(0)));
++        let descent = depth.map_or(inner.descent, |depth| depth.max(Au(0)));
++        // The inner box, its baseline `voffset` above that of this one.
++        move_fragments(
++            &inner.fragments,
++            PhysicalSize::new(lspace, ascent - voffset - inner.ascent),
++        );
++        MathLayout {
++            fragments: inner.fragments,
++            inline_size: width.map_or(inner.inline_size, |width| width.max(Au(0))),
++            ascent,
++            descent,
++            ink_ascent: ascent,
++            ink_descent: descent,
++            italic_correction: Au(0),
++            top_accent_attachment: None,
++        }
++    }
++
++    /// <https://w3c.github.io/mathml-core/#fractions-mfrac>
++    fn layout_fraction(
++        &self,
++        ctx: &mut Ctx,
++        children: &[ArcRefCell<FlexLevelBox>],
++        params: &MathParams,
++    ) -> MathLayout {
++        let constants = constants_of(ctx.layout_context, &self.style);
++        let compact = self.style.slow_clone_math_style() == MathStyle::Compact;
++        let em = em_of(&self.style);
++        let x_height =
++            font_of(ctx.layout_context, &self.style).map_or(em / 2, |font| font.metrics().x_height);
++        let thickness = match self.attributes.linethickness {
++            Some(MathLength::Percent(percent)) => {
++                constants.fraction_rule_thickness.scale_by(percent / 100.0)
++            },
++            Some(length) => length
++                .resolve(em, x_height)
++                .unwrap_or(constants.fraction_rule_thickness),
++            None => constants.fraction_rule_thickness,
++        }
++        .max(Au(0));
++
++        // The numerator is the operator if the fraction is built around one.
++        let numerator = self.layout_child(ctx, &children[0], params);
++        let denominator = self.layout_child(ctx, &children[1], &MathParams::default());
++        let axis = constants.axis_height;
++        let (numerator_shift, denominator_shift) = if thickness > Au(0) {
++            let (shift_up, gap_above, shift_down, gap_below) = if compact {
++                (
++                    constants.fraction_numerator_shift_up,
++                    constants.fraction_numerator_gap_min,
++                    constants.fraction_denominator_shift_down,
++                    constants.fraction_denominator_gap_min,
++                )
++            } else {
++                (
++                    constants.fraction_numerator_display_style_shift_up,
++                    constants.fraction_num_display_style_gap_min,
++                    constants.fraction_denominator_display_style_shift_down,
++                    constants.fraction_denom_display_style_gap_min,
++                )
++            };
++            (
++                shift_up.max(axis + thickness / 2 + gap_above + numerator.ink_descent),
++                shift_down.max(thickness / 2 + gap_below + denominator.ink_ascent - axis),
++            )
++        } else {
++            // <https://w3c.github.io/mathml-core/#fraction-with-zero-line-thickness>
++            let (mut top_shift, mut bottom_shift, gap_min) = if compact {
++                (
++                    constants.stack_top_shift_up,
++                    constants.stack_bottom_shift_down,
++                    constants.stack_gap_min,
++                )
++            } else {
++                (
++                    constants.stack_top_display_style_shift_up,
++                    constants.stack_bottom_display_style_shift_down,
++                    constants.stack_display_style_gap_min,
++                )
++            };
++            let gap = (bottom_shift - denominator.ink_ascent) + (top_shift - numerator.ink_descent);
++            let missing = gap_min - gap;
++            if missing > Au(0) {
++                top_shift += missing / 2;
++                bottom_shift += missing - missing / 2;
++            }
++            (top_shift, bottom_shift)
++        };
++
++        let inline_size = numerator.width.max(denominator.width);
++        let mut ascent = (numerator_shift + numerator.ascent).max(denominator.ascent - denominator_shift);
++        let mut descent = (numerator.descent - numerator_shift)
++            .max(denominator_shift + denominator.descent)
++            .max(Au(0));
++        if thickness > Au(0) {
++            ascent.max_assign(axis + thickness / 2);
++            descent.max_assign(thickness / 2 - axis);
++        }
++        let mut fragments = vec![];
++        let (numerator_width, denominator_width) = (numerator.width, denominator.width);
++        numerator.place(
++            (inline_size - numerator_width) / 2,
++            ascent - numerator_shift,
++            &mut fragments,
++        );
++        denominator.place(
++            (inline_size - denominator_width) / 2,
++            ascent + denominator_shift,
++            &mut fragments,
++        );
++        fragments.extend(bar(
++            ctx.layout_context,
++            &self.style,
++            Au(0),
++            ascent - axis - thickness / 2,
++            inline_size,
++            thickness,
++        ));
++        MathLayout {
++            fragments,
++            inline_size,
++            ascent,
++            descent,
++            ink_ascent: ascent,
++            ink_descent: descent,
++            italic_correction: Au(0),
++            top_accent_attachment: None,
++        }
++    }
++
++    /// <https://w3c.github.io/mathml-core/#radicals-msqrt-mroot>: `children` are what
++    /// is under the root sign, `index` what is written in its crook.
++    fn layout_radical(
++        &self,
++        ctx: &mut Ctx,
++        children: &[ArcRefCell<FlexLevelBox>],
++        index: Option<&ArcRefCell<FlexLevelBox>>,
++    ) -> MathLayout {
++        let constants = constants_of(ctx.layout_context, &self.style);
++        let compact = self.style.slow_clone_math_style() == MathStyle::Compact;
++        let gap = if compact {
++            constants.radical_vertical_gap
++        } else {
++            constants.radical_display_style_vertical_gap
++        };
++        let thickness = constants.radical_rule_thickness;
++        let extra = constants.radical_extra_ascender;
++
++        // What is under the sign: the content of `<msqrt>` as a row, the first child
++        // of `<mroot>` as it is.
++        enum Base {
++            Row(MathLayout),
++            Child(Placed),
++        }
++        let base = match index {
++            None => Base::Row(self.layout_row(ctx, children, &MathParams::default())),
++            Some(_) => Base::Child(self.layout_child(ctx, &children[0], &MathParams::default())),
++        };
++        let (base_ascent, base_descent, base_ink_ascent, base_ink_descent, base_width) =
++            match &base {
++                Base::Row(row) => (
++                    row.ascent,
++                    row.descent,
++                    row.ink_ascent,
++                    row.ink_descent,
++                    row.inline_size,
++                ),
++                Base::Child(child) => (
++                    child.ascent,
++                    child.descent,
++                    child.ink_ascent,
++                    child.ink_descent,
++                    child.width,
++                ),
++            };
++
++        // The sign, as high as the bar's thickness, the gap and the ink under it.
++        let font = font_of(ctx.layout_context, &self.style);
++        let target = thickness + gap + base_ink_ascent + base_ink_descent;
++        let sign = font.as_ref().and_then(|font| {
++            let glyph = font.glyph_index('\u{221A}')?;
++            let stretched = font.math_stretched_glyph(glyph, false, target).or_else(|| {
++                let (ascent, descent, width) = font.math_glyph_extent(glyph);
++                Some(StretchedGlyph {
++                    glyphs: vec![(glyph, Au(0), Au(0))],
++                    width,
++                    ascent,
++                    descent,
++                    italic_correction: Au(0),
++                })
++            })?;
++            Some((font, stretched))
++        });
++        let (sign_width, sign_height) = sign
++            .as_ref()
++            .map_or((Au(0), Au(0)), |(_, sign)| (sign.width, sign.ascent + sign.descent));
++
++        let ascent = base_ascent.max(base_ink_ascent + gap + thickness + extra);
++        let descent = base_descent.max(sign_height + extra - ascent);
++        let bar_top = extra;
++        let mut fragments = vec![];
++        match base {
++            Base::Row(mut row) => {
++                move_fragments(
++                    &row.fragments,
++                    PhysicalSize::new(sign_width, ascent - base_ascent),
++                );
++                fragments.append(&mut row.fragments);
++            },
++            Base::Child(child) => child.place(sign_width, ascent, &mut fragments),
++        }
++        fragments.extend(bar(
++            ctx.layout_context,
++            &self.style,
++            sign_width,
++            bar_top,
++            base_width,
++            thickness,
++        ));
++        if let Some((font, sign)) = &sign {
++            // The top of the sign at the top of the bar.
++            fragments.push(glyphs(
++                ctx.layout_context,
++                &self.style,
++                font,
++                sign,
++                Au(0),
++                bar_top,
++                sign.ascent,
++            ));
++        }
++        let mut layout = MathLayout {
++            fragments,
++            inline_size: sign_width + base_width,
++            ascent,
++            descent,
++            ink_ascent: ascent,
++            ink_descent: descent,
++            italic_correction: Au(0),
++            top_accent_attachment: None,
++        };
++        let Some(index) = index else {
++            return layout;
++        };
++
++        // <https://w3c.github.io/mathml-core/#root-with-index>
++        let index = self.layout_child(ctx, index, &MathParams::default());
++        let before = constants.radical_kern_before_degree.max(Au(0));
++        let after = constants.radical_kern_after_degree.max(-index.width);
++        let raise = (layout.ascent + layout.descent)
++            .scale_by(constants.radical_degree_bottom_raise_percent);
++        // The lower edge of the index is `raise` above the lower edge of the root.
++        let index_baseline_up = raise + index.descent - layout.descent;
++        let new_ascent = layout.ascent.max(index_baseline_up + index.ascent);
++        let shift = PhysicalSize::new(before + index.width + after, new_ascent - layout.ascent);
++        move_fragments(&layout.fragments, shift);
++        index.place(before, new_ascent - index_baseline_up, &mut layout.fragments);
++        layout.inline_size += shift.width;
++        layout.ascent = new_ascent;
++        layout.ink_ascent = new_ascent;
++        layout
++    }
++
++    /// Whether the children of an `<mmultiscripts>` are a base, pairs of scripts after
++    /// it, and at most one `<mprescripts>` with pairs of scripts before it.
++    fn multiscripts_are_valid(&self, children: &[ArcRefCell<FlexLevelBox>]) -> bool {
++        let Some((base, scripts)) = children.split_first() else {
++            return false;
++        };
++        if Self::is_prescripts(base) {
++            return false;
++        }
++        let marks: Vec<usize> = scripts
++            .iter()
++            .enumerate()
++            .filter(|(_, child)| Self::is_prescripts(child))
++            .map(|(index, _)| index)
++            .collect();
++        match marks[..] {
++            [] => scripts.len() % 2 == 0,
++            [mark] => mark % 2 == 0 && (scripts.len() - mark - 1) % 2 == 0,
++            _ => false,
++        }
++    }
++
++    fn is_prescripts(child: &ArcRefCell<FlexLevelBox>) -> bool {
++        match &*child.borrow() {
++            FlexLevelBox::FlexItem(item) => item
++                .independent_formatting_context
++                .math()
++                .is_some_and(|math| math.kind == MathKind::Prescripts),
++            _ => false,
++        }
++    }
++
++    /// <https://w3c.github.io/mathml-core/#subscripts-and-superscripts-msub-msup-msubsup>
++    /// and <https://w3c.github.io/mathml-core/#prescripts-and-tensor-indices-mmultiscripts>:
++    /// a base with pairs of a subscript and a superscript after it, and before it.
++    /// (Also the limits of an operator where they are set as scripts.)
++    fn layout_scripts(
++        &self,
++        ctx: &mut Ctx,
++        children: &[ArcRefCell<FlexLevelBox>],
++        params: &MathParams,
++    ) -> MathLayout {
++        let constants = constants_of(ctx.layout_context, &self.style);
++        let largeop = self
++            .operator_of(ctx, &children[0], params.form)
++            .is_some_and(|operator| operator.largeop);
++        let base = self.layout_child(ctx, &children[0], params);
++        // The pairs after and before the base; a script that is not there is none.
++        let script = |ctx: &mut Ctx, child: &ArcRefCell<FlexLevelBox>| {
++            Some(self.layout_child(
++                ctx,
++                child,
++                &MathParams {
++                    form: Form::Postfix,
++                    stretch: None,
++                },
++            ))
++        };
++        let mut after: Vec<(Option<Placed>, Option<Placed>)> = vec![];
++        let mut before: Vec<(Option<Placed>, Option<Placed>)> = vec![];
++        let mut prescripts_mark = None;
++        match self.kind {
++            MathKind::Sub | MathKind::Under => after.push((script(ctx, &children[1]), None)),
++            MathKind::Sup | MathKind::Over => after.push((None, script(ctx, &children[1]))),
++            MathKind::SubSup | MathKind::UnderOver => {
++                after.push((script(ctx, &children[1]), script(ctx, &children[2])))
++            },
++            _ => {
++                let mut pairs = &mut after;
++                let mut rest = children[1..].iter();
++                while let Some(first) = rest.next() {
++                    if Self::is_prescripts(first) {
++                        prescripts_mark = Some(self.layout_child(ctx, first, &MathParams::default()));
++                        pairs = &mut before;
++                        continue;
++                    }
++                    let Some(second) = rest.next() else { break };
++                    pairs.push((script(ctx, first), script(ctx, second)));
++                }
++            },
++        }
++
++        // How far the scripts are from the baseline: the most that any pair asks for.
++        let cramped = self.style.slow_clone_math_shift() == MathShift::Compact;
++        let (mut sub_shift, mut super_shift) = (Au(0), Au(0));
++        for (subscript, superscript) in after.iter().chain(before.iter()) {
++            let mut sub = subscript.as_ref().map(|subscript| {
++                constants
++                    .subscript_shift_down
++                    .max(subscript.ink_ascent - constants.subscript_top_max)
++                    .max(constants.subscript_baseline_drop_min + base.ink_descent)
++            });
++            let mut sup = superscript.as_ref().map(|superscript| {
++                let shift_up = if cramped {
++                    constants.superscript_shift_up_cramped
++                } else {
++                    constants.superscript_shift_up
++                };
++                shift_up
++                    .max(constants.superscript_bottom_min + superscript.ink_descent)
++                    .max(base.ink_ascent - constants.superscript_baseline_drop_max)
++            });
++            if let (Some(sub), Some(sup), Some(subscript), Some(superscript)) =
++                (sub.as_mut(), sup.as_mut(), subscript, superscript)
++            {
++                // Both: not nearer to one another than the font asks.
++                let gap = |sub: Au, sup: Au| {
++                    (sub - subscript.ink_ascent) + (sup - superscript.ink_descent)
++                };
++                let min = constants.sub_superscript_gap_min;
++                if gap(*sub, *sup) < min {
++                    let raise = constants.superscript_bottom_max_with_subscript -
++                        (*sup - superscript.ink_descent);
++                    if raise > Au(0) {
++                        *sup += raise.min(min - gap(*sub, *sup));
++                    }
++                    let missing = min - gap(*sub, *sup);
++                    if missing > Au(0) {
++                        *sub += missing;
++                    }
++                }
++            }
++            sub_shift.max_assign(sub.unwrap_or(Au(0)));
++            super_shift.max_assign(sup.unwrap_or(Au(0)));
++        }
++
++        let mut ascent = base.ascent;
++        let mut descent = base.descent;
++        let (mut ink_ascent, mut ink_descent) = (base.ink_ascent, base.ink_descent);
++        if let Some(mark) = &prescripts_mark {
++            ascent.max_assign(mark.ascent);
++            descent.max_assign(mark.descent);
++        }
++        for (subscript, superscript) in after.iter().chain(before.iter()) {
++            if let Some(subscript) = subscript {
++                ascent.max_assign(subscript.ascent - sub_shift);
++                descent.max_assign(subscript.descent + sub_shift);
++                ink_ascent.max_assign(subscript.ink_ascent - sub_shift);
++                ink_descent.max_assign(subscript.ink_descent + sub_shift);
++            }
++            if let Some(superscript) = superscript {
++                ascent.max_assign(superscript.ascent + super_shift);
++                descent.max_assign(superscript.descent - super_shift);
++                ink_ascent.max_assign(superscript.ink_ascent + super_shift);
++                ink_descent.max_assign(superscript.ink_descent - super_shift);
++            }
++        }
++
++        // A superscript is moved right by how much the base leans; with a large
++        // operator, the subscript is moved left by it instead.
++        let (italic, largeop_italic) = if largeop {
++            (Au(0), base.italic_correction)
++        } else {
++            (base.italic_correction, Au(0))
++        };
++        let space = constants.space_after_script;
++        let width_of = |script: &Option<Placed>| script.as_ref().map_or(Au(0), |s| s.width);
++        let mut fragments = vec![];
++        let mut offset = Au(0);
++        for (subscript, superscript) in before {
++            offset += space;
++            let pair_width = width_of(&subscript).max(width_of(&superscript));
++            if let Some(subscript) = subscript {
++                let x = offset + pair_width - subscript.width;
++                subscript.place(x, ascent + sub_shift, &mut fragments);
++            }
++            if let Some(superscript) = superscript {
++                let x = offset + pair_width - superscript.width;
++                superscript.place(x, ascent - super_shift, &mut fragments);
++            }
++            offset += pair_width;
++        }
++        let base_width = base.width;
++        base.place(offset, ascent, &mut fragments);
++        if let Some(mark) = prescripts_mark {
++            mark.place(offset, ascent, &mut fragments);
++        }
++        offset += base_width;
++        let mut inline_size = offset;
++        for (subscript, superscript) in after {
++            let pair_width = width_of(&subscript).max(width_of(&superscript));
++            if let Some(subscript) = subscript {
++                inline_size.max_assign(offset - largeop_italic + subscript.width + space);
++                subscript.place(offset - largeop_italic, ascent + sub_shift, &mut fragments);
++            }
++            if let Some(superscript) = superscript {
++                inline_size.max_assign(offset + italic + superscript.width + space);
++                superscript.place(offset + italic, ascent - super_shift, &mut fragments);
++            }
++            offset += pair_width + space;
++        }
++        MathLayout {
++            fragments,
++            inline_size,
++            ascent,
++            descent,
++            ink_ascent,
++            ink_descent,
++            italic_correction: Au(0),
++            top_accent_attachment: None,
++        }
++    }
++
++    /// <https://w3c.github.io/mathml-core/#underscripts-and-overscripts-munder-mover-munderover>
++    fn layout_limits(
++        &self,
++        ctx: &mut Ctx,
++        children: &[ArcRefCell<FlexLevelBox>],
++        params: &MathParams,
++    ) -> MathLayout {
++        let constants = constants_of(ctx.layout_context, &self.style);
++        let base_operator = self.operator_of(ctx, &children[0], params.form);
++        // In a formula within a line, the limits of an operator that allows it are set
++        // beside it.
++        if self.style.slow_clone_math_style() == MathStyle::Compact &&
++            base_operator.is_some_and(|operator| operator.movablelimits)
++        {
++            return self.layout_scripts(ctx, children, params);
++        }
++        let (under_child, over_child) = match self.kind {
++            MathKind::Under => (Some(&children[1]), None),
++            MathKind::Over => (None, Some(&children[1])),
++            _ => (Some(&children[1]), Some(&children[2])),
++        };
++
++        // <https://w3c.github.io/mathml-core/#algorithm-for-stretching-operators-along-the-inline-axis>:
++        // a child that stretches along the line (a brace, an arrow) is made as wide as
++        // the widest of the others.
++        let script_params = MathParams {
++            form: Form::Postfix,
++            stretch: None,
++        };
++        let stretches = |operator: Option<Operator>| {
++            operator.is_some_and(|operator| operator.stretchy && operator.along_the_line)
++        };
++        let all: Vec<(&ArcRefCell<FlexLevelBox>, MathParams, bool)> =
++            std::iter::once((&children[0], *params, stretches(base_operator)))
++                .chain(under_child.into_iter().chain(over_child).map(|child| {
++                    let operator = self.operator_of(ctx, child, Form::Postfix);
++                    (child, script_params, stretches(operator))
++                }))
++                .collect();
++        let mut laid_out: Vec<Option<Placed>> = all.iter().map(|_| None).collect();
++        let mut widest = Au(0);
++        for (index, (child, child_params, stretched)) in all.iter().enumerate() {
++            if !*stretched || (index == 0 && params.stretch.is_some()) {
++                let placed = self.layout_child(ctx, child, child_params);
++                widest.max_assign(placed.width);
++                laid_out[index] = Some(placed);
++            }
++        }
++        for (index, (child, child_params, _)) in all.iter().enumerate() {
++            if laid_out[index].is_none() {
++                let stretched_params = MathParams {
++                    form: child_params.form,
++                    stretch: Some(Stretch::Inline(widest)),
++                };
++                laid_out[index] = Some(self.layout_child(ctx, child, &stretched_params));
++            }
++        }
++        let mut laid_out = laid_out.into_iter().map(Option::unwrap);
++        let base = laid_out.next().unwrap();
++        let under = under_child.and_then(|_| laid_out.next());
++        let over = over_child.and_then(|_| laid_out.next());
++
++        let largeop = base_operator.is_some_and(|operator| operator.largeop);
++        let stretchy_base = stretches(base_operator);
++        let largeop_italic = if largeop { base.italic_correction } else { Au(0) };
++
++        // Along the line, about the middle of the base.
++        let mut rightmost = base.width / 2;
++        let mut leftmost = -base.width / 2;
++        if let Some(under) = &under {
++            rightmost.max_assign(under.width / 2 - largeop_italic / 2);
++            leftmost.min_assign(-under.width / 2 - largeop_italic / 2);
++        }
++        if let Some(over) = &over {
++            let attachment = over.top_accent();
++            rightmost.max_assign(over.width - attachment + largeop_italic / 2);
++            leftmost.min_assign(-attachment + largeop_italic / 2);
++        }
++        let inline_size = rightmost - leftmost;
++
++        // Across it.
++        let mut ascent = base.ascent;
++        let mut descent = base.descent;
++        let mut under_baseline = Au(0);
++        let mut over_baseline = Au(0);
++        if let Some(under) = &under {
++            let (shift, extra) = if largeop {
++                (
++                    constants
++                        .lower_limit_baseline_drop_min
++                        .max(constants.lower_limit_gap_min + under.ascent),
++                    Au(0),
++                )
++            } else if stretchy_base {
++                (
++                    constants
++                        .stretch_stack_bottom_shift_down
++                        .max(constants.stretch_stack_gap_above_min + under.ascent),
++                    Au(0),
++                )
++            } else {
++                let gap = if self.attributes.accentunder {
++                    Au(0)
++                } else {
++                    constants.underbar_vertical_gap
++                };
++                (gap + under.ascent, constants.underbar_extra_descender)
++            };
++            // (Below the baseline of the base.)
++            under_baseline = base.ink_descent + shift;
++            descent.max_assign(under_baseline + under.descent + extra);
++        }
++        if let Some(over) = &over {
++            let (shift, extra) = if largeop {
++                (
++                    constants
++                        .upper_limit_baseline_rise_min
++                        .max(constants.upper_limit_gap_min + over.descent),
++                    Au(0),
++                )
++            } else if stretchy_base {
++                (
++                    constants
++                        .stretch_stack_top_shift_up
++                        .max(constants.stretch_stack_gap_below_min + over.descent),
++                    Au(0),
++                )
++            } else {
++                let gap = if self.attributes.accent {
++                    // An accent sits at least as high as the font's accents are made
++                    // for, and no nearer to a higher base.
++                    (constants.accent_base_height - base.ink_ascent).max(Au(0))
++                } else {
++                    constants.overbar_vertical_gap
++                };
++                (gap + over.descent, constants.overbar_extra_ascender)
++            };
++            // (Above the baseline of the base.)
++            over_baseline = base.ink_ascent + shift;
++            ascent.max_assign(over_baseline + over.ascent + extra);
++        }
++
++        let mut fragments = vec![];
++        let base_width = base.width;
++        base.place(-leftmost - base_width / 2, ascent, &mut fragments);
++        if let Some(under) = under {
++            let x = -leftmost - under.width / 2 - largeop_italic / 2;
++            under.place(x, ascent + under_baseline, &mut fragments);
++        }
++        if let Some(over) = over {
++            let x = -leftmost - over.top_accent() + largeop_italic / 2;
++            over.place(x, ascent - over_baseline, &mut fragments);
++        }
++        MathLayout {
++            fragments,
++            inline_size,
++            ascent,
++            descent,
++            ink_ascent: ascent,
++            ink_descent: descent,
++            italic_correction: Au(0),
++            top_accent_attachment: None,
++        }
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/mathml/mod.rs b/servo-layout/mathml/mod.rs
+--- a/servo-layout/mathml/mod.rs
++++ b/servo-layout/mathml/mod.rs
+@@ -0,0 +1,435 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The layout of formulas: MathML Core (<https://w3c.github.io/mathml-core/>).
++//!
++//! Servo had the elements of MathML and their italic letters, and laid a formula out
++//! as a line of text: a fraction was its numerator followed by its denominator. Here
++//! an element with `display: math` (which the style sheet for MathML,
++//! `stylesheets/mathml.css`, gives all of them but those of a table) is laid out as
++//! its tag name says: a row, a fraction, a root, a base with scripts beside it or
++//! with limits under and over it, a space, a padded box. The distances are the math
++//! font's own (its OpenType MATH table, `fonts::MathConstants`), and so are the
++//! larger forms of a glyph that a fence or a root sign grows by.
++//!
++//! How it sits in the layout: a box with `display: math` is an independent formatting
++//! context of its own kind ([`MathContainer`]). Its children are held as the items of
++//! a flex container are (each an independent formatting context; text between them is
++//! wrapped in a box). A parent in a formula lays its children out through
++//! [`MathContainer::layout_math`], which also says what the generic way cannot: how
++//! far the content reaches above and below its baseline in ink, how much it leans,
++//! and, down the tree, the size an operator is to be stretched to. A token (`<mi>`,
++//! `<mn>`, `<mo>`, `<mtext>`, `<ms>`) holds its text as a block of one line.
++//!
++//! Not done: right-to-left formulas (they are laid out left to right), the sizes a
++//! page sets with `width` and `height` on an element of a formula (but for `<mspace>`
++//! and `<mpadded>`, whose attributes are read), `calc()` in the lengths of attributes,
++//! and `columnspan` of `<mtd>`. Text selection does not see a stretched operator.
++
++mod layout;
++mod operator_dictionary;
++
++use app_units::Au;
++use web_atoms::{LocalName, ns};
++use layout_api::{LayoutElement, LayoutNode, LayoutNodeType};
++use malloc_size_of_derive::MallocSizeOf;
++use servo_arc::Arc as ServoArc;
++use style::properties::ComputedValues;
++
++pub(crate) use self::layout::MathGlyphs;
++pub(crate) use self::operator_dictionary::Form;
++use crate::PropagatedBoxTreeData;
++use crate::cell::ArcRefCell;
++use crate::construct_modern::{ModernContainerBuilder, ModernItemKind};
++use crate::context::LayoutContext;
++use crate::dom::{LayoutBox, WeakLayoutBox};
++use crate::dom_traversal::{NodeAndStyleInfo, NonReplacedContents};
++use crate::flexbox::FlexLevelBox;
++use crate::flow::BlockFormattingContext;
++use crate::positioned::AbsolutelyPositionedBox;
++
++/// What a MathML element is laid out as: by its tag name.
++#[derive(Clone, Copy, Debug, Eq, MallocSizeOf, PartialEq)]
++pub(crate) enum MathKind {
++    /// `<math>`.
++    Math,
++    /// `<mrow>` and what is laid out as one: `<mstyle>`, `<merror>`, `<mphantom>`,
++    /// `<semantics>`, `<maction>`, `<mprescripts>` and unknown elements; also the row
++    /// that is made for the content of an `<mtd>`.
++    Row,
++    /// `<mprescripts>`: a row, and a mark among the children of `<mmultiscripts>`.
++    Prescripts,
++    /// `<mi>`, `<mn>`, `<ms>`: text.
++    Token,
++    /// `<mtext>`: text that is like a space to the operators around it.
++    Text,
++    /// `<mo>`.
++    Operator,
++    /// `<mspace>`.
++    Space,
++    /// `<mfrac>`.
++    Fraction,
++    /// `<msqrt>`.
++    Sqrt,
++    /// `<mroot>`.
++    Root,
++    /// `<msub>`, `<msup>`, `<msubsup>`.
++    Sub,
++    Sup,
++    SubSup,
++    /// `<munder>`, `<mover>`, `<munderover>`.
++    Under,
++    Over,
++    UnderOver,
++    /// `<mmultiscripts>`.
++    Multiscripts,
++    /// `<mpadded>`.
++    Padded,
++}
++
++impl MathKind {
++    fn of(name: &str) -> Self {
++        match name {
++            "math" => Self::Math,
++            "mprescripts" => Self::Prescripts,
++            "mi" | "mn" | "ms" => Self::Token,
++            "mtext" => Self::Text,
++            "mo" => Self::Operator,
++            "mspace" => Self::Space,
++            "mfrac" => Self::Fraction,
++            "msqrt" => Self::Sqrt,
++            "mroot" => Self::Root,
++            "msub" => Self::Sub,
++            "msup" => Self::Sup,
++            "msubsup" => Self::SubSup,
++            "munder" => Self::Under,
++            "mover" => Self::Over,
++            "munderover" => Self::UnderOver,
++            "mmultiscripts" => Self::Multiscripts,
++            "mpadded" => Self::Padded,
++            _ => Self::Row,
++        }
++    }
++
++    fn is_token(self) -> bool {
++        matches!(self, Self::Token | Self::Text | Self::Operator)
++    }
++
++    /// <https://w3c.github.io/mathml-core/#dfn-grouping-elements>, and the two that
++    /// count as one for where an operator stands.
++    fn is_grouping(self) -> bool {
++        matches!(
++            self,
++            Self::Math | Self::Row | Self::Prescripts | Self::Padded | Self::Sqrt
++        )
++    }
++
++    /// <https://w3c.github.io/mathml-core/#dfn-scripted-elements>
++    fn is_scripted(self) -> bool {
++        matches!(
++            self,
++            Self::Sub |
++                Self::Sup |
++                Self::SubSup |
++                Self::Under |
++                Self::Over |
++                Self::UnderOver |
++                Self::Multiscripts
++        )
++    }
++}
++
++/// A length of an attribute (`linethickness="2px"`, `lspace="0.5em"`): a number and a
++/// unit, or a percentage.
++#[derive(Clone, Copy, Debug, MallocSizeOf, PartialEq)]
++pub(crate) enum MathLength {
++    Px(f32),
++    Em(f32),
++    Ex(f32),
++    Percent(f32),
++}
++
++impl MathLength {
++    fn parse(value: &str) -> Option<Self> {
++        let value = value.trim();
++        let split = value
++            .char_indices()
++            .find(|(_, character)| {
++                !(character.is_ascii_digit() || matches!(character, '.' | '-' | '+' | 'e' | 'E'))
++            })
++            .map_or(value.len(), |(index, _)| index);
++        // (`1e` of `1em` is no exponent.)
++        let (number, unit) = match value[..split].strip_suffix(['e', 'E']) {
++            Some(number) if value[split..].starts_with(['m', 'x', 'M', 'X']) => {
++                (number, &value[split - 1..])
++            },
++            _ => value.split_at(split),
++        };
++        let number: f32 = number.parse().ok()?;
++        if !number.is_finite() {
++            return None;
++        }
++        Some(match unit.to_ascii_lowercase().as_str() {
++            "" if number == 0.0 => Self::Px(0.0),
++            "px" => Self::Px(number),
++            "em" => Self::Em(number),
++            "ex" => Self::Ex(number),
++            "ch" => Self::Em(number * 0.5),
++            "pt" => Self::Px(number * 96.0 / 72.0),
++            "pc" => Self::Px(number * 16.0),
++            "in" => Self::Px(number * 96.0),
++            "cm" => Self::Px(number * 96.0 / 2.54),
++            "mm" => Self::Px(number * 96.0 / 25.4),
++            "q" => Self::Px(number * 96.0 / 101.6),
++            "%" => Self::Percent(number),
++            _ => return None,
++        })
++    }
++
++    /// The length in a font of this size; none for a percentage.
++    pub(crate) fn resolve(self, em: Au, x_height: Au) -> Option<Au> {
++        Some(match self {
++            Self::Px(px) => Au::from_f32_px(px),
++            Self::Em(ems) => em.scale_by(ems),
++            Self::Ex(exes) => x_height.scale_by(exes),
++            Self::Percent(_) => return None,
++        })
++    }
++}
++
++/// What the attributes of an element say that its layout asks for.
++#[derive(Clone, Debug, Default, MallocSizeOf)]
++pub(crate) struct MathAttributes {
++    /// The text of a token, its white space collapsed.
++    pub text: String,
++    /// Whether a token holds nothing but text.
++    pub plain_text: bool,
++    // `<mo>`
++    #[ignore_malloc_size_of = "a keyword"]
++    pub form: Option<Form>,
++    pub stretchy: Option<bool>,
++    pub symmetric: Option<bool>,
++    pub largeop: Option<bool>,
++    pub movablelimits: Option<bool>,
++    pub lspace: Option<MathLength>,
++    pub rspace: Option<MathLength>,
++    pub minsize: Option<MathLength>,
++    pub maxsize: Option<MathLength>,
++    // `<mfrac>`
++    pub linethickness: Option<MathLength>,
++    // `<mspace>`, `<mpadded>`
++    pub width: Option<MathLength>,
++    pub height: Option<MathLength>,
++    pub depth: Option<MathLength>,
++    pub voffset: Option<MathLength>,
++    // `<munder>`, `<mover>`, `<munderover>`
++    pub accent: bool,
++    pub accentunder: bool,
++}
++
++#[derive(Debug, MallocSizeOf)]
++pub(crate) struct MathContainer {
++    pub(crate) kind: MathKind,
++    /// The children of an element that is no token: each a box of its own.
++    pub(crate) children: Vec<ArcRefCell<FlexLevelBox>>,
++    /// The text of a token, as a block.
++    pub(crate) token: Option<BlockFormattingContext>,
++    pub(crate) style: ServoArc<ComputedValues>,
++    pub(crate) attributes: MathAttributes,
++}
++
++impl MathContainer {
++    /// The box of an element with `display: math`.
++    pub(crate) fn construct(
++        context: &LayoutContext,
++        info: &NodeAndStyleInfo<'_>,
++        contents: NonReplacedContents,
++        propagated_data: PropagatedBoxTreeData,
++    ) -> Self {
++        let element = info
++            .node
++            .as_element()
++            .filter(|_| info.pseudo_element_chain().is_empty());
++        let kind = element.map_or(MathKind::Row, |element| MathKind::of(element.local_name()));
++        let mut attributes = MathAttributes::default();
++        if let Some(element) = element {
++            let attribute = |name: &str| {
++                element
++                    .attribute_as_str(&ns!(), &LocalName::from(name))
++                    .map(str::trim)
++            };
++            let boolean = |name: &str| match attribute(name) {
++                Some(value) if value.eq_ignore_ascii_case("true") => Some(true),
++                Some(value) if value.eq_ignore_ascii_case("false") => Some(false),
++                _ => None,
++            };
++            let length = |name: &str| attribute(name).and_then(MathLength::parse);
++            match kind {
++                MathKind::Operator => {
++                    attributes.form = attribute("form").and_then(|form| {
++                        Some(match form.to_ascii_lowercase().as_str() {
++                            "infix" => Form::Infix,
++                            "prefix" => Form::Prefix,
++                            "postfix" => Form::Postfix,
++                            _ => return None,
++                        })
++                    });
++                    attributes.stretchy = boolean("stretchy");
++                    attributes.symmetric = boolean("symmetric");
++                    attributes.largeop = boolean("largeop");
++                    attributes.movablelimits = boolean("movablelimits");
++                    attributes.lspace = length("lspace");
++                    attributes.rspace = length("rspace");
++                    attributes.minsize = length("minsize");
++                    attributes.maxsize = length("maxsize");
++                },
++                MathKind::Fraction => attributes.linethickness = length("linethickness"),
++                MathKind::Space | MathKind::Padded => {
++                    attributes.width = length("width");
++                    attributes.height = length("height");
++                    attributes.depth = length("depth");
++                    attributes.lspace = length("lspace");
++                    attributes.voffset = length("voffset");
++                },
++                MathKind::Under | MathKind::Over | MathKind::UnderOver => {
++                    attributes.accent = boolean("accent") == Some(true);
++                    attributes.accentunder = boolean("accentunder") == Some(true);
++                },
++                _ => {},
++            }
++        }
++
++        if kind.is_token() {
++            // The text, as the white space of MathML is: collapsed, and none at the ends.
++            let mut text = String::new();
++            attributes.plain_text = true;
++            for child in info.node.dom_children() {
++                if child.type_id() == Some(LayoutNodeType::Text) {
++                    text.push_str(&child.text_content());
++                } else {
++                    attributes.plain_text = false;
++                }
++            }
++            attributes.text = text.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
++            return Self {
++                kind,
++                children: vec![],
++                token: Some(BlockFormattingContext::construct(
++                    context,
++                    info,
++                    contents,
++                    propagated_data,
++                    false, /* is_list_item */
++                )),
++                style: info.style.clone(),
++                attributes,
++            };
++        }
++        if kind == MathKind::Space {
++            // (Its content, if it has any, is not shown.)
++            return Self {
++                kind,
++                children: vec![],
++                token: None,
++                style: info.style.clone(),
++                attributes,
++            };
++        }
++        Self {
++            kind,
++            children: Self::construct_children(context, info, contents, propagated_data),
++            token: None,
++            style: info.style.clone(),
++            attributes,
++        }
++    }
++
++    /// Whether this is an `<mtd>`: a cell of a table, whose content is a row of a
++    /// formula.
++    pub(crate) fn is_cell_of_a_formula(info: &NodeAndStyleInfo<'_>) -> bool {
++        info.pseudo_element_chain().is_empty() &&
++            info.node.as_element().is_some_and(|element| {
++                // (No element of HTML has this name.)
++                **element.local_name() == *"mtd" && !element.is_html_element_in_html_document()
++            })
++    }
++
++    /// The row that is made for what is in an `<mtd>`
++    /// (<https://w3c.github.io/mathml-core/#anonymous-mrow-boxes>).
++    pub(crate) fn construct_anonymous_row(
++        context: &LayoutContext,
++        info: &NodeAndStyleInfo<'_>,
++        contents: NonReplacedContents,
++        propagated_data: PropagatedBoxTreeData,
++    ) -> Self {
++        Self {
++            kind: MathKind::Row,
++            children: Self::construct_children(context, info, contents, propagated_data),
++            token: None,
++            style: info.style.clone(),
++            attributes: MathAttributes::default(),
++        }
++    }
++
++    /// (The children are held as the items of a flex container are: what the box
++    /// tree knows of those holds for these.)
++    fn construct_children(
++        context: &LayoutContext,
++        info: &NodeAndStyleInfo<'_>,
++        contents: NonReplacedContents,
++        propagated_data: PropagatedBoxTreeData,
++    ) -> Vec<ArcRefCell<FlexLevelBox>> {
++        let mut builder = ModernContainerBuilder::new(context, info, propagated_data);
++        contents.traverse(context, info, &mut builder);
++        builder
++            .finish()
++            .into_iter()
++            .map(|item| {
++                let child = match item.kind {
++                    ModernItemKind::InFlow(independent_formatting_context) => ArcRefCell::new(
++                        FlexLevelBox::new_item(independent_formatting_context),
++                    ),
++                    ModernItemKind::OutOfFlow(independent_formatting_context) => {
++                        ArcRefCell::new(FlexLevelBox::OutOfFlowAbsolutelyPositionedBox(
++                            ArcRefCell::new(AbsolutelyPositionedBox::new(
++                                independent_formatting_context,
++                            )),
++                        ))
++                    },
++                    ModernItemKind::ReusedBox(layout_box) => match layout_box {
++                        LayoutBox::FlexLevel(flex_level_box) => flex_level_box,
++                        _ => unreachable!("A child of a formula is held as a flex item is"),
++                    },
++                };
++                item.box_slot.set(LayoutBox::FlexLevel(child.clone()));
++                child
++            })
++            .collect()
++    }
++
++    pub(crate) fn repair_style(&mut self, new_style: &ServoArc<ComputedValues>) {
++        self.style = new_style.clone();
++    }
++
++    pub(crate) fn subtree_size(&self) -> usize {
++        self.children
++            .iter()
++            .map(|child| child.borrow().with_base(|base| base.subtree_size()))
++            .sum::<usize>() +
++            self.token
++                .as_ref()
++                .map_or(0, |token| token.contents.subtree_size())
++    }
++
++    pub(crate) fn attached_to_tree(&self, layout_box: WeakLayoutBox) {
++        for child in &self.children {
++            child.borrow_mut().with_base_mut(|base| {
++                base.parent_box.replace(layout_box.clone());
++            });
++        }
++        if let Some(token) = &self.token {
++            token.attached_to_tree(layout_box);
++        }
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/mathml/operator_dictionary.rs b/servo-layout/mathml/operator_dictionary.rs
+--- a/servo-layout/mathml/operator_dictionary.rs
++++ b/servo-layout/mathml/operator_dictionary.rs
+@@ -0,0 +1,282 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The operator dictionary of MathML Core
++//! (<https://w3c.github.io/mathml-core/#operator-dictionary>): what an `<mo>` is like
++//! by its text and its place, when its attributes do not say. The tables are those
++//! of the standard's appendix B.1, made from its text by a script (the ranges of
++//! figure 25, the list of the characters that stretch along the line).
++
++/// Where an operator stands: `form`.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(crate) enum Form {
++    Infix,
++    Prefix,
++    Postfix,
++}
++
++/// What the dictionary says of an operator.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(crate) struct OperatorProperties {
++    /// The space before and after, in ems.
++    pub lspace: f32,
++    pub rspace: f32,
++    pub stretchy: bool,
++    pub symmetric: bool,
++    pub largeop: bool,
++    pub movablelimits: bool,
++}
++
++const fn properties(
++    lspace: f32,
++    rspace: f32,
++    stretchy: bool,
++    symmetric: bool,
++    largeop: bool,
++    movablelimits: bool,
++) -> OperatorProperties {
++    OperatorProperties {
++        lspace,
++        rspace,
++        stretchy,
++        symmetric,
++        largeop,
++        movablelimits,
++    }
++}
++
++const THICK: f32 = 0.277_777_8;
++const MEDIUM: f32 = 0.222_222_2;
++const THIN: f32 = 0.166_666_7;
++
++/// The categories of figure 26.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++enum Category {
++    Default,
++    /// As `Default`, and no other form is tried.
++    ForceDefault,
++    A,
++    B,
++    C,
++    D,
++    E,
++    F,
++    G,
++    H,
++    I,
++    J,
++    K,
++    L,
++    M,
++}
++
++impl Category {
++    fn properties(self) -> OperatorProperties {
++        match self {
++            Category::Default | Category::ForceDefault => {
++                properties(THICK, THICK, false, false, false, false)
++            },
++            Category::A => properties(THICK, THICK, true, false, false, false),
++            Category::B => properties(MEDIUM, MEDIUM, false, false, false, false),
++            Category::C => properties(THIN, THIN, false, false, false, false),
++            Category::D | Category::E | Category::K => {
++                properties(0., 0., false, false, false, false)
++            },
++            Category::F | Category::G => properties(0., 0., true, true, false, false),
++            Category::H => properties(THIN, THIN, false, true, true, false),
++            Category::I => properties(0., 0., true, false, false, false),
++            Category::J => properties(THIN, THIN, false, true, true, true),
++            Category::L => properties(THIN, 0., false, false, false, false),
++            Category::M => properties(0., THIN, false, false, false, false),
++        }
++    }
++}
++/// Figure 25: the characters of each category, by the form they have it in.
++static CATEGORIES: &[(Category, Form, &[(u32, u32)])] = &[
++    (Category::A, Form::Infix, &[
++        (0x2190, 0x2195), (0x219A, 0x21AE), (0x21B0, 0x21B5), (0x21B9, 0x21B9), (0x21BC, 0x21D5),
++        (0x21DA, 0x21F0), (0x21F3, 0x21FF), (0x2794, 0x2794), (0x2799, 0x2799), (0x279B, 0x27A1),
++        (0x27A5, 0x27A6), (0x27A8, 0x27AF), (0x27B1, 0x27B1), (0x27B3, 0x27B3), (0x27B5, 0x27B5),
++        (0x27B8, 0x27B8), (0x27BA, 0x27BE), (0x27F0, 0x27F1), (0x27F4, 0x27FF), (0x2900, 0x2920),
++        (0x2934, 0x2937), (0x2942, 0x2975), (0x297C, 0x297F), (0x2B04, 0x2B07), (0x2B0C, 0x2B11),
++        (0x2B30, 0x2B3E), (0x2B40, 0x2B4C), (0x2B60, 0x2B65), (0x2B6A, 0x2B6D), (0x2B70, 0x2B73),
++        (0x2B7A, 0x2B7D), (0x2B80, 0x2B87), (0x2B95, 0x2B95), (0x2BA0, 0x2BAF), (0x2BB8, 0x2BB8),
++    ]),
++    (Category::B, Form::Infix, &[
++        (0x002B, 0x002B), (0x002D, 0x002D), (0x00B1, 0x00B1), (0x00F7, 0x00F7), (0x0322, 0x0322),
++        (0x2044, 0x2044), (0x2212, 0x2216), (0x2227, 0x222A), (0x2236, 0x2236), (0x2238, 0x2238),
++        (0x228C, 0x228E), (0x2293, 0x2296), (0x2298, 0x2298), (0x229D, 0x229F), (0x22BB, 0x22BD),
++        (0x22CE, 0x22CF), (0x22D2, 0x22D3), (0x2795, 0x2797), (0x29B8, 0x29B8), (0x29BC, 0x29BC),
++        (0x29C4, 0x29C5), (0x29F5, 0x29FB), (0x2A1F, 0x2A2E), (0x2A38, 0x2A3A), (0x2A3E, 0x2A3E),
++        (0x2A40, 0x2A4F), (0x2A51, 0x2A63), (0x2ADB, 0x2ADB), (0x2AF6, 0x2AF6), (0x2AFB, 0x2AFB),
++        (0x2AFD, 0x2AFD),
++    ]),
++    (Category::C, Form::Infix, &[
++        (0x0025, 0x0025), (0x002A, 0x002A), (0x002E, 0x002E), (0x003F, 0x0040), (0x005E, 0x005E),
++        (0x00B7, 0x00B7), (0x00D7, 0x00D7), (0x0323, 0x0323), (0x032E, 0x032E), (0x2022, 0x2022),
++        (0x2043, 0x2043), (0x2217, 0x2219), (0x2240, 0x2240), (0x2297, 0x2297), (0x2299, 0x229B),
++        (0x22A0, 0x22A1), (0x22BA, 0x22BA), (0x22C4, 0x22C7), (0x22C9, 0x22CC), (0x2305, 0x2306),
++        (0x27CB, 0x27CB), (0x27CD, 0x27CD), (0x29C6, 0x29C8), (0x29D4, 0x29D7), (0x29E2, 0x29E2),
++        (0x2A1D, 0x2A1E), (0x2A2F, 0x2A37), (0x2A3B, 0x2A3D), (0x2A3F, 0x2A3F), (0x2A50, 0x2A50),
++        (0x2A64, 0x2A65), (0x2ADC, 0x2ADD), (0x2AFE, 0x2AFE),
++    ]),
++    (Category::D, Form::Prefix, &[
++        (0x0021, 0x0021), (0x002B, 0x002B), (0x002D, 0x002D), (0x00AC, 0x00AC), (0x00B1, 0x00B1),
++        (0x0331, 0x0331), (0x2018, 0x2018), (0x201C, 0x201C), (0x2200, 0x2201), (0x2203, 0x2204),
++        (0x2207, 0x2207), (0x2212, 0x2213), (0x221F, 0x2222), (0x2234, 0x2235), (0x223C, 0x223C),
++        (0x22BE, 0x22BF), (0x2310, 0x2310), (0x2319, 0x2319), (0x2795, 0x2796), (0x27C0, 0x27C0),
++        (0x299B, 0x29AF), (0x2AEC, 0x2AED),
++    ]),
++    (Category::E, Form::Postfix, &[
++        (0x0021, 0x0022), (0x0025, 0x0027), (0x0060, 0x0060), (0x00A8, 0x00A8), (0x00B0, 0x00B0),
++        (0x00B2, 0x00B4), (0x00B8, 0x00B9), (0x02CA, 0x02CB), (0x02D8, 0x02DA), (0x02DD, 0x02DD),
++        (0x0311, 0x0311), (0x0320, 0x0320), (0x0325, 0x0325), (0x0327, 0x0327), (0x0331, 0x0331),
++        (0x2019, 0x201B), (0x201D, 0x201F), (0x2032, 0x2037), (0x2057, 0x2057), (0x20DB, 0x20DC),
++        (0x23CD, 0x23CD),
++    ]),
++    (Category::F, Form::Prefix, &[
++        (0x0028, 0x0028), (0x005B, 0x005B), (0x007B, 0x007B), (0x007C, 0x007C), (0x2016, 0x2016),
++        (0x2308, 0x2308), (0x230A, 0x230A), (0x2329, 0x2329), (0x2772, 0x2772), (0x27E6, 0x27E6),
++        (0x27E8, 0x27E8), (0x27EA, 0x27EA), (0x27EC, 0x27EC), (0x27EE, 0x27EE), (0x2980, 0x2980),
++        (0x2983, 0x2983), (0x2985, 0x2985), (0x2987, 0x2987), (0x2989, 0x2989), (0x298B, 0x298B),
++        (0x298D, 0x298D), (0x298F, 0x298F), (0x2991, 0x2991), (0x2993, 0x2993), (0x2995, 0x2995),
++        (0x2997, 0x2997), (0x2999, 0x2999), (0x29D8, 0x29D8), (0x29DA, 0x29DA), (0x29FC, 0x29FC),
++    ]),
++    (Category::G, Form::Postfix, &[
++        (0x0029, 0x0029), (0x005D, 0x005D), (0x007C, 0x007C), (0x007D, 0x007D), (0x2016, 0x2016),
++        (0x2309, 0x2309), (0x230B, 0x230B), (0x232A, 0x232A), (0x2773, 0x2773), (0x27E7, 0x27E7),
++        (0x27E9, 0x27E9), (0x27EB, 0x27EB), (0x27ED, 0x27ED), (0x27EF, 0x27EF), (0x2980, 0x2980),
++        (0x2984, 0x2984), (0x2986, 0x2986), (0x2988, 0x2988), (0x298A, 0x298A), (0x298C, 0x298C),
++        (0x298E, 0x298E), (0x2990, 0x2990), (0x2992, 0x2992), (0x2994, 0x2994), (0x2996, 0x2996),
++        (0x2998, 0x2998), (0x2999, 0x2999), (0x29D9, 0x29D9), (0x29DB, 0x29DB), (0x29FD, 0x29FD),
++    ]),
++    (Category::H, Form::Prefix, &[
++        (0x222B, 0x2233), (0x2A0B, 0x2A1C),
++    ]),
++    (Category::I, Form::Postfix, &[
++        (0x005E, 0x005F), (0x007E, 0x007E), (0x00AF, 0x00AF), (0x02C6, 0x02C7), (0x02C9, 0x02C9),
++        (0x02CD, 0x02CD), (0x02DC, 0x02DC), (0x02F7, 0x02F7), (0x0302, 0x0302), (0x203E, 0x203E),
++        (0x2322, 0x2323), (0x23B4, 0x23B5), (0x23DC, 0x23E1),
++    ]),
++    (Category::J, Form::Prefix, &[
++        (0x220F, 0x2211), (0x22C0, 0x22C3), (0x2A00, 0x2A0A), (0x2A1D, 0x2A1E), (0x2AFC, 0x2AFC),
++        (0x2AFF, 0x2AFF),
++    ]),
++    (Category::K, Form::Infix, &[
++        (0x002F, 0x002F), (0x005C, 0x005C), (0x005F, 0x005F), (0x2061, 0x2064), (0x2206, 0x2206),
++    ]),
++    (Category::L, Form::Prefix, &[
++        (0x2145, 0x2146), (0x2202, 0x2202), (0x221A, 0x221C),
++    ]),
++    (Category::M, Form::Infix, &[
++        (0x002C, 0x002C), (0x003A, 0x003A), (0x003B, 0x003B),
++    ]),
++];
++
++/// The operators of two ASCII characters; they stand at U+0320 and after in the tables.
++static TWO_ASCII_CHARACTERS: [&str; 18] = [
++    "!!", "!=", "&&", "**", "*=", "++", "+=", "--", "-=", "->", "//", "/=", ":=", "<=", "<>", "==", ">=", "||",
++];
++
++/// The characters that stretch along the line; the others stretch across it.
++static STRETCH_ALONG_THE_LINE: [u32; 246] = [
++    0x003D, 0x005E, 0x005F, 0x007E, 0x00AF, 0x02C6, 0x02C7, 0x02C9, 0x02CD, 0x02DC, 0x02F7,
++    0x0302, 0x0332, 0x203E, 0x20D0, 0x20D1, 0x20D6, 0x20D7, 0x20E1, 0x2190, 0x2192, 0x2194,
++    0x2198, 0x2199, 0x219A, 0x219B, 0x219C, 0x219D, 0x219E, 0x21A0, 0x21A2, 0x21A3, 0x21A4,
++    0x21A6, 0x21A9, 0x21AA, 0x21AB, 0x21AC, 0x21AD, 0x21AE, 0x21B4, 0x21B9, 0x21BC, 0x21BD,
++    0x21C0, 0x21C1, 0x21C4, 0x21C6, 0x21C7, 0x21C9, 0x21CB, 0x21CC, 0x21CD, 0x21CE, 0x21CF,
++    0x21D0, 0x21D2, 0x21D4, 0x21DA, 0x21DB, 0x21DC, 0x21DD, 0x21E0, 0x21E2, 0x21E4, 0x21E5,
++    0x21E6, 0x21E8, 0x21F0, 0x21F4, 0x21F6, 0x21F7, 0x21F8, 0x21F9, 0x21FA, 0x21FB, 0x21FC,
++    0x21FD, 0x21FE, 0x21FF, 0x2322, 0x2323, 0x23B4, 0x23B5, 0x23DC, 0x23DD, 0x23DE, 0x23DF,
++    0x23E0, 0x23E1, 0x2500, 0x2794, 0x2799, 0x279B, 0x279C, 0x279D, 0x279E, 0x279F, 0x27A0,
++    0x27A1, 0x27A5, 0x27A6, 0x27A8, 0x27A9, 0x27AA, 0x27AB, 0x27AC, 0x27AD, 0x27AE, 0x27AF,
++    0x27B1, 0x27B3, 0x27B5, 0x27B8, 0x27BA, 0x27BB, 0x27BC, 0x27BD, 0x27BE, 0x27F4, 0x27F5,
++    0x27F6, 0x27F7, 0x27F8, 0x27F9, 0x27FA, 0x27FB, 0x27FC, 0x27FD, 0x27FE, 0x27FF, 0x2900,
++    0x2901, 0x2902, 0x2903, 0x2904, 0x2905, 0x2906, 0x2907, 0x290C, 0x290D, 0x290E, 0x290F,
++    0x2910, 0x2911, 0x2914, 0x2915, 0x2916, 0x2917, 0x2918, 0x2919, 0x291A, 0x291B, 0x291C,
++    0x291D, 0x291E, 0x291F, 0x2920, 0x2942, 0x2943, 0x2944, 0x2945, 0x2946, 0x2947, 0x2948,
++    0x294A, 0x294B, 0x294E, 0x2950, 0x2952, 0x2953, 0x2956, 0x2957, 0x295A, 0x295B, 0x295E,
++    0x295F, 0x2962, 0x2964, 0x2966, 0x2967, 0x2968, 0x2969, 0x296A, 0x296B, 0x296C, 0x296D,
++    0x2970, 0x2971, 0x2972, 0x2973, 0x2974, 0x2975, 0x297C, 0x297D, 0x2B04, 0x2B05, 0x2B0C,
++    0x2B30, 0x2B31, 0x2B32, 0x2B33, 0x2B34, 0x2B35, 0x2B36, 0x2B37, 0x2B38, 0x2B39, 0x2B3A,
++    0x2B3B, 0x2B3C, 0x2B3D, 0x2B3E, 0x2B40, 0x2B41, 0x2B42, 0x2B43, 0x2B44, 0x2B45, 0x2B46,
++    0x2B47, 0x2B48, 0x2B49, 0x2B4A, 0x2B4B, 0x2B4C, 0x2B60, 0x2B62, 0x2B64, 0x2B6A, 0x2B6C,
++    0x2B70, 0x2B72, 0x2B7A, 0x2B7C, 0x2B80, 0x2B82, 0x2B84, 0x2B86, 0x2B95, 0xFE35, 0xFE36,
++    0xFE37, 0xFE38, 0x1EEF0, 0x1EEF1,
++];
++
++/// <https://w3c.github.io/mathml-core/#dfn-algorithm-to-determine-the-category-of-an-operator>
++fn category(content: &str, form: Form) -> Category {
++    let mut characters = content.chars();
++    let (Some(first), second, None) = (characters.next(), characters.next(), characters.next())
++    else {
++        return Category::Default;
++    };
++    let mut character = first as u32;
++    match second {
++        None => {
++            // (Of the characters that are two in UTF-16, the dictionary has these.)
++            if character > 0xFFFF {
++                let arabic = character == 0x1EEF0 || character == 0x1EEF1;
++                return if arabic && form == Form::Postfix {
++                    Category::I
++                } else {
++                    Category::Default
++                };
++            }
++            if (0x0320..=0x03FF).contains(&character) {
++                return Category::Default;
++            }
++        },
++        Some(second) => {
++            if character > 0xFFFF || second as u32 > 0xFFFF {
++                return Category::Default;
++            }
++            if second == '\u{0338}' || second == '\u{20D2}' {
++                // The first character, struck through.
++            } else if let Some(index) = TWO_ASCII_CHARACTERS
++                .iter()
++                .position(|operator| *operator == content)
++            {
++                character = 0x0320 + index as u32;
++            } else {
++                return Category::Default;
++            }
++        },
++    }
++    if form == Form::Infix && (character == 0x007C || character == 0x223C) {
++        return Category::ForceDefault;
++    }
++    CATEGORIES
++        .iter()
++        .find(|(_, of_form, ranges)| {
++            *of_form == form &&
++                ranges
++                    .iter()
++                    .any(|(start, end)| (*start..=*end).contains(&character))
++        })
++        .map_or(Category::Default, |(category, _, _)| *category)
++}
++
++/// <https://w3c.github.io/mathml-core/#dfn-algorithm-for-determining-the-properties-of-an-embellished-operator>,
++/// the part that asks the dictionary. `form` is the form the operator has by its
++/// place, `explicit` whether its `form` attribute said so.
++pub(crate) fn operator_properties(content: &str, form: Form, explicit: bool) -> OperatorProperties {
++    let mut found = category(content, form);
++    if found == Category::Default && !explicit {
++        for other in [Form::Infix, Form::Postfix, Form::Prefix] {
++            found = category(content, other);
++            if found != Category::Default {
++                break;
++            }
++        }
++    }
++    found.properties()
++}
++
++/// Whether an operator of this one character stretches along the line (an arrow, a
++/// brace over a term) and not across it (a fence).
++pub(crate) fn stretches_along_the_line(character: char) -> bool {
++    STRETCH_ALONG_THE_LINE.contains(&(character as u32))
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/motion_path.rs b/servo-layout/motion_path.rs
 --- a/servo-layout/motion_path.rs
 +++ b/servo-layout/motion_path.rs
@@ -6534,7 +9194,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      BorderSideWidth, BorderStyle, Color, Inset, ItemPlacement, LengthPercentage, Margin,
      SelfAlignment, TextWrapMode, WhiteSpaceCollapse,
  };
-@@ -350,6 +351,9 @@
+@@ -134,6 +135,8 @@
+     Flex,
+     Grid,
+     Table,
++    /// (kweb) An element of a formula: laid out as its tag name says (`mathml/`).
++    Math,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -350,6 +353,9 @@
      fn z_index_applies(&self, fragment_flags: FragmentFlags) -> bool;
      fn effective_z_index(&self, fragment_flags: FragmentFlags) -> i32;
      fn effective_overflow(&self, fragment_flags: FragmentFlags) -> AxesOverflow;
@@ -6544,7 +9213,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn used_transform_style(&self, fragment_flags: FragmentFlags) -> ComputedTransformStyle;
      fn establishes_block_formatting_context(&self, fragment_flags: FragmentFlags) -> bool;
      fn establishes_stacking_context(&self, fragment_flags: FragmentFlags) -> bool;
-@@ -395,11 +399,10 @@
+@@ -395,11 +401,10 @@
              match inset {
                  Inset::LengthPercentage(v) => LengthPercentageOrAuto::LengthPercentage(v),
                  Inset::Auto => LengthPercentageOrAuto::Auto,
@@ -6560,7 +9229,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              }
          }
          let position = self.get_position();
-@@ -518,7 +521,7 @@
+@@ -518,7 +523,7 @@
                  Margin::LengthPercentage(v) => LengthPercentageOrAuto::LengthPercentage(v),
                  Margin::Auto => LengthPercentageOrAuto::Auto,
                  Margin::AnchorSizeFunction(_) | Margin::AnchorContainingCalcFunction(_) => {
@@ -6569,7 +9238,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  },
              }
          }
-@@ -578,7 +581,9 @@
+@@ -578,7 +583,9 @@
          !self.get_box().transform.0.is_empty() ||
              self.get_box().scale != GenericScale::None ||
              self.get_box().rotate != GenericRotate::None ||
@@ -6580,7 +9249,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Returns true if this style has a transform or perspective property set, and
-@@ -630,6 +635,106 @@
+@@ -630,6 +637,106 @@
      /// Get the effective overflow of this box. The property only applies to block containers,
      /// flex containers, and grid containers. And some box types only accept a few values.
      /// <https://www.w3.org/TR/css-overflow-3/#overflow-control>
@@ -6687,7 +9356,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn effective_overflow(&self, fragment_flags: FragmentFlags) -> AxesOverflow {
          // https://www.w3.org/TR/css-overflow-3/#overflow-propagation
          // The element from which the value is propagated must then have a used overflow value of visible.
-@@ -684,6 +789,17 @@
+@@ -684,6 +791,17 @@
              return AxesOverflow::default();
          }
  
@@ -6705,7 +9374,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          overflow
      }
  
-@@ -759,8 +875,8 @@
+@@ -759,8 +877,8 @@
              return true;
          }
  
@@ -6716,7 +9385,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Whether or not the `overflow` value of this style establishes a scroll container.
-@@ -781,6 +897,14 @@
+@@ -781,6 +899,14 @@
  
      /// Returns true if this fragment establishes a new stacking context and false otherwise.
      fn establishes_stacking_context(&self, fragment_flags: FragmentFlags) -> bool {
@@ -6731,7 +9400,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // From <https://www.w3.org/TR/css-will-change/#valdef-will-change-custom-ident>:
          // > If any non-initial value of a property would create a stacking context on the element,
          // > specifying that property in will-change must create a stacking context on the element.
-@@ -889,8 +1013,8 @@
+@@ -889,8 +1015,8 @@
              return true;
          }
  
@@ -6742,7 +9411,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Returns true if this style establishes a containing block for absolute
-@@ -936,6 +1060,11 @@
+@@ -936,6 +1062,11 @@
          // > must cause the element to generate a containing block for fixed positioned elements.
          let will_change_bits = self.get_will_change().bits;
  
@@ -6754,7 +9423,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // From <https://drafts.csswg.org/css-transforms-1/#transform-rendering>:
          // > any value other than `none` for the `transform` property also causes the element
          // > to establish a containing block for all descendants.
-@@ -1102,10 +1231,17 @@
+@@ -1102,10 +1233,17 @@
          resolved_auto_value: ItemPlacement,
          resolved_normal_value: AlignFlags,
      ) -> SelfAlignment {
@@ -6773,6 +9442,137 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          })
      }
  
+@@ -1389,6 +1527,7 @@
+             stylo::DisplayInside::Grid => DisplayInside::Grid,
+             stylo::DisplayInside::GridLanes => unreachable!("Should be disabled behind a pref"),
+             stylo::DisplayInside::Table => DisplayInside::Table,
++            stylo::DisplayInside::Math => DisplayInside::Math,
+ 
+             // These should not be values of DisplayInside, but oh well
+             stylo::DisplayInside::None => return Display::None,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/stylesheets/mathml.css b/servo-layout/stylesheets/mathml.css
+--- a/servo-layout/stylesheets/mathml.css
++++ b/servo-layout/stylesheets/mathml.css
+@@ -0,0 +1,119 @@
++/* (kweb) The style sheet of MathML Core, appendix A of
++   <https://w3c.github.io/mathml-core/#user-agent-stylesheet>, as it stands there. */
++@namespace url(http://www.w3.org/1998/Math/MathML);
++
++/* Universal rules */
++* {
++  font-size: math;
++  display: block math;
++  writing-mode: horizontal-tb !important;
++}
++
++/* The <math> element */
++math {
++  direction: ltr;
++  text-indent: 0;
++  letter-spacing: normal;
++  line-height: normal;
++  word-spacing: normal;
++  font-family: math;
++  font-size: inherit;
++  font-style: normal;
++  font-weight: normal;
++  display: inline math;
++  math-shift: normal;
++  math-style: compact;
++  math-depth: 0;
++}
++math[display="block" i] {
++  display: block math;
++  math-style: normal;
++}
++math[display="inline" i] {
++  display: inline math;
++  math-style: compact;
++}
++
++/* <mrow>-like elements */
++semantics > :not(:first-child) {
++  display: none;
++}
++maction > :not(:first-child) {
++  display: none;
++}
++merror {
++  border: 1px solid red;
++  background-color: lightYellow;
++}
++mphantom {
++  visibility: hidden;
++}
++
++/* Token elements */
++mi {
++  text-transform: math-auto;
++}
++
++/* Tables */
++mtable {
++  display: inline-table;
++  math-style: compact;
++}
++mtr {
++  display: table-row;
++}
++mtd {
++  display: table-cell;
++  /* Centering inside table cells should rely on box alignment properties.
++     See https://github.com/w3c/mathml-core/issues/156 */
++  text-align: center;
++  padding: 0.5ex 0.4em;
++}
++
++/* Fractions */
++mfrac {
++  padding-inline: 1px;
++}
++mfrac > * {
++  math-depth: auto-add;
++  math-style: compact;
++}
++mfrac > :nth-child(2) {
++  math-shift: compact;
++}
++
++/* Other rules for scriptlevel, displaystyle and math-shift */
++mroot > :not(:first-child) {
++  math-depth: add(2);
++  math-style: compact;
++}
++mroot, msqrt {
++  math-shift: compact;
++}
++msub > :not(:first-child),
++msup > :not(:first-child),
++msubsup > :not(:first-child),
++mmultiscripts > :not(:first-child),
++munder > :not(:first-child),
++mover > :not(:first-child),
++munderover > :not(:first-child) {
++  math-depth: add(1);
++  math-style: compact;
++}
++munder[accentunder="true" i] > :nth-child(2),
++mover[accent="true" i] > :nth-child(2),
++munderover[accentunder="true" i] > :nth-child(2),
++munderover[accent="true" i] > :nth-child(3) {
++  font-size: inherit;
++}
++msub > :nth-child(2),
++msubsup > :nth-child(2),
++mmultiscripts > :nth-child(even),
++mmultiscripts > mprescripts ~ :nth-child(odd),
++mover[accent="true" i] > :first-child,
++munderover[accent="true" i] > :first-child {
++  math-shift: compact;
++}
++mmultiscripts > mprescripts ~ :nth-child(even) {
++  math-shift: inherit;
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/stylesheets/servo.css b/servo-layout/stylesheets/servo.css
 --- a/servo-layout/stylesheets/servo.css
 +++ b/servo-layout/stylesheets/servo.css
@@ -6883,6 +9683,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +  from { mix-blend-mode: plus-lighter; }
 +  to { mix-blend-mode: plus-lighter; }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/table/construct.rs b/servo-layout/table/construct.rs
+--- a/servo-layout/table/construct.rs
++++ b/servo-layout/table/construct.rs
+@@ -1285,18 +1285,35 @@
+                             .non_replaced_contents()
+                             .expect("Replaced should not have a LayoutInternal display type.");
+ 
+-                        let contents = BlockFormattingContext::construct(
+-                            self.table_traversal.context,
+-                            info,
+-                            non_replaced_contents,
+-                            propagated_data,
+-                            false, /* is_list_item */
+-                        );
++                        // (kweb) What is in a cell of a table of a formula (`<mtd>`)
++                        // is a row of the formula:
++                        // <https://w3c.github.io/mathml-core/#entry-in-table-or-matrix-mtd>
++                        let contents = if crate::mathml::MathContainer::is_cell_of_a_formula(info)
++                        {
++                            IndependentFormattingContextContents::Math(
++                                crate::mathml::MathContainer::construct_anonymous_row(
++                                    self.table_traversal.context,
++                                    info,
++                                    non_replaced_contents,
++                                    propagated_data,
++                                ),
++                            )
++                        } else {
++                            IndependentFormattingContextContents::Flow(
++                                BlockFormattingContext::construct(
++                                    self.table_traversal.context,
++                                    info,
++                                    non_replaced_contents,
++                                    propagated_data,
++                                    false, /* is_list_item */
++                                ),
++                            )
++                        };
+ 
+                         ArcRefCell::new(TableSlotCell {
+                             context: IndependentFormattingContext::new(
+                                 LayoutBoxBase::new(info.into(), info.style.clone()),
+-                                IndependentFormattingContextContents::Flow(contents),
++                                contents,
+                                 propagated_data,
+                             ),
+                             colspan,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/taffy/stylo_taffy/convert.rs b/servo-layout/taffy/stylo_taffy/convert.rs
 --- a/servo-layout/taffy/stylo_taffy/convert.rs
 +++ b/servo-layout/taffy/stylo_taffy/convert.rs

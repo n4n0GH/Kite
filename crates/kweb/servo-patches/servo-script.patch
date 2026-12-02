@@ -12187,6 +12187,127 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    make_getter!(Align, "align");
 +    make_setter!(SetAlign, "align");
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/mathml/mathmlelement.rs b/servo-script/dom/mathml/mathmlelement.rs
+--- a/servo-script/dom/mathml/mathmlelement.rs
++++ b/servo-script/dom/mathml/mathmlelement.rs
+@@ -32,6 +32,14 @@
+ #[dom_struct]
+ pub(crate) struct MathMLElement {
+     element: Element,
++    /// (kweb) `element.style`, which the standard gives a MathML element as it does
++    /// an HTML and an SVG one.
++    style_decl: crate::dom::bindings::root::MutNullableDom<
++        crate::dom::css::cssstyledeclaration::CSSStyleDeclaration,
++    >,
++    attribute_style_map: crate::dom::bindings::root::MutNullableDom<
++        crate::dom::css::stylepropertymap::StylePropertyMap,
++    >,
+ }
+ 
+ /// <https://w3c.github.io/mathml-core/#dom-mathmlelement>
+@@ -49,6 +57,8 @@
+                 prefix,
+                 document,
+             ),
++            style_decl: Default::default(),
++            attribute_style_map: Default::default(),
+         }
+     }
+ 
+@@ -102,7 +112,10 @@
+     }
+ 
+     fn attribute_affects_presentational_hints(&self, attr: AttrRef<'_>) -> bool {
+-        // TODO(tannal) Add `displaystyle` and `scriptlevel`.
++        // (kweb) `displaystyle` and `scriptlevel`, which were to be added.
++        if **attr.local_name() == *"displaystyle" || **attr.local_name() == *"scriptlevel" {
++            return true;
++        }
+         match attr.local_name() {
+             &local_name!("mathcolor") |
+             &local_name!("mathbackground") |
+@@ -179,6 +192,42 @@
+             longhands::font_size::parse_declared,
+             push,
+         );
++        // (kweb) <https://w3c.github.io/mathml-core/#the-displaystyle-and-scriptlevel-attributes>
++        // > an ASCII case-insensitive match to true is mapped to normal while an
++        // > ASCII case-insensitive match to false is mapped to compact.
++        let element = self.upcast::<Element>();
++        if let Some(value) = element.get_attr_val_for_layout(&ns!(), &LocalName::from("displaystyle"))
++        {
++            use style::values::specified::font::MathStyle;
++            let value = value.trim();
++            if value.eq_ignore_ascii_case("true") {
++                push(PropertyDeclaration::MathStyle(MathStyle::Normal));
++            } else if value.eq_ignore_ascii_case("false") {
++                push(PropertyDeclaration::MathStyle(MathStyle::Compact));
++            }
++        }
++        // > +<U>, -<U> and <U> are respectively mapped to add(<U>) add(<-U>) and <U>.
++        if let Some(value) = element.get_attr_val_for_layout(&ns!(), &LocalName::from("scriptlevel"))
++        {
++            use style::values::specified::Integer;
++            use style::values::specified::font::MathDepth;
++            let value = value.trim();
++            let (sign, digits) = match value.as_bytes().first() {
++                Some(b'+') => (Some(1), &value[1..]),
++                Some(b'-') => (Some(-1), &value[1..]),
++                _ => (None, value),
++            };
++            if !digits.is_empty() &&
++                digits.bytes().all(|digit| digit.is_ascii_digit()) &&
++                let Ok(level) = digits.parse::<i32>()
++            {
++                push(PropertyDeclaration::MathDepth(match sign {
++                    Some(sign) => MathDepth::Add(Integer::new(sign * level)),
++                    None => MathDepth::Absolute(Integer::new(level)),
++                }));
++            }
++        }
++
+         // https://w3c.github.io/mathml-core/#dfn-dir
+         // > if present, must be an ASCII case-insensitive match to ltr or rtl.
+         // > In that case, the user agent is expected to treat
+@@ -237,6 +286,38 @@
+ impl MathMLElementMethods<crate::DomTypeHolder> for MathMLElement {
+     global_event_handlers!();
+ 
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#the-style-attribute>
++    fn Style(
++        &self,
++        cx: &mut JSContext,
++    ) -> DomRoot<crate::dom::css::cssstyledeclaration::CSSStyleDeclaration> {
++        use crate::dom::css::cssstyledeclaration::{
++            CSSModificationAccess, CSSStyleDeclaration, CSSStyleOwner,
++        };
++        self.style_decl.or_init(|| {
++            let global = self.owner_window();
++            CSSStyleDeclaration::new(
++                cx,
++                &global,
++                CSSStyleOwner::Element(crate::dom::bindings::root::Dom::from_ref(self.upcast())),
++                None,
++                CSSModificationAccess::ReadWrite,
++            )
++        })
++    }
++
++    /// (kweb) <https://drafts.css-houdini.org/css-typed-om-1/#dom-elementcssinlinestyle-attributestylemap>
++    fn AttributeStyleMap(
++        &self,
++        cx: &mut JSContext,
++    ) -> DomRoot<crate::dom::css::stylepropertymap::StylePropertyMap> {
++        self.attribute_style_map.or_init(|| {
++            let style = self.Style(cx);
++            let global = self.owner_global();
++            crate::dom::css::stylepropertymap::StylePropertyMap::new(cx, &global, &style)
++        })
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-noncedelement-nonce>
+     fn Nonce(&self) -> DOMString {
+         self.as_element().nonce_value().into()
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediasource.rs b/servo-script/dom/media/mediasource.rs
 --- a/servo-script/dom/media/mediasource.rs
 +++ b/servo-script/dom/media/mediasource.rs

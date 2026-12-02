@@ -188,6 +188,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
+@@ -915,7 +1019,7 @@
+ },
+ 
+ 'MathMLElement': {
+-    'cx': ['Blur', 'Focus'],
++    'cx': ['Blur', 'Focus', 'Style', 'AttributeStyleMap'],
+ },
+ 
+ 'MediaDevices': {
 @@ -935,6 +1039,10 @@
      'cx': ['GetMetadata'],
  },
@@ -1877,6 +1886,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
     [Throws] sequence<object> getKeyframes();
     undefined        setKeyframes(object? keyframes);
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MathMLElement.webidl b/servo-script-bindings/webidls/MathMLElement.webidl
+--- a/servo-script-bindings/webidls/MathMLElement.webidl
++++ b/servo-script-bindings/webidls/MathMLElement.webidl
+@@ -10,3 +10,5 @@
+ 
+ MathMLElement includes GlobalEventHandlers;
+ MathMLElement includes HTMLOrSVGOrMathMLElement;
++// (kweb) <https://w3c.github.io/mathml-core/#dom-and-javascript>: `element.style`.
++MathMLElement includes ElementCSSInlineStyle;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaSource.webidl b/servo-script-bindings/webidls/MediaSource.webidl
 --- a/servo-script-bindings/webidls/MediaSource.webidl
 +++ b/servo-script-bindings/webidls/MediaSource.webidl

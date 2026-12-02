@@ -205,6 +205,88 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
              for p in [prop] + prop.aliases
          }
          for kind, properties_list in [
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/cascade.rs b/stylo/properties/cascade.rs
+--- a/stylo/properties/cascade.rs
++++ b/stylo/properties/cascade.rs
+@@ -992,6 +992,12 @@
+                 {
+                     self.recompute_keyword_font_size_if_needed(context);
+                 }
++                // (kweb) `font-size: math` for Servo.
++                #[cfg(feature = "servo")]
++                Self::recompute_math_font_size_for_servo(
++                    context,
++                    self.seen.longhands.contains(LonghandId::MathDepth),
++                );
+                 #[cfg(feature = "gecko")]
+                 self.constrain_font_size_if_needed(&mut context.builder);
+             },
+@@ -1651,6 +1657,65 @@
+         font.mScriptUnconstrainedSize = NonNegative(new_unconstrained_size);
+     }
+ 
++    /// (kweb) `font-size: math`: the size of the parent's font, scaled by how much
++    /// deeper in a formula this element is than its parent (`math-depth`), as
++    /// <https://w3c.github.io/mathml-core/#the-math-script-level-property> has it. The
++    /// scales are the math font's own (its MATH table) where the layout knows them.
++    #[cfg(feature = "servo")]
++    ///
++    /// The keyword does not stay in the computed size: an element that inherits its
++    /// size (`font-size: inherit`, as the accent of a `<mover accent="true">` does)
++    /// is not one whose size is `math`.
++    fn recompute_math_font_size_for_servo(context: &mut computed::Context, depth_declared: bool) {
++        use crate::values::generics::NonNegative;
++        use crate::values::specified::font::QueryFontMetricsFlags;
++
++        let mut font_size = context.builder.get_font().slow_clone_font_size();
++        if font_size.keyword_info.kw != specified::FontSizeKeyword::Math {
++            return;
++        }
++        font_size.keyword_info = specified::font::KeywordInfo::none();
++        let mut a = context.builder.get_parent_font().slow_clone_math_depth() as i32;
++        let mut b = context.builder.get_font().slow_clone_math_depth() as i32;
++        if a == b || !depth_declared {
++            context.builder.mutate_font().set_font_size(font_size);
++            return;
++        }
++        let metrics = context.query_font_metrics(
++            crate::values::specified::length::FontBaseSize::InheritedStyle,
++            crate::font_metrics::FontMetricsOrientation::Horizontal,
++            QueryFontMetricsFlags::NEEDS_MATH_SCALES,
++        );
++        const C: f32 = 0.71;
++        let script = metrics.script_percent_scale_down.unwrap_or(C);
++        let script_script = metrics.script_script_percent_scale_down.unwrap_or(C * C);
++        let invert = b < a;
++        if invert {
++            std::mem::swap(&mut a, &mut b);
++        }
++        let mut e = b - a;
++        let mut s = 1.0;
++        if a <= 0 && b >= 2 {
++            s *= script_script;
++            e -= 2;
++        } else if a == 1 {
++            s *= script_script / script;
++            e -= 1;
++        } else if b == 1 {
++            s *= script;
++            e -= 1;
++        }
++        s *= C.powi(e);
++        if invert {
++            s = 1.0 / s.max(f32::MIN_POSITIVE);
++        }
++        let parent = context.builder.get_parent_font().slow_clone_font_size();
++        let mut new_size = font_size;
++        new_size.computed_size = NonNegative(parent.computed_size.0.scale_by(s));
++        new_size.used_size = NonNegative(parent.used_size.0.scale_by(s));
++        context.builder.mutate_font().set_font_size(new_size);
++    }
++
+     /// Seeds `context.builder.substitution_functions` with the inherited custom properties and the
+     /// registered initial values, before custom-property declarations are cascaded into it.
+     fn init_custom_properties(&mut self, context: &mut computed::Context) {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/counted_unknown_properties.py b/stylo/properties/counted_unknown_properties.py
 --- a/stylo/properties/counted_unknown_properties.py
 +++ b/stylo/properties/counted_unknown_properties.py
@@ -940,7 +1022,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-multicol/#propdef-column-fill"
  animation_type = "discrete"
  affects = "layout"
-@@ -3884,7 +3942,7 @@
+@@ -3826,7 +3884,8 @@
+ 
+ [math-shift]
+ struct = "font"
+-engine = "gecko"
++# (kweb: also for Servo.)
++servo_pref = "layout.css.math-properties.enabled"
+ spec = "https://w3c.github.io/mathml-core/#the-math-shift"
+ animation_type = "discrete"
+ affects = "layout"
+@@ -3884,7 +3943,7 @@
  
  [image-orientation]
  struct = "inherited_box"
@@ -949,7 +1041,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-images/#propdef-image-orientation"
  animation_type = "discrete"
  affects = "layout"
-@@ -3893,7 +3951,7 @@
+@@ -3893,7 +3952,7 @@
  
  [text-anchor]
  struct = "inherited_svg"
@@ -958,7 +1050,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/text.html#TextAnchorProperty"
  animation_type = "discrete"
  affects = "layout"
-@@ -3902,7 +3960,7 @@
+@@ -3902,7 +3961,7 @@
  
  [color-interpolation]
  struct = "inherited_svg"
@@ -967,7 +1059,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3911,7 +3969,7 @@
+@@ -3911,7 +3970,7 @@
  
  [color-interpolation-filters]
  struct = "inherited_svg"
@@ -976,7 +1068,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationFiltersProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3920,7 +3978,7 @@
+@@ -3920,7 +3979,7 @@
  
  [shape-rendering]
  struct = "inherited_svg"
@@ -985,7 +1077,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ShapeRenderingProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -4325,7 +4383,8 @@
+@@ -4325,7 +4384,8 @@
  type = "ScopedName"
  initial = "computed::ScopedName::none()"
  struct = "ui"
@@ -3219,7 +3311,54 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sha
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/style_adjuster.rs b/stylo/style_adjuster.rs
 --- a/stylo/style_adjuster.rs
 +++ b/stylo/style_adjuster.rs
-@@ -1072,6 +1072,15 @@
+@@ -532,6 +532,38 @@
+         }
+     }
+ 
++    /// (kweb) <https://w3c.github.io/mathml-core/#new-display-math-value>: `math` is
++    /// the display of MathML elements only. For another element it computes to
++    /// `flow`, and for the elements of a MathML table to what they are in a table.
++    fn adjust_for_display_math<E>(&mut self, element: Option<E>)
++    where
++        E: TElement,
++    {
++        use crate::values::specified::box_::{DisplayInside, DisplayOutside};
++        let display = *self.style.get_box().get_display();
++        if display.inside() != DisplayInside::Math {
++            return;
++        }
++        let block = display.outside() == DisplayOutside::Block;
++        let flow = if block { Display::Block } else { Display::Inline };
++        let computed = match element {
++            Some(element) if element.is_mathml_element() => {
++                let name = element.local_name();
++                if **name == *"mtable" {
++                    if block { Display::Table } else { Display::InlineTable }
++                } else if **name == *"mtr" {
++                    Display::TableRow
++                } else if **name == *"mtd" {
++                    Display::TableCell
++                } else {
++                    return;
++                }
++            },
++            _ => flow,
++        };
++        self.style.mutate_box().set_display(computed);
++    }
++
+     /// <textarea>'s editor root needs to inherit the overflow value from its
+     /// parent, but we need to make sure it's still scrollable.
+     #[cfg(feature = "gecko")]
+@@ -1045,6 +1077,7 @@
+ 
+         self.adjust_for_visited(element);
+         self.adjust_for_prohibited_display_contents(element);
++        self.adjust_for_display_math(element);
+         #[cfg(feature = "gecko")]
+         {
+             self.adjust_for_fieldset_content();
+@@ -1072,6 +1105,15 @@
          if !try_tactic.is_empty() {
              self.adjust_for_try_tactic(try_tactic);
          }
@@ -3470,6 +3609,58 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
      fn lookup_position_try<'a, E>(
          &'a self,
          name: &Atom,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/font.rs b/stylo/values/computed/font.rs
+--- a/stylo/values/computed/font.rs
++++ b/stylo/values/computed/font.rs
+@@ -451,7 +451,6 @@
+         generic_font_family!(MONOSPACE, Monospace);
+         generic_font_family!(CURSIVE, Cursive);
+         generic_font_family!(FANTASY, Fantasy);
+-        #[cfg(feature = "gecko")]
+         generic_font_family!(MATH, Math);
+         #[cfg(feature = "gecko")]
+         generic_font_family!(MOZ_EMOJI, MozEmoji);
+@@ -467,7 +466,6 @@
+             GenericFontFamily::Monospace => &*MONOSPACE,
+             GenericFontFamily::Cursive => &*CURSIVE,
+             GenericFontFamily::Fantasy => &*FANTASY,
+-            #[cfg(feature = "gecko")]
+             GenericFontFamily::Math => &*MATH,
+             #[cfg(feature = "gecko")]
+             GenericFontFamily::MozEmoji => &*MOZ_EMOJI,
+@@ -644,6 +642,12 @@
+     context.chrome_rules_enabled() || crate::pref!("mathml.font_family_math.enabled")
+ }
+ 
++/// (kweb) For Servo `math` is a family where the math properties are.
++#[cfg(feature = "servo")]
++fn math_enabled(_: &ParserContext) -> bool {
++    crate::pref!("layout.css.math-properties.enabled")
++}
++
+ /// A generic font-family name.
+ ///
+ /// The order here is important, if you change it make sure that
+@@ -683,7 +687,6 @@
+     Monospace,
+     Cursive,
+     Fantasy,
+-    #[cfg(feature = "gecko")]
+     #[parse(condition = "math_enabled")]
+     Math,
+     #[parse(condition = "system_ui_enabled")]
+@@ -700,9 +703,9 @@
+     /// the user. See bug 789788 and bug 1730098.
+     pub(crate) fn valid_for_user_font_prioritization(self) -> bool {
+         match self {
+-            Self::None | Self::Cursive | Self::Fantasy | Self::SystemUi => false,
++            Self::None | Self::Cursive | Self::Fantasy | Self::SystemUi | Self::Math => false,
+             #[cfg(feature = "gecko")]
+-            Self::Math | Self::MozEmoji => false,
++            Self::MozEmoji => false,
+             Self::Serif | Self::SansSerif | Self::Monospace => true,
+         }
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/length_percentage.rs b/stylo/values/computed/length_percentage.rs
 --- a/stylo/values/computed/length_percentage.rs
 +++ b/stylo/values/computed/length_percentage.rs
@@ -3635,7 +3826,56 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/box.rs b/stylo/values/specified/box.rs
 --- a/stylo/values/specified/box.rs
 +++ b/stylo/values/specified/box.rs
-@@ -937,8 +937,10 @@
+@@ -161,6 +161,9 @@
+     TableFooterGroup,
+     TableRow,
+     TableCell,
++    /// (kweb) <https://w3c.github.io/mathml-core/#new-display-math-value>: a MathML
++    /// element is laid out as its tag name says.
++    Math,
+     #[cfg(feature = "gecko")]
+     Ruby,
+     #[cfg(feature = "gecko")]
+@@ -192,6 +195,8 @@
+         match self {
+             #[cfg(feature = "gecko")]
+             DisplayInside::Ruby => DisplayOutside::Inline,
++            // (kweb) `display: math` is `inline math`.
++            DisplayInside::Math => DisplayOutside::Inline,
+             _ => DisplayOutside::Block,
+         }
+     }
+@@ -265,6 +270,12 @@
+     pub const TableCaption: Self = Self(
+         ((DisplayOutside::TableCaption as u16) << Self::OUTSIDE_SHIFT) | DisplayInside::Flow as u16,
+     );
++    /// (kweb) `display: math`, which is `inline math`.
++    pub const InlineMath: Self =
++        Self(((DisplayOutside::Inline as u16) << Self::OUTSIDE_SHIFT) | DisplayInside::Math as u16);
++    /// (kweb) `display: block math`.
++    pub const BlockMath: Self =
++        Self(((DisplayOutside::Block as u16) << Self::OUTSIDE_SHIFT) | DisplayInside::Math as u16);
+     #[cfg(feature = "gecko")]
+     pub const Ruby: Self =
+         Self(((DisplayOutside::Inline as u16) << Self::OUTSIDE_SHIFT) | DisplayInside::Ruby as u16);
+@@ -545,6 +556,7 @@
+             "table" => Inside(DisplayInside::Table),
+             "grid" => Inside(DisplayInside::Grid),
+             "grid-lanes" if is_display_grid_lanes_enabled() => Inside(DisplayInside::GridLanes),
++            "math" if static_prefs::pref!("layout.css.math-properties.enabled") => Inside(DisplayInside::Math),
+             #[cfg(feature = "gecko")]
+             "ruby" => Inside(DisplayInside::Ruby),
+         })
+@@ -571,6 +583,8 @@
+                 },
+                 (DisplayOutside::Inline, DisplayInside::Flex) => dest.write_str("inline-flex"),
+                 (DisplayOutside::Inline, DisplayInside::Table) => dest.write_str("inline-table"),
++                (DisplayOutside::Inline, DisplayInside::Math) => dest.write_str("math"),
++                (DisplayOutside::Block, DisplayInside::Math) => dest.write_str("block math"),
+                 #[cfg(feature = "gecko")]
+                 (DisplayOutside::Block, DisplayInside::Ruby) => dest.write_str("block ruby"),
+                 (_, inside) => {
+@@ -937,8 +951,10 @@
  #[repr(C)]
  #[typed(todo_derive_fields)]
  pub struct ScrollSnapType {
@@ -3648,7 +3888,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  }
  
  impl ScrollSnapType {
-@@ -1031,8 +1033,10 @@
+@@ -1031,8 +1047,10 @@
  #[repr(C)]
  #[typed(todo_derive_fields)]
  pub struct ScrollSnapAlign {
@@ -3661,7 +3901,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  }
  
  impl ScrollSnapAlign {
-@@ -2015,6 +2019,20 @@
+@@ -2015,6 +2033,20 @@
      Avoid,
      Left,
      Right,
@@ -3682,7 +3922,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  }
  
  impl BreakBetween {
-@@ -2030,6 +2048,13 @@
+@@ -2030,6 +2062,13 @@
              BreakBetween::Auto | BreakBetween::Avoid | BreakBetween::Left | BreakBetween::Right => {
                  Ok(break_value)
              },
@@ -3696,7 +3936,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              BreakBetween::Page => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
          }
      }
-@@ -2048,6 +2073,13 @@
+@@ -2048,6 +2087,13 @@
              },
              BreakBetween::Page => dest.write_str("always"),
              BreakBetween::Always => Ok(()),
@@ -3710,7 +3950,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
          }
      }
  }
-@@ -2485,6 +2517,9 @@
+@@ -2485,6 +2531,9 @@
  #[repr(u8)]
  pub enum ImageOrientation {
      FromImage,
@@ -3747,6 +3987,72 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              })
              .unwrap_or_else(|_| CounterStyle::decimal())
      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/font.rs b/stylo/values/specified/font.rs
+--- a/stylo/values/specified/font.rs
++++ b/stylo/values/specified/font.rs
+@@ -515,7 +515,8 @@
+     XXXLarge,
+     /// Indicate whether to apply font-size: math is specified so that extra
+     /// scaling due to math-depth changes is applied during the cascade.
+-    #[cfg(feature = "gecko")]
++    /// (kweb: also for Servo, behind the switch of the math properties, see
++    /// `FontSize::parse_quirky`.)
+     Math,
+     #[css(skip)]
+     None,
+@@ -529,18 +530,12 @@
+     }
+ 
+     /// Returns true if the font size is the math keyword
+-    #[cfg(feature = "gecko")]
+     pub fn is_math(self) -> bool {
+         matches!(self, Self::Math)
+     }
+-
+-    /// Returns true if the font size is the math keyword
+-    #[cfg(feature = "servo")]
+-    pub fn is_math(self) -> bool {
+-        false
+-    }
+ }
+ 
++
+ #[derive(
+     Animate,
+     Clone,
+@@ -595,7 +590,6 @@
+     /// text-zoom.
+     fn to_computed_value(&self, context: &Context) -> CSSPixelLength {
+         debug_assert_ne!(self.kw, FontSizeKeyword::None);
+-        #[cfg(feature = "gecko")]
+         debug_assert_ne!(self.kw, FontSizeKeyword::Math);
+         let base = context.maybe_zoom_text(self.kw.to_length(context).0);
+         let zoom_factor = context.style().effective_zoom.value();
+@@ -822,7 +816,6 @@
+         quirks_mode: QuirksMode,
+         base_size: Length,
+     ) -> NonNegativeLength {
+-        #[cfg(feature = "gecko")]
+         debug_assert_ne!(*self, FontSizeKeyword::Math);
+         // The tables in this function are originally from
+         // nsRuleNode::CalcFontPointSize in Gecko:
+@@ -1067,7 +1060,15 @@
+             return Ok(FontSize::Length(lp));
+         }
+ 
+-        if let Ok(kw) = input.try_parse(|i| FontSizeKeyword::parse(i)) {
++        if let Ok(kw) = input.try_parse(|i| {
++            let keyword = FontSizeKeyword::parse(i)?;
++            // (kweb) `math` where the math properties are.
++            #[cfg(feature = "servo")]
++            if keyword.is_math() && !crate::pref!("layout.css.math-properties.enabled") {
++                return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
++            }
++            Ok(keyword)
++        }) {
+             return Ok(FontSize::Keyword(KeywordInfo::new(kw)));
+         }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/length.rs b/stylo/values/specified/length.rs
 --- a/stylo/values/specified/length.rs
 +++ b/stylo/values/specified/length.rs

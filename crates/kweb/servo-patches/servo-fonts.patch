@@ -189,7 +189,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  pub(crate) const ZERO: Tag = Tag::new(b"zero");
  
  pub const LAST_RESORT_GLYPH_ADVANCE: FractionalPixel = 10.0;
-@@ -313,6 +323,42 @@
+@@ -313,6 +323,45 @@
      /// This is the name as it is declared in the `name` table, *not* the name provided by the system
      /// font service.
      family_name: OnceLock<Result<Atom, NoUsableFamilyName>>,
@@ -197,6 +197,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +    /// (kweb) How this font does `font-variant-caps`: with features of its own, with
 +    /// the smaller font, or not at all.
 +    caps: OnceLock<CapsUse>,
++
++    /// (kweb) What the font says of the layout of formulas, see `math.rs`.
++    pub(crate) math_constants: OnceLock<Arc<crate::math::MathConstants>>,
 +
 +    /// (kweb) Whether the glyphs of this font are slanted in drawing, for a style that
 +    /// is italic or oblique where the family has no such face.
@@ -232,7 +235,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  /// An error indicating that the `name` table contained no usable family names.
-@@ -369,6 +415,23 @@
+@@ -369,6 +418,23 @@
          )?;
          let variation_axes = VariationAxes::from_platform_font(&handle);
  
@@ -256,16 +259,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          // Compute and apply the OpenType variations
          let handle = if servo_config::pref!(layout_css_font_variations_enabled) &&
              variation_axes.contains(VariationAxes::IS_VARIABLE)
-@@ -394,6 +457,8 @@
+@@ -394,6 +460,9 @@
              has_color_bitmap_or_colr_table: OnceLock::new(),
              can_do_fast_shaping: OnceLock::new(),
              family_name: Default::default(),
 +            caps: OnceLock::new(),
++            math_constants: OnceLock::new(),
 +            synthetic_oblique,
          })
      }
  
-@@ -407,7 +472,96 @@
+@@ -407,7 +476,96 @@
      }
  
      pub(crate) fn webrender_font_instance_flags(&self) -> FontInstanceFlags {
@@ -363,7 +367,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  
      pub(crate) fn webrender_font_instance_platform_options(&self) -> FontInstancePlatformOptions {
-@@ -522,9 +676,16 @@
+@@ -522,9 +680,16 @@
  impl Font {
      #[servo_tracing::instrument(name = "Font::shape_text", skip_all)]
      pub fn shape_text(&self, text: &str, options: &ShapingOptions) -> Arc<ShapedText> {
@@ -383,7 +387,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          let lookup_key = ShapeCacheEntry {
              text: text.to_owned(),
              letter_spacing: options.letter_spacing,
-@@ -629,18 +790,15 @@
+@@ -629,18 +794,15 @@
                  return *glyph;
              }
          }
@@ -410,7 +414,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
          let mut cache = self.cached_shape_data.write();
          cache.glyph_indices.insert(codepoint, glyph_index);
-@@ -802,6 +960,10 @@
+@@ -802,6 +964,10 @@
      /// It's unclear if this is the right thing to do. Perhaps fallbacks should
      /// always be stored here as it's quite likely that they will be used again.
      fallbacks: RwLock<HashMap<FallbackKey, FontRef>>,
@@ -421,7 +425,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  impl FontGroup {
-@@ -817,6 +979,7 @@
+@@ -817,6 +983,7 @@
              descriptor,
              families,
              fallbacks: Default::default(),
@@ -429,7 +433,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          }
      }
  
-@@ -839,12 +1002,18 @@
+@@ -839,12 +1006,18 @@
              _ => codepoint,
          };
  
@@ -452,7 +456,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  return font.synthesized_small_caps.clone();
              }
              Some(font)
-@@ -889,11 +1058,11 @@
+@@ -889,11 +1062,11 @@
              &char_in_template,
              &font_has_glyph_and_presentation,
          ) {
@@ -472,7 +476,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/lib.rs b/servo-fonts/lib.rs
 --- a/servo-fonts/lib.rs
 +++ b/servo-fonts/lib.rs
-@@ -93,6 +93,34 @@
+@@ -9,6 +9,7 @@
+ pub mod font_feature_values;
+ mod font_store;
+ mod glyph;
++mod math;
+ #[expect(unsafe_code)]
+ pub mod platform; // Public because integration tests need this
+ mod shapers;
+@@ -28,6 +29,7 @@
+ pub use font_store::FontTemplates;
+ pub use fonts_traits::*;
+ pub(crate) use glyph::*;
++pub use math::{MathConstants, StretchedGlyph};
+ pub use glyph::{GlyphInfo, ShapedText, ShapedTextSlice, ShapedTextSlicer, TrailingWhiteSpace};
+ use icu_locale_core::subtags::Language;
+ pub use platform::font_list::fallback_font_families;
+@@ -93,6 +95,34 @@
              language,
          }
      }
@@ -507,6 +527,614 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  pub(crate) fn float_to_fixed(before: usize, f: f64) -> i32 {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/math.rs b/servo-fonts/math.rs
+--- a/servo-fonts/math.rs
++++ b/servo-fonts/math.rs
+@@ -0,0 +1,487 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) What a font says of the layout of formulas: its OpenType MATH table, as
++//! <https://w3c.github.io/mathml-core/#opentype-math-table> reads it. The constants
++//! (how far a superscript is raised, how thick a fraction's bar is), what is known of
++//! single glyphs (how far an italic one leans), and the larger forms of a glyph: a
++//! parenthesis in several sizes, and its pieces, of which one of any size is put
++//! together.
++//!
++//! All lengths are at the font's size. Where a font has no such table, the constants
++//! are the standard's fallbacks, made of the font's ordinary metrics, and nothing
++//! stretches.
++
++use std::sync::Arc;
++
++use app_units::Au;
++use read_fonts::tables::math::{Math, MathConstant, StretchAxis};
++use read_fonts::types::{GlyphId as ReadGlyphId, Tag};
++use read_fonts::{FontData, FontRead};
++
++use crate::font::{Font, FontTableMethods};
++use crate::GlyphId;
++
++const MATH: Tag = Tag::new(b"MATH");
++const HEAD: Tag = Tag::new(b"head");
++
++/// <https://w3c.github.io/mathml-core/#layout-constants-mathconstants>
++#[derive(Clone, Debug, Default)]
++pub struct MathConstants {
++    /// Whether these are the font's own: it has a MATH table.
++    pub of_the_font: bool,
++    pub script_percent_scale_down: f32,
++    pub script_script_percent_scale_down: f32,
++    pub display_operator_min_height: Au,
++    pub axis_height: Au,
++    pub accent_base_height: Au,
++    pub subscript_shift_down: Au,
++    pub subscript_top_max: Au,
++    pub subscript_baseline_drop_min: Au,
++    pub superscript_shift_up: Au,
++    pub superscript_shift_up_cramped: Au,
++    pub superscript_bottom_min: Au,
++    pub superscript_baseline_drop_max: Au,
++    pub sub_superscript_gap_min: Au,
++    pub superscript_bottom_max_with_subscript: Au,
++    pub space_after_script: Au,
++    pub upper_limit_gap_min: Au,
++    pub upper_limit_baseline_rise_min: Au,
++    pub lower_limit_gap_min: Au,
++    pub lower_limit_baseline_drop_min: Au,
++    pub stack_top_shift_up: Au,
++    pub stack_top_display_style_shift_up: Au,
++    pub stack_bottom_shift_down: Au,
++    pub stack_bottom_display_style_shift_down: Au,
++    pub stack_gap_min: Au,
++    pub stack_display_style_gap_min: Au,
++    pub stretch_stack_top_shift_up: Au,
++    pub stretch_stack_bottom_shift_down: Au,
++    pub stretch_stack_gap_above_min: Au,
++    pub stretch_stack_gap_below_min: Au,
++    pub fraction_numerator_shift_up: Au,
++    pub fraction_numerator_display_style_shift_up: Au,
++    pub fraction_denominator_shift_down: Au,
++    pub fraction_denominator_display_style_shift_down: Au,
++    pub fraction_numerator_gap_min: Au,
++    pub fraction_num_display_style_gap_min: Au,
++    pub fraction_rule_thickness: Au,
++    pub fraction_denominator_gap_min: Au,
++    pub fraction_denom_display_style_gap_min: Au,
++    pub overbar_vertical_gap: Au,
++    pub overbar_extra_ascender: Au,
++    pub underbar_vertical_gap: Au,
++    pub underbar_extra_descender: Au,
++    pub radical_vertical_gap: Au,
++    pub radical_display_style_vertical_gap: Au,
++    pub radical_rule_thickness: Au,
++    pub radical_extra_ascender: Au,
++    pub radical_kern_before_degree: Au,
++    pub radical_kern_after_degree: Au,
++    pub radical_degree_bottom_raise_percent: f32,
++}
++
++/// A glyph in the size asked for: the glyph itself, a larger form of it, or one put
++/// together of pieces.
++#[derive(Clone, Debug)]
++pub struct StretchedGlyph {
++    /// The glyphs to draw, each with where its origin (the left end of its baseline)
++    /// is: to the right of the left edge, and above the baseline of the whole.
++    pub glyphs: Vec<(GlyphId, Au, Au)>,
++    /// The advance.
++    pub width: Au,
++    /// How far it reaches above and below its baseline.
++    pub ascent: Au,
++    pub descent: Au,
++    pub italic_correction: Au,
++}
++
++impl Font {
++    /// The font size in pixels over the font's units per em: what a length of the
++    /// font's tables is multiplied by.
++    fn math_scale(&self) -> f32 {
++        let units_per_em = self
++            .table_for_tag(HEAD)
++            .and_then(|table| {
++                read_fonts::tables::head::Head::read(FontData::new(table.buffer()))
++                    .ok()
++                    .map(|head| head.units_per_em())
++            })
++            .filter(|units| *units > 0)
++            .unwrap_or(1000);
++        self.descriptor.pt_size.to_f32_px() / units_per_em as f32
++    }
++
++    /// Whether the font has a table for the layout of formulas.
++    pub fn has_math_table(&self) -> bool {
++        self.math_constants().of_the_font
++    }
++
++    /// The constants of the layout of formulas, at this font's size.
++    pub fn math_constants(&self) -> Arc<MathConstants> {
++        self.math_constants
++            .get_or_init(|| Arc::new(self.read_math_constants()))
++            .clone()
++    }
++
++    fn read_math_constants(&self) -> MathConstants {
++        let metrics = self.metrics();
++        let em = self.descriptor.pt_size;
++        let rule = metrics.underline_size;
++        let x_height = metrics.x_height;
++        // <https://w3c.github.io/mathml-core/#layout-constants-mathconstants>: what is
++        // used where a font does not say. (The shifts of sub- and superscripts are
++        // the OS/2 table's there; a third and a fifth of an em stand in for them.)
++        let fallback = MathConstants {
++            of_the_font: false,
++            script_percent_scale_down: 0.71,
++            script_script_percent_scale_down: 0.5041,
++            display_operator_min_height: Au(0),
++            axis_height: x_height / 2,
++            accent_base_height: x_height,
++            subscript_shift_down: em.scale_by(0.2),
++            subscript_top_max: x_height.scale_by(0.8),
++            subscript_baseline_drop_min: Au(0),
++            superscript_shift_up: em.scale_by(0.35),
++            superscript_shift_up_cramped: em.scale_by(0.3),
++            superscript_bottom_min: x_height.scale_by(0.25),
++            superscript_baseline_drop_max: Au(0),
++            sub_superscript_gap_min: rule * 4,
++            superscript_bottom_max_with_subscript: x_height.scale_by(0.8),
++            space_after_script: em.scale_by(1.0 / 24.0),
++            upper_limit_gap_min: rule,
++            upper_limit_baseline_rise_min: Au(0),
++            lower_limit_gap_min: rule,
++            lower_limit_baseline_drop_min: Au(0),
++            stack_top_shift_up: Au(0),
++            stack_top_display_style_shift_up: Au(0),
++            stack_bottom_shift_down: Au(0),
++            stack_bottom_display_style_shift_down: Au(0),
++            stack_gap_min: rule * 3,
++            stack_display_style_gap_min: rule * 7,
++            stretch_stack_top_shift_up: Au(0),
++            stretch_stack_bottom_shift_down: Au(0),
++            stretch_stack_gap_above_min: rule,
++            stretch_stack_gap_below_min: rule,
++            fraction_numerator_shift_up: Au(0),
++            fraction_numerator_display_style_shift_up: Au(0),
++            fraction_denominator_shift_down: Au(0),
++            fraction_denominator_display_style_shift_down: Au(0),
++            fraction_numerator_gap_min: rule,
++            fraction_num_display_style_gap_min: rule * 3,
++            fraction_rule_thickness: rule,
++            fraction_denominator_gap_min: rule,
++            fraction_denom_display_style_gap_min: rule * 3,
++            overbar_vertical_gap: rule * 3,
++            overbar_extra_ascender: rule,
++            underbar_vertical_gap: rule * 3,
++            underbar_extra_descender: rule,
++            radical_vertical_gap: rule.scale_by(1.25),
++            radical_display_style_vertical_gap: rule + x_height / 4,
++            radical_rule_thickness: rule,
++            radical_extra_ascender: rule,
++            radical_kern_before_degree: em.scale_by(5.0 / 18.0),
++            radical_kern_after_degree: em.scale_by(-10.0 / 18.0),
++            radical_degree_bottom_raise_percent: 0.6,
++        };
++        let Some(table) = self.table_for_tag(MATH) else {
++            return fallback;
++        };
++        let Ok(math) = Math::read(FontData::new(table.buffer())) else {
++            return fallback;
++        };
++        let Ok(constants) = math.math_constants() else {
++            return fallback;
++        };
++        let scale = self.math_scale();
++        let length = |constant| Au::from_f32_px(constants.constant(constant) as f32 * scale);
++        let percent = |constant, otherwise: f32| match constants.constant(constant) {
++            0 => otherwise,
++            percent => percent as f32 / 100.0,
++        };
++        use MathConstant::*;
++        MathConstants {
++            of_the_font: true,
++            script_percent_scale_down: percent(ScriptPercentScaleDown, 0.71),
++            script_script_percent_scale_down: percent(ScriptScriptPercentScaleDown, 0.5041),
++            display_operator_min_height: length(DisplayOperatorMinHeight),
++            axis_height: length(AxisHeight),
++            accent_base_height: length(AccentBaseHeight),
++            subscript_shift_down: length(SubscriptShiftDown),
++            subscript_top_max: length(SubscriptTopMax),
++            subscript_baseline_drop_min: length(SubscriptBaselineDropMin),
++            superscript_shift_up: length(SuperscriptShiftUp),
++            superscript_shift_up_cramped: length(SuperscriptShiftUpCramped),
++            superscript_bottom_min: length(SuperscriptBottomMin),
++            superscript_baseline_drop_max: length(SuperscriptBaselineDropMax),
++            sub_superscript_gap_min: length(SubSuperscriptGapMin),
++            superscript_bottom_max_with_subscript: length(SuperscriptBottomMaxWithSubscript),
++            space_after_script: length(SpaceAfterScript),
++            upper_limit_gap_min: length(UpperLimitGapMin),
++            upper_limit_baseline_rise_min: length(UpperLimitBaselineRiseMin),
++            lower_limit_gap_min: length(LowerLimitGapMin),
++            lower_limit_baseline_drop_min: length(LowerLimitBaselineDropMin),
++            stack_top_shift_up: length(StackTopShiftUp),
++            stack_top_display_style_shift_up: length(StackTopDisplayStyleShiftUp),
++            stack_bottom_shift_down: length(StackBottomShiftDown),
++            stack_bottom_display_style_shift_down: length(StackBottomDisplayStyleShiftDown),
++            stack_gap_min: length(StackGapMin),
++            stack_display_style_gap_min: length(StackDisplayStyleGapMin),
++            stretch_stack_top_shift_up: length(StretchStackTopShiftUp),
++            stretch_stack_bottom_shift_down: length(StretchStackBottomShiftDown),
++            stretch_stack_gap_above_min: length(StretchStackGapAboveMin),
++            stretch_stack_gap_below_min: length(StretchStackGapBelowMin),
++            fraction_numerator_shift_up: length(FractionNumeratorShiftUp),
++            fraction_numerator_display_style_shift_up: length(
++                FractionNumeratorDisplayStyleShiftUp,
++            ),
++            fraction_denominator_shift_down: length(FractionDenominatorShiftDown),
++            fraction_denominator_display_style_shift_down: length(
++                FractionDenominatorDisplayStyleShiftDown,
++            ),
++            fraction_numerator_gap_min: length(FractionNumeratorGapMin),
++            fraction_num_display_style_gap_min: length(FractionNumDisplayStyleGapMin),
++            fraction_rule_thickness: length(FractionRuleThickness),
++            fraction_denominator_gap_min: length(FractionDenominatorGapMin),
++            fraction_denom_display_style_gap_min: length(FractionDenomDisplayStyleGapMin),
++            overbar_vertical_gap: length(OverbarVerticalGap),
++            overbar_extra_ascender: length(OverbarExtraAscender),
++            underbar_vertical_gap: length(UnderbarVerticalGap),
++            underbar_extra_descender: length(UnderbarExtraDescender),
++            radical_vertical_gap: length(RadicalVerticalGap),
++            radical_display_style_vertical_gap: length(RadicalDisplayStyleVerticalGap),
++            radical_rule_thickness: length(RadicalRuleThickness),
++            radical_extra_ascender: length(RadicalExtraAscender),
++            radical_kern_before_degree: length(RadicalKernBeforeDegree),
++            radical_kern_after_degree: length(RadicalKernAfterDegree),
++            radical_degree_bottom_raise_percent: constants
++                .constant(RadicalDegreeBottomRaisePercent) as f32 /
++                100.0,
++        }
++    }
++
++    /// How far the glyph leans past its advance: where a superscript is moved to the
++    /// right by, <https://w3c.github.io/mathml-core/#dfn-mathitalicscorrectioninfo>.
++    pub fn math_italic_correction(&self, glyph: GlyphId) -> Au {
++        let Some(table) = self.table_for_tag(MATH) else {
++            return Au(0);
++        };
++        let correction = Math::read(FontData::new(table.buffer()))
++            .ok()
++            .and_then(|math| math.math_glyph_info().ok())
++            .and_then(|info| info.math_italics_correction_info()?.ok())
++            .and_then(|info| info.correction(ReadGlyphId::new(glyph)));
++        correction.map_or(Au(0), |units| Au::from_f32_px(units as f32 * self.math_scale()))
++    }
++
++    /// Where an accent is set over the glyph, from its left edge, if the font says.
++    /// <https://w3c.github.io/mathml-core/#dfn-mathtopaccentattachment>
++    pub fn math_top_accent_attachment(&self, glyph: GlyphId) -> Option<Au> {
++        let table = self.table_for_tag(MATH)?;
++        let attachment = Math::read(FontData::new(table.buffer()))
++            .ok()?
++            .math_glyph_info()
++            .ok()?
++            .math_top_accent_attachment()?
++            .ok()?
++            .attachment(ReadGlyphId::new(glyph))?;
++        Some(Au::from_f32_px(attachment as f32 * self.math_scale()))
++    }
++
++    /// How far the glyph reaches above and below its baseline, and its advance.
++    pub fn math_glyph_extent(&self, glyph: GlyphId) -> (Au, Au, Au) {
++        let bounds = self.typographic_bounds(glyph);
++        (
++            Au::from_f32_px(bounds.max_y()),
++            Au::from_f32_px(-bounds.min_y()),
++            Au::from_f64_px(self.glyph_h_advance(glyph)),
++        )
++    }
++
++    /// <https://w3c.github.io/mathml-core/#dfn-preferred-inline-size-of-a-glyph-stretched-along-the-block-axis>:
++    /// the width of the widest form the glyph has when it is stretched upwards.
++    pub fn math_width_of_stretched(&self, glyph: GlyphId) -> Au {
++        let mut width = Au::from_f64_px(self.glyph_h_advance(glyph));
++        let Some(table) = self.table_for_tag(MATH) else {
++            return width;
++        };
++        let Some(construction) = Math::read(FontData::new(table.buffer()))
++            .ok()
++            .and_then(|math| math.math_variants().ok())
++            .and_then(|variants| {
++                variants.glyph_construction(ReadGlyphId::new(glyph), StretchAxis::Vertical)
++            })
++        else {
++            return width;
++        };
++        for variant in construction.math_glyph_variant_records() {
++            let glyph = variant.variant_glyph().to_u32();
++            width.max_assign(Au::from_f64_px(self.glyph_h_advance(glyph)));
++        }
++        if let Some(Ok(assembly)) = construction.glyph_assembly() {
++            for part in assembly.part_records() {
++                let glyph = part.glyph_id().to_u32();
++                width.max_assign(Au::from_f64_px(self.glyph_h_advance(glyph)));
++            }
++        }
++        width
++    }
++
++    /// Whether the font has larger forms of the glyph in this direction.
++    pub fn math_can_stretch(&self, glyph: GlyphId, along_the_line: bool) -> bool {
++        let axis = if along_the_line { StretchAxis::Horizontal } else { StretchAxis::Vertical };
++        self.table_for_tag(MATH).is_some_and(|table| {
++            Math::read(FontData::new(table.buffer()))
++                .ok()
++                .and_then(|math| math.math_variants().ok())
++                .and_then(|variants| variants.glyph_construction(ReadGlyphId::new(glyph), axis))
++                .is_some()
++        })
++    }
++
++    /// <https://w3c.github.io/mathml-core/#dfn-shape-a-stretchy-glyph>: the glyph in
++    /// a size of at least `target`, along the line or across it. None where the font
++    /// has no larger forms of the glyph in that direction.
++    pub fn math_stretched_glyph(
++        &self,
++        glyph: GlyphId,
++        along_the_line: bool,
++        target: Au,
++    ) -> Option<StretchedGlyph> {
++        let axis = if along_the_line { StretchAxis::Horizontal } else { StretchAxis::Vertical };
++        let table = self.table_for_tag(MATH)?;
++        let math = Math::read(FontData::new(table.buffer())).ok()?;
++        let variants = math.math_variants().ok()?;
++        let construction = variants.glyph_construction(ReadGlyphId::new(glyph), axis)?;
++        let scale = self.math_scale();
++        let length = |units: u16| Au::from_f32_px(units as f32 * scale);
++
++        // One glyph as it is.
++        let single = |glyph: GlyphId| {
++            let (ascent, descent, width) = self.math_glyph_extent(glyph);
++            StretchedGlyph {
++                glyphs: vec![(glyph, Au(0), Au(0))],
++                width,
++                ascent,
++                descent,
++                italic_correction: self.math_italic_correction(glyph),
++            }
++        };
++        let size_of = |glyph: GlyphId| {
++            let (ascent, descent, width) = self.math_glyph_extent(glyph);
++            if along_the_line { width } else { ascent + descent }
++        };
++
++        if size_of(glyph) >= target {
++            return Some(single(glyph));
++        }
++        let mut last = glyph;
++        for variant in construction.math_glyph_variant_records() {
++            last = variant.variant_glyph().to_u32();
++            if length(variant.advance_measurement().to_u16()) >= target {
++                return Some(single(last));
++            }
++        }
++
++        // Put together of pieces:
++        // <https://w3c.github.io/mathml-core/#the-glyphassembly-table>
++        let assembled = || -> Option<StretchedGlyph> {
++            let assembly = construction.glyph_assembly()?.ok()?;
++            let parts = assembly.part_records();
++            let overlap_min = length(variants.min_connector_overlap().to_u16());
++            let is_extender = |part: &read_fonts::tables::math::GlyphPartRecord| {
++                part.part_flags()
++                    .contains(read_fonts::tables::math::PartFlags::EXTENDER_FLAG)
++            };
++            let advance =
++                |part: &read_fonts::tables::math::GlyphPartRecord| length(part.full_advance().to_u16());
++            let extenders = parts.iter().filter(|part| is_extender(part)).count() as i32;
++            let others = parts.len() as i32 - extenders;
++            let of_extenders: Au = parts
++                .iter()
++                .filter(|part| is_extender(part))
++                .map(advance)
++                .fold(Au(0), |sum, advance| sum + advance);
++            let of_others: Au = parts
++                .iter()
++                .filter(|part| !is_extender(part))
++                .map(advance)
++                .fold(Au(0), |sum, advance| sum + advance);
++            let growth = of_extenders - overlap_min * extenders;
++            if extenders == 0 || growth <= Au(0) {
++                return None;
++            }
++            // Where two pieces meet they overlap by no less than the font asks for: the
++            // end of each piece but the last, and the beginning of each but the first.
++            // (The standard words this as of every beginning and end; the first piece of
++            // a font's assembly begins with none, as it joins nothing there.)
++            let last_index = parts.len() - 1;
++            if parts.iter().enumerate().any(|(index, part)| {
++                (index != 0 && length(part.start_connector_length().to_u16()) < overlap_min) ||
++                    (index != last_index &&
++                        length(part.end_connector_length().to_u16()) < overlap_min)
++            }) {
++                return None;
++            }
++            let repeats = (((target - of_others + overlap_min * (others - 1)).0 as f32 /
++                growth.0 as f32)
++                .ceil() as i32)
++                .max(0);
++            let count = others + repeats * extenders;
++            let size_with = |overlap: Au| of_others + of_extenders * repeats - overlap * (count - 1);
++            let mut overlap = overlap_min;
++            if count > 1 {
++                let mut most = Au((size_with(Au(0)) - target).0 / (count - 1));
++                for (index, part) in parts.iter().enumerate() {
++                    if index != 0 {
++                        most.min_assign(length(part.start_connector_length().to_u16()));
++                    }
++                    if index != last_index {
++                        most.min_assign(length(part.end_connector_length().to_u16()));
++                    }
++                }
++                overlap = most.max(overlap_min);
++            }
++            let size = size_with(overlap);
++
++            let mut glyphs = vec![];
++            let mut at = Au(0);
++            let (mut width, mut ascent, mut descent) = (Au(0), Au(0), Au(0));
++            for part in parts {
++                let glyph = part.glyph_id().to_u32();
++                let (part_ascent, part_descent, part_width) = self.math_glyph_extent(glyph);
++                let times = if is_extender(part) { repeats } else { 1 };
++                for _ in 0..times {
++                    if along_the_line {
++                        glyphs.push((glyph, at, Au(0)));
++                        ascent.max_assign(part_ascent);
++                        descent.max_assign(part_descent);
++                    } else {
++                        // The bottom of its drawing is `at` above the bottom of the
++                        // whole, which is the baseline of the whole.
++                        glyphs.push((glyph, Au(0), at + part_descent));
++                        width.max_assign(part_width);
++                    }
++                    at += advance(part) - overlap;
++                }
++            }
++            if along_the_line {
++                width = size;
++            } else {
++                ascent = size;
++                descent = Au(0);
++            }
++            Some(StretchedGlyph {
++                glyphs,
++                width,
++                ascent,
++                descent,
++                italic_correction: Au::from_f32_px(
++                    assembly.italics_correction().value().to_i16() as f32 * scale,
++                ),
++            })
++        };
++        assembled().or_else(|| Some(single(last)))
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/platform/freetype/android/font_list.rs b/servo-fonts/platform/freetype/android/font_list.rs
+--- a/servo-fonts/platform/freetype/android/font_list.rs
++++ b/servo-fonts/platform/freetype/android/font_list.rs
+@@ -585,6 +585,7 @@
+         GenericFontFamily::Cursive => "cursive",
+         GenericFontFamily::Fantasy => "serif",
+         GenericFontFamily::SystemUi => "Droid Sans",
++        GenericFontFamily::Math => "serif",
+     }
+     .into()
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/platform/freetype/font_list.rs b/servo-fonts/platform/freetype/font_list.rs
+--- a/servo-fonts/platform/freetype/font_list.rs
++++ b/servo-fonts/platform/freetype/font_list.rs
+@@ -223,6 +223,64 @@
+ pub(crate) fn default_system_generic_font_family(
+     generic: GenericFontFamily,
+ ) -> LowercaseFontFamilyName {
++    // (kweb) `math`: Fontconfig knows no such family. It is the first of the fonts
++    // with a table for the layout of formulas (an OpenType MATH table) that is there.
++    if generic == GenericFontFamily::Math {
++        const MATH_FONTS: [&std::ffi::CStr; 14] = [
++            c"Latin Modern Math",
++            c"STIX Two Math",
++            c"Cambria Math",
++            c"New Computer Modern Math",
++            c"Libertinus Math",
++            c"TeX Gyre Termes Math",
++            c"TeX Gyre Pagella Math",
++            c"TeX Gyre Bonum Math",
++            c"TeX Gyre Schola Math",
++            c"DejaVu Math TeX Gyre",
++            c"Noto Sans Math",
++            c"Fira Math",
++            c"XITS Math",
++            c"Asana Math",
++        ];
++        for name in MATH_FONTS {
++            // (A match is always found; it is this family if it has its name.)
++            let found = unsafe {
++                let pattern = FcPatternCreate();
++                FcPatternAddString(
++                    pattern,
++                    FC_FAMILY.as_ptr() as *mut c_char,
++                    name.as_ptr() as *mut FcChar8,
++                );
++                FcConfigSubstitute(ptr::null_mut(), pattern, FcMatchPattern);
++                FcDefaultSubstitute(pattern);
++                let mut result = 0;
++                let family_match = FcFontMatch(ptr::null_mut(), pattern, &mut result);
++                let mut found = false;
++                if result == FcResultMatch {
++                    let mut match_string: *mut FcChar8 = ptr::null_mut();
++                    FcPatternGetString(
++                        family_match,
++                        FC_FAMILY.as_ptr() as *mut c_char,
++                        0,
++                        &mut match_string,
++                    );
++                    found = !match_string.is_null() &&
++                        CStr::from_ptr(match_string as *const c_char)
++                            .to_bytes()
++                            .eq_ignore_ascii_case(name.to_bytes());
++                }
++                if !family_match.is_null() {
++                    FcPatternDestroy(family_match);
++                }
++                FcPatternDestroy(pattern);
++                found
++            };
++            if found {
++                return name.to_str().unwrap_or("serif").to_owned().into();
++            }
++        }
++    }
++
+     let generic_string = match generic {
+         GenericFontFamily::None | GenericFontFamily::Serif => c"serif",
+         GenericFontFamily::SansSerif => c"sans-serif",
+@@ -230,6 +288,7 @@
+         GenericFontFamily::Cursive => c"cursive",
+         GenericFontFamily::Fantasy => c"fantasy",
+         GenericFontFamily::SystemUi => c"sans-serif",
++        GenericFontFamily::Math => c"serif",
+     };
+ 
+     let generic_name_ptr = generic_string.as_ptr();
+@@ -271,6 +330,7 @@
+         GenericFontFamily::Cursive => "Comic Sans MS",
+         GenericFontFamily::Fantasy => "Impact",
+         GenericFontFamily::SystemUi => "Noto Sans",
++        GenericFontFamily::Math => "DejaVu Math TeX Gyre",
+     }
+     .into()
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/platform/macos/font_list.rs b/servo-fonts/platform/macos/font_list.rs
+--- a/servo-fonts/platform/macos/font_list.rs
++++ b/servo-fonts/platform/macos/font_list.rs
+@@ -238,6 +238,7 @@
+         GenericFontFamily::Cursive => "Apple Chancery",
+         GenericFontFamily::Fantasy => "Papyrus",
+         GenericFontFamily::SystemUi => "Helvetica",
++        GenericFontFamily::Math => "STIX Two Math",
+     }
+     .into()
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/platform/windows/font_list.rs b/servo-fonts/platform/windows/font_list.rs
+--- a/servo-fonts/platform/windows/font_list.rs
++++ b/servo-fonts/platform/windows/font_list.rs
+@@ -348,6 +348,7 @@
+         GenericFontFamily::Cursive => "Comic Sans MS",
+         GenericFontFamily::Fantasy => "Impact",
+         GenericFontFamily::SystemUi => "Segoe UI",
++        GenericFontFamily::Math => "Cambria Math",
+     }
+     .into()
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/shapers/mod.rs b/servo-fonts/shapers/mod.rs
 --- a/servo-fonts/shapers/mod.rs
 +++ b/servo-fonts/shapers/mod.rs
@@ -530,6 +1158,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      match options.position {
          FontVariantPosition::Normal => {},
          FontVariantPosition::Sub => add_feature(SUBS, 1),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/system_font_service.rs b/servo-fonts/system_font_service.rs
+--- a/servo-fonts/system_font_service.rs
++++ b/servo-fonts/system_font_service.rs
+@@ -42,6 +42,8 @@
+     fantasy: OnceCell<LowercaseFontFamilyName>,
+     cursive: OnceCell<LowercaseFontFamilyName>,
+     system_ui: OnceCell<LowercaseFontFamilyName>,
++    /// (kweb) `font-family: math`.
++    math: OnceCell<LowercaseFontFamilyName>,
+ }
+ 
+ #[derive(Eq, Hash, MallocSizeOf, PartialEq)]
+@@ -334,6 +336,7 @@
+             GenericFontFamily::Cursive => &self.generic_fonts.cursive,
+             GenericFontFamily::Fantasy => &self.generic_fonts.fantasy,
+             GenericFontFamily::SystemUi => &self.generic_fonts.system_ui,
++            GenericFontFamily::Math => &self.generic_fonts.math,
+         };
+ 
+         resolved_font
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/tests/font_context.rs b/servo-fonts/tests/font_context.rs
 --- a/servo-fonts/tests/font_context.rs
 +++ b/servo-fonts/tests/font_context.rs
