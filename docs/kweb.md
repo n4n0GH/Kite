@@ -238,6 +238,11 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - `if()` in values (`if1.html`): one of several values by conditions on the media
   (`media()`), on what is read (`supports()`) and on the element's custom properties
   (`style()`), in any property and in custom properties.
+- Dropped capitals (`initial1.html` with `kwebt/initial.py`): `p::first-letter {
+  initial-letter: 3 }` makes the first letter as tall as three lines, its top at the
+  tops of the first line's capitals and its foot on the third line's baseline, with
+  the lines beside it; `initial-letter: 3 1` (or `raise`) stands it on the first
+  line.
 - Animations and transitions of a style sheet as objects (`cssanim1.html`):
   `element.getAnimations()` and `document.getAnimations()` list them as
   `CSSAnimation` and `CSSTransition`, so that a script can wait for them
@@ -585,7 +590,7 @@ kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 wit
 |---|---|---|---|
 | [css3test.com](https://css3test.com) | Whether a property, value, selector or at-rule is *read*, for 1,262 features of 140 specifications of the W3C's CSS working group, drafts no browser has among them. Nothing about whether it is drawn right | 48 % (47 % before that day's work) | — |
 | The HTML standard's own interface test, `html/dom/idlharness` of the Web Platform Tests (the test suite kept with the WHATWG's and W3C's standards) | Whether every interface, property and method the HTML standard defines is there, of the right kind: 6,154 checks | 5,339 (87 %); before that day's work 5,056 (82 %) | Servo's nightly as published on wpt.fyi: 5,287 (86 %). Chrome 158: 5,885 (96 %) |
-| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 68 % (1,115 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
+| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 68 % (1,116 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
 | [html5test.com](https://html5test.com) | 555 points for a list of features drawn up until 2016, standards of then and proposals that have since been dropped among them (HTML imports, `registerElement`, Web SQL, the application cache) | 395 | Not kept up: not a measure of today's standard |
 
 The whole of the Web Platform Tests was not run on kweb. What wpt.fyi publishes for
@@ -662,8 +667,8 @@ scrolling features, hyphenation, the snap events, `accent-color`, the shapes of 
 small properties, `reading-flow`, the highlight API, `resize`, local backgrounds,
 `object-view-box`, the one-way values of `touch-action`, `@function`, `field-sizing`,
 motion along shapes of SVG, `calc-size()`, `interpolate-size`, groups within groups
-in view transitions, filters of SVG and the objects of animations of the style on
-2026-12-02 it passes 919; 21 are left that Chromium has. What was added
+in view transitions, filters of SVG, the objects of animations of the style and
+`initial-letter` on 2026-12-02 it passes 920; 20 are left that Chromium has. What was added
 (`crates/kweb/servo-patches/README.md` has each with its files):
 
 | | What | Left out |
@@ -698,6 +703,7 @@ in view transitions, filters of SVG and the objects of animations of the style o
 | The order of reading | `reading-flow`, `reading-order` | For the Tab key. `grid-rows` and `grid-columns` go by where the boxes lie, so a box that spans is where its top left corner is. A `tabindex` above zero inside such a container still comes first, which the standard for HTML would have as zero there. There is no tree for assistive technology in kweb to give the order to |
 | Ruby | `display: ruby`, `ruby-text`, `ruby-base`, `ruby-text-container`, `ruby-base-container`, `block ruby`; `ruby-position`; `ruby-align` | A ruby is one box on its line and is not broken between its pairs. `ruby-align: space-between` and `space-around` are as `center`: the letters of the narrower part are not spread. `ruby-position: alternate` is `over`. A base or annotation that is not in a ruby is as an `inline-block` |
 | Motion along a shape of SVG | `offset-path: url(#shape)`, also in `offset` | The shape is an element of the same document: `path`, `circle`, `ellipse`, `rect`, `line`, `polyline` or `polygon`, by its attributes, in its own units, with no transform and no `viewBox` reckoned in, and lengths in other units than pixels not read. An address written in a style sheet of another address than the document's finds nothing. Another document's shape (`url(shape.svg#id)`) is read and finds nothing, as in the other engines |
+| Dropped and raised first letters | `initial-letter` on `::first-letter` | The letter is laid out as a float with a copy of the letter in it: a selection does not show on it. For a raised letter no room is made above its line; it stands out over what is above. On a first child that is an inline box (not `::first-letter`) the property does nothing. Text of a line that is not the first is not kept clear of a letter that hangs below its float |
 | Filters of SVG | `filter: url(#id)`, `backdrop-filter: url(#id)` with `feGaussianBlur`, `feOffset`, `feFlood`, `feColorMatrix`, `feBlend`, `feComposite`, `feMerge`, `feDropShadow`, `feMorphology` | A `<filter>` with another primitive in it (`feTurbulence`, `feComponentTransfer`, `feImage`, the lighting ones, `feConvolveMatrix`, `feDisplacementMap`, `feTile`) is left out whole, and the box is drawn as without it. The filter is an element of the same document; an address in a style sheet of another address than the document's, or of another document (`url(filters.svg#id)`), finds nothing. `flood-color` and `flood-opacity` are read as attributes, not from a style. A percentage in a filter's or a primitive's region is of the box. On the elements of an `<svg>` itself filters are Servo's own business (it draws an `<svg>` as a picture) |
 | Sizes from sizes | `calc-size()` in `width`, `height`, the least and greatest sizes and `flex-basis`; `interpolate-size` | Where the basis is a keyword or has a percentage in it, the calculation must be a line in `size` (sums, and products and quotients with numbers): one that is not (`min(size, 300px)` over `auto`) is left out and the size is the basis alone. With a basis that is a length any calculation is worked out. Not for the items of a grid. `content` as a basis in `flex-basis` counts as `max-content`. Under `numeric-only` a `calc-size()` among keyframes is not mixed with lengths |
 | The look of form controls | `appearance` with `auto`, `none` and the names that mean `auto` (`checkbox`, `radio`, `button`, `textfield`, `menulist` and the like) | Servo draws its controls with a style sheet, not as the system does. `none` takes away what that sheet draws of check boxes and radio buttons; text fields, buttons, `<select>`, sliders, meters and progress bars look the same with `none` as with `auto` (for the first two that is what other browsers do too). `base` and `base-select` are not read |
@@ -713,14 +719,14 @@ in view transitions, filters of SVG and the objects of animations of the style o
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
 | No effect here | The properties of print (`break-*`, `print-color-adjust`), `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
 
-The 21 that are left, by what they would take:
+The 20 that are left, by what they would take:
 
 - **Whole features, each a piece of work of its own:** view transitions between
   documents (2), subgrid (2).
 - **Need glyphs of coloured layers, which the renderer here draws in one colour:**
   `font-palette`, `palette-mix()`, `@font-palette-values` and its rule object (4).
 - **Need the renderer:** `background-clip: text`.
-- **Need drawing or controls that are not there:** `initial-letter`, text
+- **Need drawing or controls that are not there:** text
   that runs sideways, the trimming of East Asian punctuation
   (`text-spacing-trim`).
 

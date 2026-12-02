@@ -269,7 +269,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          })
      }
  
-@@ -407,7 +476,96 @@
+@@ -407,7 +476,107 @@
      }
  
      pub(crate) fn webrender_font_instance_flags(&self) -> FontInstanceFlags {
@@ -344,8 +344,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +        })
 +    }
 +
-+    /// (kweb) The height of the capital letters of this font, from its `OS/2` table.
++    /// (kweb) The height of the capital letters of this font: from its `OS/2` table,
++    /// or, for a font whose table does not say (an old version of the table), the
++    /// height of its H.
 +    pub fn cap_height(&self) -> Option<Au> {
++        self.cap_height_from_os2().or_else(|| {
++            let glyph = self.glyph_index('H')?;
++            let bounds = self.typographic_bounds(glyph);
++            let height = bounds.size.height.abs();
++            (height > 0.0 && height.is_finite()).then(|| Au::from_f32_px(height))
++        })
++    }
++
++    fn cap_height_from_os2(&self) -> Option<Au> {
 +        let os2 = self.table_for_tag(OS_2)?;
 +        let cap_height = os2
 +            .parse_as_specific_table::<Os2<'_>>()
@@ -367,7 +378,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  
      pub(crate) fn webrender_font_instance_platform_options(&self) -> FontInstancePlatformOptions {
-@@ -462,6 +620,16 @@
+@@ -462,6 +631,16 @@
          const RTL_FLAG = 1 << 4;
          /// Set if word-break is set to keep-all.
          const KEEP_ALL_FLAG = 1 << 5;
@@ -384,7 +395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  }
  
-@@ -522,9 +690,16 @@
+@@ -522,9 +701,16 @@
  impl Font {
      #[servo_tracing::instrument(name = "Font::shape_text", skip_all)]
      pub fn shape_text(&self, text: &str, options: &ShapingOptions) -> Arc<ShapedText> {
@@ -404,7 +415,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          let lookup_key = ShapeCacheEntry {
              text: text.to_owned(),
              letter_spacing: options.letter_spacing,
-@@ -629,18 +804,15 @@
+@@ -629,18 +815,15 @@
                  return *glyph;
              }
          }
@@ -431,7 +442,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
          let mut cache = self.cached_shape_data.write();
          cache.glyph_indices.insert(codepoint, glyph_index);
-@@ -802,6 +974,10 @@
+@@ -802,6 +985,10 @@
      /// It's unclear if this is the right thing to do. Perhaps fallbacks should
      /// always be stored here as it's quite likely that they will be used again.
      fallbacks: RwLock<HashMap<FallbackKey, FontRef>>,
@@ -442,7 +453,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  impl FontGroup {
-@@ -817,6 +993,7 @@
+@@ -817,6 +1004,7 @@
              descriptor,
              families,
              fallbacks: Default::default(),
@@ -450,7 +461,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          }
      }
  
-@@ -839,12 +1016,18 @@
+@@ -839,12 +1027,18 @@
              _ => codepoint,
          };
  
@@ -473,7 +484,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  return font.synthesized_small_caps.clone();
              }
              Some(font)
-@@ -889,11 +1072,11 @@
+@@ -889,11 +1083,11 @@
              &char_in_template,
              &font_has_glyph_and_presentation,
          ) {

@@ -4345,6 +4345,74 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +        other => other,
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/initial_letter.rs b/stylo/servo/initial_letter.rs
+--- a/stylo/servo/initial_letter.rs
++++ b/stylo/servo/initial_letter.rs
+@@ -0,0 +1,64 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `initial-letter`: the style of the box that a dropped or raised first letter
++//! is laid out as. <https://drafts.csswg.org/css-inline-3/#initial-letter-styling>
++//!
++//! The layout makes the letter a float at the start of its line, as tall as the
++//! lines it is sunk into, in a font size that it works out from the fonts' own
++//! measures: this gives it the `::first-letter` style with those things in it.
++
++use crate::device::Device;
++use crate::properties::{ComputedValues, StyleBuilder};
++use crate::stylist::Stylist;
++use crate::values::computed::font::{FontSize, LineHeight};
++use crate::values::computed::{Display, Float, Length, LengthPercentage, Margin, Size};
++use crate::values::generics::NonNegative;
++use servo_arc::Arc;
++
++/// The `::first-letter` style as that of a float of this height, with this font size
++/// and line height, moved up by `raised` beside what margin it has (all in CSS
++/// pixels), at the left or at the right.
++pub fn style_of_initial_letter(
++    style: &ComputedValues,
++    device: &Device,
++    stylist: Option<&Stylist>,
++    font_size: f32,
++    line_height: f32,
++    block_size: f32,
++    raised: f32,
++    at_the_right: bool,
++) -> Arc<ComputedValues> {
++    let mut builder = StyleBuilder::for_derived_style(device, stylist, style, None);
++    builder.rules = style.rules.clone();
++    {
++        let font = builder.mutate_font();
++        let mut size: FontSize = font.font_size.clone();
++        size.computed_size = NonNegative(Length::new(font_size));
++        size.used_size = NonNegative(Length::new(font_size));
++        font.set_font_size(size);
++        font.set_line_height(LineHeight::Length(NonNegative(Length::new(line_height.max(0.0)))));
++        font.compute_font_hash();
++    }
++    {
++        let box_ = builder.mutate_box();
++        box_.set_float(if at_the_right { Float::Right } else { Float::Left });
++        box_.set_display(Display::Block);
++    }
++    builder.mutate_position().set_height(Size::LengthPercentage(NonNegative(
++        LengthPercentage::new_length(Length::new(block_size.max(0.0))),
++    )));
++    if raised != 0.0 {
++        let margin = match style.get_margin().margin_top {
++            Margin::LengthPercentage(ref margin) => margin.to_length().map_or(0.0, |px| px.px()),
++            _ => 0.0,
++        };
++        builder
++            .mutate_margin()
++            .set_margin_top(Margin::LengthPercentage(LengthPercentage::new_length(
++                Length::new(margin - raised),
++            )));
++    }
++    builder.build()
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/media_features.rs b/stylo/servo/media_features.rs
 --- a/stylo/servo/media_features.rs
 +++ b/stylo/servo/media_features.rs
@@ -4407,7 +4475,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/mod.rs b/stylo/servo/mod.rs
 --- a/stylo/servo/mod.rs
 +++ b/stylo/servo/mod.rs
-@@ -6,11 +6,15 @@
+@@ -6,11 +6,16 @@
  //!
  //! These get compiled out on a Gecko build.
  
@@ -4419,6 +4487,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  pub mod media_features;
  pub mod restyle_damage;
 +pub mod calc_size;
++pub mod initial_letter;
 +pub mod motion_urls;
 +pub mod restyled_svg;
  pub mod selector_parser;
@@ -8519,7 +8588,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/text.rs b/stylo/values/specified/text.rs
 --- a/stylo/values/specified/text.rs
 +++ b/stylo/values/specified/text.rs
-@@ -1042,6 +1042,9 @@
+@@ -153,6 +153,26 @@
+             return Ok(Self::normal());
+         }
+         let size = Number::parse_at_least_one(context, input)?;
++        // (kweb) `drop`: sunk as many lines as the letter is tall, which is what
++        // no number says too; `raise`: sunk one line, so that it stands on the first.
++        if input
++            .try_parse(|i| i.expect_ident_matching("drop"))
++            .is_ok()
++        {
++            return Ok(Self {
++                size,
++                sink: crate::Zero::zero(),
++            });
++        }
++        if input
++            .try_parse(|i| i.expect_ident_matching("raise"))
++            .is_ok()
++        {
++            return Ok(Self {
++                size,
++                sink: Integer::new(1),
++            });
++        }
+         let sink = input
+             .try_parse(|i| Integer::parse_positive(context, i))
+             .unwrap_or_else(|_| crate::Zero::zero());
+@@ -1042,6 +1062,9 @@
  pub enum TextDecorationSkipInk {
      Auto,
      None,

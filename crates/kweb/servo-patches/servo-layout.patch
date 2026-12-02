@@ -3457,6 +3457,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn repair_style(
          &mut self,
          context: &SharedStyleContext,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/construct.rs b/servo-layout/flow/construct.rs
+--- a/servo-layout/flow/construct.rs
++++ b/servo-layout/flow/construct.rs
+@@ -457,7 +457,13 @@
+         self.inline_formatting_context_builder
+             .as_mut()
+             .expect("Should be guaranteed by line above")
+-            .push_text_with_possible_first_letter(text, info, self.info, self.context);
++            .push_text_with_possible_first_letter(
++                text,
++                info,
++                self.info,
++                self.context,
++                self.propagated_data,
++            );
+     }
+ 
+     fn enter_display_contents(&mut self, styles: SharedInlineStyles) {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/float.rs b/servo-layout/flow/float.rs
 --- a/servo-layout/flow/float.rs
 +++ b/servo-layout/flow/float.rs
@@ -4102,6 +4120,192 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        _ => {},
 +    });
 +    runs
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/construct.rs b/servo-layout/flow/inline/construct.rs
+--- a/servo-layout/flow/inline/construct.rs
++++ b/servo-layout/flow/inline/construct.rs
+@@ -329,6 +329,7 @@
+         info: &NodeAndStyleInfo<'dom>,
+         container_info: &NodeAndStyleInfo<'dom>,
+         layout_context: &LayoutContext,
++        propagated_data: crate::PropagatedBoxTreeData,
+     ) -> bool {
+         let selection = info.node.text_node_selection();
+         if !self.should_process_first_letter || !container_info.pseudo_element_chain().is_empty() {
+@@ -369,26 +370,59 @@
+             );
+         }
+ 
+-        // Push the first-letter text into an anonymous box with the `::first-letter` style.
++        // (kweb) <https://drafts.csswg.org/css-inline-3/#initial-letter-styling>: with
++        // `initial-letter` the letter is a float at the start of its line, as tall as
++        // the lines it is sunk into, in a font size that makes its capital as tall as
++        // the property says, and with its baseline on that of the last of those
++        // lines. (The float holds a copy of the letter: a selection does not show on
++        // it.)
+         let box_slot = first_letter_info.node.box_slot();
+-        let inline_item = self.start_inline_box(
+-            || ArcRefCell::new(InlineBox::new(&first_letter_info, layout_context)),
+-            None,
+-        );
+-        box_slot.set(LayoutBox::InlineLevel(inline_item));
++        if let Some(style) =
++            initial_letter_style(layout_context, &first_letter_info.style, &container_info.style)
++        {
++            let float_info = NodeAndStyleInfo::new(first_letter_info.node, style);
++            let letter = text[first_letter_range.clone()].to_string();
++            let contents = crate::dom_traversal::Contents::NonReplaced(
++                crate::dom_traversal::NonReplacedContents::OfPseudoElement(vec![
++                    crate::dom_traversal::PseudoElementContentItem::Text(letter),
++                ]),
++            );
++            let float = self.push_float_box(
++                || {
++                    ArcRefCell::new(FloatBox::construct(
++                        layout_context,
++                        &float_info,
++                        crate::style_ext::DisplayInside::Flow {
++                            is_list_item: false,
++                        },
++                        contents,
++                        propagated_data,
++                    ))
++                },
++                None,
++            );
++            box_slot.set(LayoutBox::InlineLevel(float));
++        } else {
++            // Push the first-letter text into an anonymous box with the `::first-letter` style.
++            let inline_item = self.start_inline_box(
++                || ArcRefCell::new(InlineBox::new(&first_letter_info, layout_context)),
++                None,
++            );
++            box_slot.set(LayoutBox::InlineLevel(inline_item));
+ 
+-        let first_letter_text = Cow::Borrowed(&text[first_letter_range.clone()]);
+-        let first_letter_selection_range = selection.and_then(|range| {
+-            range
+-                .intersect((*first_letter_range_u32).clone().into())
+-                .map(|range| range.map(|offset| offset - first_letter_range_u32.start))
+-        });
+-        self.push_text(
+-            first_letter_text.into(),
+-            &first_letter_info,
+-            first_letter_selection_range,
+-        );
+-        self.end_inline_box();
++            let first_letter_text = Cow::Borrowed(&text[first_letter_range.clone()]);
++            let first_letter_selection_range = selection.and_then(|range| {
++                range
++                    .intersect((*first_letter_range_u32).clone().into())
++                    .map(|range| range.map(|offset| offset - first_letter_range_u32.start))
++            });
++            self.push_text(
++                first_letter_text.into(),
++                &first_letter_info,
++                first_letter_selection_range,
++            );
++            self.end_inline_box();
++        }
+         self.should_process_first_letter = false;
+ 
+         // Now push the non-first-letter text.
+@@ -700,3 +734,96 @@
+         assert_first_letter_eq("一） ）", "一）");
+     }
+ }
++
++/// (kweb) <https://drafts.csswg.org/css-inline-3/#sizing-drop-initials>: the style of
++/// the float that a first letter with `initial-letter` is laid out as; `None` where
++/// the property is `normal`, or the fonts are not to be had.
++///
++/// The letter's capital is to reach from the top of the capitals of the first line
++/// to the baseline of line `size`: its font size is what makes the height of its
++/// capitals that. It is sunk `sink` lines: the float is that many lines tall, and its
++/// own line is of the height that puts the letter's baseline on the baseline of the
++/// last of them. (A letter that is raised, sunk less than it is tall, stands out above
++/// its float and its line; no room is made for it there.)
++fn initial_letter_style(
++    layout_context: &LayoutContext,
++    first_letter: &style::servo_arc::Arc<style::properties::ComputedValues>,
++    container: &style::properties::ComputedValues,
++) -> Option<style::servo_arc::Arc<style::properties::ComputedValues>> {
++    use style::values::generics::font::LineHeight;
++
++    let initial_letter = &first_letter.get_text().initial_letter;
++    let size = initial_letter.size;
++    if !(size >= 1.0) || !size.is_finite() {
++        return None;
++    }
++    let sink = match initial_letter.sink {
++        sink if sink >= 1 => sink as f32,
++        _ => size.floor().max(1.0),
++    };
++
++    let font_of = |style: &style::properties::ComputedValues| {
++        layout_context
++            .font_context
++            .font_group(style.clone_font())
++            .first(&layout_context.font_context)
++    };
++    // The lines of the block: how tall each is, and where its baseline and the tops
++    // of its capitals are.
++    let body_font = font_of(container)?;
++    let body = body_font.metrics();
++    let body_size = container.get_font().font_size.computed_size().px();
++    let line_height = match container.get_font().line_height {
++        LineHeight::Normal => body.line_gap.to_f32_px(),
++        LineHeight::Number(number) => body_size * number.0,
++        LineHeight::Length(length) => length.0.px(),
++    };
++    if !(line_height > 0.0) {
++        return None;
++    }
++    let (body_ascent, body_descent) = (body.ascent.to_f32_px(), body.descent.to_f32_px());
++    let body_capital = body_font
++        .cap_height()
++        .map_or(body_ascent * 0.7, |height| height.to_f32_px());
++    let body_baseline = (line_height - (body_ascent + body_descent)) / 2.0 + body_ascent;
++
++    // The letter's font, by its measures at the size it has now.
++    let letter_font = font_of(first_letter)?;
++    let letter = letter_font.metrics();
++    let letter_size = first_letter.get_font().font_size.computed_size().px();
++    let letter_capital = letter_font
++        .cap_height()
++        .map_or(letter.ascent.to_f32_px() * 0.7, |height| height.to_f32_px());
++    if !(letter_size > 0.0) || !(letter_capital > 0.0) {
++        return None;
++    }
++    let wanted_capital = (size - 1.0) * line_height + body_capital;
++    let font_size = wanted_capital * letter_size / letter_capital;
++    let scale = font_size / letter_size;
++    let (ascent, descent) = (
++        letter.ascent.to_f32_px() * scale,
++        letter.descent.to_f32_px() * scale,
++    );
++
++    // Where the letter's baseline is to be, from the top of the float; and the
++    // height of the float's one line that puts it there.
++    let baseline = (sink - 1.0) * line_height + body_baseline;
++    let own_line_height = (2.0 * baseline - ascent + descent).max(0.0);
++    let block_size = sink * line_height;
++    // (A letter that is raised far would need a line of less than no height: its
++    // float is moved up by what is missing.)
++    let raised = (own_line_height - (ascent + descent)) / 2.0 + ascent - baseline;
++
++    let stylist = layout_context.style_context.stylist;
++    let at_the_right = !container.writing_mode.is_bidi_ltr();
++    Some(style::servo::initial_letter::style_of_initial_letter(
++        first_letter,
++        stylist.device(),
++        Some(stylist),
++        font_size,
++        own_line_height,
++        block_size,
++        raised,
++        at_the_right,
++    ))
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/hyphenation.rs b/servo-layout/flow/inline/hyphenation.rs
 --- a/servo-layout/flow/inline/hyphenation.rs

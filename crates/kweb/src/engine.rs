@@ -203,6 +203,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // Ruby: `display: ruby` and `ruby-text`, `ruby-position`, `ruby-align`, laid out by
     // kweb (`ruby.rs` in the layout crate).
     stylo_static_prefs::set_pref!("layout.css.ruby.enabled", true);
+    // `initial-letter`: a first letter that is sunk into the lines after it or raised
+    // above them, which kweb's layout makes a float of a size it works out.
+    stylo_static_prefs::set_pref!("layout.css.initial-letter.enabled", true);
     // `appearance`: with `none` a check box or a radio button is not drawn by the
     // engine's own style sheet (`@-servo-native-appearance` in `servo.css`).
     stylo_static_prefs::set_pref!("layout.css.appearance.enabled", true);
