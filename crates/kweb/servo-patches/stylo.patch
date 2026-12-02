@@ -1363,19 +1363,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
                  "TextAnchor",
                  "ImageOrientation",
                  "TextOrientation",
-@@ -612,6 +613,11 @@
+@@ -612,6 +613,12 @@
                  "Isolation",
                  "ScrollBehavior",
                  "TopLayer",
 +                "ServoAccent",
 +                "CaretAnimation",
++                "InterpolateSize",
 +                "ReadingFlow",
 +                "TextSizeAdjustment",
 +                "DynamicRangeLimit",
                  "FloatEdge",
                  "ImageLayerAttachment",
                  "BoxDecorationBreak",
-@@ -682,6 +688,7 @@
+@@ -682,6 +689,7 @@
                  "ScrollSnapAlign",
                  "ScrollSnapAxis",
                  "ScrollSnapStop",
@@ -1461,7 +1462,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-break/#propdef-break-inside"
  animation_type = "discrete"
  affects = "layout"
-@@ -506,6 +508,39 @@
+@@ -506,6 +508,50 @@
  servo_restyle_damage = "rebuild_box"
  affects = "layout"
  
@@ -1476,6 +1477,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 +animation_type = "discrete"
 +servo_restyle_damage = "repaint"
 +affects = "paint"
++
++# (kweb: new. With `allow-keywords` a size is animated to and from `auto` and the
++# sizes of the content, see `servo/calc_size.rs`.)
++[interpolate-size]
++type = "InterpolateSize"
++initial = "computed::InterpolateSize::NumericOnly"
++struct = "inherited_ui"
++engine = "servo"
++spec = "https://drafts.csswg.org/css-values-5/#interpolate-size"
++animation_type = "none"
++affects = ""
 +
 +# (kweb: new. Read; this browser does not make text larger for small screens.)
 +[text-size-adjust]
@@ -1501,7 +1513,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [caret-color]
  type = "color::CaretColor"
  initial = "generics::color::CaretColor::auto()"
-@@ -546,7 +581,7 @@
+@@ -546,7 +592,7 @@
  type = "FillRule"
  initial = "Default::default()"
  struct = "inherited_svg"
@@ -1510,7 +1522,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/masking.html#ClipRuleProperty"
  affects = "paint"
-@@ -592,7 +627,10 @@
+@@ -592,7 +638,10 @@
  type = "Color"
  initial = "computed_value::T::currentcolor()"
  struct = "column"
@@ -1522,7 +1534,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  ignored_when_colors_disabled = true
  spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-color"
  affects = "paint"
-@@ -601,7 +639,9 @@
+@@ -601,7 +650,9 @@
  type = "BorderStyle"
  initial = "computed::BorderStyle::None"
  struct = "column"
@@ -1533,7 +1545,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-style"
  affects = "paint"
-@@ -610,7 +650,9 @@
+@@ -610,7 +661,9 @@
  type = "BorderSideWidth"
  initial = "computed::BorderSideWidth::medium()"
  struct = "column"
@@ -1544,7 +1556,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  initial_specified_value = "specified::BorderSideWidth::medium()"
  spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-width"
  affects = "layout"
-@@ -637,7 +679,7 @@
+@@ -637,7 +690,7 @@
  type = "ContainIntrinsicSize"
  initial = "computed::ContainIntrinsicSize::None"
  struct = "position"
@@ -1553,7 +1565,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "contain-intrinsic-size"
  logical = true
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
-@@ -647,7 +689,7 @@
+@@ -647,7 +700,7 @@
  type = "ContainIntrinsicSize"
  initial = "computed::ContainIntrinsicSize::None"
  struct = "position"
@@ -1562,7 +1574,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "contain-intrinsic-size"
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
  affects = "layout"
-@@ -656,7 +698,7 @@
+@@ -656,7 +709,7 @@
  type = "ContainIntrinsicSize"
  initial = "computed::ContainIntrinsicSize::None"
  struct = "position"
@@ -1571,7 +1583,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "contain-intrinsic-size"
  logical = true
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
-@@ -666,7 +708,7 @@
+@@ -666,7 +719,7 @@
  type = "ContainIntrinsicSize"
  initial = "computed::ContainIntrinsicSize::None"
  struct = "position"
@@ -1580,7 +1592,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "contain-intrinsic-size"
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
  affects = "layout"
-@@ -702,9 +744,11 @@
+@@ -702,9 +755,11 @@
  type = "ContentVisibility"
  initial = "computed::ContentVisibility::Visible"
  struct = "box"
@@ -1593,7 +1605,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  
  [counter-increment]
  type = "CounterIncrement"
-@@ -730,7 +774,7 @@
+@@ -730,7 +785,7 @@
  type = "CounterSet"
  initial = "Default::default()"
  struct = "counters"
@@ -1602,7 +1614,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-lists-3/#propdef-counter-set"
  servo_restyle_damage = "rebuild_box"
-@@ -845,7 +889,7 @@
+@@ -845,7 +900,7 @@
  type = "Color"
  initial = "computed::Color::BLACK"
  struct = "svg"
@@ -1611,7 +1623,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.fxtf.org/filter-effects-1/#FloodColorProperty"
  affects = "paint"
  
-@@ -853,7 +897,7 @@
+@@ -853,7 +908,7 @@
  type = "Opacity"
  initial = "1.0"
  struct = "svg"
@@ -1620,7 +1632,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.fxtf.org/filter-effects-1/#FloodOpacityProperty"
  affects = "paint"
  
-@@ -1245,7 +1289,7 @@
+@@ -1245,7 +1300,7 @@
  type = "Color"
  initial = "computed::Color::WHITE"
  struct = "svg"
@@ -1629,7 +1641,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.fxtf.org/filter-effects-1#LightingColorProperty"
  affects = "paint"
  
-@@ -1290,7 +1334,7 @@
+@@ -1290,7 +1345,7 @@
  type = "url::UrlOrNone"
  initial = "computed::url::UrlOrNone::none()"
  struct = "inherited_svg"
@@ -1638,7 +1650,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
  affects = "layout"
-@@ -1299,7 +1343,7 @@
+@@ -1299,7 +1354,7 @@
  type = "url::UrlOrNone"
  initial = "computed::url::UrlOrNone::none()"
  struct = "inherited_svg"
@@ -1647,7 +1659,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
  affects = "layout"
-@@ -1308,7 +1352,7 @@
+@@ -1308,7 +1363,7 @@
  type = "url::UrlOrNone"
  initial = "computed::url::UrlOrNone::none()"
  struct = "inherited_svg"
@@ -1656,7 +1668,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
  affects = "layout"
-@@ -1421,10 +1465,10 @@
+@@ -1421,10 +1476,10 @@
  type = "PositionOrAuto"
  initial = "computed::PositionOrAuto::auto()"
  struct = "box"
@@ -1669,7 +1681,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  boxed = true
  affects = "overflow"
  
-@@ -1432,10 +1476,10 @@
+@@ -1432,10 +1487,10 @@
  type = "LengthPercentage"
  initial = "computed::LengthPercentage::zero()"
  struct = "box"
@@ -1682,7 +1694,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  affects = "overflow"
  
  [offset-path]
-@@ -1445,17 +1489,17 @@
+@@ -1445,17 +1500,17 @@
  servo_pref = "layout.css.motion-path.enabled"
  flags = "CAN_ANIMATE_ON_COMPOSITOR SCROLL_LINKED_EFFECTIVE"
  spec = "https://drafts.fxtf.org/motion-1/#offset-path-property"
@@ -1703,7 +1715,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  boxed = true
  affects = "overflow"
  
-@@ -1463,10 +1507,10 @@
+@@ -1463,10 +1518,10 @@
  type = "OffsetRotate"
  initial = "computed::OffsetRotate::auto()"
  struct = "box"
@@ -1716,7 +1728,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  affects = "overflow"
  
  [opacity]
-@@ -1478,6 +1522,25 @@
+@@ -1478,6 +1533,25 @@
  servo_restyle_damage = "repaint"
  affects = "paint"
  
@@ -1742,7 +1754,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [order]
  type = "Integer"
  initial = "0"
-@@ -1526,7 +1589,8 @@
+@@ -1526,7 +1600,8 @@
  type = "OverflowAnchor"
  initial = "computed::OverflowAnchor::Auto"
  struct = "box"
@@ -1752,7 +1764,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  gecko_pref = "layout.css.scroll-anchoring.enabled"
  spec = "https://drafts.csswg.org/css-scroll-anchoring/#exclusion-api"
  animation_type = "discrete"
-@@ -1636,8 +1700,10 @@
+@@ -1636,8 +1711,10 @@
  [page]
  type = "PageName"
  initial = "computed::PageName::auto()"
@@ -1765,7 +1777,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-page-3/#using-named-pages"
  animation_type = "discrete"
  affects = "layout"
-@@ -1645,8 +1711,10 @@
+@@ -1645,8 +1722,10 @@
  [page-orientation]
  type = "PageOrientation"
  initial = "computed::PageOrientation::Upright"
@@ -1778,7 +1790,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-page-3/#page-orientation-prop"
  animation_type = "none"
  rule_types_allowed = ["page"]
-@@ -1656,7 +1724,7 @@
+@@ -1656,7 +1735,7 @@
  type = "SVGPaintOrder"
  initial = "computed::SVGPaintOrder::normal()"
  struct = "inherited_svg"
@@ -1787,7 +1799,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#PaintOrder"
  affects = "paint"
-@@ -1715,7 +1783,8 @@
+@@ -1715,7 +1794,8 @@
  type = "PositionAnchor"
  initial = "computed::PositionAnchor::normal()"
  struct = "position"
@@ -1797,7 +1809,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  rule_types_allowed = ["style", "keyframe", "scope", "position-try"]
  spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-position-anchor"
-@@ -1744,7 +1813,8 @@
+@@ -1744,7 +1824,8 @@
  type = "PositionTryOrder"
  initial = "computed::PositionTryOrder::normal()"
  struct = "position"
@@ -1807,7 +1819,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-anchor-position-1/#position-try-order-property"
  affects = "layout"
-@@ -1753,7 +1823,8 @@
+@@ -1753,7 +1834,8 @@
  type = "PositionVisibility"
  initial = "computed::PositionVisibility::ANCHORS_VISIBLE"
  struct = "position"
@@ -1817,7 +1829,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-position-visibility"
  affects = "layout"
-@@ -1762,7 +1833,7 @@
+@@ -1762,7 +1844,7 @@
  type = "PrintColorAdjust"
  initial = "computed::PrintColorAdjust::Economy"
  struct = "inherited_box"
@@ -1826,7 +1838,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  aliases = ["color-adjust"]
  spec = "https://drafts.csswg.org/css-color-adjust/#print-color-adjust"
  animation_type = "discrete"
-@@ -1781,11 +1852,13 @@
+@@ -1781,11 +1863,13 @@
  type = "Resize"
  initial = "computed::Resize::None"
  struct = "box"
@@ -1842,7 +1854,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  
  [right]
  type = "Inset"
-@@ -1833,16 +1906,26 @@
+@@ -1833,16 +1917,26 @@
  type = "ScrollSnapAlign"
  initial = "computed::ScrollSnapAlign::none()"
  struct = "box"
@@ -1871,7 +1883,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-stop"
  animation_type = "discrete"
  affects = "paint"
-@@ -1851,7 +1934,7 @@
+@@ -1851,7 +1945,7 @@
  type = "ScrollSnapType"
  initial = "computed::ScrollSnapType::none()"
  struct = "box"
@@ -1880,7 +1892,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-type"
  animation_type = "discrete"
  affects = "paint"
-@@ -1922,7 +2005,7 @@
+@@ -1922,7 +2016,7 @@
  type = "ScrollbarGutter"
  initial = "computed::ScrollbarGutter::AUTO"
  struct = "box"
@@ -1889,7 +1901,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-overflow-3/#scrollbar-gutter-property"
  affects = "layout"
-@@ -1931,7 +2014,7 @@
+@@ -1931,7 +2025,7 @@
  type = "Opacity"
  initial = "0.0"
  struct = "box"
@@ -1898,7 +1910,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-shapes/#shape-image-threshold-property"
  affects = "layout"
  
-@@ -1939,7 +2022,7 @@
+@@ -1939,7 +2033,7 @@
  type = "NonNegativeLengthPercentage"
  initial = "computed::NonNegativeLengthPercentage::zero()"
  struct = "box"
@@ -1907,7 +1919,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-shapes/#shape-margin-property"
  affects = "layout"
  
-@@ -1947,15 +2030,17 @@
+@@ -1947,15 +2041,17 @@
  type = "basic_shape::ShapeOutside"
  initial = "generics::basic_shape::ShapeOutside::None"
  struct = "box"
@@ -1928,7 +1940,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-page-3/#page-size-prop"
  animation_type = "none"
  rule_types_allowed = ["page"]
-@@ -1965,7 +2050,7 @@
+@@ -1965,7 +2061,7 @@
  type = "Color"
  initial = "computed::Color::BLACK"
  struct = "svg"
@@ -1937,7 +1949,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/pservers.html#StopColorProperties"
  affects = "paint"
  
-@@ -1973,7 +2058,7 @@
+@@ -1973,7 +2069,7 @@
  type = "Opacity"
  initial = "1.0"
  struct = "svg"
@@ -1946,7 +1958,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/pservers.html#StopOpacityProperty"
  affects = "paint"
  
-@@ -2107,7 +2192,7 @@
+@@ -2107,7 +2203,7 @@
  type = "TransformBox"
  initial = "computed::TransformBox::ViewBox"
  struct = "box"
@@ -1955,7 +1967,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-transforms/#transform-box"
  animation_type = "discrete"
  affects = "overflow"
-@@ -2262,7 +2347,8 @@
+@@ -2262,7 +2358,8 @@
  type = "ScrollAxis"
  initial = "computed::ScrollAxis::default()"
  struct = "ui"
@@ -1965,7 +1977,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2274,7 +2360,8 @@
+@@ -2274,7 +2371,8 @@
  type = "TimelineName"
  initial = "computed::TimelineName::none()"
  struct = "ui"
@@ -1975,7 +1987,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2286,7 +2373,8 @@
+@@ -2286,7 +2384,8 @@
  type = "ScrollAxis"
  initial = "computed::ScrollAxis::default()"
  struct = "ui"
@@ -1985,7 +1997,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2298,7 +2386,8 @@
+@@ -2298,7 +2397,8 @@
  type = "ViewTimelineInset"
  initial = "computed::ViewTimelineInset::default()"
  struct = "ui"
@@ -1995,7 +2007,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2310,7 +2399,8 @@
+@@ -2310,7 +2410,8 @@
  type = "TimelineName"
  initial = "computed::TimelineName::none()"
  struct = "ui"
@@ -2005,7 +2017,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2340,7 +2430,7 @@
+@@ -2340,7 +2441,7 @@
  type = "VectorEffect"
  initial = "computed::VectorEffect::none()"
  struct = "svg"
@@ -2014,7 +2026,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/coords.html#VectorEffects"
  affects = "layout"
-@@ -2525,6 +2615,36 @@
+@@ -2525,6 +2626,36 @@
  animation_type = "discrete"
  affects = "overflow"
  
@@ -2051,7 +2063,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [forced-color-adjust]
  type = "ForcedColorAdjust"
  initial = "computed::ForcedColorAdjust::Auto"
-@@ -2547,7 +2667,8 @@
+@@ -2547,7 +2678,8 @@
  type = "HyphenateLimitChars"
  initial = "computed::HyphenateLimitChars::auto()"
  struct = "inherited_text"
@@ -2061,7 +2073,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-text-4/#hyphenate-char-limits"
  affects = "layout"
  boxed = true
-@@ -2615,7 +2736,7 @@
+@@ -2615,7 +2747,7 @@
  type = "TextDecorationSkipInk"
  initial = "computed::TextDecorationSkipInk::Auto"
  struct = "inherited_text"
@@ -2070,7 +2082,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-skip-ink-property"
  affects = "overflow"
-@@ -3374,7 +3495,7 @@
+@@ -3374,7 +3506,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2079,7 +2091,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-top"
-@@ -3384,7 +3505,7 @@
+@@ -3384,7 +3516,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2088,7 +2100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-right"
-@@ -3394,7 +3515,7 @@
+@@ -3394,7 +3526,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2097,7 +2109,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-bottom"
-@@ -3404,7 +3525,7 @@
+@@ -3404,7 +3536,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2106,7 +2118,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-left"
-@@ -3414,7 +3535,7 @@
+@@ -3414,7 +3546,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2115,7 +2127,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.4"
-@@ -3425,7 +3546,7 @@
+@@ -3425,7 +3557,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2124,7 +2136,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.5"
-@@ -3436,7 +3557,7 @@
+@@ -3436,7 +3568,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2133,7 +2145,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.6"
-@@ -3447,7 +3568,7 @@
+@@ -3447,7 +3579,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2142,7 +2154,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.7"
-@@ -3548,7 +3669,7 @@
+@@ -3548,7 +3680,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2151,7 +2163,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-top"
-@@ -3558,7 +3679,7 @@
+@@ -3558,7 +3690,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2160,7 +2172,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-right"
-@@ -3568,7 +3689,7 @@
+@@ -3568,7 +3700,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2169,7 +2181,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-bottom"
-@@ -3578,7 +3699,7 @@
+@@ -3578,7 +3710,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2178,7 +2190,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-left"
-@@ -3588,7 +3709,7 @@
+@@ -3588,7 +3720,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2187,7 +2199,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.4"
-@@ -3599,7 +3720,7 @@
+@@ -3599,7 +3731,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2196,7 +2208,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.5"
-@@ -3610,7 +3731,7 @@
+@@ -3610,7 +3742,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2205,7 +2217,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.6"
-@@ -3621,7 +3742,7 @@
+@@ -3621,7 +3753,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2214,7 +2226,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.7"
-@@ -3701,6 +3822,45 @@
+@@ -3701,6 +3833,45 @@
  type = "TopLayer"
  initial = "computed::TopLayer::None"
  
@@ -2260,7 +2272,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [-servo-top-layer]
  struct = "box"
  engine = "servo"
-@@ -3751,7 +3911,9 @@
+@@ -3751,7 +3922,9 @@
  
  [column-fill]
  struct = "column"
@@ -2271,7 +2283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-multicol/#propdef-column-fill"
  animation_type = "discrete"
  affects = "layout"
-@@ -3826,7 +3988,8 @@
+@@ -3826,7 +3999,8 @@
  
  [math-shift]
  struct = "font"
@@ -2281,7 +2293,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://w3c.github.io/mathml-core/#the-math-shift"
  animation_type = "discrete"
  affects = "layout"
-@@ -3884,7 +4047,7 @@
+@@ -3884,7 +4058,7 @@
  
  [image-orientation]
  struct = "inherited_box"
@@ -2290,7 +2302,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-images/#propdef-image-orientation"
  animation_type = "discrete"
  affects = "layout"
-@@ -3893,7 +4056,7 @@
+@@ -3893,7 +4067,7 @@
  
  [text-anchor]
  struct = "inherited_svg"
@@ -2299,7 +2311,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/text.html#TextAnchorProperty"
  animation_type = "discrete"
  affects = "layout"
-@@ -3902,7 +4065,7 @@
+@@ -3902,7 +4076,7 @@
  
  [color-interpolation]
  struct = "inherited_svg"
@@ -2308,7 +2320,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3911,7 +4074,7 @@
+@@ -3911,7 +4085,7 @@
  
  [color-interpolation-filters]
  struct = "inherited_svg"
@@ -2317,7 +2329,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationFiltersProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3920,7 +4083,7 @@
+@@ -3920,7 +4094,7 @@
  
  [shape-rendering]
  struct = "inherited_svg"
@@ -2326,7 +2338,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ShapeRenderingProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3988,6 +4151,7 @@
+@@ -3988,6 +4162,7 @@
  spec = "https://drafts.csswg.org/css-ruby/#ruby-align-property"
  animation_type = "discrete"
  affects = "layout"
@@ -2334,7 +2346,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  type = "RubyAlign"
  initial = "computed::RubyAlign::SpaceAround"
  
-@@ -4074,6 +4238,17 @@
+@@ -4074,6 +4249,17 @@
  type = "BoxSizing"
  initial = "computed::BoxSizing::ContentBox"
  
@@ -2352,7 +2364,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [object-fit]
  struct = "position"
  spec = "https://drafts.csswg.org/css-images/#propdef-object-fit"
-@@ -4228,13 +4403,15 @@
+@@ -4228,13 +4414,15 @@
  type = "WindowShadow"
  initial = "computed::WindowShadow::Auto"
  
@@ -2369,7 +2381,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  type = "FieldSizing"
  initial = "computed::FieldSizing::Fixed"
  
-@@ -4325,7 +4502,8 @@
+@@ -4325,7 +4513,8 @@
  type = "ScopedName"
  initial = "computed::ScopedName::none()"
  struct = "ui"
@@ -3157,7 +3169,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/rul
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/anchor.rs b/stylo/servo/anchor.rs
 --- a/stylo/servo/anchor.rs
 +++ b/stylo/servo/anchor.rs
-@@ -0,0 +1,263 @@
+@@ -0,0 +1,293 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -3265,6 +3277,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +            .ok(),
 +        _ => Some(value.clone()),
 +    }
++}
++
++/// (kweb) The calculation of a `calc-size()` for one size of its basis: what stands in
++/// for `size` in it (see `GenericCalcSize`) is that length.
++pub fn calc_size_at(calculation: &LengthPercentage, size: Length) -> LengthPercentage {
++    use crate::values::generics::length::CALC_SIZE_NAME;
++
++    struct SizeIs(Length);
++    impl AnchorResolver for SizeIs {
++        fn anchor(
++            &self,
++            _: &TreeScoped<DashedIdent>,
++            _: &AnchorSide,
++            _: PhysicalSide,
++        ) -> Option<Length> {
++            None
++        }
++
++        fn anchor_size(
++            &self,
++            name: &TreeScoped<DashedIdent>,
++            _: PhysicalAxis,
++            _: AnchorSizeKeyword,
++        ) -> Option<Length> {
++            let name: &str = &name.value.0;
++            (name.trim_start_matches("--") == CALC_SIZE_NAME).then_some(self.0)
++        }
++    }
++    in_calc(calculation, PhysicalAxis::Horizontal, &SizeIs(size))
++        .unwrap_or_else(|| LengthPercentage::new_length(Length::new(0.0)))
 +}
 +
 +/// A size without anchor functions.
@@ -3438,7 +3480,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          if let Some(timing_function) = step.get_animation_timing_function(&guard) {
              self.timing_function = Some(timing_function.to_computed_value_without_context());
          }
-@@ -599,11 +604,138 @@
+@@ -429,11 +434,24 @@
+     where
+         E: TElement,
+     {
++        // (kweb) `interpolate-size: allow-keywords`: every size among the keyframes is
++        // made a `calc-size()`, see `calc_size.rs`.
++        let sizes_as_calc_size = base_style.get_inherited_ui().interpolate_size
++            == crate::values::computed::InterpolateSize::AllowKeywords;
++        let for_interpolation = |value: AnimationValue| {
++            if sizes_as_calc_size {
++                crate::servo::calc_size::as_calc_size(value)
++            } else {
++                value
++            }
++        };
+         let animation_values_from_style: Vec<AnimationValue> = animating_properties
+             .iter()
+             .map(|property| {
+-                AnimationValue::from_computed_values(property, &**base_style)
+-                    .expect("Unexpected non-animatable property.")
++                for_interpolation(
++                    AnimationValue::from_computed_values(property, &**base_style)
++                        .expect("Unexpected non-animatable property."),
++                )
+             })
+             .collect();
+ 
+@@ -469,11 +487,13 @@
+                         let keyframe_offset_cache = &mut keyframe_offset_caches[property_index];
+                         if properties_changed_in_step.contains(property_declaration) {
+                             keyframe_offset_cache.last_keyframe_that_defined_property = step_index;
+-                            let animation_value = AnimationValue::from_computed_values(
+-                                property_declaration,
+-                                &step_style,
+-                            )
+-                            .unwrap();
++                            let animation_value = for_interpolation(
++                                AnimationValue::from_computed_values(
++                                    property_declaration,
++                                    &step_style,
++                                )
++                                .unwrap(),
++                            );
+                             let animation_value = composite_animation_value(
+                                 &animation_values_from_style[property_index],
+                                 animation_value,
+@@ -599,11 +619,138 @@
      /// Whether or not this animation is new and or has already been tracked
      /// by the script thread.
      pub is_new: bool,
@@ -3577,7 +3665,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          let new_ui = new_style.get_ui();
          let index = new_ui
              .animation_name_iter()
-@@ -613,13 +745,22 @@
+@@ -613,13 +760,22 @@
              None => return true,
          };
  
@@ -3601,7 +3689,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          if !self.iteration_over(time) {
              return false;
          }
-@@ -636,6 +777,9 @@
+@@ -636,6 +792,9 @@
      /// the last iteration, and doesn't perform fractional iterations.
      /// Returns the actual number of iterations that happened.
      fn iterate_by(&mut self, n: f64) -> f64 {
@@ -3611,7 +3699,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          let n = n.trunc().min(self.remaining_iterations().ceil() - 1.0);
          if n < 1. {
              return 0.;
-@@ -711,6 +855,10 @@
+@@ -711,6 +870,10 @@
      /// not take into account canceling i.e. when an animation or transition is
      /// canceled due to changes in the style.
      pub fn has_ended(&self, time: f64) -> bool {
@@ -3622,7 +3710,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          if !self.on_last_iteration() {
              return false;
          }
-@@ -749,8 +897,14 @@
+@@ -749,8 +912,14 @@
          let old_state = self.state.clone();
          let old_iteration_state = self.iteration_state.clone();
  
@@ -3637,7 +3725,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          if self.delay != old_delay {
              // `started_at` incorporates the delay, so changing the delay necessarily changes `started_at`.
-@@ -848,12 +1002,37 @@
+@@ -848,12 +1017,37 @@
  
          // Raw progress ratio of the animation: can be negative (before start) or
          // >1.0 (after end or during multiple iterations).
@@ -3680,7 +3768,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          };
  
          if progress < 0.
-@@ -862,7 +1041,7 @@
+@@ -862,7 +1056,7 @@
          {
              return;
          }
@@ -3689,7 +3777,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              && self.fill_mode != AnimationFillMode::Forwards
              && self.fill_mode != AnimationFillMode::Both
          {
-@@ -882,7 +1061,7 @@
+@@ -882,7 +1076,7 @@
  
          // Handle negative progress (before animation start) with backwards/both fill mode
          if progress < 0.0 {
@@ -3698,7 +3786,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  AnimationDirection::Normal => self.computed_steps.first(),
                  AnimationDirection::Reverse => self.computed_steps.last(),
                  _ => unreachable!("Current animation direction can only be `normal` or `reverse`."),
-@@ -893,11 +1072,11 @@
+@@ -893,11 +1087,11 @@
          }
  
          // Progress clamped to the current iteration [0.0, 1.0].
@@ -3712,7 +3800,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  AnimationDirection::Normal => self.computed_steps.last().unwrap(),
                  AnimationDirection::Reverse => self.computed_steps.first().unwrap(),
                  _ => unreachable!("Current animation direction can only be `normal` or `reverse`."),
-@@ -910,7 +1089,7 @@
+@@ -910,7 +1104,7 @@
          let next_keyframe_index;
          let prev_keyframe_index;
          let num_steps = self.computed_steps.len();
@@ -3721,7 +3809,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              AnimationDirection::Normal => {
                  next_keyframe_index = self
                      .computed_steps
-@@ -965,7 +1144,7 @@
+@@ -965,7 +1159,7 @@
          }
  
          // Interpolate a new value for each animating property
@@ -3730,7 +3818,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          for property_index in 0..self.number_of_animating_properties {
              let Some(previous_keyframe) = self.next_relevant_keyframe_for_property_in_direction(
                  property_index,
-@@ -992,7 +1171,7 @@
+@@ -992,7 +1186,7 @@
              let percentage_between_keyframes =
                  (next_keyframe.start_percentage - previous_keyframe.start_percentage).abs();
              let duration_between_keyframes = percentage_between_keyframes * self.duration;
@@ -3739,7 +3827,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  AnimationDirection::Normal => previous_keyframe.start_percentage,
                  AnimationDirection::Reverse => 1. - previous_keyframe.start_percentage,
                  _ => unreachable!(),
-@@ -1187,6 +1366,9 @@
+@@ -1187,6 +1381,9 @@
      /// Whether or not this ElementAnimationSet has had animations or transitions
      /// which have been added, removed, or had their state changed.
      pub dirty: bool,
@@ -3749,7 +3837,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  }
  
  impl ElementAnimationSet {
-@@ -1241,7 +1423,7 @@
+@@ -1241,7 +1438,7 @@
      /// Whether this `ElementAnimationSet` is empty, which means it doesn't
      /// hold any animations in any state.
      pub fn is_empty(&self) -> bool {
@@ -3758,7 +3846,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      }
  
      /// Whether or not this state needs animation ticks for its transitions
-@@ -1249,7 +1431,7 @@
+@@ -1249,7 +1446,7 @@
      pub fn needs_animation_ticks(&self) -> bool {
          self.animations
              .iter()
@@ -3767,7 +3855,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              || self
                  .transitions
                  .iter()
-@@ -1260,7 +1442,7 @@
+@@ -1260,7 +1457,7 @@
      pub fn running_animation_and_transition_count(&self) -> usize {
          self.animations
              .iter()
@@ -3776,7 +3864,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              .count()
              + self
                  .transitions
-@@ -1296,6 +1478,13 @@
+@@ -1296,6 +1493,13 @@
      {
          for animation in self.animations.iter_mut() {
              if animation.is_cancelled_in_new_style(new_style) {
@@ -3790,7 +3878,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  animation.state = AnimationState::Canceled;
              }
          }
-@@ -1807,6 +1996,97 @@
+@@ -1388,6 +1592,19 @@
+         else {
+             return;
+         };
++        // (kweb) `interpolate-size: allow-keywords`: a size goes to and from `auto`
++        // as a `calc-size()`, see `calc_size.rs`.
++        let (from, to) = {
++            use crate::servo::calc_size::{as_calc_size, is_calc_size};
++            use crate::values::computed::InterpolateSize;
++            let allowed = new_style.get_inherited_ui().interpolate_size
++                == InterpolateSize::AllowKeywords;
++            if allowed || is_calc_size(&from) || is_calc_size(&to) {
++                (as_calc_size(from), as_calc_size(to))
++            } else {
++                (from, to)
++            }
++        };
+ 
+         let timing_function = style.transition_timing_function_mod(index);
+         let duration = style.transition_duration_mod(index).seconds() as f64;
+@@ -1807,6 +2024,97 @@
      properties_that_transition
  }
  
@@ -3888,7 +3996,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  /// Triggers animations for a given node looking at the animation property
  /// values.
  pub fn maybe_start_animations<E>(
-@@ -1826,7 +2106,16 @@
+@@ -1826,7 +2134,16 @@
          };
  
          debug!("maybe_start_animations: name={}", name);
@@ -3906,7 +4014,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          if duration == 0. {
              continue;
          }
-@@ -1840,7 +2129,11 @@
+@@ -1840,7 +2157,11 @@
          // NB: This delay may be negative, meaning that the animation may be created
          // in a state where we have advanced one or more iterations or even that the
          // animation begins in a finished state.
@@ -3919,7 +4027,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          let iteration_count = style.animation_iteration_count_mod(i);
          let iteration_state = if iteration_count.0.is_infinite() {
-@@ -1864,9 +2157,19 @@
+@@ -1864,9 +2185,19 @@
          let started_at = now + delay;
          let starting_progress = (now - started_at) / duration;
          let state = match style.animation_play_state_mod(i) {
@@ -3941,7 +4049,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          // Determine the set of animating properties. This is not equivalent to the set of changed properties
          // when one changed property overrides another. (For example, "block-size" with writing-mode: initial
-@@ -1907,6 +2210,8 @@
+@@ -1907,6 +2238,8 @@
              current_direction: initial_direction,
              number_of_animating_properties,
              is_new: true,
@@ -3950,6 +4058,132 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          };
  
          // If we started with a negative delay, make sure we iterate the animation if
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/calc_size.rs b/stylo/servo/calc_size.rs
+--- a/stylo/servo/calc_size.rs
++++ b/stylo/servo/calc_size.rs
+@@ -0,0 +1,122 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Sizes that are animated to and from `auto` and the sizes of the content.
++//! <https://drafts.csswg.org/css-values-5/#interpolate-size>
++//!
++//! A size that is a keyword is not a number, and nothing lies between it and a
++//! length: but `calc-size(auto, size)` is the same size as `auto`, a length is the
++//! same as `calc-size(any, <length>)`, and two `calc-size()` do go into one another
++//! (`GenericCalcSize`'s `Animate`): what lies between them is a calculation over the
++//! size of the keyword, which the layout works out anew at every step.
++//!
++//! So where the element's `interpolate-size` is `allow-keywords`, the values that a
++//! transition or an animation of a size property goes between are made into
++//! `calc-size()` here, when it is set up. A value that is a `calc-size()` already
++//! (as the value in the middle of a transition is) has the other made one too.
++
++use crate::properties::animated_properties::AnimationValue;
++use crate::values::computed::length_percentage::{CalcNode, LengthPercentage};
++use crate::values::generics::calc::GenericCalcNode;
++use crate::values::generics::flex::GenericFlexBasis;
++use crate::values::generics::length::{
++    AnchorSizeKeyword, GenericAnchorSizeFunction, GenericCalcSize, GenericCalcSizeBasis,
++    GenericMaxSize, GenericSize, CALC_SIZE_NAME,
++};
++use crate::values::generics::position::TreeScoped;
++use crate::values::generics::{NonNegative, Optional};
++use crate::values::DashedIdent;
++use crate::Atom;
++use style_traits::values::specified::AllowedNumericType;
++
++type Lp = NonNegative<LengthPercentage>;
++
++/// `size`, as a calculation holds it.
++fn size_keyword() -> Lp {
++    let name = format!("--{}", CALC_SIZE_NAME);
++    let node: CalcNode = GenericCalcNode::AnchorSize(Box::new(GenericAnchorSizeFunction {
++        target_element: TreeScoped::with_default_level(DashedIdent(Atom::from(name))),
++        size: AnchorSizeKeyword::Width,
++        fallback: Optional::None,
++    }));
++    NonNegative(LengthPercentage::new_calc(node, AllowedNumericType::All))
++}
++
++fn of_keyword(basis: GenericCalcSizeBasis<Lp>) -> Box<GenericCalcSize<Lp>> {
++    Box::new(GenericCalcSize {
++        basis,
++        calculation: size_keyword(),
++    })
++}
++
++fn of_length(length: Lp) -> Box<GenericCalcSize<Lp>> {
++    Box::new(GenericCalcSize {
++        basis: GenericCalcSizeBasis::Any,
++        calculation: length,
++    })
++}
++
++fn size(value: GenericSize<Lp>) -> GenericSize<Lp> {
++    use GenericCalcSizeBasis as Basis;
++    GenericSize::CalcSize(match value {
++        GenericSize::LengthPercentage(length) => of_length(length),
++        GenericSize::Auto => of_keyword(Basis::Auto),
++        GenericSize::MinContent => of_keyword(Basis::MinContent),
++        GenericSize::MaxContent => of_keyword(Basis::MaxContent),
++        GenericSize::FitContent => of_keyword(Basis::FitContent),
++        GenericSize::Stretch | GenericSize::WebkitFillAvailable => of_keyword(Basis::Stretch),
++        other => return other,
++    })
++}
++
++fn max_size(value: GenericMaxSize<Lp>) -> GenericMaxSize<Lp> {
++    use GenericCalcSizeBasis as Basis;
++    GenericMaxSize::CalcSize(match value {
++        GenericMaxSize::LengthPercentage(length) => of_length(length),
++        GenericMaxSize::MinContent => of_keyword(Basis::MinContent),
++        GenericMaxSize::MaxContent => of_keyword(Basis::MaxContent),
++        GenericMaxSize::FitContent => of_keyword(Basis::FitContent),
++        GenericMaxSize::Stretch | GenericMaxSize::WebkitFillAvailable => {
++            of_keyword(Basis::Stretch)
++        },
++        // (`none` is no size at all.)
++        other => return other,
++    })
++}
++
++/// Whether this is the value of a size property that is a `calc-size()`.
++pub fn is_calc_size(value: &AnimationValue) -> bool {
++    match value {
++        AnimationValue::Width(size)
++        | AnimationValue::Height(size)
++        | AnimationValue::MinWidth(size)
++        | AnimationValue::MinHeight(size) => matches!(size, GenericSize::CalcSize(_)),
++        AnimationValue::MaxWidth(size) | AnimationValue::MaxHeight(size) => {
++            matches!(size, GenericMaxSize::CalcSize(_))
++        },
++        AnimationValue::FlexBasis(basis) => {
++            matches!(basis, GenericFlexBasis::Size(GenericSize::CalcSize(_)))
++        },
++        _ => false,
++    }
++}
++
++/// The value of a size property as a `calc-size()`; any other value as it is.
++pub fn as_calc_size(value: AnimationValue) -> AnimationValue {
++    match value {
++        AnimationValue::Width(value) => AnimationValue::Width(size(value)),
++        AnimationValue::Height(value) => AnimationValue::Height(size(value)),
++        AnimationValue::MinWidth(value) => AnimationValue::MinWidth(size(value)),
++        AnimationValue::MinHeight(value) => AnimationValue::MinHeight(size(value)),
++        AnimationValue::MaxWidth(value) => AnimationValue::MaxWidth(max_size(value)),
++        AnimationValue::MaxHeight(value) => AnimationValue::MaxHeight(max_size(value)),
++        AnimationValue::FlexBasis(basis) => AnimationValue::FlexBasis(match basis {
++            GenericFlexBasis::Content => GenericFlexBasis::Size(GenericSize::CalcSize(
++                of_keyword(GenericCalcSizeBasis::Content),
++            )),
++            GenericFlexBasis::Size(value) => GenericFlexBasis::Size(size(value)),
++        }),
++        other => other,
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/media_features.rs b/stylo/servo/media_features.rs
 --- a/stylo/servo/media_features.rs
 +++ b/stylo/servo/media_features.rs
@@ -4012,7 +4246,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/mod.rs b/stylo/servo/mod.rs
 --- a/stylo/servo/mod.rs
 +++ b/stylo/servo/mod.rs
-@@ -6,11 +6,14 @@
+@@ -6,11 +6,15 @@
  //!
  //! These get compiled out on a Gecko build.
  
@@ -4023,6 +4257,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  mod encoding_support;
  pub mod media_features;
  pub mod restyle_damage;
++pub mod calc_size;
 +pub mod motion_urls;
 +pub mod restyled_svg;
  pub mod selector_parser;
@@ -6218,7 +6453,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 -    PositionProperty, ScrollBehavior, ScrollSnapAlign, ScrollSnapAxis, ScrollSnapStop,
 -    ScrollSnapStrictness, ScrollSnapType, ScrollbarGutter, TextOrientation, TopLayer, TouchAction,
 +    PositionProperty, ScrollBehavior, ScrollSnapAlign, ScrollInitialTarget, ScrollSnapAxis, ScrollSnapStop,
-+    ScrollSnapStrictness, ScrollSnapType, ScrollbarGutter, TextOrientation, CaretAnimation, DynamicRangeLimit, ReadingFlow, ServoAccent, TextSizeAdjustment, TopLayer,
++    ScrollSnapStrictness, ScrollSnapType, ScrollbarGutter, TextOrientation, CaretAnimation, InterpolateSize, DynamicRangeLimit, ReadingFlow, ServoAccent, TextSizeAdjustment, TopLayer,
 +    TouchAction,
      Visibility, WillChange, WritingModeProperty,
  };
@@ -6386,6 +6621,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  // NOTE(emilio): We don't compare `clamping_mode` since we want to preserve the
  // invariant that `from_computed_value(length).to_computed_value(..) == length`.
  //
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/length.rs b/stylo/values/computed/length.rs
+--- a/stylo/values/computed/length.rs
++++ b/stylo/values/computed/length.rs
+@@ -519,6 +519,7 @@
+             | Self::MinContent
+             | Self::FitContent
+             | Self::WebkitFillAvailable
++            | Self::CalcSize(_)
+             | Self::Stretch => {},
+             #[cfg(feature = "gecko")]
+             Self::MozAvailable => {},
+@@ -544,6 +545,7 @@
+             | Self::MinContent
+             | Self::FitContent
+             | Self::WebkitFillAvailable
++            | Self::CalcSize(_)
+             | Self::Stretch => {},
+             #[cfg(feature = "gecko")]
+             Self::MozAvailable => {},
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/mod.rs b/stylo/values/computed/mod.rs
 --- a/stylo/values/computed/mod.rs
 +++ b/stylo/values/computed/mod.rs
@@ -6397,7 +6651,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 +    PositionProperty, Resize, ScrollBehavior, ScrollSnapAlign, ScrollInitialTarget, ScrollSnapAxis, ScrollSnapStop,
      ScrollSnapStrictness, ScrollSnapType, ScrollbarGutter, ScrollbarInset, TextOrientation,
 -    TopLayer, TouchAction, Visibility, WillChange, WritingModeProperty, Zoom,
-+    CaretAnimation, DynamicRangeLimit, ReadingFlow, ServoAccent, TextSizeAdjustment, TopLayer, TouchAction, Visibility, WillChange, WritingModeProperty, Zoom,
++    CaretAnimation, InterpolateSize, DynamicRangeLimit, ReadingFlow, ServoAccent, TextSizeAdjustment, TopLayer, TouchAction, Visibility, WillChange, WritingModeProperty, Zoom,
  };
  pub use self::color::{
      Color, ColorOrAuto, ColorPropertyValue, ColorScheme, ForcedColorAdjust, PrintColorAdjust,
@@ -6475,6 +6729,200 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  /// The <basic-shape>.
  ///
  /// https://drafts.csswg.org/css-shapes-1/#supported-basic-shapes
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/generics/length.rs b/stylo/values/generics/length.rs
+--- a/stylo/values/generics/length.rs
++++ b/stylo/values/generics/length.rs
+@@ -130,6 +130,172 @@
+     }
+ }
+ 
++/// (kweb) What stands for `size` in the calculation of a `calc-size()`: the
++/// calculation is kept as a `<length-percentage>` that has this in the place of the
++/// keyword, a function that calculations can already hold, and that the layout fills
++/// in when it knows the size of the basis.
++pub const CALC_SIZE_KEYWORD_STAND_IN: &str = "anchor-size(--kweb-calc-size width)";
++/// The name within that.
++pub const CALC_SIZE_NAME: &str = "kweb-calc-size";
++
++/// (kweb) `calc-size( <calc-size-basis>, <calc-sum> )`: a size worked out from another
++/// size, which may be one that only the layout knows (`auto`, `min-content`).
++/// <https://drafts.csswg.org/css-values-5/#calc-size>
++#[derive(
++    Clone,
++    Debug,
++    MallocSizeOf,
++    PartialEq,
++    ToAnimatedValue,
++    ToComputedValue,
++    ToResolvedValue,
++    ToShmem,
++)]
++#[repr(C)]
++pub struct GenericCalcSize<LengthPercent> {
++    /// The size that the calculation starts from.
++    pub basis: GenericCalcSizeBasis<LengthPercent>,
++    /// The calculation, with [`CALC_SIZE_KEYWORD_STAND_IN`] where `size` was written.
++    pub calculation: LengthPercent,
++}
++
++/// (kweb) The first argument of `calc-size()`.
++#[allow(missing_docs)]
++#[derive(
++    Clone,
++    Debug,
++    MallocSizeOf,
++    PartialEq,
++    ToAnimatedValue,
++    ToComputedValue,
++    ToResolvedValue,
++    ToShmem,
++)]
++#[repr(C, u8)]
++pub enum GenericCalcSizeBasis<LengthPercent> {
++    Auto,
++    MinContent,
++    MaxContent,
++    FitContent,
++    Stretch,
++    /// Of `flex-basis` only.
++    Content,
++    /// No size at all: the calculation is the size, and has no `size` in it.
++    Any,
++    Size(LengthPercent),
++    CalcSize(Box<GenericCalcSize<LengthPercent>>),
++}
++
++impl<LengthPercent> GenericCalcSizeBasis<LengthPercent> {
++    fn keyword(&self) -> Option<&'static str> {
++        Some(match *self {
++            Self::Auto => "auto",
++            Self::MinContent => "min-content",
++            Self::MaxContent => "max-content",
++            Self::FitContent => "fit-content",
++            Self::Stretch => "stretch",
++            Self::Content => "content",
++            Self::Any => "any",
++            Self::Size(_) | Self::CalcSize(_) => return None,
++        })
++    }
++}
++
++impl<LengthPercent: ToCss> ToCss for GenericCalcSize<LengthPercent> {
++    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> std::fmt::Result
++    where
++        W: Write,
++    {
++        dest.write_str("calc-size(")?;
++        match self.basis {
++            GenericCalcSizeBasis::Size(ref size) => size.to_css(dest)?,
++            GenericCalcSizeBasis::CalcSize(ref inner) => inner.to_css(dest)?,
++            ref keyword => dest.write_str(keyword.keyword().unwrap_or("auto"))?,
++        }
++        dest.write_str(", ")?;
++        // The calculation as it is written in a `calc-size()`: with `size`, and with
++        // no `calc()` about the whole of it.
++        let calculation = self.calculation.to_css_string();
++        let calculation = calculation.replace(CALC_SIZE_KEYWORD_STAND_IN, "size");
++        let inner = calculation
++            .strip_prefix("calc(")
++            .and_then(|rest| rest.strip_suffix(')'))
++            .filter(|inner| {
++                // (Only if that parenthesis closes the first.)
++                let mut depth = 0i32;
++                inner.chars().all(|c| {
++                    match c {
++                        '(' => depth += 1,
++                        ')' => depth -= 1,
++                        _ => {},
++                    }
++                    depth >= 0
++                })
++            });
++        dest.write_str(inner.unwrap_or(&calculation))?;
++        dest.write_char(')')
++    }
++}
++
++impl<LengthPercent> crate::typed_om::ToTyped for GenericCalcSize<LengthPercent> {}
++
++impl<LengthPercent> crate::values::animated::ToAnimatedZero for GenericCalcSize<LengthPercent> {
++    fn to_animated_zero(&self) -> Result<Self, ()> {
++        Err(())
++    }
++}
++
++impl<LengthPercent> crate::values::distance::ComputeSquaredDistance
++    for GenericCalcSize<LengthPercent>
++{
++    fn compute_squared_distance(
++        &self,
++        _other: &Self,
++    ) -> Result<crate::values::distance::SquaredDistance, ()> {
++        Err(())
++    }
++}
++
++/// <https://drafts.csswg.org/css-values-5/#interp-calc-size>: two `calc-size()` go
++/// into one another if they start from the same size, or one of them from none
++/// (`any`): the calculations are mixed, over the size that there is. (Here: where
++/// that size is a keyword, which is what animating to and from `auto` comes to.)
++impl<LengthPercent> crate::values::animated::Animate for GenericCalcSize<LengthPercent>
++where
++    LengthPercent: crate::values::animated::Animate,
++{
++    fn animate(
++        &self,
++        other: &Self,
++        procedure: crate::values::animated::Procedure,
++    ) -> Result<Self, ()> {
++        use self::GenericCalcSizeBasis as Basis;
++        let keyword = |basis: &Basis<LengthPercent>| -> Result<Basis<LengthPercent>, ()> {
++            Ok(match *basis {
++                Basis::Auto => Basis::Auto,
++                Basis::MinContent => Basis::MinContent,
++                Basis::MaxContent => Basis::MaxContent,
++                Basis::FitContent => Basis::FitContent,
++                Basis::Stretch => Basis::Stretch,
++                Basis::Content => Basis::Content,
++                Basis::Any => Basis::Any,
++                Basis::Size(_) | Basis::CalcSize(_) => return Err(()),
++            })
++        };
++        let (ours, theirs) = (keyword(&self.basis)?, keyword(&other.basis)?);
++        let basis = match (ours.keyword(), theirs.keyword()) {
++            (Some("any"), _) => theirs,
++            (_, Some("any")) => ours,
++            (a, b) if a == b => ours,
++            _ => return Err(()),
++        };
++        Ok(Self {
++            basis,
++            calculation: self.calculation.animate(&other.calculation, procedure)?,
++        })
++    }
++}
++
+ /// A generic value for the `width`, `height`, `min-width`, or `min-height` property.
+ ///
+ /// Unlike `max-width` or `max-height` properties, a Size can be `auto`,
+@@ -174,6 +340,8 @@
+     FitContentFunction(LengthPercent),
+     AnchorSizeFunction(Box<GenericAnchorSizeFunction<Self>>),
+     AnchorContainingCalcFunction(LengthPercent),
++    /// (kweb) `calc-size()`
++    CalcSize(Box<GenericCalcSize<LengthPercent>>),
+ }
+ 
+ impl<LengthPercent> SpecifiedValueInfo for GenericSize<LengthPercent>
+@@ -258,6 +426,8 @@
+     FitContentFunction(LengthPercent),
+     AnchorSizeFunction(Box<GenericAnchorSizeFunction<Self>>),
+     AnchorContainingCalcFunction(LengthPercent),
++    /// (kweb) `calc-size()`
++    CalcSize(Box<GenericCalcSize<LengthPercent>>),
+ }
+ 
+ impl<LP> SpecifiedValueInfo for GenericMaxSize<LP>
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/align.rs b/stylo/values/specified/align.rs
 --- a/stylo/values/specified/align.rs
 +++ b/stylo/values/specified/align.rs
@@ -6959,7 +7407,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
          }
      }
  }
-@@ -2266,6 +2344,269 @@
+@@ -2266,6 +2344,295 @@
      Auto,
  }
  
@@ -7019,6 +7467,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 +pub enum CaretAnimation {
 +    Auto,
 +    Manual,
++}
++
++/// (kweb) <https://drafts.csswg.org/css-values-5/#interpolate-size>: whether a size
++/// that is a keyword (`auto`, `min-content`) can be animated to and from.
++#[allow(missing_docs)]
++#[derive(
++    Clone,
++    Copy,
++    Debug,
++    Deserialize,
++    Eq,
++    MallocSizeOf,
++    Parse,
++    PartialEq,
++    Serialize,
++    SpecifiedValueInfo,
++    ToComputedValue,
++    ToCss,
++    ToResolvedValue,
++    ToShmem,
++    ToTyped,
++)]
++#[repr(u8)]
++pub enum InterpolateSize {
++    NumericOnly,
++    AllowKeywords,
 +}
 +
 +/// (kweb) <https://drafts.csswg.org/css-size-adjust-1/#adjustment-control>: how a
@@ -7229,7 +7703,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  /// https://drafts.csswg.org/cssom-view/#propdef-scroll-behavior
  #[allow(missing_docs)]
  #[derive(
-@@ -2485,6 +2826,9 @@
+@@ -2485,6 +2852,9 @@
  #[repr(u8)]
  pub enum ImageOrientation {
      FromImage,
@@ -7354,6 +7828,175 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              _ => return Err(()),
          })
      }
+@@ -1763,6 +1763,132 @@
+     }
+ }
+ 
++/// (kweb) `calc-size()` as it is written.
++pub type CalcSize = generics::GenericCalcSize<NonNegativeLengthPercentage>;
++/// Its first argument.
++pub type CalcSizeBasis = generics::GenericCalcSizeBasis<NonNegativeLengthPercentage>;
++
++/// What is left of the input, with every `size` that stands alone replaced by what
++/// stands in for it in a calculation.
++fn text_with_size_stand_in(input: &mut Parser, out: &mut String) {
++    loop {
++        let start = input.position();
++        let (is_size, closing) = match input.next_including_whitespace_and_comments() {
++            Ok(&Token::Ident(ref ident)) => (ident.eq_ignore_ascii_case("size"), None),
++            Ok(&Token::Function(_)) | Ok(&Token::ParenthesisBlock) => (false, Some(')')),
++            Ok(&Token::SquareBracketBlock) => (false, Some(']')),
++            Ok(&Token::CurlyBracketBlock) => (false, Some('}')),
++            Ok(_) => (false, None),
++            Err(_) => return,
++        };
++        if is_size {
++            out.push_str(generics::CALC_SIZE_KEYWORD_STAND_IN);
++            continue;
++        }
++        out.push_str(input.slice_from(start));
++        if let Some(closing) = closing {
++            let _ = input.parse_nested_block(|input| {
++                text_with_size_stand_in(input, out);
++                Ok::<(), ParseError>(())
++            });
++            out.push(closing);
++        }
++    }
++}
++
++/// A `<calc-sum>` that is not in a `calc()`: read as if it were in one.
++fn parse_calc_sum(
++    context: &ParserContext,
++    text: &str,
++) -> Result<NonNegativeLengthPercentage, ParseError> {
++    let wrapped = format!("calc({})", text);
++    let mut parser = Parser::new(&wrapped);
++    // (Read as a value that may be below zero: a calculation as `size - 100px` is
++    // below zero for a small size, and must not be cut off there while the layout
++    // asks what it gives for one size and another. What a size comes to in the end
++    // is not below zero.)
++    parser
++        .parse_entirely(|input| {
++            LengthPercentage::parse_internal(
++                context,
++                input,
++                AllowedNumericType::All,
++                AllowQuirks::No,
++                AllowAnchorPositioningFunctions::AllowAnchorSize,
++            )
++        })
++        .map(NonNegative)
++        .map_err(|_| ParseError::custom(StyleParseErrorKind::UnspecifiedError))
++}
++
++impl CalcSize {
++    /// `calc-size( <calc-size-basis>, <calc-sum> )`. `content` is a basis of
++    /// `flex-basis` only.
++    pub fn parse(
++        context: &ParserContext,
++        input: &mut Parser,
++        for_flex_basis: bool,
++    ) -> Result<Self, ParseError> {
++        input.expect_function_matching("calc-size")?;
++        input.parse_nested_block(|input| {
++            let basis = input.parse_until_before(cssparser::Delimiter::Comma, |input| {
++                Self::parse_basis(context, input, for_flex_basis)
++            })?;
++            input.expect_comma()?;
++            let mut text = String::new();
++            text_with_size_stand_in(input, &mut text);
++            // With no size to start from, the calculation cannot ask for it.
++            if matches!(basis, CalcSizeBasis::Any)
++                && text.contains(generics::CALC_SIZE_KEYWORD_STAND_IN)
++            {
++                return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
++            }
++            let calculation = parse_calc_sum(context, &text)?;
++            Ok(Self { basis, calculation })
++        })
++    }
++
++    fn parse_basis(
++        context: &ParserContext,
++        input: &mut Parser,
++        for_flex_basis: bool,
++    ) -> Result<CalcSizeBasis, ParseError> {
++        let keyword = input.try_parse(|input| {
++            let basis = {
++                let ident = input.expect_ident()?;
++                match_ignore_ascii_case! { ident,
++                    "auto" => CalcSizeBasis::Auto,
++                    "min-content" => CalcSizeBasis::MinContent,
++                    "max-content" => CalcSizeBasis::MaxContent,
++                    "fit-content" => CalcSizeBasis::FitContent,
++                    "stretch" => CalcSizeBasis::Stretch,
++                    "any" => CalcSizeBasis::Any,
++                    "content" if for_flex_basis => CalcSizeBasis::Content,
++                    _ => return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
++                }
++            };
++            input.expect_exhausted()?;
++            Ok::<_, ParseError>(basis)
++        });
++        if let Ok(keyword) = keyword {
++            return Ok(keyword);
++        }
++        if let Ok(inner) = input.try_parse(|input| {
++            let inner = Self::parse(context, input, for_flex_basis)?;
++            input.expect_exhausted()?;
++            Ok::<_, ParseError>(inner)
++        }) {
++            return Ok(CalcSizeBasis::CalcSize(Box::new(inner)));
++        }
++        let start = input.position();
++        while input.next().is_ok() {}
++        Ok(CalcSizeBasis::Size(parse_calc_sum(
++            context,
++            input.slice_from(start),
++        )?))
++    }
++}
++
+ macro_rules! parse_size_non_length {
+     ($size:ident, $input:expr, $allow_webkit_fill_available:expr,
+      $auto_or_none:expr => $auto_or_none_ident:ident) => {{
+@@ -1847,6 +1973,10 @@
+         context: &ParserContext,
+         input: &mut Parser,
+     ) -> Result<Self, ParseError> {
++        // (kweb) `calc-size()`, which may start from `content` here.
++        if let Ok(calc_size) = input.try_parse(|input| CalcSize::parse(context, input, true)) {
++            return Ok(GenericSize::CalcSize(Box::new(calc_size)));
++        }
+         Self::parse_quirky_internal(
+             context,
+             input,
+@@ -1870,6 +2000,10 @@
+         parse_size_non_length!(Size, input, allow_webkit_fill_available,
+                                "auto" => Auto);
+         parse_fit_content_function!(Size, input, context, allow_quirks);
++        // (kweb) `calc-size()`
++        if let Ok(calc_size) = input.try_parse(|input| CalcSize::parse(context, input, false)) {
++            return Ok(GenericSize::CalcSize(Box::new(calc_size)));
++        }
+ 
+         let allow_anchor = allow_anchor_functions == ParseAnchorFunctions::Yes
+             && crate::pref!("layout.css.anchor-positioning.enabled", gecko = true);
+@@ -1960,6 +2094,13 @@
+         parse_size_non_length!(MaxSize, input, allow_webkit_fill_available,
+                                "none" => None);
+         parse_fit_content_function!(MaxSize, input, context, allow_quirks);
++        // (kweb) `calc-size()`. (A greatest size has no `auto` to start from.)
++        if let Ok(calc_size) = input.try_parse(|input| CalcSize::parse(context, input, false)) {
++            if matches!(calc_size.basis, CalcSizeBasis::Auto) {
++                return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
++            }
++            return Ok(GenericMaxSize::CalcSize(Box::new(calc_size)));
++        }
+ 
+         match input
+             .try_parse(|i| NonNegativeLengthPercentage::parse_quirky(context, i, allow_quirks))
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/mod.rs b/stylo/values/specified/mod.rs
 --- a/stylo/values/specified/mod.rs
 +++ b/stylo/values/specified/mod.rs
@@ -7365,7 +8008,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 +    PositionProperty, Resize, ScrollBehavior, ScrollSnapAlign, ScrollInitialTarget, ScrollSnapAxis, ScrollSnapStop,
      ScrollSnapStrictness, ScrollSnapType, ScrollbarGutter, ScrollbarInset, TextOrientation,
 -    TopLayer, TouchAction, Visibility, WillChange, WillChangeBits, WritingModeProperty, Zoom,
-+    CaretAnimation, DynamicRangeLimit, ReadingFlow, ServoAccent, TextSizeAdjustment, TopLayer, TouchAction, Visibility, WillChange, WillChangeBits, WritingModeProperty, Zoom,
++    CaretAnimation, InterpolateSize, DynamicRangeLimit, ReadingFlow, ServoAccent, TextSizeAdjustment, TopLayer, TouchAction, Visibility, WillChange, WillChangeBits, WritingModeProperty, Zoom,
  };
  pub use self::calc::{CalcLengthPercentage, CalcNumeric};
  pub use self::color::{

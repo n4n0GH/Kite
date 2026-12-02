@@ -6939,6 +6939,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let scrollable_overflow =
              self.root_fragments
                  .iter()
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/geom.rs b/servo-layout/geom.rs
+--- a/servo-layout/geom.rs
++++ b/servo-layout/geom.rs
+@@ -113,8 +113,8 @@
+ impl<T: Clone> LogicalVec2<Size<T>> {
+     pub fn map_inline_and_block_sizes<U>(
+         &self,
+-        inline_f: impl FnOnce(T) -> U,
+-        block_f: impl FnOnce(T) -> U,
++        inline_f: impl Fn(T) -> U,
++        block_f: impl Fn(T) -> U,
+     ) -> LogicalVec2<Size<U>> {
+         self.map_inline_and_block_axes(|size| size.map(inline_f), |size| size.map(block_f))
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/layout_impl.rs b/servo-layout/layout_impl.rs
 --- a/servo-layout/layout_impl.rs
 +++ b/servo-layout/layout_impl.rs
@@ -12518,7 +12532,172 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/sizing.rs b/servo-layout/sizing.rs
 --- a/servo-layout/sizing.rs
 +++ b/servo-layout/sizing.rs
-@@ -411,8 +411,11 @@
+@@ -16,6 +16,9 @@
+     LengthPercentage, MaxSize as StyleMaxSize, Percentage, Size as StyleSize,
+ };
+ 
++use style::values::computed::NonNegativeLengthPercentage;
++use style::values::generics::length::GenericCalcSize;
++
+ use crate::context::LayoutContext;
+ use crate::layout_box_base::LayoutBoxBase;
+ use crate::style_ext::{AspectRatio, Clamp, ComputedValuesExt, ContentBoxSizesAndPBM, LayoutStyle};
+@@ -205,8 +208,10 @@
+         };
+         get_inline_content_size(&constraint_space)
+     });
+-    let resolve_non_initial = |inline_size, stretch_values| {
++    let resolve_plain = |inline_size, stretch_values| {
+         Some(match inline_size {
++            // (kweb) Taken apart below.
++            Size::CalcSize(_) => return None,
+             Size::Initial => return None,
+             Size::Numeric(numeric) => (numeric, numeric, false),
+             Size::MinContent => (
+@@ -232,6 +237,19 @@
+             Size::QuirkyStretch => unreachable!("Quirky stretch can't be an inline size"),
+         })
+     };
++    // (kweb) `calc-size()`: what its basis gives, with the calculation over it. A
++    // basis of `auto` gives the sizes of the content here.
++    let resolve_non_initial = |inline_size: Size<Au>, stretch_values| match inline_size {
++        Size::CalcSize(calc_size) => {
++            let basis = match calc_size.basis() {
++                Size::Initial => Size::FitContent,
++                basis => basis,
++            };
++            resolve_plain(basis, stretch_values)
++                .map(|(min, max, depends)| (calc_size.at(min), calc_size.at(max), depends))
++        },
++        inline_size => resolve_plain(inline_size, stretch_values),
++    };
+     let (mut preferred_min_content, preferred_max_content, preferred_depends_on_block_constraints) =
+         resolve_non_initial(content_box_sizes.inline.preferred, None)
+             .unwrap_or_else(|| resolve_non_initial(Size::FitContent, None).unwrap());
+@@ -359,10 +377,109 @@
+     /// Represents a numeric `<length-percentage>`, but resolved as a `T`.
+     /// <https://drafts.csswg.org/css-sizing/#valdef-width-length-percentage-0>
+     Numeric(T),
++    /// (kweb) `calc-size()`: a size worked out from another, see [`CalcSizeOf`].
++    CalcSize(CalcSizeOf<T>),
+ }
+ 
+ impl<T: Copy> Copy for Size<T> {}
+ 
++/// (kweb) <https://drafts.csswg.org/css-values-5/#calc-size>: a size that is worked
++/// out from the size its basis comes to, which only the layout knows where the basis
++/// is `auto` or one of the sizes of the content.
++///
++/// The calculation is kept as a line through two points, what it gives for a basis
++/// of nothing and for one of [`CALC_SIZE_UNIT`]: that can be copied about as the other
++/// sizes are, and can have its percentages resolved as they have. A calculation that
++/// is no line in `size` (one with `min()` over it, say) is not kept, see
++/// [`Size::from_calc_size`].
++#[derive(Clone, Debug, PartialEq)]
++pub(crate) struct CalcSizeOf<T> {
++    basis: CalcSizeBasis<T>,
++    at_zero: T,
++    at_unit: T,
++}
++
++impl<T: Copy> Copy for CalcSizeOf<T> {}
++
++#[derive(Clone, Debug, PartialEq)]
++enum CalcSizeBasis<T> {
++    Initial,
++    MinContent,
++    MaxContent,
++    FitContent,
++    Stretch,
++    Numeric(T),
++}
++
++impl<T: Copy> Copy for CalcSizeBasis<T> {}
++
++/// The second point of the line, in CSS pixels.
++const CALC_SIZE_UNIT: f32 = 1000.0;
++
++impl<T: Clone> CalcSizeOf<T> {
++    fn map<U>(&self, f: impl Fn(T) -> U) -> CalcSizeOf<U> {
++        CalcSizeOf {
++            basis: match &self.basis {
++                CalcSizeBasis::Initial => CalcSizeBasis::Initial,
++                CalcSizeBasis::MinContent => CalcSizeBasis::MinContent,
++                CalcSizeBasis::MaxContent => CalcSizeBasis::MaxContent,
++                CalcSizeBasis::FitContent => CalcSizeBasis::FitContent,
++                CalcSizeBasis::Stretch => CalcSizeBasis::Stretch,
++                CalcSizeBasis::Numeric(numeric) => CalcSizeBasis::Numeric(f(numeric.clone())),
++            },
++            at_zero: f(self.at_zero.clone()),
++            at_unit: f(self.at_unit.clone()),
++        }
++    }
++}
++
++impl CalcSizeOf<LengthPercentage> {
++    fn has_percentage(&self) -> bool {
++        self.at_zero.has_percentage() ||
++            self.at_unit.has_percentage() ||
++            matches!(&self.basis, CalcSizeBasis::Numeric(numeric) if numeric.has_percentage())
++    }
++}
++
++impl CalcSizeOf<Au> {
++    /// The basis as a size of its own.
++    fn basis(&self) -> Size<Au> {
++        match self.basis {
++            CalcSizeBasis::Initial => Size::Initial,
++            CalcSizeBasis::MinContent => Size::MinContent,
++            CalcSizeBasis::MaxContent => Size::MaxContent,
++            CalcSizeBasis::FitContent => Size::FitContent,
++            CalcSizeBasis::Stretch => Size::Stretch,
++            CalcSizeBasis::Numeric(numeric) => Size::Numeric(numeric),
++        }
++    }
++
++    /// What the calculation gives for this size of the basis.
++    fn at(&self, size: Au) -> Au {
++        let slope = (self.at_unit - self.at_zero).to_f32_px() / CALC_SIZE_UNIT;
++        (self.at_zero + Au::from_f32_px(slope * size.to_f32_px())).max(Au::zero())
++    }
++
++    /// The same for a box whose sizes are of its border box (`box-sizing:
++    /// border-box`), as one of its content box: the basis that the layout works out
++    /// is the content's, `size` in the calculation is the border box's, and so is
++    /// what the calculation gives.
++    pub(crate) fn for_border_box(&self, padding_border: Au) -> Self {
++        let slope = (self.at_unit - self.at_zero).to_f32_px() / CALC_SIZE_UNIT;
++        let shift = Au::from_f32_px(slope * padding_border.to_f32_px()) - padding_border;
++        Self {
++            basis: match self.basis {
++                CalcSizeBasis::Numeric(numeric) => {
++                    CalcSizeBasis::Numeric(numeric - padding_border)
++                },
++                basis => basis,
++            },
++            at_zero: self.at_zero + shift,
++            at_unit: self.at_unit + shift,
++        }
++    }
++}
++
+ impl<T> Default for Size<T> {
+     #[inline]
+     fn default() -> Self {
+@@ -386,9 +503,11 @@
+         }
+     }
+ 
++    // (kweb: the function may be called more than once now, for a `calc-size()`.)
+     #[inline]
+-    pub(crate) fn map<U>(&self, f: impl FnOnce(T) -> U) -> Size<U> {
++    pub(crate) fn map<U>(&self, f: impl Fn(T) -> U) -> Size<U> {
+         match self {
++            Size::CalcSize(calc_size) => Size::CalcSize(calc_size.map(f)),
+             Size::Initial => Size::Initial,
+             Size::MinContent => Size::MinContent,
+             Size::MaxContent => Size::MaxContent,
+@@ -411,10 +530,77 @@
              StyleSize::FitContent => Size::FitContent,
              StyleSize::FitContentFunction(lp) => Size::FitContentFunction(lp.0.clone()),
              StyleSize::Stretch | StyleSize::WebkitFillAvailable => Size::Stretch,
@@ -12528,18 +12707,173 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              StyleSize::AnchorSizeFunction(_) | StyleSize::AnchorContainingCalcFunction(_) => {
 -                unreachable!("anchor-size() should be disabled")
 +                Size::Initial
++            },
++            StyleSize::CalcSize(calc_size) => Size::from_calc_size(calc_size),
++        }
++    }
++}
++
++impl Size<LengthPercentage> {
++    /// (kweb) <https://drafts.csswg.org/css-values-5/#calc-size>
++    ///
++    /// - With no basis (`any`) the calculation is the size.
++    /// - With a basis that is a length, the calculation is worked out for it here.
++    /// - With one that the layout must work out (a keyword, or one with a percentage
++    ///   in it) the calculation is kept as a line in `size` ([`CalcSizeOf`]). One that
++    ///   is no line is left out: the size is the basis alone.
++    pub(crate) fn from_calc_size(
++        calc_size: &GenericCalcSize<NonNegativeLengthPercentage>,
++    ) -> Self {
++        use style::servo::anchor::calc_size_at;
++        use style::values::computed::Length;
++        use style::values::generics::length::GenericCalcSizeBasis as Basis;
++
++        let calculation = &calc_size.calculation.0;
++        let at = |px: f32| calc_size_at(calculation, Length::new(px));
++        let basis = match &calc_size.basis {
++            Basis::Any => return Size::Numeric(at(0.0)),
++            Basis::Auto => CalcSizeBasis::Initial,
++            Basis::MinContent => CalcSizeBasis::MinContent,
++            // (Of `flex-basis`: as large as the content.)
++            Basis::MaxContent | Basis::Content => CalcSizeBasis::MaxContent,
++            Basis::FitContent => CalcSizeBasis::FitContent,
++            Basis::Stretch => CalcSizeBasis::Stretch,
++            Basis::Size(size) => match size.0.to_length() {
++                Some(length) => return Size::Numeric(at(length.px())),
++                None => CalcSizeBasis::Numeric(size.0.clone()),
++            },
++            Basis::CalcSize(inner) => match Size::from_calc_size(inner) {
++                Size::Numeric(numeric) => match numeric.to_length() {
++                    Some(length) => return Size::Numeric(at(length.px())),
++                    None => CalcSizeBasis::Numeric(numeric),
++                },
++                // (A calculation over a calculation over a size of the layout's: the
++                // inner one alone.)
++                inner => return inner,
              },
++        };
++        let (at_zero, at_half, at_unit) = (at(0.0), at(CALC_SIZE_UNIT / 2.0), at(CALC_SIZE_UNIT));
++        let is_line = [Au::zero(), Au::from_px(777)].iter().all(|percentage_basis| {
++            let value = |point: &LengthPercentage| point.to_used_value(*percentage_basis);
++            let middle = (value(&at_zero) + value(&at_unit)).scale_by(0.5);
++            (value(&at_half) - middle).abs() <= Au::from_px(1)
++        });
++        if !is_line {
++            return match basis {
++                CalcSizeBasis::Initial => Size::Initial,
++                CalcSizeBasis::MinContent => Size::MinContent,
++                CalcSizeBasis::MaxContent => Size::MaxContent,
++                CalcSizeBasis::FitContent => Size::FitContent,
++                CalcSizeBasis::Stretch => Size::Stretch,
++                CalcSizeBasis::Numeric(numeric) => Size::Numeric(numeric),
++            };
          }
++        Size::CalcSize(CalcSizeOf {
++            basis,
++            at_zero,
++            at_unit,
++        })
      }
-@@ -429,7 +432,7 @@
+ }
+ 
+@@ -429,8 +615,9 @@
              StyleMaxSize::FitContentFunction(lp) => Size::FitContentFunction(lp.0.clone()),
              StyleMaxSize::Stretch | StyleMaxSize::WebkitFillAvailable => Size::Stretch,
              StyleMaxSize::AnchorSizeFunction(_) | StyleMaxSize::AnchorContainingCalcFunction(_) => {
 -                unreachable!("anchor-size() should be disabled")
 +                Size::Initial
              },
++            StyleMaxSize::CalcSize(calc_size) => Size::from_calc_size(calc_size),
          }
      }
+ }
+@@ -458,6 +645,12 @@
+                     .maybe_to_used_value(basis)
+                     .map_or(Size::FitContent, Size::FitContentFunction)
+             },
++            // (kweb) A percentage that goes round makes the size count as not set.
++            Size::CalcSize(calc_size) => match basis {
++                Some(basis) => self.map(|value| value.to_used_value(basis)),
++                None if calc_size.has_percentage() => Size::Initial,
++                None => self.map(|value| value.to_used_value(Au::zero())),
++            },
+             _ => self.map(|_| unreachable!("This shouldn't be called for keywords")),
+         }
+     }
+@@ -478,6 +671,11 @@
+                     .maybe_to_used_value(basis)
+                     .map_or(Size::MaxContent, Size::FitContentFunction)
+             },
++            Size::CalcSize(calc_size) => match basis {
++                Some(basis) => self.map(|value| value.to_used_value(basis)),
++                None if calc_size.has_percentage() => Size::Initial,
++                None => self.map(|value| value.to_used_value(Au::zero())),
++            },
+             _ => self.map(|_| unreachable!("This shouldn't be called for keywords")),
+         }
+     }
+@@ -521,6 +719,12 @@
+                 .unwrap_or_else(|| content_size.max_content)
+                 .max(content_size.min_content),
+             Self::Numeric(numeric) => *numeric,
++            // (kweb) The basis as any size is worked out, and the calculation over it.
++            Self::CalcSize(calc_size) => calc_size.at(calc_size.basis().resolve_for_preferred(
++                automatic_size,
++                stretch_size,
++                content_size,
++            )),
+         }
+     }
+ 
+@@ -543,6 +747,12 @@
+             Self::Stretch => stretch_size.unwrap_or_default(),
+             Self::QuirkyStretch => unreachable!("Quirky stretch can't be a min size"),
+             Self::Numeric(numeric) => *numeric,
++            Self::CalcSize(calc_size) => calc_size.at(calc_size.basis().resolve_for_min(
++                get_automatic_minimum_size,
++                stretch_size,
++                content_size,
++                false,
++            )),
+         };
+         if is_table {
+             // In addition to the specified minimum, the inline size of a table is forced to be
+@@ -576,6 +786,12 @@
+             Self::Stretch => return stretch_size,
+             Self::QuirkyStretch => unreachable!("Quirky stretch can't be a max size"),
+             Self::Numeric(numeric) => *numeric,
++            Self::CalcSize(calc_size) => {
++                return calc_size
++                    .basis()
++                    .resolve_for_max(stretch_size, content_size)
++                    .map(|size| calc_size.at(size));
++            },
+         })
+     }
+ 
+@@ -598,6 +814,22 @@
+             Self::FitContentFunction(_) => None,
+             Self::Stretch | Self::QuirkyStretch => stretch_size,
+             Self::Numeric(numeric) => Some(*numeric),
++            Self::CalcSize(calc_size) => calc_size
++                .basis()
++                .maybe_resolve_extrinsic(stretch_size)
++                .map(|size| calc_size.at(size)),
++        }
++    }
++
++    /// (kweb) A size of the border box as one of the content box, for `box-sizing:
++    /// border-box`.
++    pub(crate) fn of_content_box(&self, padding_border: Au, not_below_zero: bool) -> Self {
++        match self {
++            Self::CalcSize(calc_size) => Self::CalcSize(calc_size.for_border_box(padding_border)),
++            _ => self.map(|value| {
++                let value = value - padding_border;
++                if not_below_zero { value.max(Au::zero()) } else { value }
++            }),
+         }
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/style_ext.rs b/servo-layout/style_ext.rs
 --- a/servo-layout/style_ext.rs
 +++ b/servo-layout/style_ext.rs
@@ -12588,7 +12922,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              }
          }
          let position = self.get_position();
-@@ -518,7 +525,7 @@
+@@ -463,9 +470,10 @@
+             BoxSizing::ContentBox => box_size,
+             // These may be negative, but will later be clamped by `min-width`/`min-height`
+             // which is clamped to zero.
+-            BoxSizing::BorderBox => box_size.map_inline_and_block_sizes(
+-                |value| value - pbm.padding_border_sums.inline,
+-                |value| value - pbm.padding_border_sums.block,
++            // (kweb: through `of_content_box`, for `calc-size()`.)
++            BoxSizing::BorderBox => box_size.map_inline_and_block_axes(
++                |size| size.of_content_box(pbm.padding_border_sums.inline, false),
++                |size| size.of_content_box(pbm.padding_border_sums.block, false),
+             ),
+         }
+     }
+@@ -478,9 +486,9 @@
+         match self.get_position().box_sizing {
+             BoxSizing::ContentBox => min_box_size,
+             // Clamp to zero to make sure the used size components are non-negative
+-            BoxSizing::BorderBox => min_box_size.map_inline_and_block_sizes(
+-                |value| Au::zero().max(value - pbm.padding_border_sums.inline),
+-                |value| Au::zero().max(value - pbm.padding_border_sums.block),
++            BoxSizing::BorderBox => min_box_size.map_inline_and_block_axes(
++                |size| size.of_content_box(pbm.padding_border_sums.inline, true),
++                |size| size.of_content_box(pbm.padding_border_sums.block, true),
+             ),
+         }
+     }
+@@ -494,9 +502,9 @@
+             BoxSizing::ContentBox => max_box_size,
+             // This may be negative, but will later be clamped by `min-width`
+             // which itself is clamped to zero.
+-            BoxSizing::BorderBox => max_box_size.map_inline_and_block_sizes(
+-                |value| value - pbm.padding_border_sums.inline,
+-                |value| value - pbm.padding_border_sums.block,
++            BoxSizing::BorderBox => max_box_size.map_inline_and_block_axes(
++                |size| size.of_content_box(pbm.padding_border_sums.inline, false),
++                |size| size.of_content_box(pbm.padding_border_sums.block, false),
+             ),
+         }
+     }
+@@ -518,7 +526,7 @@
                  Margin::LengthPercentage(v) => LengthPercentageOrAuto::LengthPercentage(v),
                  Margin::Auto => LengthPercentageOrAuto::Auto,
                  Margin::AnchorSizeFunction(_) | Margin::AnchorContainingCalcFunction(_) => {
@@ -12597,7 +12971,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  },
              }
          }
-@@ -578,7 +585,9 @@
+@@ -578,7 +586,9 @@
          !self.get_box().transform.0.is_empty() ||
              self.get_box().scale != GenericScale::None ||
              self.get_box().rotate != GenericRotate::None ||
@@ -12608,7 +12982,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Returns true if this style has a transform or perspective property set, and
-@@ -630,6 +639,106 @@
+@@ -630,6 +640,106 @@
      /// Get the effective overflow of this box. The property only applies to block containers,
      /// flex containers, and grid containers. And some box types only accept a few values.
      /// <https://www.w3.org/TR/css-overflow-3/#overflow-control>
@@ -12715,7 +13089,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn effective_overflow(&self, fragment_flags: FragmentFlags) -> AxesOverflow {
          // https://www.w3.org/TR/css-overflow-3/#overflow-propagation
          // The element from which the value is propagated must then have a used overflow value of visible.
-@@ -684,6 +793,17 @@
+@@ -684,6 +794,17 @@
              return AxesOverflow::default();
          }
  
@@ -12733,7 +13107,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          overflow
      }
  
-@@ -759,8 +879,8 @@
+@@ -759,8 +880,8 @@
              return true;
          }
  
@@ -12744,7 +13118,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Whether or not the `overflow` value of this style establishes a scroll container.
-@@ -781,6 +901,14 @@
+@@ -781,6 +902,14 @@
  
      /// Returns true if this fragment establishes a new stacking context and false otherwise.
      fn establishes_stacking_context(&self, fragment_flags: FragmentFlags) -> bool {
@@ -12759,7 +13133,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // From <https://www.w3.org/TR/css-will-change/#valdef-will-change-custom-ident>:
          // > If any non-initial value of a property would create a stacking context on the element,
          // > specifying that property in will-change must create a stacking context on the element.
-@@ -889,8 +1017,8 @@
+@@ -889,8 +1018,8 @@
              return true;
          }
  
@@ -12770,7 +13144,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Returns true if this style establishes a containing block for absolute
-@@ -936,6 +1064,11 @@
+@@ -936,6 +1065,11 @@
          // > must cause the element to generate a containing block for fixed positioned elements.
          let will_change_bits = self.get_will_change().bits;
  
@@ -12782,7 +13156,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // From <https://drafts.csswg.org/css-transforms-1/#transform-rendering>:
          // > any value other than `none` for the `transform` property also causes the element
          // > to establish a containing block for all descendants.
-@@ -1102,10 +1235,17 @@
+@@ -1102,10 +1236,17 @@
          resolved_auto_value: ItemPlacement,
          resolved_normal_value: AlignFlags,
      ) -> SelfAlignment {
@@ -12801,7 +13175,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          })
      }
  
-@@ -1376,6 +1516,17 @@
+@@ -1376,6 +1517,17 @@
                  return Display::Contents;
              },
              stylo::DisplayOutside::None => return Display::None,
@@ -12819,7 +13193,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let inside = match inside {
-@@ -1389,6 +1540,14 @@
+@@ -1389,6 +1541,14 @@
              stylo::DisplayInside::Grid => DisplayInside::Grid,
              stylo::DisplayInside::GridLanes => unreachable!("Should be disabled behind a pref"),
              stylo::DisplayInside::Table => DisplayInside::Table,
@@ -13383,7 +13757,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/taffy/stylo_taffy/convert.rs b/servo-layout/taffy/stylo_taffy/convert.rs
 --- a/servo-layout/taffy/stylo_taffy/convert.rs
 +++ b/servo-layout/taffy/stylo_taffy/convert.rs
-@@ -48,9 +48,10 @@
+@@ -48,9 +48,12 @@
          stylo::Size::FitContentFunction(limit) => fit_content_function(&limit.0),
          stylo::Size::Stretch | stylo::Size::WebkitFillAvailable => taffy::Dimension::stretch(),
  
@@ -13394,34 +13768,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        // here; a style that comes here with one has it count as not set.
 +        stylo::Size::AnchorSizeFunction(_) => taffy::Dimension::AUTO,
 +        stylo::Size::AnchorContainingCalcFunction(_) => taffy::Dimension::AUTO,
++        // (kweb) `calc-size()` is not worked out for the items of a grid: not set.
++        stylo::Size::CalcSize(_) => taffy::Dimension::AUTO,
      }
  }
  
-@@ -69,9 +70,9 @@
+@@ -69,10 +72,10 @@
              taffy::LengthPercentageAuto::AUTO
          },
  
 -        // Anchor positioning will be flagged off for time being
-+        // (kweb) As above: not set.
-         stylo::Size::AnchorSizeFunction(_) | stylo::Size::AnchorContainingCalcFunction(_) => {
+-        stylo::Size::AnchorSizeFunction(_) | stylo::Size::AnchorContainingCalcFunction(_) => {
 -            unreachable!("Anchor positioning is disabled in stylo")
-+            taffy::LengthPercentageAuto::AUTO
-         },
+-        },
++        // (kweb) As above: not set.
++        stylo::Size::AnchorSizeFunction(_) |
++        stylo::Size::AnchorContainingCalcFunction(_) |
++        stylo::Size::CalcSize(_) => taffy::LengthPercentageAuto::AUTO,
      }
  }
-@@ -91,9 +92,9 @@
+ 
+@@ -91,10 +94,10 @@
              taffy::LengthPercentageAuto::AUTO
          },
  
 -        // Anchor positioning will be flagged off for time being
-+        // (kweb) As above: not set.
-         stylo::MaxSize::AnchorSizeFunction(_) | stylo::MaxSize::AnchorContainingCalcFunction(_) => {
+-        stylo::MaxSize::AnchorSizeFunction(_) | stylo::MaxSize::AnchorContainingCalcFunction(_) => {
 -            unreachable!("Anchor positioning is disabled in stylo")
-+            taffy::LengthPercentageAuto::AUTO
-         },
+-        },
++        // (kweb) As above: not set.
++        stylo::MaxSize::AnchorSizeFunction(_) |
++        stylo::MaxSize::AnchorContainingCalcFunction(_) |
++        stylo::MaxSize::CalcSize(_) => taffy::LengthPercentageAuto::AUTO,
      }
  }
-@@ -104,10 +105,10 @@
+ 
+@@ -104,10 +107,10 @@
          stylo::MarginVal::Auto => taffy::LengthPercentageAuto::AUTO,
          stylo::MarginVal::LengthPercentage(val) => length_percentage(val).into(),
  
@@ -13434,7 +13816,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          },
      }
  }
-@@ -118,11 +119,11 @@
+@@ -118,11 +121,11 @@
          stylo::InsetVal::Auto => taffy::LengthPercentageAuto::AUTO,
          stylo::InsetVal::LengthPercentage(val) => length_percentage(val).into(),
  
@@ -13448,7 +13830,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          },
      }
  }
-@@ -246,7 +247,10 @@
+@@ -246,7 +249,10 @@
          stylo::AlignFlags::END => taffy::AlignItemsKeyword::End,
          stylo::AlignFlags::LEFT => taffy::AlignItemsKeyword::Start,
          stylo::AlignFlags::RIGHT => taffy::AlignItemsKeyword::End,

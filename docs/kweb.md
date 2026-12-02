@@ -238,6 +238,12 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - `if()` in values (`if1.html`): one of several values by conditions on the media
   (`media()`), on what is read (`supports()`) and on the element's custom properties
   (`style()`), in any property and in custom properties.
+- `calc-size()` and `interpolate-size` (`calcsize1.html`, `calcsize2.html`): a size
+  worked out from another that only the layout knows (`width: calc-size(auto, size -
+  100px)`, `height: calc-size(max-content, size / 2)`), in the size properties and
+  `flex-basis`; and with `interpolate-size: allow-keywords` a size is animated to
+  and from `auto` and the sizes of the content, by transitions, keyframes and
+  animations made by script (a box that opens to the height of what is in it).
 - `appearance` (`appearance1.html`): with `none` (also as `-webkit-appearance`) a
   check box or radio button is an empty box of its size, with no border, tick or
   bullet, for the page to draw, with `::before` and `::after` of its own.
@@ -564,7 +570,7 @@ kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 wit
 |---|---|---|---|
 | [css3test.com](https://css3test.com) | Whether a property, value, selector or at-rule is *read*, for 1,262 features of 140 specifications of the W3C's CSS working group, drafts no browser has among them. Nothing about whether it is drawn right | 48 % (47 % before that day's work) | — |
 | The HTML standard's own interface test, `html/dom/idlharness` of the Web Platform Tests (the test suite kept with the WHATWG's and W3C's standards) | Whether every interface, property and method the HTML standard defines is there, of the right kind: 6,154 checks | 5,339 (87 %); before that day's work 5,056 (82 %) | Servo's nightly as published on wpt.fyi: 5,287 (86 %). Chrome 158: 5,885 (96 %) |
-| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 68 % (1,107 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
+| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 68 % (1,111 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
 | [html5test.com](https://html5test.com) | 555 points for a list of features drawn up until 2016, standards of then and proposals that have since been dropped among them (HTML imports, `registerElement`, Web SQL, the application cache) | 395 | Not kept up: not a measure of today's standard |
 
 The whole of the Web Platform Tests was not run on kweb. What wpt.fyi publishes for
@@ -639,8 +645,9 @@ kweb passed 739, with none lost; after a second round on 2026-12-01 it passed 83
 and with motion path, the font properties, MathML, a third round of text and
 scrolling features, hyphenation, the snap events, `accent-color`, the shapes of floats, `if()`, ruby, three
 small properties, `reading-flow`, the highlight API, `resize`, local backgrounds,
-`object-view-box`, the one-way values of `touch-action`, `@function`, `field-sizing`
-and motion along shapes of SVG on 2026-12-02 it passes 909; 31 are left that Chromium has. What was added
+`object-view-box`, the one-way values of `touch-action`, `@function`, `field-sizing`,
+motion along shapes of SVG, `calc-size()` and `interpolate-size` on 2026-12-02 it
+passes 913; 27 are left that Chromium has. What was added
 (`crates/kweb/servo-patches/README.md` has each with its files):
 
 | | What | Left out |
@@ -674,6 +681,7 @@ and motion along shapes of SVG on 2026-12-02 it passes 909; 31 are left that Chr
 | The order of reading | `reading-flow`, `reading-order` | For the Tab key. `grid-rows` and `grid-columns` go by where the boxes lie, so a box that spans is where its top left corner is. A `tabindex` above zero inside such a container still comes first, which the standard for HTML would have as zero there. There is no tree for assistive technology in kweb to give the order to |
 | Ruby | `display: ruby`, `ruby-text`, `ruby-base`, `ruby-text-container`, `ruby-base-container`, `block ruby`; `ruby-position`; `ruby-align` | A ruby is one box on its line and is not broken between its pairs. `ruby-align: space-between` and `space-around` are as `center`: the letters of the narrower part are not spread. `ruby-position: alternate` is `over`. A base or annotation that is not in a ruby is as an `inline-block` |
 | Motion along a shape of SVG | `offset-path: url(#shape)`, also in `offset` | The shape is an element of the same document: `path`, `circle`, `ellipse`, `rect`, `line`, `polyline` or `polygon`, by its attributes, in its own units, with no transform and no `viewBox` reckoned in, and lengths in other units than pixels not read. An address written in a style sheet of another address than the document's finds nothing. Another document's shape (`url(shape.svg#id)`) is read and finds nothing, as in the other engines |
+| Sizes from sizes | `calc-size()` in `width`, `height`, the least and greatest sizes and `flex-basis`; `interpolate-size` | Where the basis is a keyword or has a percentage in it, the calculation must be a line in `size` (sums, and products and quotients with numbers): one that is not (`min(size, 300px)` over `auto`) is left out and the size is the basis alone. With a basis that is a length any calculation is worked out. Not for the items of a grid. `content` as a basis in `flex-basis` counts as `max-content`. Under `numeric-only` a `calc-size()` among keyframes is not mixed with lengths |
 | The look of form controls | `appearance` with `auto`, `none` and the names that mean `auto` (`checkbox`, `radio`, `button`, `textfield`, `menulist` and the like) | Servo draws its controls with a style sheet, not as the system does. `none` takes away what that sheet draws of check boxes and radio buttons; text fields, buttons, `<select>`, sliders, meters and progress bars look the same with `none` as with `auto` (for the first two that is what other browsers do too). `base` and `base-select` are not read |
 | Text fields | `field-sizing` | An empty field with no placeholder is as wide as its padding, with no room kept for the text cursor. For `<select>` the property changes nothing: the box is as wide as the option that is shown either way |
 | Functions | `@function`, calls `--name(…)` in any value, `CSSFunctionRule`, `CSSFunctionDeclarations`, `CSSFunctionDescriptors` | `@container` in a function. Functions in the style sheets of a shadow tree are not found. A local variable that names itself gives nothing, where the standard lets it mean the parameter of its name. The style object of the declarations holds the local variables; `result` is beside them, an attribute of its own, and not in `cssText` or `length`. Rules put into a function by `insertRule` are read as ordinary rules |
@@ -687,15 +695,15 @@ and motion along shapes of SVG on 2026-12-02 it passes 909; 31 are left that Chr
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
 | No effect here | The properties of print (`break-*`, `print-color-adjust`), `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
 
-The 31 that are left, by what they would take:
+The 27 that are left, by what they would take:
 
 - **Whole features, each a piece of work of its own:** view transitions between
   documents and nested groups (4),
   subgrid (2).
 - **Need glyphs of coloured layers, which the renderer here draws in one colour:**
   `font-palette`, `palette-mix()`, `@font-palette-values` and its rule object (4).
-- **New in the style engine's own ground:** `calc-size()` and `interpolate-size`
-  (4), `CSSAnimation` and `CSSTransition` as objects (2).
+- **New in the style engine's own ground:** `CSSAnimation` and `CSSTransition` as
+  objects (2).
 - **Need the renderer:** `background-clip: text`, filters and masks by `url()`.
 - **Need drawing or controls that are not there:** `initial-letter`, text
   that runs sideways, the trimming of East Asian punctuation
