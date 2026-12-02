@@ -3697,7 +3697,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  /// NB: If you add to this list, be sure to update `each_simple_pseudo_element` too.
  #[derive(
      Clone, Copy, Debug, Deserialize, Eq, Hash, MallocSizeOf, PartialEq, Serialize, ToShmem,
-@@ -66,17 +189,36 @@
+@@ -66,17 +189,41 @@
      ServoTextControlInnerContainer,
      ServoTextControlInnerEditor,
  
@@ -3718,6 +3718,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +    ViewTransitionOld(PtName),
 +    ViewTransitionNew(PtName),
 +
++    // (kweb) <https://drafts.csswg.org/css-highlight-api-1/#custom-highlight-pseudo>:
++    // the text that a highlight registered under this name marks. Its style is worked
++    // out for an element when the layout asks for it.
++    Highlight(PtName),
++
      // Other Servo-specific pseudos.
      ServoAnonymousBox,
      ServoAnonymousTable,
@@ -3727,16 +3732,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 -    ServoTableWrapper,
 +    // (kweb) Numbered, so that a variant added above and not counted below does not
 +    // compile.
-+    ServoTableWrapper = 28,
++    ServoTableWrapper = 29,
  }
  
  /// The count of all pseudo-elements.
 -pub const PSEUDO_COUNT: usize = PseudoElement::ServoTableWrapper as usize + 1;
-+pub const PSEUDO_COUNT: usize = 29;
++pub const PSEUDO_COUNT: usize = 30;
  
  impl ToCss for PseudoElement {
      fn to_css<W>(&self, dest: &mut W) -> fmt::Result
-@@ -84,6 +226,18 @@
+@@ -84,6 +231,19 @@
          W: fmt::Write,
      {
          use self::PseudoElement::*;
@@ -3745,6 +3750,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +            ViewTransitionImagePair(name) => Some(("::view-transition-image-pair(", name)),
 +            ViewTransitionOld(name) => Some(("::view-transition-old(", name)),
 +            ViewTransitionNew(name) => Some(("::view-transition-new(", name)),
++            Highlight(name) => Some(("::highlight(", name)),
 +            _ => None,
 +        };
 +        if let Some((start, name)) = named {
@@ -3755,7 +3761,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          dest.write_str(match *self {
              After => "::after",
              Before => "::before",
-@@ -102,6 +256,12 @@
+@@ -102,6 +262,13 @@
              MozProgressBar => "::-moz-progress-bar",
              ServoTextControlInnerContainer => "::-servo-text-control-inner-container",
              ServoTextControlInnerEditor => "::-servo-text-control-inner-editor",
@@ -3764,11 +3770,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +            ViewTransitionGroup(_)
 +            | ViewTransitionImagePair(_)
 +            | ViewTransitionOld(_)
-+            | ViewTransitionNew(_) => unreachable!(),
++            | ViewTransitionNew(_)
++            | Highlight(_) => unreachable!(),
              ServoAnonymousBox => "::-servo-anonymous-box",
              ServoAnonymousTable => "::-servo-anonymous-table",
              ServoAnonymousTableCell => "::-servo-anonymous-table-cell",
-@@ -116,6 +276,25 @@
+@@ -116,6 +283,25 @@
      fn parses_as_element_backed(&self) -> bool {
          matches!(self, Self::DetailsContent)
      }
@@ -3794,7 +3801,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  }
  
  /// The number of eager pseudo-elements. Keep this in sync with cascade_type.
-@@ -126,13 +305,49 @@
+@@ -126,13 +312,49 @@
      #[inline]
      pub fn eager_index(&self) -> usize {
          debug_assert!(self.is_eager());
@@ -3846,7 +3853,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      }
  
      /// An array of `None`, one per pseudo-element.
-@@ -143,10 +358,15 @@
+@@ -143,10 +365,15 @@
      /// Creates a pseudo-element from an eager index.
      #[inline]
      pub fn from_eager_index(i: usize) -> Self {
@@ -3866,7 +3873,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          result
      }
  
-@@ -159,7 +379,7 @@
+@@ -159,7 +386,7 @@
      /// Whether this is an unknown ::-webkit- pseudo-element.
      #[inline]
      pub fn is_unknown_webkit_pseudo_element(&self) -> bool {
@@ -3875,7 +3882,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      }
  
      /// Whether this pseudo-element is the ::marker pseudo.
-@@ -261,7 +481,13 @@
+@@ -261,7 +488,14 @@
              | PseudoElement::SliderTrack
              | PseudoElement::MozProgressBar
              | PseudoElement::ServoTextControlInnerContainer
@@ -3886,22 +3893,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +            | PseudoElement::ViewTransitionImagePair(_)
 +            | PseudoElement::ViewTransitionOld(_)
 +            | PseudoElement::ViewTransitionNew(_)
++            | PseudoElement::Highlight(_)
 +            | PseudoElement::UnknownWebkit => PseudoElementCascadeType::Lazy,
              PseudoElement::ServoAnonymousBox
              | PseudoElement::ServoAnonymousTable
              | PseudoElement::ServoAnonymousTableCell
-@@ -319,7 +545,9 @@
+@@ -292,7 +526,9 @@
+                 PropertyFlags::APPLIES_TO_MARKER
+             },
+             PseudoElement::Placeholder => PropertyFlags::APPLIES_TO_PLACEHOLDER,
+-            PseudoElement::Selection => PropertyFlags::APPLIES_TO_HIGHLIGHT,
++            PseudoElement::Selection | PseudoElement::Highlight(_) => {
++                PropertyFlags::APPLIES_TO_HIGHLIGHT
++            },
+             _ => PropertyFlags::empty(),
+         }
+     }
+@@ -319,7 +555,10 @@
      /// Whether this pseudo-element takes an argument.
      #[inline]
      pub fn has_argument(&self) -> bool {
 -        false
 +        // (kweb) The named pseudo-elements of a view transition share the rules' map
-+        // of their kind: a rule found there is still to be matched by its name.
-+        self.view_transition_name().is_some()
++        // of their kind: a rule found there is still to be matched by its name. So do
++        // the highlights.
++        self.view_transition_name().is_some() || matches!(self, PseudoElement::Highlight(_))
      }
  
      /// Whether this pseudo-element is the ::target-text pseudo.
-@@ -354,6 +582,7 @@
+@@ -354,6 +593,7 @@
                      | Self::ServoTextControlInnerContainer
                      | Self::ServoTextControlInnerEditor,
              )
@@ -3909,7 +3929,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      }
  }
  
-@@ -372,14 +601,30 @@
+@@ -372,14 +612,30 @@
      Active,
      AnyLink,
      Autofill,
@@ -3940,7 +3960,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      FocusWithin,
      FocusVisible,
      Fullscreen,
-@@ -440,22 +685,40 @@
+@@ -440,22 +696,40 @@
              serialize_identifier(lang, dest)?;
              return dest.write_char(')');
          }
@@ -3981,7 +4001,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              Self::FocusVisible => ":focus-visible",
              Self::FocusWithin => ":focus-within",
              Self::Fullscreen => ":fullscreen",
-@@ -483,7 +746,7 @@
+@@ -483,7 +757,7 @@
              Self::UserValid => ":user-valid",
              Self::Valid => ":valid",
              Self::Visited => ":visited",
@@ -3990,7 +4010,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          })
      }
  }
-@@ -502,6 +765,9 @@
+@@ -502,6 +776,9 @@
              Self::Disabled => ElementState::DISABLED,
              Self::Enabled => ElementState::ENABLED,
              Self::Focus => ElementState::FOCUS,
@@ -4000,7 +4020,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              Self::FocusVisible => ElementState::FOCUSRING,
              Self::FocusWithin => ElementState::FOCUS_WITHIN,
              Self::Fullscreen => ElementState::FULLSCREEN,
-@@ -528,7 +794,14 @@
+@@ -528,7 +805,14 @@
              Self::UserValid => ElementState::USER_VALID,
              Self::Valid => ElementState::VALID,
              Self::Visited => ElementState::VISITED,
@@ -4016,7 +4036,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  ElementState::empty()
              },
          }
-@@ -619,11 +892,21 @@
+@@ -619,11 +903,21 @@
              "active" => NonTSPseudoClass::Active,
              "any-link" => NonTSPseudoClass::AnyLink,
              "autofill" => NonTSPseudoClass::Autofill,
@@ -4038,7 +4058,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              "focus" => NonTSPseudoClass::Focus,
              "focus-visible" => NonTSPseudoClass::FocusVisible,
              "focus-within" => NonTSPseudoClass::FocusWithin,
-@@ -685,15 +968,54 @@
+@@ -685,15 +979,60 @@
                  let result = AtomIdent::from(parser.expect_ident()?.as_ref());
                  NonTSPseudoClass::CustomState(CustomState(result))
              },
@@ -4081,6 +4101,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +                return Ok(kind(PtName::parse(arguments)?));
 +            }
 +        }
++        // (kweb) `::highlight(name)`.
++        if name.eq_ignore_ascii_case("highlight") {
++            let ident = arguments.expect_ident()?.clone();
++            arguments.expect_exhausted()?;
++            return Ok(Highlight(PtName::new(Atom::from(ident.as_ref()), &[])));
++        }
 +        Err(ParseError::custom(
 +            SelectorParseErrorKind::UnsupportedPseudoClassOrElement,
 +        ))
@@ -4093,7 +4119,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              "before" => Before,
              "after" => After,
              "backdrop" => Backdrop,
-@@ -757,7 +1079,16 @@
+@@ -757,7 +1096,16 @@
                  }
                  ServoTableWrapper
              },

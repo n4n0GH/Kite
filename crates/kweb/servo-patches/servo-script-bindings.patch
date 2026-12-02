@@ -6,7 +6,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  'CSS': {
 -    'cx': ['PaintWorklet'],
-+    'cx': ['PaintWorklet', 'Number', 'Percent', 'Em', 'Rem', 'Ex', 'Rex', 'Cap', 'Rcap', 'Ch', 'Rch', 'Ic', 'Ric', 'Lh', 'Rlh', 'Vw', 'Vh', 'Vi', 'Vb', 'Vmin', 'Vmax', 'Svw', 'Svh', 'Svi', 'Svb', 'Svmin', 'Svmax', 'Lvw', 'Lvh', 'Lvi', 'Lvb', 'Lvmin', 'Lvmax', 'Dvw', 'Dvh', 'Dvi', 'Dvb', 'Dvmin', 'Dvmax', 'Cqw', 'Cqh', 'Cqi', 'Cqb', 'Cqmin', 'Cqmax', 'Cm', 'Mm', 'Q', 'In', 'Pt', 'Pc', 'Px', 'Deg', 'Grad', 'Rad', 'Turn', 'S', 'Ms', 'Hz', 'KHz', 'Dpi', 'Dpcm', 'Dppx', 'Fr'],
++    'cx': ['Highlights', 'PaintWorklet', 'Number', 'Percent', 'Em', 'Rem', 'Ex', 'Rex', 'Cap', 'Rcap', 'Ch', 'Rch', 'Ic', 'Ric', 'Lh', 'Rlh', 'Vw', 'Vh', 'Vi', 'Vb', 'Vmin', 'Vmax', 'Svw', 'Svh', 'Svi', 'Svb', 'Svmin', 'Svmax', 'Lvw', 'Lvh', 'Lvi', 'Lvb', 'Lvmin', 'Lvmax', 'Dvw', 'Dvh', 'Dvi', 'Dvb', 'Dvmin', 'Dvmax', 'Cqw', 'Cqh', 'Cqi', 'Cqb', 'Cqmin', 'Cqmax', 'Cm', 'Mm', 'Q', 'In', 'Pt', 'Pc', 'Px', 'Deg', 'Grad', 'Rad', 'Turn', 'S', 'Ms', 'Hz', 'KHz', 'Dpi', 'Dpcm', 'Dppx', 'Fr'],
 +},
 +
 +'CSSStyleValue': {
@@ -1364,6 +1364,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [SetterThrows]
    attribute CSSOMString featureSettings;
    [SetterThrows]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Highlight.webidl b/servo-script-bindings/webidls/Highlight.webidl
+--- a/servo-script-bindings/webidls/Highlight.webidl
++++ b/servo-script-bindings/webidls/Highlight.webidl
+@@ -0,0 +1,30 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://drafts.csswg.org/css-highlight-api-1/#highlight
++enum HighlightType {
++  "highlight",
++  "spelling-error",
++  "grammar-error",
++};
++
++[Exposed=Window]
++interface Highlight {
++  // (kweb: `AbstractRange... initialRanges` in the standard. Taken as values and
++  // checked by hand: the code generator has no variadic interface argument.)
++  [Throws] constructor(any... initialRanges);
++  setlike<AbstractRange>;
++  attribute long priority;
++  attribute HighlightType type;
++};
++
++// https://drafts.csswg.org/css-highlight-api-1/#highlightregistry
++[Exposed=Window]
++interface HighlightRegistry {
++  maplike<DOMString, Highlight>;
++};
++
++partial namespace CSS {
++  readonly attribute HighlightRegistry highlights;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLAreaElement.webidl b/servo-script-bindings/webidls/HTMLAreaElement.webidl
 --- a/servo-script-bindings/webidls/HTMLAreaElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLAreaElement.webidl

@@ -5281,7 +5281,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl CSSMethods<crate::DomTypeHolder> for CSS {
      /// <https://drafts.csswg.org/cssom/#the-css.escape()-method>
      fn Escape(_: &Window, ident: DOMString) -> Fallible<DOMString> {
-@@ -69,6 +82,74 @@
+@@ -69,11 +82,87 @@
          cond.eval(&mut context)
      }
  
@@ -5356,6 +5356,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
      fn PaintWorklet(cx: &mut JSContext, win: &Window) -> DomRoot<Worklet> {
          win.paint_worklet(cx)
+     }
+ 
++    /// (kweb) <https://drafts.csswg.org/css-highlight-api-1/#dom-css-highlights>
++    fn Highlights(
++        cx: &mut JSContext,
++        win: &Window,
++    ) -> DomRoot<crate::dom::highlight::HighlightRegistry> {
++        win.highlights(cx)
++    }
++
+     /// <https://drafts.css-houdini.org/css-properties-values-api/#the-registerproperty-function>
+     fn RegisterProperty(window: &Window, property_definition: &PropertyDefinition) -> Fallible<()> {
+         use RegisterCustomPropertyResult::*;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssrule.rs b/servo-script/dom/css/cssrule.rs
 --- a/servo-script/dom/css/cssrule.rs
 +++ b/servo-script/dom/css/cssrule.rs
@@ -9180,7 +9193,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl PendingScrollEvent {
-@@ -409,6 +433,14 @@
+@@ -409,6 +433,17 @@
          /// one more rendering update possibility after this happens, so that any potential screenshot
          /// reflects the up-to-date contents.
          const FontReadyPromiseFulfilled = 1 << 2;
@@ -9192,10 +9205,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        /// (kweb) A box was scrolled in a page with container queries of the scroll
 +        /// state: the states are to be noted anew (`dom/window/scroll_state.rs`).
 +        const ScrollStateStale = 1 << 5;
++        /// (kweb) A highlight of the CSS Custom Highlight API has changed
++        /// (`dom/highlight.rs`).
++        const HighlightsStale = 1 << 6;
      }
  }
  
-@@ -582,6 +614,22 @@
+@@ -582,6 +617,22 @@
      throw_on_dynamic_markup_insertion_counter: Cell<u64>,
      /// <https://html.spec.whatwg.org/multipage/#page-showing>
      page_showing: Cell<bool>,
@@ -9218,7 +9234,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Whether the document is salvageable.
      salvageable: Cell<bool>,
      /// Whether the document was aborted with an active parser
-@@ -699,6 +747,8 @@
+@@ -699,6 +750,8 @@
      /// > Each Document has an associated list of pending scroll events, which stores
      /// > pairs of (EventTarget, DOMString), initially empty.
      pending_scroll_events: DomRefCell<Vec<PendingScrollEvent>>,
@@ -9227,7 +9243,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Other reasons that a rendering update might be required for this [`Document`].
      rendering_update_reasons: Cell<RenderingUpdateReason>,
      /// Whether or not this [`Document`] is waiting on canvas image updates. If it is
-@@ -737,6 +787,14 @@
+@@ -737,6 +790,14 @@
      /// All websockets created that are associated with this document.
      websockets: DOMTracker<WebSocket>,
  
@@ -9242,7 +9258,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#playing-the-media-resource>
      /// Active media elements that are kept alive while playing or eligible for autoplay.
      active_media_elements: DomRefCell<FxHashSet<Dom<HTMLMediaElement>>>,
-@@ -1789,15 +1847,25 @@
+@@ -1789,15 +1850,25 @@
              // let doc be the VisualViewport’s associated document and target be the
              // VisualViewport. Otherwise, box belongs to an element and let doc be the
              // element’s node document and target be the element.
@@ -9272,7 +9288,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 1.3: If (target, "scrollend") is already in doc’s pending scroll
              // events, abort these steps.
              let mut pending_scroll_events = document.pending_scroll_events.borrow_mut();
-@@ -1813,6 +1881,8 @@
+@@ -1813,6 +1884,8 @@
              pending_scroll_events.push(PendingScrollEvent {
                  target: target.as_traced(),
                  event: "scrollend".into(),
@@ -9281,7 +9297,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              });
          }
  
-@@ -1823,16 +1893,29 @@
+@@ -1823,16 +1896,29 @@
              // Step 2.1: If target is a Document, and type is "scroll" or "scrollend",
              // fire an event named type that bubbles at target.
              let event = pending_event.event.clone();
@@ -9319,15 +9335,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1886,9 +1969,112 @@
+@@ -1886,7 +1972,110 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
 +                snap_target_block: None,
 +                snap_target_inline: None,
-             });
-     }
- 
++            });
++    }
++
 +    /// (kweb) A box that snaps is about to be scrolled, from `position`. If this is
 +    /// the first scroll of it that is seen, the position is kept: what the box rests
 +    /// at there is what the snap events of the scroll are measured against.
@@ -9425,14 +9441,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                event,
 +                snap_target_block: noted(&block),
 +                snap_target_inline: noted(&inline),
-+            });
+             });
 +        }
-+    }
-+
+     }
+ 
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
-     pub(crate) fn node_from_nodes_and_strings(
-         &self,
-@@ -2832,7 +3018,11 @@
+@@ -2832,7 +3021,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -9444,7 +9458,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,6 +3580,15 @@
+@@ -3390,6 +3583,15 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -9460,7 +9474,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 22: For each doc of docs, update the rendering or user interface of
          // doc and its node navigable to reflect the current state.
          let mut phases = ReflowPhasesRun::empty();
-@@ -3428,8 +3627,33 @@
+@@ -3428,8 +3630,45 @@
              );
          }
  
@@ -9486,6 +9500,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            statistics = statistics_again;
 +        }
 +
++        // (kweb) The CSS Custom Highlight API: what text is marked may be another now
++        // that a highlight has changed or the page is laid out; if it is, the page is
++        // drawn anew (`dom/highlight.rs`).
++        if self.window().update_highlights(reflow_phases.intersects(
++            ReflowPhasesRun::RanLayout | ReflowPhasesRun::BuiltStackingContextTree,
++        )) {
++            let (again, statistics_again) =
++                self.window().reflow(cx, ReflowGoal::UpdateTheRendering);
++            phases = phases.union(again);
++            statistics = statistics_again;
++        }
++
 +        // (kweb) `scroll-initial-target`: a box that was not scrolled yet begins at the
 +        // element that says so (`dom/window/scroll_snap.rs`).
 +        if reflow_phases
@@ -9496,7 +9522,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -4087,6 +4311,16 @@
+@@ -4087,6 +4326,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -9513,7 +9539,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4318,6 +4552,11 @@
+@@ -4318,6 +4567,11 @@
              tti_window: DomRefCell::new(InteractiveWindow::default()),
              throw_on_dynamic_markup_insertion_counter: Cell::new(0),
              page_showing: Cell::new(false),
@@ -9525,7 +9551,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              salvageable: Cell::new(true),
              active_parser_was_aborted: Cell::new(false),
              fired_unload: Cell::new(false),
-@@ -4357,6 +4596,7 @@
+@@ -4357,6 +4611,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -9533,7 +9559,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4606,8 @@
+@@ -4366,6 +4621,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -9542,7 +9568,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4807,6 +5049,25 @@
+@@ -4807,6 +5064,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -9568,7 +9594,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5086,9 @@
+@@ -4825,6 +5101,9 @@
              return;
          }
  
@@ -9578,7 +9604,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5416,14 @@
+@@ -5152,6 +5431,14 @@
              .current_time_in_seconds()
      }
  
@@ -9593,7 +9619,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5487,9 @@
+@@ -5215,6 +5502,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -9603,7 +9629,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +5765,149 @@
+@@ -5490,6 +5780,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -9753,7 +9779,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6463,9 @@
+@@ -6045,7 +6478,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -9764,7 +9790,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -7019,6 +7439,39 @@
+@@ -7019,6 +7454,39 @@
          )
      }
  
@@ -9804,7 +9830,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7469,6 +7922,53 @@
+@@ -7469,6 +7937,53 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -11066,6 +11092,440 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      let clasp = unsafe { get_object_class(global) };
  
      unsafe {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/highlightregistry.rs b/servo-script/dom/highlightregistry.rs
+--- a/servo-script/dom/highlightregistry.rs
++++ b/servo-script/dom/highlightregistry.rs
+@@ -0,0 +1,8 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `HighlightRegistry` is with `Highlight` in `highlight.rs`; the bindings look
++//! for each interface in a module of its own name.
++
++pub(crate) use crate::dom::highlight::HighlightRegistry;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/highlight.rs b/servo-script/dom/highlight.rs
+--- a/servo-script/dom/highlight.rs
++++ b/servo-script/dom/highlight.rs
+@@ -0,0 +1,418 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The CSS Custom Highlight API
++//! (<https://drafts.csswg.org/css-highlight-api-1/>): a page marks stretches of its
++//! text with ranges, gathers them in a [`Highlight`], registers that under a name in
++//! `CSS.highlights`, and styles it with `::highlight(name)`, without an element in
++//! the page for each stretch. Editors mark what a search found this way, and what a
++//! spelling checker did.
++//!
++//! What is done here: the two interfaces, and telling the layout which stretches of
++//! which text nodes are marked and in what colours
++//! ([`Window::update_highlights`]): the ranges are gone through, the text nodes in
++//! each taken with the part of them that is in it, and the colours asked of the
++//! layout, which works out the style of `::highlight(name)` for the element the text
++//! is in. That is done when a highlight or a range changes and when the page was laid
++//! out, and the page is drawn anew when the outcome is another.
++//!
++//! Drawn are the background and the colour of the text. A highlight of higher
++//! `priority` is drawn over one of lower, and of equal ones the one registered later.
++
++use std::cell::Cell;
++
++use dom_struct::dom_struct;
++use indexmap::{IndexMap, IndexSet};
++use js::context::JSContext;
++use js::rust::HandleObject;
++use layout_api::HighlightSegment;
++use rustc_hash::FxHashMap;
++use script_bindings::cell::DomRefCell;
++use script_bindings::cformat;
++use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
++use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
++use script_bindings::inheritance::Castable;
++use script_bindings::like::{Maplike, Setlike};
++use script_bindings::reflector::{Reflector, reflect_dom_object, reflect_dom_object_with_proto};
++use style::selector_parser::PtName;
++use stylo_atoms::Atom;
++
++use crate::dom::abstractrange::AbstractRange;
++use crate::dom::bindings::codegen::Bindings::HighlightBinding::{
++    HighlightMethods, HighlightRegistryMethods, HighlightType,
++};
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::characterdata::CharacterData;
++use crate::dom::iterators::ShadowIncluding;
++use crate::dom::node::{Node, NodeTraits};
++use crate::dom::text::Text;
++use crate::dom::window::Window;
++
++#[dom_struct]
++pub(crate) struct Highlight {
++    reflector_: Reflector,
++    #[custom_trace]
++    ranges: DomRefCell<IndexSet<DomRoot<AbstractRange>>>,
++    priority: Cell<i32>,
++    type_: Cell<HighlightType>,
++}
++
++impl Highlight {
++    fn changed(&self) {
++        self.global().as_window().set_highlights_stale();
++    }
++}
++
++impl HighlightMethods<crate::DomTypeHolder> for Highlight {
++    /// <https://drafts.csswg.org/css-highlight-api-1/#dom-highlight-highlight>
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        initial_ranges: Vec<js::rust::HandleValue>,
++    ) -> Fallible<DomRoot<Highlight>> {
++        let mut ranges = IndexSet::new();
++        for value in initial_ranges {
++            let range = script_bindings::conversions::root_from_handlevalue::<AbstractRange>(
++                cx, value,
++            )
++            .map_err(|_| Error::Type(cformat!("A highlight is made of ranges")))?;
++            ranges.insert(range);
++        }
++        Ok(reflect_dom_object_with_proto(
++            cx,
++            Box::new(Highlight {
++                reflector_: Reflector::new(),
++                ranges: DomRefCell::new(ranges),
++                priority: Cell::new(0),
++                type_: Cell::new(HighlightType::Highlight),
++            }),
++            window,
++            proto,
++        ))
++    }
++
++    /// <https://drafts.csswg.org/css-highlight-api-1/#dom-highlight-priority>
++    fn Priority(&self) -> i32 {
++        self.priority.get()
++    }
++
++    fn SetPriority(&self, priority: i32) {
++        self.priority.set(priority);
++        self.changed();
++    }
++
++    /// <https://drafts.csswg.org/css-highlight-api-1/#dom-highlight-type>
++    fn Type(&self) -> HighlightType {
++        self.type_.get()
++    }
++
++    fn SetType(&self, type_: HighlightType) {
++        self.type_.set(type_);
++    }
++
++    fn Size(&self) -> u32 {
++        self.ranges.borrow().len() as u32
++    }
++}
++
++impl Setlike for Highlight {
++    type Key = DomRoot<AbstractRange>;
++
++    fn get_index(&self, cx: &mut JSContext, index: u32) -> Option<Self::Key> {
++        Setlike::get_index(&self.ranges, cx, index)
++    }
++
++    fn size(&self, cx: &mut JSContext) -> u32 {
++        Setlike::size(&self.ranges, cx)
++    }
++
++    fn add(&self, cx: &mut JSContext, key: Self::Key) {
++        Setlike::add(&self.ranges, cx, key);
++        self.changed();
++    }
++
++    fn has(&self, cx: &mut JSContext, key: Self::Key) -> bool {
++        Setlike::has(&self.ranges, cx, key)
++    }
++
++    fn clear(&self, cx: &mut JSContext) {
++        Setlike::clear(&self.ranges, cx);
++        self.changed();
++    }
++
++    fn delete(&self, cx: &mut JSContext, key: Self::Key) -> bool {
++        let deleted = Setlike::delete(&self.ranges, cx, key);
++        self.changed();
++        deleted
++    }
++}
++
++/// <https://drafts.csswg.org/css-highlight-api-1/#highlightregistry>
++#[dom_struct]
++pub(crate) struct HighlightRegistry {
++    reflector_: Reflector,
++    #[custom_trace]
++    highlights: DomRefCell<IndexMap<DOMString, DomRoot<Highlight>>>,
++}
++
++impl HighlightRegistry {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window) -> DomRoot<HighlightRegistry> {
++        reflect_dom_object(
++            cx,
++            Box::new(HighlightRegistry {
++                reflector_: Reflector::new(),
++                highlights: DomRefCell::new(IndexMap::new()),
++            }),
++            window,
++        )
++    }
++
++    fn changed(&self) {
++        self.global().as_window().set_highlights_stale();
++    }
++
++    /// The stretches of text that are marked, the ones drawn first first, without
++    /// their colours.
++    fn marked_text(&self) -> Vec<(DomRoot<Node>, u32, u32, Atom)> {
++        // By priority, and of equal ones by when they were registered.
++        let mut highlights: Vec<(i32, usize, Atom, DomRoot<Highlight>)> = self
++            .highlights
++            .borrow()
++            .iter()
++            .enumerate()
++            .map(|(index, (name, highlight))| {
++                (
++                    highlight.priority.get(),
++                    index,
++                    Atom::from(&*name.str()),
++                    highlight.clone(),
++                )
++            })
++            .collect();
++        highlights.sort_by_key(|(priority, index, _, _)| (*priority, *index));
++
++        let mut marked = Vec::new();
++        for (_, _, name, highlight) in highlights {
++            for range in highlight.ranges.borrow().iter() {
++                text_in_range(range, |node, start, end| {
++                    marked.push((node, start, end, name.clone()));
++                });
++            }
++        }
++        marked
++    }
++}
++
++/// The text nodes that a range goes through, each with the part of it that is in the
++/// range, as offsets in characters.
++fn text_in_range(range: &AbstractRange, mut found: impl FnMut(DomRoot<Node>, u32, u32)) {
++    let start_node = range.start().node().get();
++    let end_node = range.end().node().get();
++    let (start_offset, end_offset) = (range.start().offset().0, range.end().offset().0);
++    if !start_node.is_connected() || !end_node.is_connected() {
++        return;
++    }
++    let document = start_node.owner_document();
++    if *document != *end_node.owner_document() {
++        return;
++    }
++    // (Offsets in a text node are in UTF-16 code units; the layout counts characters.)
++    let characters = |node: &Node, utf16_offset: u32| -> u32 {
++        let Some(data) = node.downcast::<CharacterData>() else {
++            return 0;
++        };
++        let mut units = 0;
++        let mut count = 0;
++        for character in data.data().chars() {
++            if units >= utf16_offset {
++                break;
++            }
++            units += character.len_utf16() as u32;
++            count += 1;
++        }
++        count
++    };
++    let length = |node: &Node| characters(node, u32::MAX);
++    // The node after a node and all that is in it.
++    let after = |node: &Node| -> Option<DomRoot<Node>> {
++        let mut current = Some(DomRoot::from_ref(node));
++        while let Some(node) = current {
++            if let Some(sibling) = node.GetNextSibling() {
++                return Some(sibling);
++            }
++            current = node.GetParentNode();
++        }
++        None
++    };
++
++    // The first node of the range, and the node at which it is over.
++    let first = if start_node.is::<CharacterData>() {
++        Some(start_node.clone())
++    } else {
++        start_node
++            .children()
++            .nth(start_offset as usize)
++            .or_else(|| after(&start_node))
++    };
++    let stop = if end_node.is::<CharacterData>() {
++        after(&end_node)
++    } else {
++        end_node
++            .children()
++            .nth(end_offset as usize)
++            .or_else(|| after(&end_node))
++    };
++    let Some(first) = first else {
++        return;
++    };
++    let root = document.upcast::<Node>();
++    let mut current = Some(first.clone());
++    let mut following = first.following_nodes(root, ShadowIncluding::No);
++    // (A range that is the wrong way round, or goes mad, ends at some point.)
++    let mut budget = 200_000;
++    while let Some(node) = current {
++        if stop.as_deref() == Some(&*node) || budget == 0 {
++            break;
++        }
++        budget -= 1;
++        if node.is::<Text>() {
++            let from = if *node == *start_node {
++                characters(&node, start_offset)
++            } else {
++                0
++            };
++            let to = if *node == *end_node {
++                characters(&node, end_offset)
++            } else {
++                length(&node)
++            };
++            if to > from {
++                found(node.clone(), from, to);
++            }
++        }
++        if *node == *end_node && end_node.is::<CharacterData>() {
++            break;
++        }
++        current = following.next();
++    }
++}
++
++impl HighlightRegistryMethods<crate::DomTypeHolder> for HighlightRegistry {
++    fn Size(&self) -> u32 {
++        self.highlights.borrow().len() as u32
++    }
++}
++
++impl Maplike for HighlightRegistry {
++    type Key = DOMString;
++    type Value = DomRoot<Highlight>;
++
++    fn get_index(&self, cx: &mut JSContext, index: u32) -> Option<(Self::Key, Self::Value)> {
++        self.highlights.get_index(cx, index)
++    }
++
++    fn get(&self, cx: &mut JSContext, key: Self::Key) -> Option<Self::Value> {
++        self.highlights.get(cx, key)
++    }
++
++    fn size(&self, cx: &mut JSContext) -> u32 {
++        self.highlights.size(cx)
++    }
++
++    fn set(&self, cx: &mut JSContext, key: Self::Key, value: Self::Value) {
++        self.highlights.set(cx, key, value);
++        self.changed();
++    }
++
++    fn has(&self, cx: &mut JSContext, key: Self::Key) -> bool {
++        self.highlights.has(cx, key)
++    }
++
++    fn clear(&self, cx: &mut JSContext) {
++        self.highlights.clear(cx);
++        self.changed();
++    }
++
++    fn delete(&self, cx: &mut JSContext, key: Self::Key) -> bool {
++        let deleted = self.highlights.delete(cx, key);
++        self.changed();
++        deleted
++    }
++}
++
++impl Window {
++    /// <https://drafts.csswg.org/css-highlight-api-1/#dom-css-highlights>
++    pub(crate) fn highlights(&self, cx: &mut JSContext) -> DomRoot<HighlightRegistry> {
++        self.highlight_registry()
++            .or_init(|| HighlightRegistry::new(cx, self))
++    }
++
++    /// A highlight, the registry or a range has changed: what is marked is to be
++    /// worked out anew at the next update of the rendering.
++    pub(crate) fn set_highlights_stale(&self) {
++        if self.highlight_registry().get().is_none() {
++            return;
++        }
++        if !self.highlights_stale().replace(true) {
++            self.Document().add_rendering_update_reason(
++                crate::dom::document::RenderingUpdateReason::HighlightsStale,
++            );
++        }
++    }
++
++    /// Tells the layout what text is marked by the registered highlights and in what
++    /// colours, if that may be another now. Returns whether it is: the page is to be
++    /// drawn anew then.
++    pub(crate) fn update_highlights(&self, laid_out: bool) -> bool {
++        let Some(registry) = self.highlight_registry().get() else {
++            return false;
++        };
++        let stale = self.highlights_stale().replace(false);
++        if !stale && !laid_out {
++            return false;
++        }
++        // (Nothing registered now and nothing before: done.)
++        if registry.highlights.borrow().is_empty() && !self.highlights_shown().get() {
++            return false;
++        }
++        let document = self.Document();
++        let animations = document.animation_manager().sets();
++        let timeline_value = document.current_animation_timeline_value();
++        let layout = self.layout();
++        // The colours of a highlight for the text in an element, by the element and
++        // the name.
++        let mut colours: FxHashMap<(usize, Atom), Option<layout_api::HighlightColors>> =
++            FxHashMap::default();
++        let mut segments = Vec::new();
++        for (node, start, end, name) in registry.marked_text() {
++            let Some(parent) = node.GetParentElement() else {
++                continue;
++            };
++            let key = (&*parent as *const _ as usize, name.clone());
++            let colours = *colours.entry(key).or_insert_with(|| {
++                layout.query_highlight_colors(
++                    parent.upcast::<Node>().to_trusted_node_address(),
++                    PtName::new(name.clone(), &[]),
++                    animations.clone(),
++                    timeline_value,
++                )
++            });
++            let Some(colours) = colours else {
++                continue;
++            };
++            segments.push(HighlightSegment {
++                node: node.to_opaque(),
++                start,
++                end,
++                colors: colours,
++            });
++        }
++        self.highlights_shown().set(!segments.is_empty());
++        layout.set_highlights(segments)
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/document_structure/htmlbodyelement.rs b/servo-script/dom/html/document_structure/htmlbodyelement.rs
 --- a/servo-script/dom/html/document_structure/htmlbodyelement.rs
 +++ b/servo-script/dom/html/document_structure/htmlbodyelement.rs
@@ -13736,15 +14196,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/mod.rs b/servo-script/dom/mod.rs
 --- a/servo-script/dom/mod.rs
 +++ b/servo-script/dom/mod.rs
-@@ -309,6 +309,7 @@
+@@ -309,6 +309,9 @@
  pub(crate) use self::resizeobserver::*;
  pub(crate) mod security;
  pub(crate) use self::security::*;
 +pub(crate) mod caretposition;
++pub(crate) mod highlight;
++pub(crate) mod highlightregistry;
  pub(crate) mod selection;
  pub(crate) mod selection_range;
  pub(crate) mod serviceworker;
-@@ -335,6 +336,7 @@
+@@ -335,6 +338,7 @@
  pub(crate) mod url;
  pub(crate) use self::url::*;
  pub(crate) mod userscripts;
@@ -13752,7 +14214,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod values;
  pub(crate) mod visualviewport;
  pub(crate) mod wakelock;
-@@ -361,6 +363,8 @@
+@@ -361,6 +365,8 @@
  pub(crate) use self::webrtc::*;
  pub(crate) mod webvtt;
  pub(crate) use self::webvtt::*;
@@ -14374,7 +14836,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use smallvec::SmallVec;
  use style_traits::CSSPixel;
  
-@@ -375,9 +375,13 @@
+@@ -251,6 +251,8 @@
+             return false;
+         }
+         self.start().set(node, offset);
++        // (kweb) The range may be of a highlight.
++        node.owner_window().set_highlights_stale();
+         true
+     }
+ 
+@@ -266,6 +268,8 @@
+             return false;
+         }
+         self.end().set(node, offset);
++        // (kweb) The range may be of a highlight.
++        node.owner_window().set_highlights_stale();
+         true
+     }
+ 
+@@ -375,9 +379,13 @@
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-range-getclientrects>
@@ -14390,7 +14870,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let start = self.start_container();
          let end = self.end_container();
          // > The getClientRects() method, when invoked, must return an empty DOMRectList
-@@ -385,36 +389,72 @@
+@@ -385,36 +393,72 @@
          if !start.is_connected() || !end.is_connected() {
              return vec![];
          }
@@ -14487,7 +14967,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://dom.spec.whatwg.org/#concept-range-bp-set>
-@@ -1411,9 +1451,16 @@
+@@ -1411,9 +1455,16 @@
          // Step 3. If all rectangles in list have zero width or height, return the first rectangle in list.
          // Step 4. Otherwise, return a DOMRect object describing the smallest rectangle that includes all
          // of the rectangles in list of which the height or width is not zero.
@@ -18747,7 +19227,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -453,6 +520,16 @@
+@@ -440,6 +507,14 @@
+     /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
+     paint_worklet: MutNullableDom<Worklet>,
+ 
++    /// (kweb) `CSS.highlights`, once a page has asked for it (`dom/highlight.rs`).
++    highlight_registry: MutNullableDom<crate::dom::highlight::HighlightRegistry>,
++    /// (kweb) A highlight or a range has changed since the layout was last told what
++    /// text is marked.
++    highlights_stale: Cell<bool>,
++    /// (kweb) The layout was last told of marked text.
++    highlights_shown: Cell<bool>,
++
+     /// Flag to identify whether mutation observers are present(true)/absent(false)
+     exists_mut_observer: Cell<bool>,
+ 
+@@ -453,6 +528,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -18764,7 +19259,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -492,6 +569,9 @@
+@@ -492,6 +577,9 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -18774,7 +19269,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -863,6 +943,23 @@
+@@ -863,6 +951,23 @@
          &self.paint_api
      }
  
@@ -18798,7 +19293,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -1692,7 +1789,15 @@
+@@ -1692,7 +1797,15 @@
              return None;
          }
          // Step 7.
@@ -18815,7 +19310,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1897,6 +2002,12 @@
+@@ -1897,6 +2010,12 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -18828,7 +19323,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,6 +2144,26 @@
+@@ -2033,6 +2152,26 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -18855,7 +19350,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = pseudo.map(|mut s| {
              s.make_ascii_lowercase();
              s
-@@ -2181,7 +2312,10 @@
+@@ -2181,7 +2320,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -18867,7 +19362,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2631,11 +2765,304 @@
+@@ -2534,6 +2676,21 @@
+     }
+ 
+     // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
++    /// (kweb) See the fields.
++    pub(crate) fn highlight_registry(
++        &self,
++    ) -> &MutNullableDom<crate::dom::highlight::HighlightRegistry> {
++        &self.highlight_registry
++    }
++
++    pub(crate) fn highlights_stale(&self) -> &Cell<bool> {
++        &self.highlights_stale
++    }
++
++    pub(crate) fn highlights_shown(&self) -> &Cell<bool> {
++        &self.highlights_shown
++    }
++
+     pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
+         self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
+     }
+@@ -2631,11 +2788,304 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -19174,7 +19691,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3088,8 @@
+@@ -2661,6 +3111,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -19183,7 +19700,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2827,6 +3256,7 @@
+@@ -2827,6 +3279,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -19191,7 +19708,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2888,6 +3318,34 @@
+@@ -2888,6 +3341,34 @@
  
          document.update_animations_post_reflow();
  
@@ -19226,7 +19743,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3525,25 @@
+@@ -3067,6 +3548,25 @@
          );
      }
  
@@ -19252,7 +19769,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3162,6 +3639,41 @@
+@@ -3162,6 +3662,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -19294,7 +19811,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3991,9 +4503,14 @@
+@@ -3991,9 +4526,14 @@
  
          for node in pending_svg_element_for_serialization.into_iter() {
              let node = unsafe { from_untrusted_node_address(node) };
@@ -19312,7 +19829,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -4211,8 +4728,19 @@
+@@ -4211,8 +4751,19 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -19332,7 +19849,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4224,6 +4752,9 @@
+@@ -4221,9 +4772,15 @@
+             local_script_source,
+             test_worklet: Default::default(),
+             paint_worklet: Default::default(),
++            highlight_registry: Default::default(),
++            highlights_stale: Cell::new(false),
++            highlights_shown: Cell::new(false),
              exists_mut_observer: Cell::new(false),
              paint_api,
              user_scripts,
@@ -19342,7 +19865,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              player_context,
              throttled: Cell::new(false),
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
-@@ -4235,6 +4766,7 @@
+@@ -4235,6 +4792,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),

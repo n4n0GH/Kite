@@ -1533,10 +1533,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  mod background;
  mod clip;
  mod conversions;
-@@ -96,6 +114,12 @@
+@@ -96,6 +114,16 @@
      LazyLock::new(|| AbsoluteColor::srgb_legacy(200, 200, 200, 1.0));
  
  pub(crate) struct DisplayListBuilder<'a> {
++    /// (kweb) The text that the highlights of the CSS Custom Highlight API mark, by
++    /// text node.
++    highlights: &'a rustc_hash::FxHashMap<OpaqueNode, Vec<layout_api::HighlightSegment>>,
++
 +    /// (kweb) What a view transition has this display list do.
 +    view_transition: Option<&'a layout_api::ViewTransitionPaint>,
 +    /// (kweb) Whether the transition's own layer is being painted now: it is passed
@@ -1546,24 +1550,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// The [`FragmentTree`] that we are building a display list for.
      fragment_tree: &'a FragmentTree,
  
-@@ -206,6 +230,7 @@
+@@ -206,6 +234,8 @@
          paint_timing_handler: &mut PaintTimingHandler,
          reflow_statistics: &mut ReflowStatistics,
          frame_focused: bool,
 +        view_transition: Option<&layout_api::ViewTransitionPaint>,
++        highlights: &rustc_hash::FxHashMap<OpaqueNode, Vec<layout_api::HighlightSegment>>,
      ) -> BuiltDisplayList {
          // Build the rest of the display list which inclues all of the WebRender primitives.
          let paint_info = &mut stacking_context_tree.paint_info;
-@@ -236,6 +261,8 @@
+@@ -236,6 +266,9 @@
  
          let _span = profile_traits::trace_span!("DisplayListBuilder::build").entered();
          let mut builder = DisplayListBuilder {
 +            view_transition,
++            highlights,
 +            painting_view_transition_layer: false,
              fragment_tree,
              current_reference_frame_scroll_node_id: paint_info.root_reference_frame_id,
              webrender_display_list_builder: &mut webrender_display_list_builder,
-@@ -276,7 +303,56 @@
+@@ -276,7 +309,56 @@
              (0, 0), /* tag */
          );
  
@@ -1620,7 +1626,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          builder.paint_dom_inspector_highlight();
  
          webrender_display_list_builder.end().1
-@@ -286,6 +362,106 @@
+@@ -286,6 +368,106 @@
          self.webrender_display_list_builder
      }
  
@@ -1727,7 +1733,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn pipeline_id(&self) -> wr::PipelineId {
          self.paint_info.pipeline_id
      }
-@@ -499,10 +675,13 @@
+@@ -499,10 +681,13 @@
          let mix_blend_mode;
          let mut filters: Vec<_>;
          let mut stacking_context_flags = StackingContextFlags::empty();
@@ -1741,7 +1747,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
                  mix_blend_mode = effects.mix_blend_mode.to_webrender();
  
-@@ -516,7 +695,8 @@
+@@ -516,7 +701,8 @@
  
                  // WebRender only uses the stacking context to apply certain effects. If we don't
                  // actually need to create a stacking context, just avoid creating one.
@@ -1751,7 +1757,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      effects.filter.0.is_empty() &&
                      effects.backdrop_filter.0.is_empty() &&
                      effects.opacity == 1.0 &&
-@@ -574,7 +754,7 @@
+@@ -574,7 +760,7 @@
              &[], // filter_datas
              wr::RasterSpace::Screen,
              stacking_context_flags,
@@ -1760,7 +1766,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          true
-@@ -828,6 +1008,10 @@
+@@ -828,6 +1014,10 @@
  }
  
  impl PaintTraversalHandler for DisplayListBuilder<'_> {
@@ -1771,7 +1777,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// A tuple composed of the number of real WebRender stacking contexts pushed
      /// and the previous `Self::current_reference_frame_scroll_node_id` value of
      /// the `DisplayListBuilder` when a stacking context was visited (or `None` if
-@@ -1187,7 +1371,7 @@
+@@ -1187,7 +1377,7 @@
          }
  
          let parent_style = fragment.style();
@@ -1780,10 +1786,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Gecko gets the text bounding box based on the ink overflow bounds. Since
          // we don't need to calculate this yet (as we do not implement `contain:
          // paint`), we just need to make sure these boundaries are big enough to
-@@ -1244,6 +1428,50 @@
+@@ -1199,6 +1389,21 @@
+             .to_webrender();
+         let common = builder.common_properties(state, glyph_bounds, &parent_style);
+ 
++        // (kweb) The CSS Custom Highlight API: what is behind the marked text, under
++        // the text and its shadows.
++        let highlights = Self::highlight_rects(fragment, builder, state, line_box_rect);
++        for (highlight_rect, colors) in &highlights {
++            if colors.background.alpha > 0.0 {
++                let highlight_common =
++                    builder.common_properties(state, *highlight_rect, &parent_style);
++                builder.wr().push_rect(
++                    &highlight_common,
++                    *highlight_rect,
++                    rgba(colors.background),
++                );
++            }
++        }
++
+         // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
+         // back).
+         let shadows = &parent_style.get_inherited_text().text_shadow;
+@@ -1244,6 +1449,71 @@
              None,
          );
  
++        // (kweb) And marked text in the colour its highlight gives it: the text once
++        // more, in that colour, within the rectangle of the highlight.
++        for (highlight_rect, colors) in &highlights {
++            let Some(text_color) = colors.text else {
++                continue;
++            };
++            let mut clipped = common;
++            let Some(clip_rect) = clipped.clip_rect.intersection(highlight_rect) else {
++                continue;
++            };
++            clipped.clip_rect = clip_rect;
++            builder.webrender_display_list_builder.push_text(
++                &clipped,
++                glyph_bounds,
++                &builder.glyph_buffer,
++                fragment.font_key,
++                rgba(text_color),
++                None,
++            );
++        }
++
 +        // (kweb) `text-emphasis`: a mark over (or under) the middle of each character
 +        // that takes one.
 +        if let Some(mark) = &fragment.emphasis_mark {
@@ -1831,7 +1880,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if builder
              .paint_timing_handler
              .check_if_paintable(glyph_bounds, state.accumulated_opacity)
-@@ -1338,10 +1566,17 @@
+@@ -1338,10 +1608,17 @@
  
              let (color, style, y_offset, height) = match text_decoration_line {
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
@@ -1850,7 +1899,94 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1603,7 +1838,11 @@
+@@ -1468,6 +1745,86 @@
+         );
+     }
+ 
++    /// (kweb) How far from the start of a text fragment a range of the characters of
++    /// its text node begins and ends, if any of it is in the fragment. (As the
++    /// selection below, this is for text in lines from left to right.)
++    fn advances_of_dom_range(
++        fragment: &TextFragment,
++        dom_range: std::ops::Range<servo_base::text::Utf32CodeUnits>,
++    ) -> Option<(Au, Au)> {
++        let range = fragment
++            .run_data
++            .map_dom_range_to_transformed_range(servo_base::text::RangeAny::from(dom_range));
++        let fragment_range = &fragment.character_range_in_dom_node;
++        if fragment_range.start >= range.end || fragment_range.end <= range.start {
++            return None;
++        }
++        let mut character = fragment_range.start;
++        let mut advance = Au::zero();
++        let mut start = None;
++        let mut end = None;
++        for glyph_store in fragment.glyphs.iter() {
++            for glyph in glyph_store.glyphs() {
++                if character >= range.end {
++                    break;
++                }
++                if character >= range.start {
++                    start = start.or(Some(advance));
++                }
++                character += glyph.character_count();
++                advance += glyph.advance();
++                if glyph.char_is_word_separator() {
++                    advance += fragment.justification_adjustment;
++                }
++                if start.is_some() {
++                    end = Some(advance);
++                }
++            }
++        }
++        match (start, end) {
++            (Some(start), Some(end)) if end > start => Some((start, end)),
++            _ => None,
++        }
++    }
++
++    /// (kweb) <https://drafts.csswg.org/css-highlight-api-1/#painting>: the rectangles
++    /// of the highlights that mark text of this fragment, with their colours, the ones
++    /// to be drawn first first.
++    fn highlight_rects(
++        fragment: &TextFragment,
++        builder: &DisplayListBuilder<'_>,
++        state: &TraversalState,
++        line_box_rect: &PhysicalRect<Au>,
++    ) -> Vec<(units::LayoutRect, layout_api::HighlightColors)> {
++        if builder.highlights.is_empty() {
++            return Vec::new();
++        }
++        let Some(segments) = fragment
++            .base
++            .tag
++            .and_then(|tag| builder.highlights.get(&tag.node))
++        else {
++            return Vec::new();
++        };
++        let origin = state.origin + fragment.base.rect().origin.to_vector();
++        segments
++            .iter()
++            .filter_map(|segment| {
++                let (start, end) = Self::advances_of_dom_range(
++                    fragment,
++                    servo_base::text::Utf32CodeUnits(segment.start)..
++                        servo_base::text::Utf32CodeUnits(segment.end),
++                )?;
++                let rect = Rect::new(
++                    Point2D::new(origin.x + start, line_box_rect.min_y()),
++                    Size2D::new(end - start, line_box_rect.height()),
++                )
++                .to_webrender();
++                Some((rect, segment.colors))
++            })
++            .collect()
++    }
++
+     // TODO: This caret/text selection implementation currently does not account for vertical text
+     // and RTL text properly.
+     fn build_display_list_for_text_selection(
+@@ -1603,7 +1960,11 @@
              builder.common_properties(state, insertion_point_rect, &parent_style);
  
          let caret_color = rgba(caret_color);
@@ -1863,7 +1999,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              // It's okay to always use the same property binding key for this pipeline, as
              // there is currently only a single thing that animates in this way (the caret).
              // This code should be updated if we ever add more paint-side animations.
-@@ -1764,6 +2003,7 @@
+@@ -1764,6 +2125,7 @@
          if !self.fragment.is_table_grid_with_collapsed_borders() {
              self.build_border(builder, state);
          }
@@ -1871,7 +2007,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let overflow = self
              .fragment
-@@ -1823,7 +2063,8 @@
+@@ -1823,7 +2185,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -1881,7 +2017,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1880,6 +2121,42 @@
+@@ -1880,6 +2243,42 @@
          builder.wr().push_backdrop_filter(&common, &filters, &[]);
      }
  
@@ -1924,7 +2060,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1924,9 +2201,184 @@
+@@ -1924,9 +2323,184 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -2109,7 +2245,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2255,8 +2707,17 @@
+@@ -2255,8 +2829,17 @@
              return;
          }
  
@@ -2129,7 +2265,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2421,7 +2882,10 @@
+@@ -2421,7 +3004,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -2141,7 +2277,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
-@@ -2742,7 +3206,7 @@
+@@ -2742,7 +3328,7 @@
  }
  
  impl BoxFragment {
@@ -6611,7 +6747,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether or not cumulative containing blocks offsets have been set into the
      /// [`FragmentTree`]. This typically happens during [`StackingContextTree`]
      /// construction, but if a layout query needs these value beforehand, they are
-@@ -223,6 +243,24 @@
+@@ -211,6 +231,10 @@
+     /// The executors for paint worklets.
+     registered_painters: RegisteredPaintersImpl,
+ 
++    /// (kweb) The text that highlights mark, by text node, as the script side last
++    /// said (`Layout::set_highlights`).
++    highlights: RefCell<FxHashMap<OpaqueNode, Vec<layout_api::HighlightSegment>>>,
++
+     /// Cross-process access to the `Paint` API.
+     paint_api: CrossProcessPaintApi,
+ 
+@@ -223,6 +247,24 @@
      /// If this changed, then we need to create a new display list.
      previously_highlighted_dom_node: Cell<Option<OpaqueNode>>,
  
@@ -6636,7 +6783,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Handler for all Paint Timings
      paint_timing_handler: RefCell<Option<PaintTimingHandler>>,
  
-@@ -263,6 +301,8 @@
+@@ -263,6 +305,8 @@
  
  impl Drop for LayoutThread {
      fn drop(&mut self) {
@@ -6645,7 +6792,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let (keys, instance_keys) = self
              .font_context
              .collect_unused_webrender_resources(true /* all */);
-@@ -442,6 +482,31 @@
+@@ -442,6 +486,31 @@
      /// Get a `Vec` of bounding boxes of this node's `Fragment`s specific area in the coordinate space of
      /// the Document. This is used to implement `getClientRects()`.
      ///
@@ -6677,7 +6824,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// See <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>.
      #[servo_tracing::instrument(skip_all)]
      fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec {
-@@ -563,6 +628,38 @@
+@@ -563,6 +632,38 @@
          })
      }
  
@@ -6716,7 +6863,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[servo_tracing::instrument(skip_all)]
      fn query_resolved_font_style(
          &self,
-@@ -765,6 +862,16 @@
+@@ -765,6 +866,16 @@
              .scroll_tree
              .set_all_scroll_offsets(scroll_states);
  
@@ -6733,7 +6880,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Accessibility node bounds are relative to the viewport origin, so a renderer scroll
          // makes every one of them stale without any reflow occurring. Requesting an accessibility
          // update schedules a rendering update and prevents that update's reflow from being skipped,
-@@ -795,6 +902,102 @@
+@@ -795,6 +906,169 @@
          self.need_new_display_list.set(true);
      }
  
@@ -6747,6 +6894,73 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +
 +    fn anchors_scrolled(&self) -> bool {
 +        self.anchors_scrolled.get()
++    }
++
++    fn query_highlight_colors(
++        &self,
++        element: TrustedNodeAddress,
++        name: style::selector_parser::PtName,
++        animations: DocumentAnimationSet,
++        animation_timeline_value: f64,
++    ) -> Option<layout_api::HighlightColors> {
++        use style::stylist::RuleInclusion;
++        with_layout_state(|| {
++            let node = unsafe { ServoLayoutNode::new(&element) };
++            let document = unsafe { node.dangerous_style_node() }.owner_doc();
++            let shared_locks = document.shared_style_locks();
++            let guards = StylesheetGuards {
++                author: &shared_locks.author.read(),
++                ua_or_user: &shared_locks.ua_or_user.read(),
++            };
++            let snapshot_map = SnapshotMap::new();
++            let shared_style_context = self.build_shared_style_context(
++                guards,
++                &snapshot_map,
++                animation_timeline_value,
++                &animations,
++                TraversalFlags::empty(),
++            );
++            let element = node.as_element()?;
++            let style_element = unsafe { element.dangerous_style_element() };
++            let base_style = style_element.borrow_data()?.styles.get_primary()?.clone();
++            let style = shared_style_context
++                .stylist
++                .lazily_compute_pseudo_element_style(
++                    &shared_style_context.guards,
++                    style_element,
++                    &PseudoElement::Highlight(name),
++                    RuleInclusion::All,
++                    &base_style,
++                    /* is_probe = */ true,
++                    // The rules for all names are kept together: this takes those
++                    // for this one.
++                    Some(&|pseudo: &PseudoElement| *pseudo == PseudoElement::Highlight(name)),
++                )?;
++            let text = style.get_inherited_text().color;
++            let background = style
++                .get_background()
++                .background_color
++                .resolve_to_absolute(&text);
++            Some(layout_api::HighlightColors {
++                background,
++                text: (text != base_style.get_inherited_text().color).then_some(text),
++            })
++        })
++    }
++
++    fn set_highlights(&self, segments: Vec<layout_api::HighlightSegment>) -> bool {
++        let mut by_node: FxHashMap<OpaqueNode, Vec<layout_api::HighlightSegment>> =
++            FxHashMap::default();
++        for segment in segments {
++            by_node.entry(segment.node).or_default().push(segment);
++        }
++        let mut highlights = self.highlights.borrow_mut();
++        if *highlights == by_node {
++            return false;
++        }
++        *highlights = by_node;
++        self.need_new_display_list.set(true);
++        true
 +    }
 +
 +    fn scroll_initial_targets(&self) -> Vec<OpaqueNode> {
@@ -6836,7 +7050,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// <https://drafts.css-houdini.org/css-properties-values-api-1/#the-registerproperty-function>
      fn stylist_mut(&mut self) -> &mut Stylist {
          &mut self.stylist
-@@ -904,6 +1107,14 @@
+@@ -896,6 +1170,7 @@
+             time_profiler_chan: config.time_profiler_chan,
+             embedder_chan: config.embedder_chan.clone(),
+             registered_painters: RegisteredPaintersImpl(Default::default()),
++            highlights: Default::default(),
+             image_cache: config.image_cache,
+             font_context: config.font_context,
+             have_added_user_agent_stylesheets: false,
+@@ -904,6 +1179,14 @@
              device_has_changed: false,
              need_containing_block_calculation: Cell::new(false),
              need_new_display_list: Cell::new(false),
@@ -6851,7 +7073,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              need_new_stacking_context_tree: Cell::new(false),
              box_tree: Default::default(),
              fragment_tree: Default::default(),
-@@ -913,6 +1124,13 @@
+@@ -913,6 +1196,13 @@
              resolved_images_cache: Default::default(),
              debug: opts::get().debug.clone(),
              previously_highlighted_dom_node: Cell::new(None),
@@ -6865,7 +7087,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              paint_timing_handler: Default::default(),
              pending_container_timing_records: Default::default(),
              user_stylesheets: config.user_stylesheets,
-@@ -937,7 +1155,8 @@
+@@ -937,7 +1227,8 @@
              stylist: &self.stylist,
              options: GLOBAL_STYLE_DATA.options.clone(),
              guards,
@@ -6875,7 +7097,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
-@@ -1146,11 +1365,36 @@
+@@ -1146,11 +1437,36 @@
                  accessibility_damage.as_mut(),
              );
  
@@ -6916,7 +7138,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          if self.handle_update_scroll_node_request(&reflow_request) {
              reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
-@@ -1187,6 +1431,8 @@
+@@ -1187,6 +1503,8 @@
              .unwrap_or_default();
  
          Some(ReflowResult {
@@ -6925,7 +7147,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              reflow_phases_run,
              pending_images,
              pending_rasterization_images,
-@@ -1203,6 +1449,48 @@
+@@ -1203,6 +1521,48 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -6974,7 +7196,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
-@@ -1245,6 +1533,33 @@
+@@ -1245,6 +1605,33 @@
              self.have_added_user_agent_stylesheets = true;
          }
  
@@ -7008,7 +7230,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if reflow_request.stylesheets_changed() {
              self.stylist
                  .force_stylesheet_origins_dirty(Origin::Author.into());
-@@ -1326,12 +1641,48 @@
+@@ -1326,12 +1713,48 @@
              .invalidation_set
              .process_style(dangerous_root_element, Some(&snapshot_map));
  
@@ -7057,7 +7279,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let layout_context = LayoutContext {
              style_context: self.build_shared_style_context(
                  guards,
-@@ -1351,6 +1702,12 @@
+@@ -1351,6 +1774,12 @@
              parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
              parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
              device_size: reflow_request.viewport_details.device_size.cast_unit(),
@@ -7070,7 +7292,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let restyle = reflow_request
-@@ -1387,7 +1744,8 @@
+@@ -1387,7 +1816,8 @@
          }
  
          let root_node = root_element.as_node();
@@ -7080,7 +7302,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              LayoutDamage::Relayout
          } else {
              LayoutDamage::empty()
-@@ -1415,6 +1773,27 @@
+@@ -1415,6 +1845,27 @@
              }
          };
  
@@ -7108,15 +7330,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if damage.contains(LayoutDamage::RebuildStackingContextTree) {
              self.need_new_stacking_context_tree.set(true);
          }
-@@ -1643,6 +2022,7 @@
+@@ -1643,6 +2094,8 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
 +            self.view_transition.borrow().as_ref(),
++            &self.highlights.borrow(),
          );
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
-@@ -1713,6 +2093,15 @@
+@@ -1713,6 +2166,15 @@
                  external_scroll_id,
              );
  
@@ -7132,7 +7355,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -1854,6 +2243,7 @@
+@@ -1854,6 +2316,7 @@
                  let user_agent_stylesheets = vec![
                      parse_ua_stylesheet(shared_lock, "user-agent.css", USER_AGENT_CSS),
                      parse_ua_stylesheet(shared_lock, "servo.css", SERVO_CSS),
@@ -7140,7 +7363,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      parse_ua_stylesheet(
                          shared_lock,
                          "presentational-hints.css",
-@@ -1951,7 +2341,7 @@
+@@ -1951,7 +2414,7 @@
          _vertical: bool,
          font: &Font,
          base_size: CSSPixelLength,
@@ -7149,7 +7372,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> FontMetrics {
          let font_context = &self.0;
          let font_group = self
-@@ -1991,17 +2381,40 @@
+@@ -1991,17 +2454,40 @@
              })
              .map(CSSPixelLength::from);
  

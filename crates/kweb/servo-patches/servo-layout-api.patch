@@ -16,7 +16,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout-api/lib.rs b/servo-layout-api/lib.rs
 --- a/servo-layout-api/lib.rs
 +++ b/servo-layout-api/lib.rs
-@@ -293,6 +293,52 @@
+@@ -293,10 +293,74 @@
      }
  }
  
@@ -69,7 +69,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub trait LayoutFactory: Send + Sync {
      fn create(&self, config: LayoutConfig) -> Box<dyn Layout>;
  }
-@@ -369,6 +415,39 @@
+ 
++/// (kweb) The colours of a highlight (`::highlight(name)`): of what is behind the text,
++/// and of the text if the highlight gives it another than it has.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct HighlightColors {
++    pub background: style::color::AbsoluteColor,
++    pub text: Option<style::color::AbsoluteColor>,
++}
++
++/// (kweb) A stretch of the text of a text node that a highlight marks: from this
++/// character of the node's text to that, in these colours.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct HighlightSegment {
++    pub node: OpaqueNode,
++    pub start: u32,
++    pub end: u32,
++    pub colors: HighlightColors,
++}
++
+ pub trait Layout {
+     /// Get a reference to this Layout's Stylo `Device` used to handle media queries and
+     /// resolve font metrics.
+@@ -369,6 +433,54 @@
      /// Marks that this layout needs to produce a new display list for rendering updates.
      fn set_needs_new_display_list(&self);
  
@@ -86,6 +108,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// (kweb) The elements with `scroll-initial-target: nearest` in the boxes as they
 +    /// were last built, in the order of the tree.
 +    fn scroll_initial_targets(&self) -> Vec<OpaqueNode>;
++
++    /// (kweb) The colours that `::highlight(name)` gives the text in this element, if
++    /// a rule of the page has that pseudo-element for it. See [`HighlightSegment`].
++    fn query_highlight_colors(
++        &self,
++        element: TrustedNodeAddress,
++        name: style::selector_parser::PtName,
++        animations: DocumentAnimationSet,
++        animation_timeline_value: f64,
++    ) -> Option<HighlightColors>;
++
++    /// (kweb) The text that the highlights of the CSS Custom Highlight API mark now,
++    /// the ones to be drawn first first. Returns whether that is another than before:
++    /// the page is to be drawn anew then.
++    fn set_highlights(&self, segments: Vec<HighlightSegment>) -> bool;
 +
 +    /// (kweb) Notes the scroll states for the style engine and returns the containers
 +    /// whose state is another now.
@@ -109,7 +146,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Returns the [`NodeRenderingType`] for this node and pseudo. This is used to determine
      /// if a node is being rendered, delegating its rendering, or not being rendered at all.
      fn node_rendering_type(
-@@ -391,6 +470,14 @@
+@@ -391,6 +503,14 @@
          exclude_transform_and_inline: bool,
      ) -> Option<Rect<Au, CSSPixel>>;
      fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec;
@@ -124,7 +161,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel>;
      fn query_current_css_zoom(&self, node: TrustedNodeAddress) -> f32;
      fn query_element_inner_outer_text(&self, node: TrustedNodeAddress) -> String;
-@@ -411,6 +498,16 @@
+@@ -411,6 +531,16 @@
          animation_timeline_value: f64,
      ) -> String;
  
@@ -141,7 +178,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_accesskit_node(&self, node: TrustedNodeAddress) -> Option<accesskit::Node>;
  
      fn query_resolved_font_style(
-@@ -584,7 +681,8 @@
+@@ -584,7 +714,8 @@
      Element(UntrustedNodeAddress, AxesOverflow),
  }
  
@@ -151,7 +188,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum QueryMsg {
      BoxArea,
      BoxAreas,
-@@ -614,7 +712,8 @@
+@@ -614,7 +745,8 @@
  /// Please do not add any other types of reflows. In general, all reflow should
  /// go through the *update the rendering* step of the HTML specification. Exceptions
  /// should have careful review.
@@ -161,7 +198,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum ReflowGoal {
      /// A reflow has been requesting by the *update the rendering* step of the HTML
      /// event loop. This nominally driven by the display's VSync.
-@@ -662,9 +761,143 @@
+@@ -662,9 +794,143 @@
      }
  }
  
