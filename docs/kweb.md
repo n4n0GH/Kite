@@ -256,6 +256,12 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   wheel, and scrolls only once it has the answer, so a long page with many boxes
   (browserscore.dev) scrolled in jerks: the script thread was at 70 % of a core while
   it was scrolled, and is at about 10 % now.
+- The wheel scrolls a page at once (`wheelcancel.html` with `kwebt/wheelcancel.py`).
+  Servo held every turn of the wheel until the page's script had seen the event, in
+  case it cancels the scroll, so a page whose script is at work scrolled late. Only a
+  listener that is not passive can cancel: a page with one (a map, a scroller of its
+  own) is waited for as before, from its first such listener on; every other page is
+  scrolled by the renderer right away and told of the event as before.
 - A scroll a page asks to be smooth is (`scroll-behavior`, `scrollTo({behavior:
   "smooth"})`; the same setting switches it), and scrolls come to rest where a page's
   scroll snap says, by the wheel too (`kwebt/snap.py`). Kite's scroll handle takes the

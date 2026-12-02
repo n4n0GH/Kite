@@ -9980,6 +9980,60 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.event.IsTrusted()
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/eventtarget.rs b/servo-script/dom/event/eventtarget.rs
+--- a/servo-script/dom/event/eventtarget.rs
++++ b/servo-script/dom/event/eventtarget.rs
+@@ -474,10 +474,31 @@
+     }
+ 
+     /// Notify the global about a listener being added for a given event type.
+-    fn notify_listener_added(&self, ty: &Atom) {
++    fn notify_listener_added(&self, ty: &Atom, passive: bool) {
+         if let Some(interest) = self.interest_for_event_type(ty) {
+             self.global().register_interest(interest);
+         }
++        if !passive {
++            self.note_wheel_listener_that_may_cancel(ty);
++        }
++    }
++
++    /// (kweb) The renderer scrolls on a turn of the wheel without waiting for the
++    /// page's script, unless the page has a listener for the wheel that may cancel
++    /// the scroll: one that is not passive (`servo-paint/webview_renderer.rs`,
++    /// `notify_input_event`). It is told of the first such listener of a window, and
++    /// waits from then on; a listener that is taken away again does not undo it.
++    fn note_wheel_listener_that_may_cancel(&self, ty: &Atom) {
++        let event_type = ty.trim_matches(HTML_SPACE_CHARACTERS);
++        if !event_type.eq_ignore_ascii_case("wheel") &&
++            !event_type.eq_ignore_ascii_case("mousewheel")
++        {
++            return;
++        }
++        let global = self.global();
++        if let Some(window) = global.downcast::<Window>() {
++            window.note_wheel_listener_that_may_cancel();
++        }
+     }
+ 
+     /// Notify the global about a listener being removed for a given event type.
+@@ -595,7 +616,7 @@
+                         passive: self.default_passive_value(&ty),
+                         removed: false,
+                     })));
+-                    self.notify_listener_added(&ty)
++                    self.notify_listener_added(&ty, self.default_passive_value(&ty))
+                 }
+             },
+         }
+@@ -982,7 +1003,7 @@
+                 passive,
+                 removed: false,
+             })));
+-            self.notify_listener_added(&ty);
++            self.notify_listener_added(&ty, passive);
+         }
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/mod.rs b/servo-script/dom/event/mod.rs
 --- a/servo-script/dom/event/mod.rs
 +++ b/servo-script/dom/event/mod.rs
@@ -17806,7 +17860,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[dom_struct]
  pub(crate) struct Window {
      globalscope: GlobalScope,
-@@ -413,6 +440,34 @@
+@@ -413,6 +440,37 @@
      #[no_trace]
      pending_image_callbacks: DomRefCell<FxHashMap<PendingImageId, Vec<PendingImageCallback>>>,
  
@@ -17834,6 +17888,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    >,
 +    /// (kweb) A box was scrolled since the scroll states were last noted.
 +    scroll_states_stale: Cell<bool>,
++    /// (kweb) The renderer was told that this window has a wheel listener that may
++    /// cancel a scroll (`EventTarget::note_wheel_listener_that_may_cancel`).
++    wheel_listener_may_cancel: Cell<bool>,
 +    /// (kweb) Whether the page had containers of type `scroll-state` when the states
 +    /// were last noted: only then is a scroll a reason to draw the page.
 +    has_scroll_state_containers: Cell<bool>,
@@ -17841,7 +17898,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// All of the elements that have an outstanding image request that was
      /// initiated by layout during a reflow. They are stored in the [`ScriptThread`]
      /// to ensure that the element can be marked dirty when the image data becomes
-@@ -428,6 +483,10 @@
+@@ -428,6 +486,10 @@
          HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
      >,
  
@@ -17852,7 +17909,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -453,6 +512,16 @@
+@@ -453,6 +515,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -17869,7 +17926,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -492,6 +561,9 @@
+@@ -492,6 +564,9 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -17879,7 +17936,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -863,6 +935,23 @@
+@@ -863,6 +938,23 @@
          &self.paint_api
      }
  
@@ -17903,7 +17960,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -1692,7 +1781,15 @@
+@@ -1692,7 +1784,15 @@
              return None;
          }
          // Step 7.
@@ -17920,7 +17977,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1897,6 +1994,12 @@
+@@ -1897,6 +1997,12 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -17933,7 +17990,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,6 +2136,26 @@
+@@ -2033,6 +2139,26 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -17960,7 +18017,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = pseudo.map(|mut s| {
              s.make_ascii_lowercase();
              s
-@@ -2181,7 +2304,10 @@
+@@ -2181,7 +2307,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -17972,7 +18029,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2631,11 +2757,272 @@
+@@ -2631,11 +2760,280 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -18072,6 +18129,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (kweb) See the field.
 +    pub(crate) fn set_scroll_has_direction(&self, has: bool) {
 +        self.scroll_has_direction.set(has);
++    }
++
++    /// (kweb) See the field.
++    pub(crate) fn note_wheel_listener_that_may_cancel(&self) {
++        if !self.wheel_listener_may_cancel.replace(true) {
++            self.paint_api()
++                .wheel_listener_may_cancel(self.webview_id(), self.pipeline_id());
++        }
 +    }
 +
 +    /// (kweb) See the field.
@@ -18247,7 +18312,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3048,8 @@
+@@ -2661,6 +3059,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -18256,7 +18321,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2827,6 +3216,7 @@
+@@ -2827,6 +3227,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -18264,7 +18329,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2888,6 +3278,34 @@
+@@ -2888,6 +3289,34 @@
  
          document.update_animations_post_reflow();
  
@@ -18299,7 +18364,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3485,25 @@
+@@ -3067,6 +3496,25 @@
          );
      }
  
@@ -18325,7 +18390,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3162,6 +3599,41 @@
+@@ -3162,6 +3610,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -18367,7 +18432,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3991,9 +4463,14 @@
+@@ -3991,9 +4474,14 @@
  
          for node in pending_svg_element_for_serialization.into_iter() {
              let node = unsafe { from_untrusted_node_address(node) };
@@ -18385,7 +18450,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -4211,8 +4688,17 @@
+@@ -4211,8 +4699,18 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -18396,6 +18461,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            scroll_is_relative: Default::default(),
 +            scroll_directions: Default::default(),
 +            scroll_states_stale: Default::default(),
++            wheel_listener_may_cancel: Default::default(),
 +            has_scroll_state_containers: Default::default(),
              pending_layout_images: Default::default(),
              pending_images_for_rasterization: Default::default(),
@@ -18403,7 +18469,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4224,6 +4710,9 @@
+@@ -4224,6 +4722,9 @@
              exists_mut_observer: Cell::new(false),
              paint_api,
              user_scripts,
@@ -18413,7 +18479,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              player_context,
              throttled: Cell::new(false),
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
-@@ -4235,6 +4724,7 @@
+@@ -4235,6 +4736,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),

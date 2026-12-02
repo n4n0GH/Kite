@@ -1,7 +1,25 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/painter.rs b/servo-paint/painter.rs
 --- a/servo-paint/painter.rs
 +++ b/servo-paint/painter.rs
-@@ -1172,6 +1172,13 @@
+@@ -880,6 +880,17 @@
+         self.send_root_pipeline_display_list();
+     }
+ 
++    /// (kweb) See `PaintMessage::WheelListenerMayCancel`.
++    pub(crate) fn wheel_listener_may_cancel(
++        &mut self,
++        webview_id: WebViewId,
++        pipeline_id: PipelineId,
++    ) {
++        if let Some(webview_renderer) = self.webview_renderers.get_mut(&webview_id) {
++            webview_renderer.wheel_listener_may_cancel(pipeline_id);
++        }
++    }
++
+     pub(crate) fn set_throttled(
+         &mut self,
+         webview_id: WebViewId,
+@@ -1172,6 +1183,13 @@
                      self.frame_delayer.delete_image(key);
                      self.animation_image_cache.remove(&key);
                  },
@@ -15,7 +33,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
                  ImageUpdate::UpdateImage(key, desc, data, epoch) => {
                      if let Some(epoch) = epoch {
                          self.frame_delayer.update_image(key, epoch);
-@@ -1255,8 +1262,17 @@
+@@ -1255,8 +1273,17 @@
  
          let mut transaction = Transaction::new();
  
@@ -33,3 +51,94 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              ..Default::default()
          };
          transaction.add_font_instance(
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/paint.rs b/servo-paint/paint.rs
+--- a/servo-paint/paint.rs
++++ b/servo-paint/paint.rs
+@@ -445,6 +445,11 @@
+                     painter.set_throttled(webview_id, pipeline_id, throttled);
+                 }
+             },
++            PaintMessage::WheelListenerMayCancel(webview_id, pipeline_id) => {
++                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
++                    painter.wheel_listener_may_cancel(webview_id, pipeline_id);
++                }
++            },
+             PaintMessage::PipelineExited(webview_id, pipeline_id, pipeline_exit_source) => {
+                 if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
+                     painter.notify_pipeline_exited(webview_id, pipeline_id, pipeline_exit_source);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/pipeline_details.rs b/servo-paint/pipeline_details.rs
+--- a/servo-paint/pipeline_details.rs
++++ b/servo-paint/pipeline_details.rs
+@@ -35,6 +35,10 @@
+     /// Whether to use less resources by stopping animations.
+     pub throttled: bool,
+ 
++    /// (kweb) A page of this pipeline has a wheel listener that may cancel the scroll,
++    /// see `PaintMessage::WheelListenerMayCancel`.
++    pub wheel_listener_may_cancel: bool,
++
+     /// The `Paint`-side [ScrollTree]. This is used to allow finding and scrolling
+     /// nodes in `Paint` before forwarding new offsets to WebRender.
+     pub scroll_tree: ScrollTree,
+@@ -92,6 +96,7 @@
+             animations_running: false,
+             animation_callbacks_running: false,
+             throttled: false,
++            wheel_listener_may_cancel: false,
+             scroll_tree: ScrollTree::default(),
+             first_paint_metric: PaintMetricState::Waiting,
+             first_contentful_paint_metric: PaintMetricState::Waiting,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/tracing.rs b/servo-paint/tracing.rs
+--- a/servo-paint/tracing.rs
++++ b/servo-paint/tracing.rs
+@@ -33,6 +33,7 @@
+                 Self::ChangeRunningAnimationsState(..) => target!("ChangeRunningAnimationsState"),
+                 Self::SetFrameTreeForWebView(..) => target!("SetFrameTreeForWebView"),
+                 Self::SetThrottled(..) => target!("SetThrottled"),
++                Self::WheelListenerMayCancel(..) => target!("WheelListenerMayCancel"),
+                 Self::NewWebRenderFrameReady(..) => target!("NewWebRenderFrameReady"),
+                 Self::PipelineExited(..) => target!("PipelineExited"),
+                 Self::SendInitialTransaction(..) => target!("SendInitialTransaction"),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/webview_renderer.rs b/servo-paint/webview_renderer.rs
+--- a/servo-paint/webview_renderer.rs
++++ b/servo-paint/webview_renderer.rs
+@@ -351,6 +351,12 @@
+ 
+     /// Sets or unsets the throttled flag for the given pipeline. Returns
+     /// true if the pipeline has started animating.
++    /// (kweb) See `PaintMessage::WheelListenerMayCancel`.
++    pub(crate) fn wheel_listener_may_cancel(&mut self, pipeline_id: PipelineId) {
++        self.ensure_pipeline_details(pipeline_id)
++            .wheel_listener_may_cancel = true;
++    }
++
+     pub(crate) fn set_throttled(&mut self, pipeline_id: PipelineId, throttled: bool) -> bool {
+         let pipeline_details = self.ensure_pipeline_details(pipeline_id);
+         let was_animating = pipeline_details.animating();
+@@ -487,8 +493,24 @@
+         }
+ 
+         if let InputEvent::Wheel(wheel_event) = event_and_id.event {
+-            self.pending_wheel_events
+-                .insert(event_and_id.id, wheel_event);
++            // (kweb) Servo held every turn of the wheel until the page's script had
++            // seen the event, in case it cancels the scroll; a page whose script is at
++            // work scrolled late and in jerks. Only a listener that is not passive can
++            // cancel, and few pages have one: without one in this webview the scroll
++            // is made at once, and the page is told of the event as before.
++            if self
++                .pipelines
++                .values()
++                .any(|pipeline| pipeline.wheel_listener_may_cancel)
++            {
++                self.pending_wheel_events
++                    .insert(event_and_id.id, wheel_event);
++            } else {
++                // A scroll delta for a wheel event is the inverse of the wheel delta.
++                let scroll_delta =
++                    DeviceVector2D::new(-wheel_event.delta.x as f32, -wheel_event.delta.y as f32);
++                self.notify_scroll_event(Scroll::Delta(scroll_delta.into()), wheel_event.point);
++            }
+         }
+ 
+         self.dispatch_input_event_with_hit_testing(render_api, event_and_id)

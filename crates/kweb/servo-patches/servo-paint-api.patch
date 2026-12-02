@@ -14,7 +14,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  /// Messages from (or via) the constellation thread to `Paint`.
  #[derive(Deserialize, IntoStaticStr, Serialize)]
  pub enum PaintMessage {
-@@ -713,6 +719,12 @@
+@@ -91,6 +97,11 @@
+     SetFrameTreeForWebView(WebViewId, SendableFrameTree),
+     /// Set whether to use less resources by stopping animations.
+     SetThrottled(WebViewId, PipelineId, bool),
++    /// (kweb) A page of this pipeline has a listener for the wheel that may cancel
++    /// the scroll (one that is not passive): from now on a turn of the wheel over
++    /// this webview scrolls only when the page's script has seen it and let it be.
++    /// Without such a listener the renderer scrolls at once.
++    WheelListenerMayCancel(WebViewId, PipelineId),
+     /// WebRender has produced a new frame. This message informs `Paint` that
+     /// the frame is ready. It contains a bool to indicate if it needs to composite, the
+     /// `DocumentId` of the new frame and the `PainterId` of the associated painter.
+@@ -499,6 +510,13 @@
+         receiver.recv().unwrap()
+     }
+ 
++    /// (kweb) See [`PaintMessage::WheelListenerMayCancel`].
++    pub fn wheel_listener_may_cancel(&self, webview_id: WebViewId, pipeline_id: PipelineId) {
++        let _ = self
++            .0
++            .send(PaintMessage::WheelListenerMayCancel(webview_id, pipeline_id));
++    }
++
+     pub fn viewport(&self, webview_id: WebViewId, description: ViewportDescription) {
+         let _ = self.0.send(PaintMessage::Viewport(webview_id, description));
+     }
+@@ -713,6 +731,12 @@
      ),
      /// Delete a previously registered image registration.
      DeleteImage(ImageKey),
@@ -27,7 +53,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Update an existing image registration.
      UpdateImage(
          ImageKey,
-@@ -735,6 +747,13 @@
+@@ -735,6 +759,13 @@
                  .field(is_animated_image)
                  .finish(),
              Self::DeleteImage(image_key) => f.debug_tuple("DeleteImage").field(image_key).finish(),
