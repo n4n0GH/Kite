@@ -9120,7 +9120,62 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::drag::drag_gesture::DragGesture;
  use crate::navigation::navigate;
  use crate::realms::enter_auto_realm;
-@@ -2321,6 +2323,20 @@
+@@ -686,6 +688,20 @@
+             }
+         }
+ 
++        // (kweb) `resize`: while a box is dragged by its grip the pointer is the
++        // grip's, and over a grip it shows that the box can be resized.
++        let resizing = self
++            .drag_gesture
++            .borrow()
++            .as_ref()
++            .is_some_and(DragGesture::is_resize);
++        if resizing {
++            self.set_cursor(Some(Cursor::SeResize));
++            return;
++        }
++        let over_grip = !input_event.primary_button_is_pressed() &&
++            crate::drag::resize_drag::grip_at(&hit_test_result).is_some();
++
+         let old_mouse_move_point = self
+             .most_recent_mousemove_point
+             .replace(Some(hit_test_result.point_in_frame));
+@@ -698,7 +714,11 @@
+         }
+ 
+         // Update the cursor when the mouse moves, if it has changed.
+-        self.set_cursor(Some(hit_test_result.cursor));
++        self.set_cursor(Some(if over_grip {
++            Cursor::SeResize
++        } else {
++            hit_test_result.cursor
++        }));
+ 
+         let Some(new_target) = hit_test_result
+             .node
+@@ -1023,6 +1043,20 @@
+         let node = element.upcast::<Node>();
+         debug!("{:?} on {:?}", mouse_button_event.action, node.debug_str());
+ 
++        // (kweb) `resize`: a press on the grip of a box begins the dragging of it, and
++        // is not the page's to hear of.
++        if mouse_button_event.button == MouseButton::Primary &&
++            mouse_button_event.action == MouseButtonAction::Down &&
++            let Some(resizable) = crate::drag::resize_drag::grip_at(&hit_test_result) &&
++            let Some(handler) =
++                crate::drag::resize_drag::ResizeDragHandler::new(&resizable, &hit_test_result)
++        {
++            *self.drag_gesture.borrow_mut() = Some(DragGesture::new(
++                crate::drag::drag_gesture::DragHandler::Resize(handler),
++            ));
++            return;
++        }
++
+         // <https://html.spec.whatwg.org/multipage/#selector-active>
+         // > If the element is being actively pointed at the element is being activated.
+         // Disabled elements can also be activated, so this must happen before the
+@@ -2321,6 +2355,20 @@
              if scrolling_box.is_viewport() {
                  break;
              }
@@ -9141,7 +9196,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parent = scrolling_box.parent().unwrap_or_else(|| {
                  document.viewport_scrolling_box(ScrollContainerQueryFlags::Inclusive)
              });
-@@ -2396,7 +2412,10 @@
+@@ -2396,7 +2444,10 @@
          }
  
          let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta();
@@ -20186,6 +20241,221 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    match world.parse() {
 +        Ok(world) => (world, frames == "a", format, code),
 +        Err(_) => plain,
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/drag/drag_gesture.rs b/servo-script/drag/drag_gesture.rs
+--- a/servo-script/drag/drag_gesture.rs
++++ b/servo-script/drag/drag_gesture.rs
+@@ -8,6 +8,7 @@
+ use crate::dom::inputevent::HitTestResult;
+ use crate::dom::text_input::TextInputSelectionDragHandler;
+ use crate::drag::document_selection_drag::DocumentSelectionDragHandler;
++use crate::drag::resize_drag::ResizeDragHandler;
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+@@ -26,6 +27,7 @@
+             match &self.handler {
+                 DragHandler::TextInputSelection(handler) => handler.still_connected(),
+                 DragHandler::DocumentSelection(handler) => handler.still_connected(),
++                DragHandler::Resize(handler) => handler.still_connected(),
+             }
+     }
+ 
+@@ -44,9 +46,16 @@
+         match &self.handler {
+             DragHandler::TextInputSelection(handler) => handler.moved(cx, hit_test_result),
+             DragHandler::DocumentSelection(handler) => handler.moved(cx, hit_test_result),
++            DragHandler::Resize(handler) => handler.moved(cx, hit_test_result),
+         }
+     }
+ 
++    /// (kweb) Whether a box is being resized by its grip: the page is not told of the
++    /// pointer's moves then, as it is not of a scrollbar's.
++    pub(crate) fn is_resize(&self) -> bool {
++        matches!(self.handler, DragHandler::Resize(..))
++    }
++
+     pub(crate) fn need_dom_position_from_hit_test(&self) -> bool {
+         matches!(self.handler, DragHandler::DocumentSelection(..))
+     }
+@@ -57,4 +66,6 @@
+ pub(crate) enum DragHandler {
+     TextInputSelection(TextInputSelectionDragHandler),
+     DocumentSelection(DocumentSelectionDragHandler),
++    /// (kweb) The grip of a box with `resize`.
++    Resize(ResizeDragHandler),
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/drag/mod.rs b/servo-script/drag/mod.rs
+--- a/servo-script/drag/mod.rs
++++ b/servo-script/drag/mod.rs
+@@ -5,3 +5,4 @@
+ pub(crate) mod document_selection_drag;
+ pub(crate) mod drag_data_store;
+ pub(crate) mod drag_gesture;
++pub(crate) mod resize_drag;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/drag/resize_drag.rs b/servo-script/drag/resize_drag.rs
+--- a/servo-script/drag/resize_drag.rs
++++ b/servo-script/drag/resize_drag.rs
+@@ -0,0 +1,160 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) <https://drafts.csswg.org/css-ui-4/#resize>: a box that scrolls what is in it
++//! and has `resize` can be made larger and smaller by the user, by a grip in its
++//! corner (a `<textarea>` has it from the user agent's style sheet). The layout draws
++//! the grip (`display_list/mod.rs`); here is what the pointer does with it: a press on
++//! the grip begins a drag, and while the pointer moves the element's `width` and
++//! `height` are set in its `style` attribute, as other browsers do it, for the axes
++//! that `resize` names.
++
++use app_units::Au;
++use euclid::default::{Point2D, Rect};
++use js::context::JSContext;
++use script_bindings::codegen::GenericBindings::CSSStyleDeclarationBinding::CSSStyleDeclarationMethods;
++use script_bindings::codegen::GenericBindings::HTMLElementBinding::HTMLElementMethods;
++use script_bindings::inheritance::Castable;
++use script_bindings::root::{Dom, DomRoot};
++use style::computed_values::box_sizing::T as BoxSizing;
++use style::values::computed::Resize;
++
++use crate::dom::element::Element;
++use crate::dom::html::htmlelement::HTMLElement;
++use crate::dom::inputevent::HitTestResult;
++use crate::dom::iterators::ShadowIncluding;
++use crate::dom::node::{Node, NodeTraits};
++
++/// The side of the square in the corner of a box that is its grip, in CSS pixels.
++pub(crate) const GRIP: f32 = 15.0;
++
++/// The least width and height a box is made by its grip.
++const LEAST: f32 = 20.0;
++
++#[derive(JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++pub(crate) struct ResizeDragHandler {
++    element: Dom<Element>,
++    /// Where the pointer was pressed, in the window.
++    #[no_trace]
++    pressed_at: Point2D<f32>,
++    /// What `width` and `height` were then, as the element's `box-sizing` counts them.
++    width_then: f32,
++    height_then: f32,
++    across: bool,
++    down: bool,
++    /// Whether the grip is at the left (a block whose lines run from right to left).
++    at_left: bool,
++}
++
++/// The element whose grip a point of the window is on, if it is on one: the nearest
++/// element around what the pointer is over that can be resized.
++pub(crate) fn grip_at(hit_test_result: &HitTestResult) -> Option<DomRoot<Element>> {
++    let point = hit_test_result.point_in_frame;
++    for ancestor in hit_test_result
++        .node
++        .inclusive_ancestors(ShadowIncluding::Yes)
++    {
++        let Some(element) = ancestor.downcast::<Element>() else {
++            continue;
++        };
++        let Some(style) = element.style_without_reflow() else {
++            continue;
++        };
++        if style.get_box().resize == Resize::None ||
++            !element.establishes_scroll_container_without_reflow()
++        {
++            continue;
++        }
++        let rect = padding_box(element)?;
++        let at_left = !style.writing_mode.is_bidi_ltr();
++        let within_across = if at_left {
++            point.x >= rect.origin.x && point.x <= rect.origin.x + GRIP
++        } else {
++            point.x <= rect.max_x() && point.x >= rect.max_x() - GRIP
++        };
++        let within_down = point.y <= rect.max_y() && point.y >= rect.max_y() - GRIP;
++        return (within_across && within_down).then(|| DomRoot::from_ref(element));
++    }
++    None
++}
++
++fn in_pixels(rect: Rect<Au>) -> Rect<f32> {
++    Rect::new(
++        Point2D::new(rect.origin.x.to_f32_px(), rect.origin.y.to_f32_px()),
++        euclid::default::Size2D::new(rect.size.width.to_f32_px(), rect.size.height.to_f32_px()),
++    )
++}
++
++fn padding_box(element: &Element) -> Option<Rect<f32>> {
++    element
++        .upcast::<Node>()
++        .padding_box_without_reflow()
++        .map(|rect| in_pixels(rect.to_untyped()))
++}
++
++impl ResizeDragHandler {
++    /// The drag that a press on the grip of this element begins.
++    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
++    pub(crate) fn new(element: &Element, hit_test_result: &HitTestResult) -> Option<Self> {
++        use layout_api::BoxAreaType;
++        let style = element.style_without_reflow()?;
++        let node = element.upcast::<Node>();
++        let area = match style.get_position().box_sizing {
++            BoxSizing::ContentBox => BoxAreaType::Content,
++            BoxSizing::BorderBox => BoxAreaType::Border,
++        };
++        let rect = in_pixels(
++            node.owner_window()
++                .box_area_query_without_reflow(node, area, false)?
++                .to_untyped(),
++        );
++        // (`inline` and `block` are computed to the two below by the style engine.)
++        let (across, down) = match style.get_box().resize {
++            Resize::None => return None,
++            Resize::Both => (true, true),
++            Resize::Horizontal => (true, false),
++            Resize::Vertical => (false, true),
++        };
++        Some(Self {
++            element: Dom::from_ref(element),
++            pressed_at: hit_test_result
++                .point_in_frame
++                .to_untyped(),
++            width_then: rect.size.width,
++            height_then: rect.size.height,
++            across,
++            down,
++            at_left: !style.writing_mode.is_bidi_ltr(),
++        })
++    }
++
++    pub(crate) fn still_connected(&self) -> bool {
++        self.element.upcast::<Node>().is_connected()
++    }
++
++    /// The pointer has moved: the element is as much larger or smaller as the pointer
++    /// is from where it was pressed. Returns whether the drag goes on.
++    pub(crate) fn moved(&self, cx: &mut JSContext, hit_test_result: &HitTestResult) -> bool {
++        let Some(element) = self.element.downcast::<HTMLElement>() else {
++            return false;
++        };
++        let point = hit_test_result
++            .point_in_frame
++            .to_untyped();
++        let moved = point - self.pressed_at;
++        let style = element.Style(cx);
++        if self.across {
++            let by = if self.at_left { -moved.x } else { moved.x };
++            let width = (self.width_then + by).max(LEAST).round();
++            let _ = style.SetProperty(cx, "width".into(), format!("{width}px").into(), "".into());
++        }
++        if self.down {
++            let height = (self.height_then + moved.y).max(LEAST).round();
++            let _ =
++                style.SetProperty(cx, "height".into(), format!("{height}px").into(), "".into());
++        }
++        true
 +    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/script_thread.rs b/servo-script/event_loop/script_thread.rs
