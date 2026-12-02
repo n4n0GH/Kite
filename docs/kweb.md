@@ -297,7 +297,10 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   `::view-transition-group(*.card) { animation-duration: … }`), with
   `:active-view-transition-type()`, or from a script
   (`root.animate(…, { pseudoElement: "::view-transition-new(root)" })`, the way a
-  new theme opens from a point as a circle).
+  new theme opens from a point as a circle). Groups can be within groups
+  (`view-transition-group`; `vtnest.html` with `kwebt/vtnest.py`): the group of a
+  named element in a card moves with the card's, and can be cut off at its edge
+  (`::view-transition-group-children(card) { overflow: clip }`).
   (`KWEB_VIEW_TRANSITION_MS` in the environment gives the default animation another
   length than its 250 ms, for a test that looks at one half way.)
 - Scroll-driven animations (`scrolldriven.html`): an animation that goes with how far
@@ -570,7 +573,7 @@ kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 wit
 |---|---|---|---|
 | [css3test.com](https://css3test.com) | Whether a property, value, selector or at-rule is *read*, for 1,262 features of 140 specifications of the W3C's CSS working group, drafts no browser has among them. Nothing about whether it is drawn right | 48 % (47 % before that day's work) | — |
 | The HTML standard's own interface test, `html/dom/idlharness` of the Web Platform Tests (the test suite kept with the WHATWG's and W3C's standards) | Whether every interface, property and method the HTML standard defines is there, of the right kind: 6,154 checks | 5,339 (87 %); before that day's work 5,056 (82 %) | Servo's nightly as published on wpt.fyi: 5,287 (86 %). Chrome 158: 5,885 (96 %) |
-| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 68 % (1,111 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
+| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 68 % (1,113 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
 | [html5test.com](https://html5test.com) | 555 points for a list of features drawn up until 2016, standards of then and proposals that have since been dropped among them (HTML imports, `registerElement`, Web SQL, the application cache) | 395 | Not kept up: not a measure of today's standard |
 
 The whole of the Web Platform Tests was not run on kweb. What wpt.fyi publishes for
@@ -617,7 +620,7 @@ What is missing, of what pages meet:
   made-up sub- and superscript glyphs (`font-variant-position` where the font has
   none); subgrid;
   `shape-outside`; view transitions from one page to the next
-  (`@view-transition`) and groups within groups (`view-transition-group`);
+  (`@view-transition`);
   `text-wrap: balance`; hyphenation; `::first-line`; `overscroll-behavior`;
   `background-clip: text`;
   `text-emphasis`; `appearance` and `accent-color`; `resize`.
@@ -646,8 +649,8 @@ and with motion path, the font properties, MathML, a third round of text and
 scrolling features, hyphenation, the snap events, `accent-color`, the shapes of floats, `if()`, ruby, three
 small properties, `reading-flow`, the highlight API, `resize`, local backgrounds,
 `object-view-box`, the one-way values of `touch-action`, `@function`, `field-sizing`,
-motion along shapes of SVG, `calc-size()` and `interpolate-size` on 2026-12-02 it
-passes 913; 27 are left that Chromium has. What was added
+motion along shapes of SVG, `calc-size()`, `interpolate-size` and groups within groups
+in view transitions on 2026-12-02 it passes 915; 25 are left that Chromium has. What was added
 (`crates/kweb/servo-patches/README.md` has each with its files):
 
 | | What | Left out |
@@ -661,7 +664,7 @@ passes 913; 27 are left that Chromium has. What was added
 | Page rules | `@page` with its selectors, `size`, `page-orientation`, the rules for a page's margins (`@top-left` and the like), the `page` property, `CSSPageRule`, `CSSPageDescriptors`, `CSSMarginRule`: read, kept and shown to scripts, with no effect, since nothing is printed | `marks`, `bleed` |
 | Typed Object Model | `CSS.px(5)` and its like, `CSSUnitValue` and the `CSSMath*` classes with their arithmetic (`add`, `sub`, `mul`, `div`, `min`, `max`, `equals`, `to`, `toSum`, `type`), `CSSNumericValue.parse()`, `CSSKeywordValue`, `CSSUnparsedValue` and `CSSVariableReferenceValue`, `CSSTransformValue` with its functions and `toMatrix()`, `CSSStyleValue.parse()`; `element.attributeStyleMap`, `element.computedStyleMap()`, a style rule's `styleMap` (`typedom.html`) | The colour classes (`CSSRGB` and their like, which no browser has); a value that is none of the above (a shorthand, a list with spaces) is a plain `CSSStyleValue` that says its text; `CSSImageValue` says no more than that it is a picture |
 | Scroll-driven animations | `animation-timeline` with `scroll()`, `view()` and named timelines (`scroll-timeline`, `view-timeline`, `view-timeline-inset`, `timeline-scope`), `animation-range` with `cover`, `contain`, `entry`, `exit` and the crossing ranges, `animation-duration: auto`; `ScrollTimeline` and `ViewTimeline`, given to `element.animate()` with `rangeStart` and `rangeEnd` (`scrolldriven.html`, `sdwheel.html` with `kwebt/sd.py`) | `animation-play-state: paused` on such an animation, and its `animationstart`, `-iteration` and `-end` events; a timeline in the `animation` shorthand (the shorthand resets it, as in Firefox); `rangeStart` as an object and not as text; `startTime` of a script's animation on such a timeline still counts in milliseconds |
-| View transitions | `document.startViewTransition()` and `ViewTransition` with its three promises, `skipTransition()` and `types`; `document.activeViewTransition`; `view-transition-name`, `view-transition-class`; `:active-view-transition`, `:active-view-transition-type()`; the pseudo-elements `::view-transition`, `-group()`, `-image-pair()`, `-old()`, `-new()`, styled by the page, animated by CSS and by scripts, read with `getComputedStyle`; the standard's default animation | Groups within groups (`view-transition-group`, `::view-transition-group-children()`); `@view-transition` (transitions between documents) and `CSSViewTransitionRule`; animation events of the pseudo-elements; a group does not take up its element's own transform. While a transition runs, text is drawn without subpixel smoothing |
+| View transitions | `document.startViewTransition()` and `ViewTransition` with its three promises, `skipTransition()` and `types`; `document.activeViewTransition`; `view-transition-name`, `view-transition-class`; `:active-view-transition`, `:active-view-transition-type()`; the pseudo-elements `::view-transition`, `-group()`, `-image-pair()`, `-old()`, `-new()`, styled by the page, animated by CSS and by scripts, read with `getComputedStyle`; the standard's default animation; groups within groups (`view-transition-group`, `::view-transition-group-children()`) | `@view-transition` (transitions between documents) and `CSSViewTransitionRule`; animation events of the pseudo-elements; a group does not take up its element's own transform. While a transition runs, text is drawn without subpixel smoothing |
 | Anchor positioning | `anchor-name`, `position-anchor`, `anchor()` and `anchor-size()` in insets, sizes and margins (in `calc()` too, with fallback values), `position-area`, `anchor-center`, `position-try-fallbacks` with `flip-block`, `flip-inline`, `flip-start`, areas and `@position-try` rules, `position-try-order`, `position-visibility`, `anchor-scope`; `CSSPositionTryRule`; boxes follow their anchors through scrolling | A popover's button as its anchor without being named (there are no popovers); anchors under a transform; anchors and boxes in different shadow trees |
 | Multi-column layout | Columns that content flows through (it was one column): `column-count`, `column-width`, `column-gap`, `column-fill`, `column-rule` and its three properties, `column-span: all`; `break-before` and `break-after` with `column` and `always`, `break-inside: avoid`, `orphans` and `widows` | Vertical writing modes; breaks within tables, flex and grid containers; `column-span` deeper than a child; `break-before: avoid` and its like between two boxes; `::column` |
 | Scroll state queries | `container-type: scroll-state` (alone or with a size type), `@container scroll-state(…)` with `stuck`, `scrollable`, `snapped` and `scrolled`, their physical and logical values, `none`, the bare name, and `not`, `and`, `or` inside and around; the root element answers for the viewport | The state is noted when the page is drawn, after the layout, and the page laid out once more if a style changes with it (as the standard has it); a script that asks for a style in between gets the state of the last frame. `scrolled` knows the scrolls with a direction: the user's, the keyboard's and `scrollBy()`. `snapped` is the box at the nearest snap position while a box is scrolled (there are no `scrollsnapchanging` events); `block` and `inline` go by the container's writing mode, not its scroller's. `none` is also true of a box that is not sticky, or does not scroll (as in Chromium; the draft says no value is) |
@@ -695,11 +698,10 @@ passes 913; 27 are left that Chromium has. What was added
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
 | No effect here | The properties of print (`break-*`, `print-color-adjust`), `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
 
-The 27 that are left, by what they would take:
+The 25 that are left, by what they would take:
 
 - **Whole features, each a piece of work of its own:** view transitions between
-  documents and nested groups (4),
-  subgrid (2).
+  documents (2), subgrid (2).
 - **Need glyphs of coloured layers, which the renderer here draws in one colour:**
   `font-palette`, `palette-mix()`, `@font-palette-values` and its rule object (4).
 - **New in the style engine's own ground:** `CSSAnimation` and `CSSTransition` as

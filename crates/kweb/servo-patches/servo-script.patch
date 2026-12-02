@@ -17592,7 +17592,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/viewtransition.rs b/servo-script/dom/viewtransition.rs
 --- a/servo-script/dom/viewtransition.rs
 +++ b/servo-script/dom/viewtransition.rs
-@@ -0,0 +1,1016 @@
+@@ -0,0 +1,1124 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -17622,6 +17622,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +//!        ::view-transition-image-pair(name)
 +//!          ::view-transition-old(name)        the picture from before, if any
 +//!          ::view-transition-new(name)        the picture as it is now, if any
++//!        ::view-transition-group-children(name)   if groups are within this one
++//!          ::view-transition-group(other)     (`view-transition-group`), and so on
 +//!    ```
 +//!
 +//!    Each is an element (a `<div>`) in a shadow tree of the user agent's on the
@@ -17635,9 +17637,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +//! 4. When no animation runs on any of them any more, the tree and the pictures are
 +//!    given up, and `finished` resolves.
 +//!
-+//! Not done: `view-transition-group` and `::view-transition-group-children()` (groups
-+//! within groups), transitions from one document to the next (`@view-transition`),
-+//! and animation events of the pseudo-elements, which do not reach the page. A group
++//! Not done: transitions from one document to the next (`@view-transition`), and
++//! animation events of the pseudo-elements, which do not reach the page. A group
 +//! is placed by its element's border box: a transform on the element shows in its
 +//! picture's place and not in the group's own shape.
 +
@@ -17735,6 +17736,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    new: Option<(ImageKey, Rect<f32>, Option<OpaqueNode>, Option<usize>)>,
 +    /// Where in `tree` the element for `::view-transition-new()` of this part is.
 +    new_picture: Option<usize>,
++    /// The name of the part whose group this one's is within
++    /// (`view-transition-group`), as the new state has it, or else the old.
++    parent: Option<String>,
 +}
 +
 +/// A named element as it is found in the page.
@@ -17745,6 +17749,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    rect: Rect<f32>,
 +    /// None for the root element, which stands for the page as a whole.
 +    element: Option<DomRoot<Element>>,
++    /// Its `view-transition-group`: a keyword or a name.
++    group: String,
++    /// The name of the part whose group this one's is within.
++    parent: Option<String>,
 +}
 +
 +/// <https://drafts.csswg.org/css-view-transitions-1/#viewtransition>
@@ -17899,11 +17907,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    "Two elements have the view-transition-name {name}"
 +                ))));
 +            }
++            // <https://drafts.csswg.org/css-view-transitions-2/#view-transition-group-prop>:
++            // the group that this element's is within, among those of the named
++            // elements that it is in (which have all been found before it).
++            let group = style.get_ui().view_transition_group.as_atom().to_string();
++            let parent = {
++                // The named elements this one is in, the nearest first.
++                let within: Vec<&Named> = node
++                    .ancestors()
++                    .filter_map(|ancestor| {
++                        let ancestor = ancestor.downcast::<Element>()?;
++                        parts.iter().find(|part| match part.element {
++                            Some(ref element) => **element == *ancestor,
++                            None => *ancestor == *root,
++                        })
++                    })
++                    .collect();
++                let containing = || within.iter().find(|part| part.group == "contain");
++                match group.as_str() {
++                    "nearest" => within.first(),
++                    "normal" | "contain" => containing(),
++                    name => within.iter().find(|part| part.name == name).or_else(containing),
++                }
++                .map(|part| part.name.clone())
++            };
 +            parts.push(Named {
 +                name,
 +                classes,
 +                rect,
 +                element: (!is_root).then(|| DomRoot::from_ref(element)),
++                group,
++                parent,
 +            });
 +        }
 +        Ok(parts)
@@ -17965,6 +17999,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            classes,
 +            rect,
 +            element,
++            parent,
++            ..
 +        } in named
 +        {
 +            let Some(key) = self.new_key() else {
@@ -17986,6 +18022,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    .as_ref()
 +                    .map(|element| element.upcast::<Node>().to_opaque()),
 +                new_picture: None,
++                parent,
 +            });
 +        }
 +        let only_the_page = captures.is_empty();
@@ -18155,6 +18192,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                classes,
 +                rect,
 +                element,
++                parent,
++                ..
 +            } in named
 +            {
 +                let Some(key) = self.new_key() else {
@@ -18172,6 +18211,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    Some(part) => {
 +                        part.new = new;
 +                        part.classes = classes;
++                        part.parent = parent;
 +                    },
 +                    None => parts.push(Part {
 +                        name,
@@ -18180,6 +18220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                        old_node: None,
 +                        new,
 +                        new_picture: None,
++                        parent,
 +                    }),
 +                }
 +            }
@@ -18229,46 +18270,88 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let root =
 +            self.make_a_pseudo_element(cx, shadow.upcast::<Node>(), PseudoElement::ViewTransition)?;
 +        let parts: Vec<Part> = self.parts.borrow().clone();
-+        for (index, part) in parts.iter().enumerate() {
++        let name_of = |part: &Part| {
 +            let classes: Vec<style::Atom> = part
 +                .classes
 +                .iter()
 +                .map(|class| style::Atom::from(&**class))
 +                .collect();
-+            let name = PtName::new(style::Atom::from(&*part.name), &classes);
-+            let group = self.make_a_pseudo_element(
-+                cx,
-+                root.upcast::<Node>(),
-+                PseudoElement::ViewTransitionGroup(name),
-+            )?;
-+            let pair = self.make_a_pseudo_element(
-+                cx,
-+                group.upcast::<Node>(),
-+                PseudoElement::ViewTransitionImagePair(name),
-+            )?;
-+            if let Some((key, rect)) = part.old {
-+                let old = self.make_a_pseudo_element(
++            PtName::new(style::Atom::from(&*part.name), &classes)
++        };
++        // The group of each part, once it is made; and what holds the groups within
++        // it, if any are.
++        let mut groups: Vec<Option<DomRoot<Element>>> = vec![None; parts.len()];
++        let mut children: Vec<Option<DomRoot<Element>>> = vec![None; parts.len()];
++        // A group is made after the one it is within. What is left when a round makes
++        // none (groups that are within each other, which cannot be) is made at the top.
++        let mut left: Vec<usize> = (0..parts.len()).collect();
++        let mut at_the_top = false;
++        while !left.is_empty() {
++            let mut still_left = vec![];
++            let before = left.len();
++            for index in left {
++                let part = &parts[index];
++                let within = part
++                    .parent
++                    .as_ref()
++                    .and_then(|parent| parts.iter().position(|other| other.name == *parent))
++                    .filter(|within| *within != index && !at_the_top);
++                let container: DomRoot<Node> = match within {
++                    None => DomRoot::from_ref(root.upcast::<Node>()),
++                    Some(within) => {
++                        let Some(group_within) = groups[within].clone() else {
++                            still_left.push(index);
++                            continue;
++                        };
++                        if children[within].is_none() {
++                            children[within] = Some(self.make_a_pseudo_element(
++                                cx,
++                                group_within.upcast::<Node>(),
++                                PseudoElement::ViewTransitionGroupChildren(name_of(&parts[within])),
++                            )?);
++                        }
++                        DomRoot::from_ref(children[within].as_ref().unwrap().upcast::<Node>())
++                    },
++                };
++                let name = name_of(part);
++                let group = self.make_a_pseudo_element(
 +                    cx,
-+                    pair.upcast::<Node>(),
-+                    PseudoElement::ViewTransitionOld(name),
++                    &container,
++                    PseudoElement::ViewTransitionGroup(name),
 +                )?;
-+                old.upcast::<Node>().set_view_transition_image(
-+                    cx.no_gc(),
-+                    Some((key, rect.size.width, rect.size.height)),
-+                );
-+            }
-+            if let Some((key, rect, ..)) = part.new {
-+                let new = self.make_a_pseudo_element(
++                let pair = self.make_a_pseudo_element(
 +                    cx,
-+                    pair.upcast::<Node>(),
-+                    PseudoElement::ViewTransitionNew(name),
++                    group.upcast::<Node>(),
++                    PseudoElement::ViewTransitionImagePair(name),
 +                )?;
-+                new.upcast::<Node>().set_view_transition_image(
-+                    cx.no_gc(),
-+                    Some((key, rect.size.width, rect.size.height)),
-+                );
-+                self.parts.borrow_mut()[index].new_picture = Some(self.tree.borrow().len() - 1);
++                if let Some((key, rect)) = part.old {
++                    let old = self.make_a_pseudo_element(
++                        cx,
++                        pair.upcast::<Node>(),
++                        PseudoElement::ViewTransitionOld(name),
++                    )?;
++                    old.upcast::<Node>().set_view_transition_image(
++                        cx.no_gc(),
++                        Some((key, rect.size.width, rect.size.height)),
++                    );
++                }
++                if let Some((key, rect, ..)) = part.new {
++                    let new = self.make_a_pseudo_element(
++                        cx,
++                        pair.upcast::<Node>(),
++                        PseudoElement::ViewTransitionNew(name),
++                    )?;
++                    new.upcast::<Node>().set_view_transition_image(
++                        cx.no_gc(),
++                        Some((key, rect.size.width, rect.size.height)),
++                    );
++                    self.parts.borrow_mut()[index].new_picture =
++                        Some(self.tree.borrow().len() - 1);
++                }
++                groups[index] = Some(group);
 +            }
++            at_the_top = still_left.len() == before;
++            left = still_left;
 +        }
 +        Some(())
 +    }
@@ -18297,10 +18380,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                rect.size.width, rect.size.height, rect.origin.x, rect.origin.y
 +            )
 +        };
-+        for part in self.parts.borrow().iter() {
++        let parts = self.parts.borrow();
++        for part in parts.iter() {
 +            let name = ident(&part.name);
 +            let old = part.old.map(|(_, rect)| rect);
 +            let new = part.new.map(|(_, rect, ..)| rect);
++            // A group within another is placed from the corner of that one: where
++            // that was for where this was, and where that is for where this is.
++            let within = part
++                .parent
++                .as_ref()
++                .and_then(|parent| parts.iter().find(|other| other.name == *parent))
++                .filter(|within| within.name != part.name);
++            let (old, new) = match within {
++                Some(within) => {
++                    let old_within = within.old.map(|(_, rect)| rect.origin);
++                    let new_within = within.new.map(|(_, rect, ..)| rect.origin);
++                    let from = |corner: Option<Point2D<f32>>, other: Option<Point2D<f32>>| {
++                        corner.or(other).unwrap_or_default().to_vector()
++                    };
++                    (
++                        old.map(|rect| rect.translate(-from(old_within, new_within))),
++                        new.map(|rect| rect.translate(-from(new_within, old_within))),
++                    )
++                },
++                None => (old, new),
++            };
 +            let Some(now) = new.or(old) else {
 +                continue;
 +            };
@@ -18398,6 +18503,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            ("::view-transition-image-pair", Some(_)) => PseudoElement::ViewTransitionImagePair,
 +            ("::view-transition-old", Some(_)) => PseudoElement::ViewTransitionOld,
 +            ("::view-transition-new", Some(_)) => PseudoElement::ViewTransitionNew,
++            ("::view-transition-group-children", Some(_)) => {
++                PseudoElement::ViewTransitionGroupChildren
++            },
 +            _ => return None,
 +        };
 +        let asked = kind(PtName::new(style::Atom::from(name.unwrap_or("")), &[]));

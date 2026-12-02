@@ -13611,7 +13611,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
  *|*::-servo-anonymous-box {
    unicode-bidi: inherit;
-@@ -564,3 +624,79 @@
+@@ -564,3 +624,87 @@
  *::selection {
    background: rgba(176, 214, 255, 1.0);
  }
@@ -13655,6 +13655,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +}
 +
 +:root::view-transition-image-pair(*) {
++  position: absolute;
++  inset: 0;
++}
++
++/* (kweb) https://drafts.csswg.org/css-view-transitions-2/#view-transition-group-children:
++   what holds the groups within a group, over the whole of it, so that a page can cut
++   them off at its edge (`overflow: clip`). */
++:root::view-transition-group-children(*) {
 +  position: absolute;
 +  inset: 0;
 +}

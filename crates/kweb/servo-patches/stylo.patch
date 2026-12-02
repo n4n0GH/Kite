@@ -2017,7 +2017,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2340,7 +2441,7 @@
+@@ -2327,6 +2428,17 @@
+ spec = "https://drafts.csswg.org/css-view-transitions-2/#view-transition-class-prop"
+ affects = ""
+ 
++# (kweb: new. Groups within groups in a view transition.)
++[view-transition-group]
++type = "ViewTransitionGroup"
++initial = "computed::ViewTransitionGroup::normal()"
++struct = "ui"
++engine = "servo"
++servo_pref = "layout.css.view-transitions.enabled"
++animation_type = "discrete"
++spec = "https://drafts.csswg.org/css-view-transitions-2/#view-transition-group-prop"
++affects = ""
++
+ [view-transition-name]
+ type = "ViewTransitionName"
+ initial = "computed::ViewTransitionName::none()"
+@@ -2340,7 +2452,7 @@
  type = "VectorEffect"
  initial = "computed::VectorEffect::none()"
  struct = "svg"
@@ -2026,7 +2044,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/coords.html#VectorEffects"
  affects = "layout"
-@@ -2525,6 +2626,36 @@
+@@ -2525,6 +2637,36 @@
  animation_type = "discrete"
  affects = "overflow"
  
@@ -2063,7 +2081,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [forced-color-adjust]
  type = "ForcedColorAdjust"
  initial = "computed::ForcedColorAdjust::Auto"
-@@ -2547,7 +2678,8 @@
+@@ -2547,7 +2689,8 @@
  type = "HyphenateLimitChars"
  initial = "computed::HyphenateLimitChars::auto()"
  struct = "inherited_text"
@@ -2073,7 +2091,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-text-4/#hyphenate-char-limits"
  affects = "layout"
  boxed = true
-@@ -2615,7 +2747,7 @@
+@@ -2615,7 +2758,7 @@
  type = "TextDecorationSkipInk"
  initial = "computed::TextDecorationSkipInk::Auto"
  struct = "inherited_text"
@@ -2082,7 +2100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-skip-ink-property"
  affects = "overflow"
-@@ -3374,7 +3506,7 @@
+@@ -3374,7 +3517,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2091,7 +2109,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-top"
-@@ -3384,7 +3516,7 @@
+@@ -3384,7 +3527,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2100,7 +2118,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-right"
-@@ -3394,7 +3526,7 @@
+@@ -3394,7 +3537,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2109,7 +2127,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-bottom"
-@@ -3404,7 +3536,7 @@
+@@ -3404,7 +3547,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2118,7 +2136,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-left"
-@@ -3414,7 +3546,7 @@
+@@ -3414,7 +3557,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2127,7 +2145,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.4"
-@@ -3425,7 +3557,7 @@
+@@ -3425,7 +3568,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2136,7 +2154,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.5"
-@@ -3436,7 +3568,7 @@
+@@ -3436,7 +3579,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2145,7 +2163,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.6"
-@@ -3447,7 +3579,7 @@
+@@ -3447,7 +3590,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2154,7 +2172,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.7"
-@@ -3548,7 +3680,7 @@
+@@ -3548,7 +3691,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2163,7 +2181,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-top"
-@@ -3558,7 +3690,7 @@
+@@ -3558,7 +3701,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2172,7 +2190,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-right"
-@@ -3568,7 +3700,7 @@
+@@ -3568,7 +3711,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2181,7 +2199,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-bottom"
-@@ -3578,7 +3710,7 @@
+@@ -3578,7 +3721,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2190,7 +2208,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-left"
-@@ -3588,7 +3720,7 @@
+@@ -3588,7 +3731,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2199,7 +2217,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.4"
-@@ -3599,7 +3731,7 @@
+@@ -3599,7 +3742,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2208,7 +2226,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.5"
-@@ -3610,7 +3742,7 @@
+@@ -3610,7 +3753,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2217,7 +2235,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.6"
-@@ -3621,7 +3753,7 @@
+@@ -3621,7 +3764,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2226,7 +2244,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.7"
-@@ -3701,6 +3833,45 @@
+@@ -3701,6 +3844,45 @@
  type = "TopLayer"
  initial = "computed::TopLayer::None"
  
@@ -2272,7 +2290,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [-servo-top-layer]
  struct = "box"
  engine = "servo"
-@@ -3751,7 +3922,9 @@
+@@ -3751,7 +3933,9 @@
  
  [column-fill]
  struct = "column"
@@ -2283,7 +2301,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-multicol/#propdef-column-fill"
  animation_type = "discrete"
  affects = "layout"
-@@ -3826,7 +3999,8 @@
+@@ -3826,7 +4010,8 @@
  
  [math-shift]
  struct = "font"
@@ -2293,7 +2311,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://w3c.github.io/mathml-core/#the-math-shift"
  animation_type = "discrete"
  affects = "layout"
-@@ -3884,7 +4058,7 @@
+@@ -3884,7 +4069,7 @@
  
  [image-orientation]
  struct = "inherited_box"
@@ -2302,7 +2320,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-images/#propdef-image-orientation"
  animation_type = "discrete"
  affects = "layout"
-@@ -3893,7 +4067,7 @@
+@@ -3893,7 +4078,7 @@
  
  [text-anchor]
  struct = "inherited_svg"
@@ -2311,7 +2329,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/text.html#TextAnchorProperty"
  animation_type = "discrete"
  affects = "layout"
-@@ -3902,7 +4076,7 @@
+@@ -3902,7 +4087,7 @@
  
  [color-interpolation]
  struct = "inherited_svg"
@@ -2320,7 +2338,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3911,7 +4085,7 @@
+@@ -3911,7 +4096,7 @@
  
  [color-interpolation-filters]
  struct = "inherited_svg"
@@ -2329,7 +2347,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationFiltersProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3920,7 +4094,7 @@
+@@ -3920,7 +4105,7 @@
  
  [shape-rendering]
  struct = "inherited_svg"
@@ -2338,7 +2356,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ShapeRenderingProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3988,6 +4162,7 @@
+@@ -3988,6 +4173,7 @@
  spec = "https://drafts.csswg.org/css-ruby/#ruby-align-property"
  animation_type = "discrete"
  affects = "layout"
@@ -2346,7 +2364,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  type = "RubyAlign"
  initial = "computed::RubyAlign::SpaceAround"
  
-@@ -4074,6 +4249,17 @@
+@@ -4074,6 +4260,17 @@
  type = "BoxSizing"
  initial = "computed::BoxSizing::ContentBox"
  
@@ -2364,7 +2382,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [object-fit]
  struct = "position"
  spec = "https://drafts.csswg.org/css-images/#propdef-object-fit"
-@@ -4228,13 +4414,15 @@
+@@ -4228,13 +4425,15 @@
  type = "WindowShadow"
  initial = "computed::WindowShadow::Auto"
  
@@ -2381,7 +2399,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  type = "FieldSizing"
  initial = "computed::FieldSizing::Fixed"
  
-@@ -4325,7 +4513,8 @@
+@@ -4325,7 +4524,8 @@
  type = "ScopedName"
  initial = "computed::ScopedName::none()"
  struct = "ui"
@@ -4532,7 +4550,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  /// NB: If you add to this list, be sure to update `each_simple_pseudo_element` too.
  #[derive(
      Clone, Copy, Debug, Deserialize, Eq, Hash, MallocSizeOf, PartialEq, Serialize, ToShmem,
-@@ -66,17 +189,41 @@
+@@ -66,17 +189,44 @@
      ServoTextControlInnerContainer,
      ServoTextControlInnerEditor,
  
@@ -4552,6 +4570,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +    ViewTransitionImagePair(PtName),
 +    ViewTransitionOld(PtName),
 +    ViewTransitionNew(PtName),
++    // <https://drafts.csswg.org/css-view-transitions-2/#view-transition-group-children>:
++    // what holds the groups that are within the group of this name.
++    ViewTransitionGroupChildren(PtName),
 +
 +    // (kweb) <https://drafts.csswg.org/css-highlight-api-1/#custom-highlight-pseudo>:
 +    // the text that a highlight registered under this name marks. Its style is worked
@@ -4567,16 +4588,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 -    ServoTableWrapper,
 +    // (kweb) Numbered, so that a variant added above and not counted below does not
 +    // compile.
-+    ServoTableWrapper = 29,
++    ServoTableWrapper = 30,
  }
  
  /// The count of all pseudo-elements.
 -pub const PSEUDO_COUNT: usize = PseudoElement::ServoTableWrapper as usize + 1;
-+pub const PSEUDO_COUNT: usize = 30;
++pub const PSEUDO_COUNT: usize = 31;
  
  impl ToCss for PseudoElement {
      fn to_css<W>(&self, dest: &mut W) -> fmt::Result
-@@ -84,6 +231,19 @@
+@@ -84,6 +234,22 @@
          W: fmt::Write,
      {
          use self::PseudoElement::*;
@@ -4585,6 +4606,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +            ViewTransitionImagePair(name) => Some(("::view-transition-image-pair(", name)),
 +            ViewTransitionOld(name) => Some(("::view-transition-old(", name)),
 +            ViewTransitionNew(name) => Some(("::view-transition-new(", name)),
++            ViewTransitionGroupChildren(name) => {
++                Some(("::view-transition-group-children(", name))
++            },
 +            Highlight(name) => Some(("::highlight(", name)),
 +            _ => None,
 +        };
@@ -4596,7 +4620,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          dest.write_str(match *self {
              After => "::after",
              Before => "::before",
-@@ -102,6 +262,13 @@
+@@ -102,6 +268,14 @@
              MozProgressBar => "::-moz-progress-bar",
              ServoTextControlInnerContainer => "::-servo-text-control-inner-container",
              ServoTextControlInnerEditor => "::-servo-text-control-inner-editor",
@@ -4606,11 +4630,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +            | ViewTransitionImagePair(_)
 +            | ViewTransitionOld(_)
 +            | ViewTransitionNew(_)
++            | ViewTransitionGroupChildren(_)
 +            | Highlight(_) => unreachable!(),
              ServoAnonymousBox => "::-servo-anonymous-box",
              ServoAnonymousTable => "::-servo-anonymous-table",
              ServoAnonymousTableCell => "::-servo-anonymous-table-cell",
-@@ -116,6 +283,25 @@
+@@ -116,6 +290,25 @@
      fn parses_as_element_backed(&self) -> bool {
          matches!(self, Self::DetailsContent)
      }
@@ -4636,7 +4661,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  }
  
  /// The number of eager pseudo-elements. Keep this in sync with cascade_type.
-@@ -126,13 +312,49 @@
+@@ -126,13 +319,50 @@
      #[inline]
      pub fn eager_index(&self) -> usize {
          debug_assert!(self.is_eager());
@@ -4651,7 +4676,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +            PseudoElement::ViewTransitionGroup(name)
 +            | PseudoElement::ViewTransitionImagePair(name)
 +            | PseudoElement::ViewTransitionOld(name)
-+            | PseudoElement::ViewTransitionNew(name) => Some(name),
++            | PseudoElement::ViewTransitionNew(name)
++            | PseudoElement::ViewTransitionGroupChildren(name) => Some(name),
 +            _ => None,
 +        }
 +    }
@@ -4688,7 +4714,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      }
  
      /// An array of `None`, one per pseudo-element.
-@@ -143,10 +365,15 @@
+@@ -143,10 +373,15 @@
      /// Creates a pseudo-element from an eager index.
      #[inline]
      pub fn from_eager_index(i: usize) -> Self {
@@ -4708,7 +4734,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          result
      }
  
-@@ -159,7 +386,7 @@
+@@ -159,7 +394,7 @@
      /// Whether this is an unknown ::-webkit- pseudo-element.
      #[inline]
      pub fn is_unknown_webkit_pseudo_element(&self) -> bool {
@@ -4717,7 +4743,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      }
  
      /// Whether this pseudo-element is the ::marker pseudo.
-@@ -261,7 +488,14 @@
+@@ -261,7 +496,15 @@
              | PseudoElement::SliderTrack
              | PseudoElement::MozProgressBar
              | PseudoElement::ServoTextControlInnerContainer
@@ -4728,12 +4754,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +            | PseudoElement::ViewTransitionImagePair(_)
 +            | PseudoElement::ViewTransitionOld(_)
 +            | PseudoElement::ViewTransitionNew(_)
++            | PseudoElement::ViewTransitionGroupChildren(_)
 +            | PseudoElement::Highlight(_)
 +            | PseudoElement::UnknownWebkit => PseudoElementCascadeType::Lazy,
              PseudoElement::ServoAnonymousBox
              | PseudoElement::ServoAnonymousTable
              | PseudoElement::ServoAnonymousTableCell
-@@ -292,7 +526,9 @@
+@@ -292,7 +535,9 @@
                  PropertyFlags::APPLIES_TO_MARKER
              },
              PseudoElement::Placeholder => PropertyFlags::APPLIES_TO_PLACEHOLDER,
@@ -4744,7 +4771,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              _ => PropertyFlags::empty(),
          }
      }
-@@ -319,7 +555,10 @@
+@@ -319,7 +564,10 @@
      /// Whether this pseudo-element takes an argument.
      #[inline]
      pub fn has_argument(&self) -> bool {
@@ -4756,7 +4783,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      }
  
      /// Whether this pseudo-element is the ::target-text pseudo.
-@@ -354,6 +593,7 @@
+@@ -354,6 +602,7 @@
                      | Self::ServoTextControlInnerContainer
                      | Self::ServoTextControlInnerEditor,
              )
@@ -4764,7 +4791,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      }
  }
  
-@@ -372,14 +612,30 @@
+@@ -372,14 +621,30 @@
      Active,
      AnyLink,
      Autofill,
@@ -4795,7 +4822,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      FocusWithin,
      FocusVisible,
      Fullscreen,
-@@ -440,22 +696,40 @@
+@@ -440,22 +705,40 @@
              serialize_identifier(lang, dest)?;
              return dest.write_char(')');
          }
@@ -4836,7 +4863,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              Self::FocusVisible => ":focus-visible",
              Self::FocusWithin => ":focus-within",
              Self::Fullscreen => ":fullscreen",
-@@ -483,7 +757,7 @@
+@@ -483,7 +766,7 @@
              Self::UserValid => ":user-valid",
              Self::Valid => ":valid",
              Self::Visited => ":visited",
@@ -4845,7 +4872,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          })
      }
  }
-@@ -502,6 +776,9 @@
+@@ -502,6 +785,9 @@
              Self::Disabled => ElementState::DISABLED,
              Self::Enabled => ElementState::ENABLED,
              Self::Focus => ElementState::FOCUS,
@@ -4855,7 +4882,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              Self::FocusVisible => ElementState::FOCUSRING,
              Self::FocusWithin => ElementState::FOCUS_WITHIN,
              Self::Fullscreen => ElementState::FULLSCREEN,
-@@ -528,7 +805,14 @@
+@@ -528,7 +814,14 @@
              Self::UserValid => ElementState::USER_VALID,
              Self::Valid => ElementState::VALID,
              Self::Visited => ElementState::VISITED,
@@ -4871,7 +4898,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  ElementState::empty()
              },
          }
-@@ -619,11 +903,21 @@
+@@ -619,11 +912,21 @@
              "active" => NonTSPseudoClass::Active,
              "any-link" => NonTSPseudoClass::AnyLink,
              "autofill" => NonTSPseudoClass::Autofill,
@@ -4893,7 +4920,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              "focus" => NonTSPseudoClass::Focus,
              "focus-visible" => NonTSPseudoClass::FocusVisible,
              "focus-within" => NonTSPseudoClass::FocusWithin,
-@@ -685,15 +979,60 @@
+@@ -685,15 +988,61 @@
                  let result = AtomIdent::from(parser.expect_ident()?.as_ref());
                  NonTSPseudoClass::CustomState(CustomState(result))
              },
@@ -4930,6 +4957,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +                "view-transition-image-pair" => Some(ViewTransitionImagePair),
 +                "view-transition-old" => Some(ViewTransitionOld),
 +                "view-transition-new" => Some(ViewTransitionNew),
++                "view-transition-group-children" => Some(ViewTransitionGroupChildren),
 +                _ => None,
 +            };
 +            if let Some(kind) = kind {
@@ -4954,7 +4982,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              "before" => Before,
              "after" => After,
              "backdrop" => Backdrop,
-@@ -757,7 +1096,16 @@
+@@ -757,7 +1106,16 @@
                  }
                  ServoTableWrapper
              },
@@ -6430,6 +6458,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/tra
  
              // Insert into the cache, but only if this style isn't reused from a
              // sibling or cousin. Otherwise, recascading a bunch of identical
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/animation.rs b/stylo/values/computed/animation.rs
+--- a/stylo/values/computed/animation.rs
++++ b/stylo/values/computed/animation.rs
+@@ -17,7 +17,7 @@
+ pub use crate::values::specified::animation::{
+     AnimationComposition, AnimationDirection, AnimationFillMode, AnimationName, AnimationPlayState,
+     ScrollAxis, TimelineName, TransitionBehavior, TransitionProperty, ViewTransitionClass,
+-    ViewTransitionName,
++    ViewTransitionGroup, ViewTransitionName,
+ };
+ 
+ /// A computed value for the `animation-duration` property.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/basic_shape.rs b/stylo/values/computed/basic_shape.rs
 --- a/stylo/values/computed/basic_shape.rs
 +++ b/stylo/values/computed/basic_shape.rs
@@ -6643,7 +6683,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/mod.rs b/stylo/values/computed/mod.rs
 --- a/stylo/values/computed/mod.rs
 +++ b/stylo/values/computed/mod.rs
-@@ -70,9 +70,9 @@
+@@ -53,7 +53,8 @@
+     AnimationComposition, AnimationDirection, AnimationDuration, AnimationFillMode,
+     AnimationIterationCount, AnimationName, AnimationPlayState, AnimationRangeEnd,
+     AnimationRangeStart, AnimationTimeline, ScrollAxis, TimelineName, TransitionBehavior,
+-    TransitionProperty, ViewTimelineInset, ViewTransitionClass, ViewTransitionName,
++    TransitionProperty, ViewTimelineInset, ViewTransitionClass, ViewTransitionGroup,
++    ViewTransitionName,
+ };
+ pub use self::background::{
+     BackgroundClip, BackgroundOrigin, BackgroundRepeat, BackgroundSize, ImageLayerAttachment,
+@@ -70,9 +71,9 @@
      ContainIntrinsicSize, ContainerName, ContainerType, ContentVisibility, DirectionProperty,
      Display, DominantBaseline, Float, ImageOrientation, Isolation, LineClamp, MarginTrim, Orient,
      Overflow, OverflowAnchor, OverflowClipMargin, OverscrollBehavior, Perspective,
@@ -6655,7 +6705,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  };
  pub use self::color::{
      Color, ColorOrAuto, ColorPropertyValue, ColorScheme, ForcedColorAdjust, PrintColorAdjust,
-@@ -116,8 +116,8 @@
+@@ -116,8 +117,8 @@
  pub use self::rect::NonNegativeLengthOrNumberRect;
  pub use self::resolution::Resolution;
  pub use self::svg::{
@@ -6666,7 +6716,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  };
  pub use self::svg::{SVGLength, SVGOpacity, SVGPaint, SVGPaintKind};
  pub use self::svg::{SVGPaintOrder, SVGStrokeDashArray, SVGWidth, VectorEffect};
-@@ -352,6 +352,14 @@
+@@ -352,6 +353,14 @@
          {
              included_cascade_flags.insert(RuleCascadeFlags::APPEARANCE_BASE);
          }
@@ -6947,6 +6997,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      No,
      Yes,
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/animation.rs b/stylo/values/specified/animation.rs
+--- a/stylo/values/specified/animation.rs
++++ b/stylo/values/specified/animation.rs
+@@ -697,6 +697,55 @@
+     }
+ }
+ 
++/// (kweb) <https://drafts.csswg.org/css-view-transitions-2/#view-transition-group-prop>:
++/// which group of a view transition the group of this element is in: none (`normal`,
++/// unless an element it is in says `contain`), that of the nearest named element it
++/// is in (`nearest`), or that of the named element of this name that it is in.
++/// `contain` is `normal` for the element itself, and takes the groups of the named
++/// elements in it that say `normal`.
++#[derive(
++    Clone,
++    Debug,
++    Eq,
++    Hash,
++    PartialEq,
++    MallocSizeOf,
++    SpecifiedValueInfo,
++    ToCss,
++    ToComputedValue,
++    ToResolvedValue,
++    ToShmem,
++    ToTyped,
++)]
++#[repr(transparent)]
++#[typed(todo_derive_fields)]
++#[value_info(other_values = "normal, contain, nearest")]
++pub struct ViewTransitionGroup(AtomIdent);
++
++impl ViewTransitionGroup {
++    /// The value as it comes.
++    pub fn normal() -> Self {
++        Self(AtomIdent::new(Atom::from("normal")))
++    }
++
++    /// The keyword or the name.
++    pub fn as_atom(&self) -> &Atom {
++        &self.0.0
++    }
++}
++
++impl Parse for ViewTransitionGroup {
++    fn parse(_: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
++        let ident = input.expect_ident()?;
++        for keyword in ["normal", "contain", "nearest"] {
++            if ident.eq_ignore_ascii_case(keyword) {
++                return Ok(Self(AtomIdent::new(Atom::from(keyword))));
++            }
++        }
++        CustomIdent::from_ident(ident, &["none", "auto"]).map(|ident| Self(AtomIdent::new(ident.0)))
++    }
++}
++
+ impl IsTreeScoped for ViewTransitionNameKeyword {
+     fn is_tree_scoped(&self) -> bool {
+         self.0.0 != atom!("none")
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/background.rs b/stylo/values/specified/background.rs
 --- a/stylo/values/specified/background.rs
 +++ b/stylo/values/specified/background.rs
@@ -8000,7 +8109,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/mod.rs b/stylo/values/specified/mod.rs
 --- a/stylo/values/specified/mod.rs
 +++ b/stylo/values/specified/mod.rs
-@@ -48,9 +48,9 @@
+@@ -31,7 +31,8 @@
+     AnimationComposition, AnimationDirection, AnimationDuration, AnimationFillMode,
+     AnimationIterationCount, AnimationName, AnimationPlayState, AnimationRangeEnd,
+     AnimationRangeStart, AnimationTimeline, ScrollAxis, TimelineName, TransitionBehavior,
+-    TransitionProperty, ViewTimelineInset, ViewTransitionClass, ViewTransitionName,
++    TransitionProperty, ViewTimelineInset, ViewTransitionClass, ViewTransitionGroup,
++    ViewTransitionName,
+ };
+ pub use self::background::{
+     BackgroundClip, BackgroundOrigin, BackgroundRepeat, BackgroundSize, ImageLayerAttachment,
+@@ -48,9 +49,9 @@
      ContainIntrinsicSize, ContainerName, ContainerType, ContentVisibility, DirectionProperty,
      Display, DominantBaseline, Float, ImageOrientation, Isolation, LineClamp, MarginTrim, Orient,
      Overflow, OverflowAnchor, OverflowClipMargin, OverscrollBehavior, Perspective,
@@ -8012,7 +8131,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  };
  pub use self::calc::{CalcLengthPercentage, CalcNumeric};
  pub use self::color::{
-@@ -106,8 +106,8 @@
+@@ -106,8 +107,8 @@
  pub use self::rect::NonNegativeLengthOrNumberRect;
  pub use self::resolution::{NoCalcResolution, Resolution};
  pub use self::svg::{
