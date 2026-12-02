@@ -589,6 +589,71 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  fn character_is_word_separator(character: char) -> bool {
      // This list is taken from the non-exhaustive list of word separator characters in
      // the CSS Text Module Level 3 Spec:
+@@ -589,6 +658,11 @@
+     /// slice during inline line layout.
+     trailing_white_space: TrailingWhiteSpace<GlyphCountAndAdvance>,
+ 
++    /// (kweb) Whether this slice ends within a word, at a place where the word may be
++    /// broken with a hyphen: after a soft hyphen, or where `hyphens: auto` found one.
++    /// A line that ends with this slice shows a hyphen after it.
++    ends_at_hyphenation_point: bool,
++
+     /// Whether or not the text that created this slice was entirely white space.
+     all_white_space: bool,
+ }
+@@ -608,6 +682,12 @@
+         self.character_count
+     }
+ 
++    /// (kweb) Whether a line that ends with this slice ends within a word, and shows a
++    /// hyphen.
++    pub fn ends_at_hyphenation_point(&self) -> bool {
++        self.ends_at_hyphenation_point
++    }
++
+     /// The total advance of the characters represented by this [`ShapedTextSlice`].
+     #[inline]
+     pub fn total_advance(&self) -> Au {
+@@ -733,6 +813,7 @@
+             // white space. Once that changes this should be calculated based on what is
+             // split off.
+             all_white_space: true,
++            ends_at_hyphenation_point: false,
+         })
+     }
+ 
+@@ -767,6 +848,23 @@
+         }
+     }
+ 
++    /// (kweb) As [`Self::slice_until_character_offset`], for a slice that ends where
++    /// its word may be broken with a hyphen.
++    pub fn slice_until_hyphenation_point(
++        &mut self,
++        desired_character_offset: Utf32CodeUnits,
++        trailing_white_space: TrailingWhiteSpace<Utf32CodeUnits>,
++        all_white_space: bool,
++    ) -> Option<Arc<ShapedTextSlice>> {
++        let mut slice = self.slice_until_character_offset(
++            desired_character_offset,
++            trailing_white_space,
++            all_white_space,
++        )?;
++        Arc::get_mut(&mut slice)?.ends_at_hyphenation_point = true;
++        Some(slice)
++    }
++
+     /// Given a desired character offset, consume glyphs until that character offset
+     /// is reached (inclusive of glyphs that come from zero characters). Return those
+     /// glyphs as a [`ShapedTextSlice`] tagged with the given whitespace-related
+@@ -866,6 +964,7 @@
+                 removable: GlyphCountAndAdvance::new(removable_glyph_count, removable_advance),
+             },
+             all_white_space,
++            ends_at_hyphenation_point: false,
+         }))
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/lib.rs b/servo-fonts/lib.rs
 --- a/servo-fonts/lib.rs
 +++ b/servo-fonts/lib.rs

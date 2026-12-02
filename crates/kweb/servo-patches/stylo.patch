@@ -318,6 +318,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
                  "TextAnchor",
                  "ImageOrientation",
                  "TextOrientation",
+@@ -612,6 +613,7 @@
+                 "Isolation",
+                 "ScrollBehavior",
+                 "TopLayer",
++                "ServoAccent",
+                 "FloatEdge",
+                 "ImageLayerAttachment",
+                 "BoxDecorationBreak",
+@@ -682,6 +684,7 @@
+                 "ScrollSnapAlign",
+                 "ScrollSnapAxis",
+                 "ScrollSnapStop",
++                "ScrollInitialTarget",
+                 "ScrollSnapStrictness",
+                 "ScrollSnapType",
+                 "TextAlign",
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/declaration_block.rs b/stylo/properties/declaration_block.rs
 --- a/stylo/properties/declaration_block.rs
 +++ b/stylo/properties/declaration_block.rs
@@ -340,6 +356,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/longhands.toml b/stylo/properties/longhands.toml
 --- a/stylo/properties/longhands.toml
 +++ b/stylo/properties/longhands.toml
+@@ -130,7 +130,7 @@
+ type = "ColorOrAuto"
+ initial = "generics::color::ColorOrAuto::Auto"
+ struct = "inherited_ui"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://drafts.csswg.org/css-ui-4/#widget-accent"
+ ignored_when_colors_disabled = true
+ affects = "paint"
 @@ -181,7 +181,8 @@
  type = "AnchorName"
  initial = "computed::AnchorName::none()"
@@ -686,7 +711,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  aliases = ["color-adjust"]
  spec = "https://drafts.csswg.org/css-color-adjust/#print-color-adjust"
  animation_type = "discrete"
-@@ -1833,7 +1852,7 @@
+@@ -1833,16 +1852,26 @@
  type = "ScrollSnapAlign"
  initial = "computed::ScrollSnapAlign::none()"
  struct = "box"
@@ -695,7 +720,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-align"
  animation_type = "discrete"
  affects = "paint"
-@@ -1842,7 +1861,7 @@
+ 
++# (kweb: new.)
++[scroll-initial-target]
++type = "ScrollInitialTarget"
++initial = "computed::ScrollInitialTarget::None"
++struct = "box"
++spec = "https://drafts.csswg.org/css-scroll-snap-2/#scroll-initial-target"
++animation_type = "discrete"
++affects = "paint"
++servo_restyle_damage = "repaint"
++
+ [scroll-snap-stop]
  type = "ScrollSnapStop"
  initial = "computed::ScrollSnapStop::Normal"
  struct = "box"
@@ -704,7 +740,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-stop"
  animation_type = "discrete"
  affects = "paint"
-@@ -1851,7 +1870,7 @@
+@@ -1851,7 +1880,7 @@
  type = "ScrollSnapType"
  initial = "computed::ScrollSnapType::none()"
  struct = "box"
@@ -713,7 +749,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-type"
  animation_type = "discrete"
  affects = "paint"
-@@ -1922,7 +1941,7 @@
+@@ -1922,7 +1951,7 @@
  type = "ScrollbarGutter"
  initial = "computed::ScrollbarGutter::AUTO"
  struct = "box"
@@ -722,7 +758,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-overflow-3/#scrollbar-gutter-property"
  affects = "layout"
-@@ -1954,8 +1973,10 @@
+@@ -1954,8 +1983,10 @@
  [size]
  type = "PageSize"
  initial = "computed::PageSize::auto()"
@@ -735,7 +771,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-page-3/#page-size-prop"
  animation_type = "none"
  rule_types_allowed = ["page"]
-@@ -1965,7 +1986,7 @@
+@@ -1965,7 +1996,7 @@
  type = "Color"
  initial = "computed::Color::BLACK"
  struct = "svg"
@@ -744,7 +780,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/pservers.html#StopColorProperties"
  affects = "paint"
  
-@@ -1973,7 +1994,7 @@
+@@ -1973,7 +2004,7 @@
  type = "Opacity"
  initial = "1.0"
  struct = "svg"
@@ -753,7 +789,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/pservers.html#StopOpacityProperty"
  affects = "paint"
  
-@@ -2107,7 +2128,7 @@
+@@ -2107,7 +2138,7 @@
  type = "TransformBox"
  initial = "computed::TransformBox::ViewBox"
  struct = "box"
@@ -762,7 +798,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-transforms/#transform-box"
  animation_type = "discrete"
  affects = "overflow"
-@@ -2262,7 +2283,8 @@
+@@ -2262,7 +2293,8 @@
  type = "ScrollAxis"
  initial = "computed::ScrollAxis::default()"
  struct = "ui"
@@ -772,7 +808,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2274,7 +2296,8 @@
+@@ -2274,7 +2306,8 @@
  type = "TimelineName"
  initial = "computed::TimelineName::none()"
  struct = "ui"
@@ -782,7 +818,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2286,7 +2309,8 @@
+@@ -2286,7 +2319,8 @@
  type = "ScrollAxis"
  initial = "computed::ScrollAxis::default()"
  struct = "ui"
@@ -792,7 +828,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2298,7 +2322,8 @@
+@@ -2298,7 +2332,8 @@
  type = "ViewTimelineInset"
  initial = "computed::ViewTimelineInset::default()"
  struct = "ui"
@@ -802,7 +838,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2310,7 +2335,8 @@
+@@ -2310,7 +2345,8 @@
  type = "TimelineName"
  initial = "computed::TimelineName::none()"
  struct = "ui"
@@ -812,7 +848,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2340,7 +2366,7 @@
+@@ -2340,7 +2376,7 @@
  type = "VectorEffect"
  initial = "computed::VectorEffect::none()"
  struct = "svg"
@@ -821,7 +857,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/coords.html#VectorEffects"
  affects = "layout"
-@@ -2525,6 +2551,36 @@
+@@ -2525,6 +2561,36 @@
  animation_type = "discrete"
  affects = "overflow"
  
@@ -858,7 +894,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [forced-color-adjust]
  type = "ForcedColorAdjust"
  initial = "computed::ForcedColorAdjust::Auto"
-@@ -2615,7 +2671,7 @@
+@@ -2547,7 +2613,8 @@
+ type = "HyphenateLimitChars"
+ initial = "computed::HyphenateLimitChars::auto()"
+ struct = "inherited_text"
+-engine = "gecko"
++# (kweb: also for Servo.)
++servo_pref = "layout.css.hyphens.enabled"
+ spec = "https://drafts.csswg.org/css-text-4/#hyphenate-char-limits"
+ affects = "layout"
+ boxed = true
+@@ -2615,7 +2682,7 @@
  type = "TextDecorationSkipInk"
  initial = "computed::TextDecorationSkipInk::Auto"
  struct = "inherited_text"
@@ -867,7 +913,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-skip-ink-property"
  affects = "overflow"
-@@ -3374,7 +3430,7 @@
+@@ -3374,7 +3441,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -876,7 +922,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-top"
-@@ -3384,7 +3440,7 @@
+@@ -3384,7 +3451,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -885,7 +931,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-right"
-@@ -3394,7 +3450,7 @@
+@@ -3394,7 +3461,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -894,7 +940,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-bottom"
-@@ -3404,7 +3460,7 @@
+@@ -3404,7 +3471,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -903,7 +949,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-left"
-@@ -3414,7 +3470,7 @@
+@@ -3414,7 +3481,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -912,7 +958,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.4"
-@@ -3425,7 +3481,7 @@
+@@ -3425,7 +3492,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -921,7 +967,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.5"
-@@ -3436,7 +3492,7 @@
+@@ -3436,7 +3503,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -930,7 +976,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.6"
-@@ -3447,7 +3503,7 @@
+@@ -3447,7 +3514,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -939,7 +985,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.7"
-@@ -3548,7 +3604,7 @@
+@@ -3548,7 +3615,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -948,7 +994,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-top"
-@@ -3558,7 +3614,7 @@
+@@ -3558,7 +3625,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -957,7 +1003,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-right"
-@@ -3568,7 +3624,7 @@
+@@ -3568,7 +3635,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -966,7 +1012,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-bottom"
-@@ -3578,7 +3634,7 @@
+@@ -3578,7 +3645,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -975,7 +1021,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-left"
-@@ -3588,7 +3644,7 @@
+@@ -3588,7 +3655,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -984,7 +1030,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.4"
-@@ -3599,7 +3655,7 @@
+@@ -3599,7 +3666,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -993,7 +1039,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.5"
-@@ -3610,7 +3666,7 @@
+@@ -3610,7 +3677,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -1002,7 +1048,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.6"
-@@ -3621,7 +3677,7 @@
+@@ -3621,7 +3688,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -1011,7 +1057,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.7"
-@@ -3751,7 +3807,9 @@
+@@ -3701,6 +3768,19 @@
+ type = "TopLayer"
+ initial = "computed::TopLayer::None"
+ 
++# (kweb) Which colours of a part of a form control are the accent colour, when
++# `accent-color` names one: said by the user agent's style sheet of the parts it draws
++# (the box of a checked checkbox, its tick, the bullet of a radio button).
++[-servo-accent]
++struct = "box"
++engine = "servo"
++spec = "Internal (not web-exposed)"
++animation_type = "none"
++enabled_in = "ua"
++affects = "paint"
++type = "ServoAccent"
++initial = "computed::ServoAccent::None"
++
+ [-servo-top-layer]
+ struct = "box"
+ engine = "servo"
+@@ -3751,7 +3831,9 @@
  
  [column-fill]
  struct = "column"
@@ -1022,7 +1088,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-multicol/#propdef-column-fill"
  animation_type = "discrete"
  affects = "layout"
-@@ -3826,7 +3884,8 @@
+@@ -3826,7 +3908,8 @@
  
  [math-shift]
  struct = "font"
@@ -1032,7 +1098,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://w3c.github.io/mathml-core/#the-math-shift"
  animation_type = "discrete"
  affects = "layout"
-@@ -3884,7 +3943,7 @@
+@@ -3884,7 +3967,7 @@
  
  [image-orientation]
  struct = "inherited_box"
@@ -1041,7 +1107,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-images/#propdef-image-orientation"
  animation_type = "discrete"
  affects = "layout"
-@@ -3893,7 +3952,7 @@
+@@ -3893,7 +3976,7 @@
  
  [text-anchor]
  struct = "inherited_svg"
@@ -1050,7 +1116,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/text.html#TextAnchorProperty"
  animation_type = "discrete"
  affects = "layout"
-@@ -3902,7 +3961,7 @@
+@@ -3902,7 +3985,7 @@
  
  [color-interpolation]
  struct = "inherited_svg"
@@ -1059,7 +1125,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3911,7 +3970,7 @@
+@@ -3911,7 +3994,7 @@
  
  [color-interpolation-filters]
  struct = "inherited_svg"
@@ -1068,7 +1134,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationFiltersProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3920,7 +3979,7 @@
+@@ -3920,7 +4003,7 @@
  
  [shape-rendering]
  struct = "inherited_svg"
@@ -1077,7 +1143,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ShapeRenderingProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -4325,7 +4384,8 @@
+@@ -4325,7 +4408,8 @@
  type = "ScopedName"
  initial = "computed::ScopedName::none()"
  struct = "ui"
@@ -3311,10 +3377,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sha
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/style_adjuster.rs b/stylo/style_adjuster.rs
 --- a/stylo/style_adjuster.rs
 +++ b/stylo/style_adjuster.rs
-@@ -532,6 +532,38 @@
+@@ -532,6 +532,93 @@
          }
      }
  
++    /// (kweb) <https://drafts.csswg.org/css-ui-4/#widget-accent>: `accent-color` is the
++    /// colour of the parts of form controls that are accented. Servo's controls are
++    /// drawn by its style sheet, which says with `-servo-accent` which parts those are:
++    /// where `accent-color` names a colour, their colours are that one.
++    #[cfg(feature = "servo")]
++    fn adjust_for_accent_color(&mut self) {
++        use crate::color::{AbsoluteColor, ColorSpace};
++        use crate::values::computed::Color;
++        use crate::values::generics::color::ColorOrAuto;
++        use crate::values::specified::box_::ServoAccent;
++
++        let part = self.style.get_box().slow_clone__servo_accent();
++        if part == ServoAccent::None {
++            return;
++        }
++        let ColorOrAuto::Color(accent) = self.style.get_inherited_ui().slow_clone_accent_color()
++        else {
++            return;
++        };
++        let current_color = self.style.get_inherited_text().slow_clone_color();
++        let accent = accent.resolve_to_absolute(&current_color);
++        match part {
++            ServoAccent::None => {},
++            ServoAccent::Fill | ServoAccent::Border => {
++                let color = Color::Absolute(accent);
++                if part == ServoAccent::Fill {
++                    self.style
++                        .mutate_background()
++                        .set_background_color(color.clone());
++                }
++                let border = self.style.mutate_border();
++                border.set_border_top_color(color.clone());
++                border.set_border_right_color(color.clone());
++                border.set_border_bottom_color(color.clone());
++                border.set_border_left_color(color);
++            },
++            ServoAccent::Contrast => {
++                // The relative luminance of the accent colour, of its light.
++                let srgb = accent.to_color_space(ColorSpace::SrgbLinear);
++                let luminance = 0.2126 * srgb.components.0 +
++                    0.7152 * srgb.components.1 +
++                    0.0722 * srgb.components.2;
++                let text = if luminance > 0.36 {
++                    AbsoluteColor::srgb_legacy(0, 0, 0, 1.0)
++                } else {
++                    AbsoluteColor::srgb_legacy(255, 255, 255, 1.0)
++                };
++                self.style.mutate_inherited_text().set_color(text);
++            },
++        }
++    }
++
++    #[cfg(not(feature = "servo"))]
++    fn adjust_for_accent_color(&mut self) {}
++
 +    /// (kweb) <https://w3c.github.io/mathml-core/#new-display-math-value>: `math` is
 +    /// the display of MathML elements only. For another element it computes to
 +    /// `flow`, and for the elements of a MathML table to what they are in a table.
@@ -3350,15 +3471,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
      /// <textarea>'s editor root needs to inherit the overflow value from its
      /// parent, but we need to make sure it's still scrollable.
      #[cfg(feature = "gecko")]
-@@ -1045,6 +1077,7 @@
+@@ -1045,6 +1132,8 @@
  
          self.adjust_for_visited(element);
          self.adjust_for_prohibited_display_contents(element);
 +        self.adjust_for_display_math(element);
++        self.adjust_for_accent_color();
          #[cfg(feature = "gecko")]
          {
              self.adjust_for_fieldset_content();
-@@ -1072,6 +1105,15 @@
+@@ -1072,6 +1161,15 @@
          if !try_tactic.is_empty() {
              self.adjust_for_try_tactic(try_tactic);
          }
@@ -3609,6 +3731,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
      fn lookup_position_try<'a, E>(
          &'a self,
          name: &Atom,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/box.rs b/stylo/values/computed/box.rs
+--- a/stylo/values/computed/box.rs
++++ b/stylo/values/computed/box.rs
+@@ -22,8 +22,8 @@
+     BoxDirection, BoxOrient, BoxPack, BreakBetween, BreakWithin, Clear, Contain, ContainerName,
+     ContainerType, ContentVisibility, DirectionProperty, Display, DominantBaseline, Float,
+     ImageOrientation, Isolation, MarginTrim, Orient, Overflow, OverflowAnchor, OverscrollBehavior,
+-    PositionProperty, ScrollBehavior, ScrollSnapAlign, ScrollSnapAxis, ScrollSnapStop,
+-    ScrollSnapStrictness, ScrollSnapType, ScrollbarGutter, TextOrientation, TopLayer, TouchAction,
++    PositionProperty, ScrollBehavior, ScrollSnapAlign, ScrollInitialTarget, ScrollSnapAxis, ScrollSnapStop,
++    ScrollSnapStrictness, ScrollSnapType, ScrollbarGutter, TextOrientation, ServoAccent, TopLayer, TouchAction,
+     Visibility, WillChange, WritingModeProperty,
+ };
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/font.rs b/stylo/values/computed/font.rs
 --- a/stylo/values/computed/font.rs
 +++ b/stylo/values/computed/font.rs
@@ -3775,6 +3911,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/mod.rs b/stylo/values/computed/mod.rs
 --- a/stylo/values/computed/mod.rs
 +++ b/stylo/values/computed/mod.rs
+@@ -70,9 +70,9 @@
+     ContainIntrinsicSize, ContainerName, ContainerType, ContentVisibility, DirectionProperty,
+     Display, DominantBaseline, Float, ImageOrientation, Isolation, LineClamp, MarginTrim, Orient,
+     Overflow, OverflowAnchor, OverflowClipMargin, OverscrollBehavior, Perspective,
+-    PositionProperty, Resize, ScrollBehavior, ScrollSnapAlign, ScrollSnapAxis, ScrollSnapStop,
++    PositionProperty, Resize, ScrollBehavior, ScrollSnapAlign, ScrollInitialTarget, ScrollSnapAxis, ScrollSnapStop,
+     ScrollSnapStrictness, ScrollSnapType, ScrollbarGutter, ScrollbarInset, TextOrientation,
+-    TopLayer, TouchAction, Visibility, WillChange, WritingModeProperty, Zoom,
++    ServoAccent, TopLayer, TouchAction, Visibility, WillChange, WritingModeProperty, Zoom,
+ };
+ pub use self::color::{
+     Color, ColorOrAuto, ColorPropertyValue, ColorScheme, ForcedColorAdjust, PrintColorAdjust,
 @@ -116,8 +116,8 @@
  pub use self::rect::NonNegativeLengthOrNumberRect;
  pub use self::resolution::Resolution;
@@ -3823,6 +3971,80 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      No,
      Yes,
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/background.rs b/stylo/values/specified/background.rs
+--- a/stylo/values/specified/background.rs
++++ b/stylo/values/specified/background.rs
+@@ -197,19 +197,18 @@
+     BorderBox,
+     PaddingBox,
+     ContentBox,
++    // (kweb: the boxes of SVG and `no-clip` are also for Servo, for `mask-clip` and
++    // `mask-origin`. For a box of CSS, `fill-box` is the content box and `stroke-box`
++    // and `view-box` are the border box.)
+     // TODO(emilio): We should expose the svg values in SpecifiedValueInfo or so but only for
+     // mask-clip... Maybe we need a newtype thing, or to rejigger the painting code / storage
+     // further.
+-    #[cfg(feature = "gecko")]
+     #[value_info(skip)]
+     FillBox,
+-    #[cfg(feature = "gecko")]
+     #[value_info(skip)]
+     StrokeBox,
+-    #[cfg(feature = "gecko")]
+     #[value_info(skip)]
+     ViewBox,
+-    #[cfg(feature = "gecko")]
+     #[value_info(skip)]
+     NoClip,
+     // TODO: text and border-area are supposed to combine in backgrounds-4...
+@@ -237,13 +236,9 @@
+             Self::BorderBox => ClipValidity::BOTH,
+             Self::PaddingBox => ClipValidity::BOTH,
+             Self::ContentBox => ClipValidity::BOTH,
+-            #[cfg(feature = "gecko")]
+             Self::FillBox => ClipValidity::MASK,
+-            #[cfg(feature = "gecko")]
+             Self::StrokeBox => ClipValidity::MASK,
+-            #[cfg(feature = "gecko")]
+             Self::ViewBox => ClipValidity::MASK,
+-            #[cfg(feature = "gecko")]
+             Self::NoClip => ClipValidity::MASK,
+             Self::Text => ClipValidity::BACKGROUND,
+             Self::BorderArea => ClipValidity::BACKGROUND,
+@@ -301,13 +296,10 @@
+     PaddingBox,
+     ContentBox,
+     // TODO(emilio): Same caveat as BackgroundClip regarding SpecifiedValueInfo.
+-    #[cfg(feature = "gecko")]
+     #[value_info(skip)]
+     FillBox,
+-    #[cfg(feature = "gecko")]
+     #[value_info(skip)]
+     StrokeBox,
+-    #[cfg(feature = "gecko")]
+     #[value_info(skip)]
+     ViewBox,
+ }
+@@ -320,7 +312,6 @@
+         input: &mut Parser,
+     ) -> Result<Self, ParseError> {
+         let origin = Self::parse(input)?;
+-        #[cfg(feature = "gecko")]
+         if matches!(origin, Self::FillBox | Self::StrokeBox | Self::ViewBox) {
+             return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+         }
+@@ -334,11 +325,8 @@
+             BackgroundOrigin::BorderBox => Self::BorderBox,
+             BackgroundOrigin::PaddingBox => Self::PaddingBox,
+             BackgroundOrigin::ContentBox => Self::ContentBox,
+-            #[cfg(feature = "gecko")]
+             BackgroundOrigin::FillBox => Self::FillBox,
+-            #[cfg(feature = "gecko")]
+             BackgroundOrigin::StrokeBox => Self::StrokeBox,
+-            #[cfg(feature = "gecko")]
+             BackgroundOrigin::ViewBox => Self::ViewBox,
+         }
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/box.rs b/stylo/values/specified/box.rs
 --- a/stylo/values/specified/box.rs
 +++ b/stylo/values/specified/box.rs
@@ -3930,7 +4152,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  }
  
  impl ScrollSnapAlign {
-@@ -2015,6 +2033,20 @@
+@@ -1095,6 +1113,32 @@
+     Always,
+ }
+ 
++/// (kweb) <https://drafts.csswg.org/css-scroll-snap-2/#scroll-initial-target>: whether
++/// the box an element is scrolled by begins scrolled to the element.
++#[allow(missing_docs)]
++#[derive(
++    Clone,
++    Copy,
++    Debug,
++    Deserialize,
++    Eq,
++    MallocSizeOf,
++    Parse,
++    PartialEq,
++    Serialize,
++    SpecifiedValueInfo,
++    ToComputedValue,
++    ToCss,
++    ToResolvedValue,
++    ToShmem,
++    ToTyped,
++)]
++#[repr(u8)]
++pub enum ScrollInitialTarget {
++    None,
++    Nearest,
++}
++
+ #[allow(missing_docs)]
+ #[derive(
+     Clone,
+@@ -2015,6 +2059,20 @@
      Avoid,
      Left,
      Right,
@@ -3951,7 +4206,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  }
  
  impl BreakBetween {
-@@ -2030,6 +2062,13 @@
+@@ -2030,6 +2088,13 @@
              BreakBetween::Auto | BreakBetween::Avoid | BreakBetween::Left | BreakBetween::Right => {
                  Ok(break_value)
              },
@@ -3965,7 +4220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              BreakBetween::Page => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
          }
      }
-@@ -2048,6 +2087,13 @@
+@@ -2048,6 +2113,13 @@
              },
              BreakBetween::Page => dest.write_str("always"),
              BreakBetween::Always => Ok(()),
@@ -3979,7 +4234,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
          }
      }
  }
-@@ -2485,6 +2531,9 @@
+@@ -2266,6 +2338,39 @@
+     Auto,
+ }
+ 
++/// (kweb) `-servo-accent`, for the user agent's style sheet: which colours of a part of
++/// a form control are those of `accent-color`, when it names a colour.
++#[allow(missing_docs)]
++#[derive(
++    Clone,
++    Copy,
++    Debug,
++    Deserialize,
++    Eq,
++    MallocSizeOf,
++    Parse,
++    PartialEq,
++    Serialize,
++    SpecifiedValueInfo,
++    ToComputedValue,
++    ToCss,
++    ToResolvedValue,
++    ToShmem,
++    ToTyped,
++)]
++#[repr(u8)]
++pub enum ServoAccent {
++    /// None of them.
++    None,
++    /// The background and the border are of the accent colour.
++    Fill,
++    /// The border is.
++    Border,
++    /// The text is of the colour that is read best on the accent colour: black or
++    /// white.
++    Contrast,
++}
++
+ /// https://drafts.csswg.org/cssom-view/#propdef-scroll-behavior
+ #[allow(missing_docs)]
+ #[derive(
+@@ -2485,6 +2590,9 @@
  #[repr(u8)]
  pub enum ImageOrientation {
      FromImage,
@@ -4107,6 +4402,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/mod.rs b/stylo/values/specified/mod.rs
 --- a/stylo/values/specified/mod.rs
 +++ b/stylo/values/specified/mod.rs
+@@ -48,9 +48,9 @@
+     ContainIntrinsicSize, ContainerName, ContainerType, ContentVisibility, DirectionProperty,
+     Display, DominantBaseline, Float, ImageOrientation, Isolation, LineClamp, MarginTrim, Orient,
+     Overflow, OverflowAnchor, OverflowClipMargin, OverscrollBehavior, Perspective,
+-    PositionProperty, Resize, ScrollBehavior, ScrollSnapAlign, ScrollSnapAxis, ScrollSnapStop,
++    PositionProperty, Resize, ScrollBehavior, ScrollSnapAlign, ScrollInitialTarget, ScrollSnapAxis, ScrollSnapStop,
+     ScrollSnapStrictness, ScrollSnapType, ScrollbarGutter, ScrollbarInset, TextOrientation,
+-    TopLayer, TouchAction, Visibility, WillChange, WillChangeBits, WritingModeProperty, Zoom,
++    ServoAccent, TopLayer, TouchAction, Visibility, WillChange, WillChangeBits, WritingModeProperty, Zoom,
+ };
+ pub use self::calc::{CalcLengthPercentage, CalcNumeric};
+ pub use self::color::{
 @@ -106,8 +106,8 @@
  pub use self::rect::NonNegativeLengthOrNumberRect;
  pub use self::resolution::{NoCalcResolution, Resolution};

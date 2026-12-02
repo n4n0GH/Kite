@@ -1266,7 +1266,43 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/background.rs b/servo-layout/display_list/background.rs
 --- a/servo-layout/display_list/background.rs
 +++ b/servo-layout/display_list/background.rs
-@@ -166,6 +166,16 @@
+@@ -75,6 +75,10 @@
+             Clip::ContentBox => *fragment_builder.content_rect(),
+             Clip::PaddingBox => *fragment_builder.padding_rect(),
+             Clip::BorderBox | Clip::BorderArea | Clip::Text => fragment_builder.border_rect,
++            // (kweb) Values of `mask-clip` only.
++            Clip::FillBox | Clip::StrokeBox | Clip::ViewBox | Clip::NoClip => {
++                fragment_builder.border_rect
++            },
+         }
+     }
+ 
+@@ -104,9 +108,11 @@
+             Clip::PaddingBox => {
+                 fragment_builder.padding_edge_clip(builder, state, force_clip_creation)
+             },
+-            Clip::BorderBox => {
+-                fragment_builder.border_edge_clip(builder, state, force_clip_creation)
+-            },
++            Clip::BorderBox |
++            Clip::FillBox |
++            Clip::StrokeBox |
++            Clip::ViewBox |
++            Clip::NoClip => fragment_builder.border_edge_clip(builder, state, force_clip_creation),
+             Clip::BorderArea | Clip::Text => unreachable!("Should be disabled behind a pref"),
+         }
+     }
+@@ -159,13 +165,25 @@
+             ) {
+                 Origin::ContentBox => *fragment_builder.content_rect(),
+                 Origin::PaddingBox => *fragment_builder.padding_rect(),
+-                Origin::BorderBox => fragment_builder.border_rect,
++                Origin::BorderBox | Origin::FillBox | Origin::StrokeBox | Origin::ViewBox => {
++                    fragment_builder.border_rect
++                },
+             },
+             BackgroundAttachment::Fixed => builder.paint_info.viewport_details.layout_size().into(),
+         }
      }
  }
  
@@ -1283,7 +1319,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub(super) fn layout_layer(
      fragment_builder: &super::BuilderForBoxFragment,
      painter: &BackgroundPainter,
-@@ -179,6 +189,31 @@
+@@ -179,6 +197,31 @@
      let common =
          painter.common_properties(fragment_builder, builder, state, layer_index, painting_area);
  
@@ -1315,7 +1351,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      // https://drafts.csswg.org/css-backgrounds/#background-size
      enum ContainOrCover {
          Contain,
-@@ -204,8 +239,7 @@
+@@ -204,8 +247,7 @@
          tile_size
      };
  
@@ -1325,7 +1361,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          Size::Contain => size_contain_or_cover(ContainOrCover::Contain),
          Size::Cover => size_contain_or_cover(ContainOrCover::Cover),
          Size::ExplicitSize { width, height } => {
-@@ -257,11 +291,11 @@
+@@ -257,11 +299,11 @@
          return None;
      }
  
@@ -1339,7 +1375,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          painting_area.min.x - positioning_area.min.x,
          painting_area.size().width,
          positioning_area.size().width,
-@@ -269,7 +303,7 @@
+@@ -269,7 +311,7 @@
      let result_y = layout_1d(
          &mut tile_size.height,
          repeat_y,
@@ -1348,7 +1384,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          painting_area.min.y - positioning_area.min.y,
          painting_area.size().height,
          positioning_area.size().height,
-@@ -280,7 +314,7 @@
+@@ -280,7 +322,7 @@
      );
      let tile_spacing = units::LayoutSize::new(result_x.tile_spacing, result_y.tile_spacing);
  
@@ -1875,7 +1911,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1924,9 +2197,152 @@
+@@ -1924,9 +2197,184 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -1949,18 +1985,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            tint.r, tint.g, tint.b, 0.0,
 +        ]);
 +
-+        // (`mask-origin` and `mask-clip` are not there in Servo's style engine: both are
-+        // at their initial value, the border box.)
-+        let area = self.border_rect;
++        // What is painted is the colour, in the box `background-clip` says, where the
++        // mask shows it: in the box `mask-clip` says for the layer. The one is within
++        // the other, so the smaller of the two is the box painted in. A layer's picture
++        // is placed in the box `mask-origin` says. (Of the boxes of SVG, `fill-box` is
++        // the content box here and `stroke-box` and `view-box` the border box;
++        // `no-clip` leaves the colour's own box.)
++        use style::values::specified::background::{BackgroundClip, BackgroundOrigin};
++        let box_of_colour = match b.background_clip.0.last() {
++            Some(BackgroundClip::ContentBox) => 2,
++            Some(BackgroundClip::PaddingBox) => 1,
++            _ => 0,
++        };
 +        let scale = builder.device_pixel_ratio.get();
 +        for (index, image, size) in layers {
++            let box_of_mask = match background::get_cyclic(&svg.mask_clip.0, index) {
++                BackgroundClip::ContentBox | BackgroundClip::FillBox => 2,
++                BackgroundClip::PaddingBox => 1,
++                _ => 0,
++            };
++            let (area, clip) = match box_of_colour.max(box_of_mask) {
++                2 => (
++                    *self.content_rect(),
++                    self.content_edge_clip(builder, state, false),
++                ),
++                1 => (
++                    *self.padding_rect(),
++                    self.padding_edge_clip(builder, state, false),
++                ),
++                _ => (self.border_rect, self.border_edge_clip(builder, state, false)),
++            };
++            let positioning_area = match background::get_cyclic(&svg.mask_origin.0, index) {
++                BackgroundOrigin::ContentBox | BackgroundOrigin::FillBox => *self.content_rect(),
++                BackgroundOrigin::PaddingBox => *self.padding_rect(),
++                BackgroundOrigin::BorderBox |
++                BackgroundOrigin::StrokeBox |
++                BackgroundOrigin::ViewBox => self.border_rect,
++            };
 +            let mut common = builder.common_properties(state, area, style);
-+            if let Some(clip_chain_id) = self.border_edge_clip(builder, state, false) {
++            if let Some(clip_chain_id) = clip {
 +                common.clip_chain_id = clip_chain_id;
 +            }
 +            let Some(layer) = background::place_layer(
 +                area,
-+                area,
++                positioning_area,
 +                common,
 +                NaturalSizes::from_width_and_height(size.width, size.height),
 +                background::LayerPlacement {
@@ -2028,7 +2096,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2255,8 +2671,17 @@
+@@ -2255,8 +2703,17 @@
              return;
          }
  
@@ -2048,7 +2116,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2421,7 +2846,10 @@
+@@ -2421,7 +2878,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -2284,7 +2352,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  });
                  Rc::new(new_vector)
              },
-@@ -218,6 +232,23 @@
+@@ -218,6 +232,28 @@
      /// for things like `overflow`. More clips may be created later during WebRender
      /// display list construction, but they are never added here.
      pub clip_store: StackingContextTreeClipStore,
@@ -2293,6 +2361,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// the scroll state (`LayoutThread::scroll_state_containers`).
 +    #[ignore_malloc_size_of = "small"]
 +    pub scroll_state_boxes: Vec<ScrollStateBox>,
++
++    /// (kweb) The elements with `scroll-initial-target: nearest`, in the order of the
++    /// tree: the boxes they are scrolled by begin scrolled to them.
++    #[ignore_malloc_size_of = "small"]
++    pub scroll_initial_targets: Vec<style::dom::OpaqueNode>,
 +}
 +
 +/// (kweb) See [`StackingContextTree::scroll_state_boxes`].
@@ -2308,15 +2381,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  impl StackingContextTree {
-@@ -284,6 +315,7 @@
+@@ -284,6 +320,8 @@
              root_stacking_context: StackingContext::root(root_scroll_node_id),
              paint_info,
              clip_store: Default::default(),
 +            scroll_state_boxes: vec![],
++            scroll_initial_targets: vec![],
          };
  
          let mut root_stacking_context = StackingContext::root(root_scroll_node_id);
-@@ -308,6 +340,134 @@
+@@ -308,6 +346,134 @@
          stacking_context_tree
      }
  
@@ -2451,7 +2525,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn push_reference_frame(
          &mut self,
          origin: LayoutPoint,
-@@ -337,6 +497,7 @@
+@@ -337,6 +503,7 @@
          clip_rect: LayoutRect,
          scroll_sensitivity: AxesScrollSensitivity,
          touch_action: TouchAction,
@@ -2459,7 +2533,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> ScrollTreeNodeId {
          self.paint_info.scroll_tree.add_scroll_tree_node(
              Some(parent_scroll_node_id),
-@@ -348,6 +509,8 @@
+@@ -348,6 +515,8 @@
                  touch_action,
                  offset: LayoutVector2D::zero(),
                  offset_changed: Cell::new(false),
@@ -2468,7 +2542,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              }),
          )
      }
-@@ -419,6 +582,8 @@
+@@ -419,6 +588,8 @@
      pub color: AbsoluteColor,
      pub style: TextDecorationStyle,
      pub thickness: TextDecorationThickness,
@@ -2477,7 +2551,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(Clone, Copy, Debug, Eq, MallocSizeOf, PartialEq)]
-@@ -814,6 +979,12 @@
+@@ -814,6 +985,12 @@
              &new_scroll_frame_size,
              containing_block.established_scroll_frame,
          );
@@ -2490,7 +2564,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let clip_id = with_style.build_clip_frame_if_necessary(
              stacking_context_tree,
-@@ -822,16 +993,36 @@
+@@ -822,16 +999,36 @@
              &containing_block.rect,
          );
  
@@ -2535,7 +2609,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let containing_block = if clip_id.is_some() || spatial_id.is_some() {
              if let Some(clip_id) = clip_id {
-@@ -885,6 +1076,40 @@
+@@ -885,6 +1082,40 @@
  }
  
  impl BoxFragmentWithStyle<'_> {
@@ -2576,7 +2650,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_stacking_context_tree_for_children(
          &self,
          stacking_context_tree: &mut StackingContextTree,
-@@ -893,6 +1118,9 @@
+@@ -893,6 +1124,9 @@
          stacking_context: &mut StackingContext,
          parent_info: &StackingContextParentInfo,
      ) {
@@ -2586,10 +2660,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.style();
          let establishes_containing_block_for_all_descendants =
              style.establishes_containing_block_for_all_descendants(self.base.flags);
-@@ -933,6 +1161,17 @@
+@@ -933,6 +1167,28 @@
              }
          }
  
++        // (kweb) `scroll-initial-target`.
++        if self.style().slow_clone_scroll_initial_target() ==
++            style::values::computed::ScrollInitialTarget::Nearest &&
++            let Some(tag) = self.base.tag &&
++            tag.pseudo_element_chain.is_empty() &&
++            !self.base.is_anonymous() &&
++            stacking_context_tree.scroll_initial_targets.last() != Some(&tag.node)
++        {
++            stacking_context_tree.scroll_initial_targets.push(tag.node);
++        }
++
 +        // (kweb) `@container scroll-state(scrollable: …)` asks how far what is in the
 +        // box is scrolled: by the box itself, and for the root element by the viewport.
 +        let root_scroll_node_id = stacking_context_tree.paint_info.root_scroll_node_id;
@@ -2604,7 +2689,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let new_perspective_node = self.build_perspective_frame_if_necessary(
              stacking_context_tree,
              containing_block,
-@@ -967,6 +1206,10 @@
+@@ -967,6 +1223,10 @@
          };
  
          let parent_info_for_children = parent_info.for_children(self, new_perspective_node);
@@ -2615,7 +2700,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for child in &self.children {
              child.build_stacking_context_tree(
                  stacking_context_tree,
-@@ -1181,6 +1424,18 @@
+@@ -1181,6 +1441,18 @@
              scroll_frame_rect,
              sensitivity,
              touch_action,
@@ -2634,7 +2719,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          Some(OverflowFrameData {
-@@ -1388,6 +1643,23 @@
+@@ -1388,6 +1660,23 @@
      ) -> Option<LayoutTransform> {
          let style = self.style();
          let list = &style.get_box().transform;
@@ -2658,7 +2743,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let length_rect = au_rect_to_length_rect(border_rect);
          // https://drafts.csswg.org/css-transforms-2/#individual-transforms
          let rotate = match style.get_rotate() {
-@@ -1416,10 +1688,6 @@
+@@ -1416,10 +1705,6 @@
          let transform_base = list
              .to_transform_3d_matrix(Some(&length_rect.to_untyped()))
              .ok()?;
@@ -2669,7 +2754,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let transform_origin = &style.get_box().transform_origin;
          let transform_origin_x = transform_origin
-@@ -1432,7 +1700,53 @@
+@@ -1432,7 +1717,53 @@
              .to_f32_px();
          let transform_origin_z = transform_origin.depth.px();
  
@@ -2971,6 +3056,267 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn repair_style(
          &mut self,
          context: &SharedStyleContext,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/hyphenation.rs b/servo-layout/flow/inline/hyphenation.rs
+--- a/servo-layout/flow/inline/hyphenation.rs
++++ b/servo-layout/flow/inline/hyphenation.rs
+@@ -0,0 +1,257 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Where a word may be broken with a hyphen, for `hyphens: auto`
++//! (<https://drafts.csswg.org/css-text-4/#valdef-hyphens-auto>).
++//!
++//! The places are found with the patterns of Liang's algorithm, as TeX has them, read
++//! from the pattern files of the system (`hyph_en_US.dic` and its like, the ones
++//! LibreOffice and other browsers read, in `/usr/share/hyphen`). A language that has
++//! no such file there is not hyphenated, which is what the standard asks for then: a
++//! word is broken by rules of its own language or not at all.
++//!
++//! Of the format of the files, the lines of patterns and the least numbers of letters
++//! before and after a hyphen are read. Patterns that change the spelling at the break
++//! (those with a `/`, as German had for "ck") are passed over. A file with two levels
++//! of patterns (`NEXTLEVEL`: the joints of compound words, then what is within their
++//! parts) is read as one set.
++
++use std::collections::HashMap;
++use std::path::PathBuf;
++use std::sync::{Arc, Mutex, OnceLock};
++
++/// The patterns of one language.
++pub(crate) struct Hyphenator {
++    /// The letters of a pattern, to the numbers between them: one more than letters.
++    patterns: HashMap<Box<str>, Box<[u8]>>,
++    /// The greatest number of characters in a pattern.
++    longest: usize,
++    /// The least number of letters before a hyphen and after it, as the file has them.
++    pub(crate) least_before: usize,
++    pub(crate) least_after: usize,
++    /// Words that were looked at, and where they may be broken.
++    seen: Mutex<HashMap<Box<str>, Arc<[usize]>>>,
++}
++
++/// Where the pattern files are looked for.
++const DIRECTORIES: &[&str] = &[
++    "/usr/share/hyphen",
++    "/usr/local/share/hyphen",
++    "/usr/share/myspell/dicts",
++    "/usr/share/hunspell",
++];
++
++impl Hyphenator {
++    /// The patterns for a language as a `lang` attribute names it ("en", "en-GB",
++    /// "de-CH-1996"), if there is a file for it. Read once and then kept.
++    pub(crate) fn for_language(language: &str) -> Option<Arc<Hyphenator>> {
++        static LOADED: OnceLock<Mutex<HashMap<String, Option<Arc<Hyphenator>>>>> = OnceLock::new();
++        let language = language.trim().to_ascii_lowercase();
++        if language.is_empty() ||
++            !language.chars().all(|character| character.is_ascii_alphanumeric() || character == '-')
++        {
++            return None;
++        }
++        let mut loaded = LOADED.get_or_init(Default::default).lock().ok()?;
++        if let Some(found) = loaded.get(&language) {
++            return found.clone();
++        }
++        let hyphenator = Self::file_for(&language)
++            .and_then(|path| std::fs::read(path).ok())
++            .and_then(|bytes| Self::parse(&bytes))
++            .map(Arc::new);
++        loaded.insert(language, hyphenator.clone());
++        hyphenator
++    }
++
++    /// The file for a language: the one of the language and its region ("en-gb" is
++    /// `hyph_en_GB.dic`), else one of the language in any region, the region the
++    /// language is named after first ("de" is `hyph_de_DE.dic`) and "en" as `en_US`.
++    fn file_for(language: &str) -> Option<PathBuf> {
++        let mut parts = language.split('-');
++        let primary = parts.next()?;
++        let region = parts.find(|part| part.len() == 2 && part.chars().all(|c| c.is_ascii_alphabetic()));
++        let mut names = Vec::new();
++        if let Some(region) = region {
++            names.push(format!("hyph_{primary}_{}.dic", region.to_ascii_uppercase()));
++        }
++        if primary == "en" {
++            names.push("hyph_en_US.dic".to_owned());
++        }
++        names.push(format!("hyph_{primary}_{}.dic", primary.to_ascii_uppercase()));
++        names.push(format!("hyph_{primary}.dic"));
++        for directory in DIRECTORIES {
++            for name in &names {
++                let path = PathBuf::from(directory).join(name);
++                if path.is_file() {
++                    return Some(path);
++                }
++            }
++        }
++        // Any region of the language.
++        let prefix = format!("hyph_{primary}_");
++        for directory in DIRECTORIES {
++            let Ok(entries) = std::fs::read_dir(directory) else {
++                continue;
++            };
++            let mut found: Vec<PathBuf> = entries
++                .filter_map(|entry| entry.ok())
++                .map(|entry| entry.path())
++                .filter(|path| {
++                    path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
++                        name.starts_with(&prefix) && name.ends_with(".dic")
++                    })
++                })
++                .collect();
++            found.sort();
++            if let Some(path) = found.into_iter().next() {
++                return Some(path);
++            }
++        }
++        None
++    }
++
++    pub(crate) fn parse(bytes: &[u8]) -> Option<Hyphenator> {
++        // The first line names the encoding. Files are UTF-8 these days; of the older
++        // ones Latin-1 is read, and the others are left.
++        let first_line_end = bytes.iter().position(|byte| *byte == b'\n')?;
++        let encoding = String::from_utf8_lossy(&bytes[..first_line_end])
++            .trim()
++            .to_ascii_uppercase();
++        let text: String = match encoding.as_str() {
++            "UTF-8" => String::from_utf8_lossy(&bytes[first_line_end + 1..]).into_owned(),
++            "ISO8859-1" | "ISO8859-15" => bytes[first_line_end + 1..]
++                .iter()
++                .map(|byte| *byte as char)
++                .collect(),
++            _ => return None,
++        };
++
++        let mut patterns = HashMap::new();
++        let mut longest = 0;
++        let (mut least_before, mut least_after) = (2, 2);
++        for line in text.lines() {
++            let line = line.trim();
++            if line.is_empty() || line.starts_with('%') || line.starts_with('#') {
++                continue;
++            }
++            if let Some(number) = line.strip_prefix("LEFTHYPHENMIN") {
++                least_before = number.trim().parse().unwrap_or(least_before);
++                continue;
++            }
++            if let Some(number) = line.strip_prefix("RIGHTHYPHENMIN") {
++                least_after = number.trim().parse().unwrap_or(least_after);
++                continue;
++            }
++            if line.chars().next().is_some_and(|c| c.is_ascii_uppercase()) &&
++                line.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == ' ')
++            {
++                // Another setting (`COMPOUNDLEFTHYPHENMIN`, `NEXTLEVEL`, `NOHYPHEN`).
++                continue;
++            }
++            if line.contains('/') {
++                continue;
++            }
++            let mut letters = String::new();
++            let mut numbers = vec![0u8];
++            for character in line.chars() {
++                match character.to_digit(10) {
++                    Some(digit) => *numbers.last_mut().unwrap() = digit as u8,
++                    None => {
++                        letters.extend(character.to_lowercase().take(1));
++                        numbers.push(0);
++                    },
++                }
++            }
++            longest = longest.max(letters.chars().count());
++            patterns.insert(letters.into_boxed_str(), numbers.into_boxed_slice());
++        }
++        if patterns.is_empty() {
++            return None;
++        }
++        Some(Hyphenator {
++            patterns,
++            longest,
++            least_before: least_before.max(1),
++            least_after: least_after.max(1),
++            seen: Default::default(),
++        })
++    }
++
++    /// Where `word` may be broken: the numbers of characters before each place, in
++    /// rising order, with at least `least_before` characters before a place and
++    /// `least_after` after it.
++    pub(crate) fn places(&self, word: &str, least_before: usize, least_after: usize) -> Vec<usize> {
++        let all = self.all_places(word);
++        let length = word.chars().count();
++        all.iter()
++            .copied()
++            .filter(|place| *place >= least_before && length - *place >= least_after)
++            .collect()
++    }
++
++    fn all_places(&self, word: &str) -> Arc<[usize]> {
++        if let Ok(seen) = self.seen.lock() &&
++            let Some(places) = seen.get(word)
++        {
++            return places.clone();
++        }
++
++        // The word in small letters between two dots, which stand for its ends in the
++        // patterns.
++        let mut characters = vec!['.'];
++        characters.extend(word.chars().map(|c| c.to_lowercase().next().unwrap_or(c)));
++        characters.push('.');
++        // The offsets of the characters in the string that is looked up.
++        let string: String = characters.iter().collect();
++        let mut offsets: Vec<usize> = string.char_indices().map(|(offset, _)| offset).collect();
++        offsets.push(string.len());
++
++        // The greatest number any pattern has for each place between two characters.
++        let mut levels = vec![0u8; characters.len() + 1];
++        for start in 0..characters.len() {
++            let end_limit = (start + self.longest).min(characters.len());
++            for end in start + 1..=end_limit {
++                let Some(numbers) = self.patterns.get(&string[offsets[start]..offsets[end]]) else {
++                    continue;
++                };
++                for (index, number) in numbers.iter().enumerate() {
++                    let level = &mut levels[start + index];
++                    *level = (*level).max(*number);
++                }
++            }
++        }
++        // `levels[i]` is the place before character `i` of the dotted word, which is
++        // the place after `i - 1` characters of the word. An odd number allows a break.
++        let places: Arc<[usize]> = (1..characters.len() - 2)
++            .filter(|place| levels[place + 1] % 2 == 1)
++            .collect();
++
++        if let Ok(mut seen) = self.seen.lock() {
++            if seen.len() > 20_000 {
++                seen.clear();
++            }
++            seen.insert(word.into(), places.clone());
++        }
++        places
++    }
++}
++
++#[cfg(test)]
++mod test {
++    use super::*;
++
++    #[test]
++    fn patterns_give_the_places() {
++        let hyphenator = Hyphenator::parse(
++            "UTF-8\nLEFTHYPHENMIN 2\nRIGHTHYPHENMIN 2\nhy3ph\nhe2n\nhen5at\n1na\nn2at\n1tio\n2io\n"
++                .as_bytes(),
++        )
++        .unwrap();
++        // hy-phen-ation, by the patterns above.
++        assert_eq!(hyphenator.places("hyphenation", 2, 2), vec![2, 6, 7]);
++        assert_eq!(hyphenator.places("Hyphenation", 3, 5), vec![6]);
++        assert!(hyphenator.places("at", 2, 2).is_empty());
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/line.rs b/servo-layout/flow/inline/line.rs
 --- a/servo-layout/flow/inline/line.rs
 +++ b/servo-layout/flow/inline/line.rs
@@ -3003,10 +3349,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  })),
                  content_rect,
              ));
-@@ -952,6 +958,170 @@
+@@ -952,6 +958,188 @@
      }
  }
  
++/// (kweb) A short piece of text that layout itself puts at the end of a line (a hyphen),
++/// shaped in the font of the text it follows.
++pub(super) fn shape_for_line_end(
++    info: &FontAndScriptInfo,
++    text: &str,
++) -> Option<Arc<ShapedTextSlice>> {
++    let options: ShapingOptions = info.into();
++    let shaped_text = info.font_info.font.shape_text(text, &options);
++    ShapedTextSlicer::new(shaped_text).slice_until_character_offset(
++        Utf32CodeUnits(text.chars().count() as u32),
++        TrailingWhiteSpace {
++            hangable: Utf32CodeUnits(0),
++            removable: Utf32CodeUnits(0),
++        },
++        false,
++    )
++}
++
 +/// (kweb) Cuts the content of a line short and ends it with an ellipsis, so that both fit
 +/// into `available`: for `text-overflow: ellipsis` on a line that is too long, and (with
 +/// `always`) for the last line `line-clamp` lets through, which gets its ellipsis also
@@ -3174,7 +3538,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub(super) struct TextRunLineItem {
      pub text_fragment_run_data: Arc<SharedTextRunData>,
      pub info: FontAndScriptInfo,
-@@ -1106,3 +1276,64 @@
+@@ -1106,3 +1294,64 @@
          }
      }
  }
@@ -3242,7 +3606,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/mod.rs b/servo-layout/flow/inline/mod.rs
 --- a/servo-layout/flow/inline/mod.rs
 +++ b/servo-layout/flow/inline/mod.rs
-@@ -73,7 +73,7 @@
+@@ -70,10 +70,11 @@
+ 
+ pub mod construct;
+ mod full_width;
++mod hyphenation;
  pub mod inline_box;
  pub mod line;
  mod line_breaker;
@@ -3251,7 +3619,77 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  mod shaping_queue;
  mod small_kana;
  pub mod text_run;
-@@ -1052,6 +1052,26 @@
+@@ -484,6 +485,10 @@
+     /// currently inside of.
+     cloneable_inline_box_pbm_size: LogicalSides1D<Au>,
+ 
++    /// (kweb) The hyphen that this line shows if it ends as it is now: what was put on
++    /// it last ends within a word, where the word may be broken with a hyphen.
++    hyphen_at_end: Option<Arc<ShapedTextSlice>>,
++
+     /// The inline size of any trailing hangable white space in this line.
+     trailing_hangable_white_space: Au,
+ 
+@@ -504,6 +509,7 @@
+             for_block_level: false,
+             caret_placeholder: None,
+             cloneable_inline_box_pbm_size: Default::default(),
++            hyphen_at_end: None,
+             trailing_hangable_white_space: Au::zero(),
+             trailing_removable_white_space: Au::zero(),
+         }
+@@ -514,6 +520,23 @@
+         let _ = self.placement_among_floats.set(new_placement);
+     }
+ 
++    /// (kweb) <https://drafts.csswg.org/css-text-4/#hyphenation>: a line that ends
++    /// within a word, at a soft hyphen or where `hyphens: auto` broke the word, shows
++    /// a hyphen: the one `hyphenate-character` names. It goes with the text it follows.
++    fn show_hyphen_at_end(&mut self) {
++        let Some(hyphen) = self.hyphen_at_end.take() else {
++            return;
++        };
++        let Some(text) = self.line_items.iter_mut().rev().find_map(|item| match item {
++            LineItem::TextRun(_, text) if !text.text.is_empty() => Some(text),
++            _ => None,
++        }) else {
++            return;
++        };
++        self.inline_position += hyphen.total_advance();
++        text.text.push(hyphen);
++    }
++
+     /// Trim the trailing removable white space in this line, returning the amount of
+     /// white space that hangs.
+     ///
+@@ -812,6 +835,10 @@
+     /// The LineItems for the segment under construction
+     line_items: Vec<LineItem>,
+ 
++    /// (kweb) The hyphen for a line that ends with this segment: its last text ends
++    /// within a word, where the word may be broken with a hyphen.
++    hyphen_at_end: Option<Arc<ShapedTextSlice>>,
++
+     /// Whether any active linebox has added a glyph or atomic element to this line
+     /// segment, which indicates that the next run that exceeds the line length can cause
+     /// a line break.
+@@ -838,6 +865,7 @@
+                 size_for_baseline_positioning: BaselineRelativeSize::zero(),
+             },
+             line_items: Vec::new(),
++            hyphen_at_end: None,
+             has_content: false,
+             trailing_hangable_white_space: Au::zero(),
+             trailing_removable_white_space: Au::zero(),
+@@ -848,6 +876,7 @@
+     /// Reset this segment after its contents have been committed to a line.
+     fn reset(&mut self) {
+         assert!(self.line_items.is_empty()); // Preserve allocated memory.
++        self.hyphen_at_end = None;
+         self.inline_size = Au::zero();
+         self.max_block_size = LineBlockSizes::zero();
+         self.has_content = false;
+@@ -1052,6 +1081,30 @@
      /// is encountered.
      pub have_deferred_soft_wrap_opportunity: bool,
  
@@ -3267,6 +3705,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// are broken as if the box were only this wide. See
 +    /// [`InlineFormattingContext::narrowing_for_wrap_style`].
 +    narrowed: Option<(usize, Au)>,
++    /// (kweb) The hyphens shaped in this layout, by font and by what
++    /// `hyphenate-character` says: `hyphens: auto` asks for one at every place a word
++    /// may be broken at.
++    shaped_hyphens: Vec<(usize, Box<str>, Arc<ShapedTextSlice>)>,
 +    /// (kweb) How long the last line that was finished is.
 +    last_line_inline_size: Au,
 +    /// (kweb) Whether the line being finished is the last there is.
@@ -3278,7 +3720,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether or not the layout of this InlineFormattingContext depends on the block size
      /// of its container for the purposes of flexbox layout.
      depends_on_block_constraints: bool,
-@@ -1230,10 +1250,12 @@
+@@ -1230,10 +1283,12 @@
  
          // Finally we finish the line itself and convert all of the LineItems into
          // fragments.
@@ -3291,7 +3733,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Finish layout of all inline boxes for the current line. This will gather all
-@@ -1244,6 +1266,35 @@
+@@ -1244,6 +1299,41 @@
          last_line_or_forced_line_break: bool,
          for_block_level: bool,
      ) {
@@ -3305,6 +3747,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            self.current_line.for_block_level = for_block_level;
 +            self.current_line.cloneable_inline_box_pbm_size = cloneable_inline_box_pbm_size;
 +            return;
++        }
++        // (kweb) A line that a soft wrap ends within a word shows a hyphen.
++        if last_line_or_forced_line_break {
++            self.current_line.hyphen_at_end = None;
++        } else {
++            self.current_line.show_hyphen_at_end();
 +        }
 +        if counts {
 +            let last_let_through = !self.finishing_last_line &&
@@ -3327,7 +3775,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let hanging_white_space = self
              .current_line
              .trim_trailing_white_space_and_calculate_hanging(
-@@ -1658,6 +1709,17 @@
+@@ -1658,6 +1748,17 @@
                  block: MAX_AU,
              }
          };
@@ -3345,7 +3793,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let inline_would_overflow = potential_line_size.inline > available_line_space.inline;
          let block_would_overflow = potential_line_size.block > available_line_space.block;
-@@ -1687,7 +1749,7 @@
+@@ -1687,7 +1788,7 @@
  
          // If the potential line is larger than the containing block we do not even need to consider
          // floats. We definitely have to do a linebreak.
@@ -3354,7 +3802,92 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              return true;
          }
  
-@@ -2286,6 +2348,179 @@
+@@ -1818,6 +1919,14 @@
+             block_contribution.max_assign(&font_block_conribution);
+         }
+ 
++        // (kweb) Before the slice goes into the segment: its hyphen, if it ends where
++        // its word may be broken.
++        let hyphen = if slice.ends_at_hyphenation_point() {
++            self.hyphen_for(info)
++        } else {
++            None
++        };
++
+         let mut segment_flags = SegmentContentFlags::empty();
+         if slice.has_non_hangable_non_removable_content() {
+             segment_flags.insert(SegmentContentFlags::IncorporateTrailingWhiteSpace);
+@@ -1846,6 +1955,36 @@
+                 is_empty_for_text_cursor: false,
+             },
+         ));
++        self.current_line_segment.hyphen_at_end = hyphen;
++    }
++
++    /// (kweb) <https://drafts.csswg.org/css-text-4/#hyphenate-character>: the hyphen
++    /// for a line that ends within a word, in the font of the word: the string the
++    /// property names, or else the hyphen of Unicode (U+2010) if the font has it and
++    /// the hyphen-minus of the keyboard if not.
++    fn hyphen_for(&mut self, info: &FontAndScriptInfo) -> Option<Arc<ShapedTextSlice>> {
++        use style::values::computed::HyphenateCharacter;
++        let font = &info.font_info.font;
++        let style = self.current_inline_container_state().style.clone();
++        let string: &str = match &style.get_inherited_text().hyphenate_character {
++            HyphenateCharacter::String(string) => string,
++            HyphenateCharacter::Auto if font.glyph_index('\u{2010}').is_some() => "\u{2010}",
++            HyphenateCharacter::Auto => "-",
++        };
++        if string.is_empty() {
++            return None;
++        }
++        let key = Arc::as_ptr(font) as *const () as usize;
++        if let Some((_, _, hyphen)) = self
++            .shaped_hyphens
++            .iter()
++            .find(|(font, shaped, _)| *font == key && &**shaped == string)
++        {
++            return Some(hyphen.clone());
++        }
++        let hyphen = line::shape_for_line_end(info, string)?;
++        self.shaped_hyphens.push((key, string.into(), hyphen.clone()));
++        Some(hyphen)
+     }
+ 
+     /// If the current line is empty and this [`InlineFormattingContext`] has a selection, push an
+@@ -1942,6 +2081,9 @@
+             .max_assign(block_sizes_of_content);
+ 
+         self.current_line_segment.inline_size += inline_size;
++        // (kweb) What follows a place to hyphenate at in the same segment takes the
++        // place away: no line ends there.
++        self.current_line_segment.hyphen_at_end = None;
+ 
+         // Propagate the whitespace setting to the current nesting level.
+         self.current_inline_container_state().has_content.set(true);
+@@ -1978,7 +2120,13 @@
+     }
+ 
+     fn unbreakable_segment_fits_on_line(&mut self) -> bool {
+-        !self.new_potential_line_size_causes_line_break(&self.hypothetical_line_size())
++        // (kweb) A segment that ends within a word is on the line with its hyphen, if
++        // the line ends there: it fits if the hyphen fits too.
++        let mut size = self.hypothetical_line_size();
++        if let Some(hyphen) = &self.current_line_segment.hyphen_at_end {
++            size.inline += hyphen.total_advance();
++        }
++        !self.new_potential_line_size_causes_line_break(&size)
+     }
+ 
+     /// After a line break triggered by a soft wrap opportunity, any trailing opening
+@@ -2107,6 +2255,7 @@
+         self.current_line.line_items.append(&mut segment_items);
+         self.current_line_segment.line_items = segment_items;
+         self.current_line.has_content |= self.current_line_segment.has_content;
++        self.current_line.hyphen_at_end = self.current_line_segment.hyphen_at_end.take();
+ 
+         self.current_line_segment.reset();
+     }
+@@ -2286,6 +2435,179 @@
          collapsible_with_parent_start_margin: CollapsibleWithParentStartMargin,
          ignore_block_margins_for_stretch: LogicalSides1D<bool>,
      ) -> IndependentFormattingContextLayoutResult {
@@ -3534,7 +4067,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Clear any cached inline fragments from previous layouts.
          for inline_box in self.inline_boxes.iter() {
              inline_box.borrow().base.clear_fragments();
-@@ -2330,6 +2565,19 @@
+@@ -2330,6 +2652,20 @@
              caret_placeholder: None,
              deferred_br_clear: Clear::None,
              have_deferred_soft_wrap_opportunity: false,
@@ -3544,6 +4077,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            },
 +            lines_done: 0,
 +            narrowed,
++            shaped_hyphens: Vec::new(),
 +            last_line_inline_size: Au::zero(),
 +            finishing_last_line: false,
 +            ellipsis_for_overflow: matches!(
@@ -3554,7 +4088,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              depends_on_block_constraints: false,
              white_space_collapse: style_text.white_space_collapse,
              text_wrap_mode: style_text.text_wrap_mode,
-@@ -2377,18 +2625,23 @@
+@@ -2377,18 +2713,23 @@
          }
  
          layout.finish_last_line();
@@ -3587,7 +4121,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      pub(crate) fn subtree_size(&self) -> usize {
-@@ -2595,8 +2848,13 @@
+@@ -2595,8 +2936,13 @@
          parent_container: Option<&InlineContainerState>,
          default_font: Option<FontRef>,
      ) -> Self {
@@ -3601,7 +4135,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              .map(|font| font.metrics().clone())
              .unwrap_or_else(FontMetrics::empty);
          let mut baseline_offset = Au::zero();
-@@ -2739,9 +2997,61 @@
+@@ -2739,9 +3085,61 @@
              &self.font_metrics,
              &self.font_metrics,
          );
@@ -3664,6 +4198,239 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  AlignmentBaseline::TextTop => {
                      child_block_size.size_for_baseline_positioning.ascent - self.font_metrics.ascent
                  },
+@@ -3276,6 +3674,17 @@
+                 self.commit_pending_whitespace();
+                 self.add_inline_size(advance - removable_advance - hangable_advance);
+             }
++            // (kweb) A part of a word is on a line of its own with a hyphen after it:
++            // the least width of the text has room for it. (Measured as the font's
++            // hyphen-minus, whatever `hyphenate-character` says.)
++            if can_wrap && run.ends_at_hyphenation_point() && run_index + 1 != segment.runs.len() {
++                let font = &segment.info.font_info.font;
++                if let Some(glyph) = font.glyph_index('-') {
++                    let hyphen = Au::from_f64_px(font.glyph_h_advance(glyph));
++                    let with_hyphen = self.current_line.min_content + hyphen;
++                    self.paragraph.min_content.max_assign(with_hyphen);
++                }
++            }
+ 
+             self.pending_whitespace.min_content += hangable_advance;
+             if hangable_characters_count_for_max_content {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/shaping_queue.rs b/servo-layout/flow/inline/shaping_queue.rs
+--- a/servo-layout/flow/inline/shaping_queue.rs
++++ b/servo-layout/flow/inline/shaping_queue.rs
+@@ -9,6 +9,7 @@
+ use icu_properties::props::{EnumeratedProperty, GeneralCategory, LineBreak};
+ use icu_segmenter::options::LineBreakOptions;
+ use servo_base::text::{AssumeUnder4GB, Utf8CodeUnits, Utf32CodeUnits};
++use style::computed_values::hyphens::T as Hyphens;
+ use style::computed_values::text_wrap_mode::T as TextWrapMode;
+ use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
+ use style::computed_values::word_break::T as WordBreak;
+@@ -96,29 +97,64 @@
+         let linebreaks = self
+             .line_breaker
+             .advance_to_linebreaks_in_range(segment.byte_range.clone());
++        // (kweb) `hyphens`: with `none` a soft hyphen is no place to break a line at;
++        // with `auto` the places within words that the language's patterns give are
++        // places to break at too. A slice that ends at such a place, or after a soft
++        // hyphen, is marked: a line that ends with it shows a hyphen.
++        let hyphens = text_style.hyphens;
++        let places_in_words = if hyphens == Hyphens::Auto {
++            hyphenation_points(self.text, &range, parent_style)
++        } else {
++            Vec::new()
++        };
++        let merged_linebreaks: Vec<Utf8CodeUnits>;
++        let linebreaks: &[Utf8CodeUnits] = if places_in_words.is_empty() {
++            linebreaks
++        } else {
++            let mut all = linebreaks.to_vec();
++            all.extend(places_in_words.iter().copied());
++            all.sort();
++            all.dedup();
++            merged_linebreaks = all;
++            &merged_linebreaks
++        };
++        let after_soft_hyphen = |index: Utf8CodeUnits| {
++            self.text[..index.0 as usize].ends_with('\u{ad}')
++        };
+         let linebreak_iter = linebreaks.iter().chain(std::iter::once(&range.end));
+ 
+         let mut current_character_offset =
+             segment.character_range.start - self.character_offset_origin;
+ 
+         let mut slices = Vec::with_capacity(linebreaks.len());
+-        let mut maybe_push_slice_and_update_character_offset = |slice_text: &str| {
+-            current_character_offset += Utf32CodeUnits::length_of(AssumeUnder4GB, slice_text);
+-            let (trailing_white_space, all_white_space) =
+-                trailing_white_space_of(slice_text, parent_style);
+-            if let Some(slice) = self.slicer.slice_until_character_offset(
+-                current_character_offset,
+-                trailing_white_space,
+-                all_white_space,
+-            ) {
+-                slices.push(slice);
+-            }
+-        };
++        let mut maybe_push_slice_and_update_character_offset =
++            |slice_text: &str, at_hyphenation_point: bool| {
++                current_character_offset += Utf32CodeUnits::length_of(AssumeUnder4GB, slice_text);
++                let (trailing_white_space, all_white_space) =
++                    trailing_white_space_of(slice_text, parent_style);
++                let slice = if at_hyphenation_point {
++                    self.slicer.slice_until_hyphenation_point(
++                        current_character_offset,
++                        trailing_white_space,
++                        all_white_space,
++                    )
++                } else {
++                    self.slicer.slice_until_character_offset(
++                        current_character_offset,
++                        trailing_white_space,
++                        all_white_space,
++                    )
++                };
++                if let Some(slice) = slice {
++                    slices.push(slice);
++                }
++            };
+ 
+         let mut last_slice_end = segment.byte_range.start;
+         for break_index in linebreak_iter {
+             if *break_index == segment.byte_range.start &&
+-                !line_break_ignored_for_keep_all(self.text, text_style, *break_index)
++                !line_break_ignored_for_keep_all(self.text, text_style, *break_index) &&
++                !(hyphens == Hyphens::None && after_soft_hyphen(*break_index))
+             {
+                 break_at_start = true;
+                 continue;
+@@ -130,10 +166,20 @@
+             // is done here, but not in the case that the line break is the last one for this
+             // segment (in order to push the rest of the text).
+             if *break_index != segment.byte_range.end &&
+-                line_break_ignored_for_keep_all(self.text, text_style, *break_index)
++                line_break_ignored_for_keep_all(self.text, text_style, *break_index) &&
++                places_in_words.binary_search(break_index).is_err()
++            {
++                continue;
++            }
++            if *break_index != segment.byte_range.end &&
++                hyphens == Hyphens::None &&
++                after_soft_hyphen(*break_index)
+             {
+                 continue;
+             }
++            let at_hyphenation_point = hyphens != Hyphens::None &&
++                (after_soft_hyphen(*break_index) ||
++                    places_in_words.binary_search(break_index).is_ok());
+ 
+             last_slice_end = *break_index;
+             if slice.is_empty() {
+@@ -142,10 +188,17 @@
+ 
+             let full_slice_text = &self.text[Utf8CodeUnits::to_usize_range(&slice)];
+             if text_style.white_space_collapse != WhiteSpaceCollapse::BreakSpaces {
+-                maybe_push_slice_and_update_character_offset(full_slice_text)
++                maybe_push_slice_and_update_character_offset(full_slice_text, at_hyphenation_point)
+             } else {
+-                for slice_text in full_slice_text.split_inclusive(breaks_for_break_spaces) {
+-                    maybe_push_slice_and_update_character_offset(slice_text)
++                let mut parts = full_slice_text
++                    .split_inclusive(breaks_for_break_spaces)
++                    .peekable();
++                while let Some(slice_text) = parts.next() {
++                    let last = parts.peek().is_none();
++                    maybe_push_slice_and_update_character_offset(
++                        slice_text,
++                        at_hyphenation_point && last,
++                    )
+                 }
+             }
+         }
+@@ -164,6 +217,82 @@
+     }
+ }
+ 
++/// (kweb) <https://drafts.csswg.org/css-text-4/#valdef-hyphens-auto>: the places within
++/// the words of a stretch of text where a word may be broken with a hyphen, as offsets
++/// into `text`, in rising order.
++///
++/// A word is a run of letters; one that has a soft hyphen is left to its soft hyphens.
++/// `hyphenate-limit-chars` says how long a word must be (five characters, unless it
++/// says another number) and how many characters are before and after a hyphen at least
++/// (what the language's patterns are made for, two or three, unless it says).
++fn hyphenation_points(
++    text: &str,
++    range: &Range<Utf8CodeUnits>,
++    style: &ComputedValues,
++) -> Vec<Utf8CodeUnits> {
++    use style::values::generics::NumberOrAuto;
++
++    use crate::flow::inline::hyphenation::Hyphenator;
++
++    let language = &style.get_font()._x_lang.0;
++    let Some(hyphenator) = Hyphenator::for_language(language) else {
++        return Vec::new();
++    };
++    let limits = style.slow_clone_hyphenate_limit_chars();
++    let number = |value: &NumberOrAuto<i32>, auto: usize| match value {
++        NumberOrAuto::Number(number) => (*number).max(1) as usize,
++        NumberOrAuto::Auto => auto,
++    };
++    let least_length = number(&limits.total_word_length, 5);
++    let least_before = number(&limits.pre_hyphen_length, hyphenator.least_before);
++    let least_after = number(&limits.post_hyphen_length, hyphenator.least_after);
++
++    let start = range.start.0 as usize;
++    let stretch = &text[Utf8CodeUnits::to_usize_range(range)];
++    let is_of_a_word = |character: char| character.is_alphabetic() || character == '\u{ad}';
++    // A word that goes on beyond the stretch (in another font, say) is left whole.
++    let goes_on_before = text[..start].chars().next_back().is_some_and(is_of_a_word);
++    let goes_on_after = text[start + stretch.len()..]
++        .chars()
++        .next()
++        .is_some_and(is_of_a_word);
++
++    let mut places = Vec::new();
++    let mut offset = 0;
++    while offset < stretch.len() {
++        let rest = &stretch[offset..];
++        let Some(word_start) = rest.find(is_of_a_word) else {
++            break;
++        };
++        let word_length = rest[word_start..]
++            .find(|character| !is_of_a_word(character))
++            .unwrap_or(rest.len() - word_start);
++        let word = &rest[word_start..word_start + word_length];
++        let word_offset = offset + word_start;
++        offset = word_offset + word_length;
++
++        if (word_offset == 0 && goes_on_before) ||
++            (offset == stretch.len() && goes_on_after) ||
++            word.contains('\u{ad}') ||
++            word.chars().count() < least_length
++        {
++            continue;
++        }
++        let breaks = hyphenator.places(word, least_before, least_after);
++        if breaks.is_empty() {
++            continue;
++        }
++        let mut breaks = breaks.into_iter().peekable();
++        for (count, (byte_offset, _)) in word.char_indices().enumerate() {
++            if breaks.peek() == Some(&count) {
++                breaks.next();
++                places.push(Utf8CodeUnits((start + word_offset + byte_offset) as u32));
++            }
++        }
++    }
++    places
++}
++
+ fn line_break_ignored_for_keep_all(
+     text: &str,
+     text_style: &InheritedText,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/mod.rs b/servo-layout/flow/mod.rs
 --- a/servo-layout/flow/mod.rs
 +++ b/servo-layout/flow/mod.rs
@@ -5244,7 +6011,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Accessibility node bounds are relative to the viewport origin, so a renderer scroll
          // makes every one of them stale without any reflow occurring. Requesting an accessibility
          // update schedules a rendering update and prevents that update's reflow from being skipped,
-@@ -795,6 +902,94 @@
+@@ -795,6 +902,102 @@
          self.need_new_display_list.set(true);
      }
  
@@ -5258,6 +6025,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +
 +    fn anchors_scrolled(&self) -> bool {
 +        self.anchors_scrolled.get()
++    }
++
++    fn scroll_initial_targets(&self) -> Vec<OpaqueNode> {
++        self.stacking_context_tree
++            .borrow()
++            .as_ref()
++            .map(|tree| tree.scroll_initial_targets.clone())
++            .unwrap_or_default()
 +    }
 +
 +    fn scroll_state_containers(&self) -> Vec<layout_api::ScrollStateContainer> {
@@ -5339,7 +6114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// <https://drafts.css-houdini.org/css-properties-values-api-1/#the-registerproperty-function>
      fn stylist_mut(&mut self) -> &mut Stylist {
          &mut self.stylist
-@@ -904,6 +1099,14 @@
+@@ -904,6 +1107,14 @@
              device_has_changed: false,
              need_containing_block_calculation: Cell::new(false),
              need_new_display_list: Cell::new(false),
@@ -5354,7 +6129,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              need_new_stacking_context_tree: Cell::new(false),
              box_tree: Default::default(),
              fragment_tree: Default::default(),
-@@ -913,6 +1116,13 @@
+@@ -913,6 +1124,13 @@
              resolved_images_cache: Default::default(),
              debug: opts::get().debug.clone(),
              previously_highlighted_dom_node: Cell::new(None),
@@ -5368,7 +6143,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              paint_timing_handler: Default::default(),
              pending_container_timing_records: Default::default(),
              user_stylesheets: config.user_stylesheets,
-@@ -937,7 +1147,8 @@
+@@ -937,7 +1155,8 @@
              stylist: &self.stylist,
              options: GLOBAL_STYLE_DATA.options.clone(),
              guards,
@@ -5378,7 +6153,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
-@@ -1146,11 +1357,36 @@
+@@ -1146,11 +1365,36 @@
                  accessibility_damage.as_mut(),
              );
  
@@ -5419,7 +6194,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          if self.handle_update_scroll_node_request(&reflow_request) {
              reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
-@@ -1187,6 +1423,8 @@
+@@ -1187,6 +1431,8 @@
              .unwrap_or_default();
  
          Some(ReflowResult {
@@ -5428,7 +6203,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              reflow_phases_run,
              pending_images,
              pending_rasterization_images,
-@@ -1203,6 +1441,48 @@
+@@ -1203,6 +1449,48 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -5477,7 +6252,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
-@@ -1245,6 +1525,33 @@
+@@ -1245,6 +1533,33 @@
              self.have_added_user_agent_stylesheets = true;
          }
  
@@ -5511,7 +6286,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if reflow_request.stylesheets_changed() {
              self.stylist
                  .force_stylesheet_origins_dirty(Origin::Author.into());
-@@ -1326,12 +1633,48 @@
+@@ -1326,12 +1641,48 @@
              .invalidation_set
              .process_style(dangerous_root_element, Some(&snapshot_map));
  
@@ -5560,7 +6335,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let layout_context = LayoutContext {
              style_context: self.build_shared_style_context(
                  guards,
-@@ -1351,6 +1694,12 @@
+@@ -1351,6 +1702,12 @@
              parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
              parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
              device_size: reflow_request.viewport_details.device_size.cast_unit(),
@@ -5573,7 +6348,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let restyle = reflow_request
-@@ -1387,7 +1736,8 @@
+@@ -1387,7 +1744,8 @@
          }
  
          let root_node = root_element.as_node();
@@ -5583,7 +6358,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              LayoutDamage::Relayout
          } else {
              LayoutDamage::empty()
-@@ -1415,6 +1765,27 @@
+@@ -1415,6 +1773,27 @@
              }
          };
  
@@ -5611,7 +6386,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if damage.contains(LayoutDamage::RebuildStackingContextTree) {
              self.need_new_stacking_context_tree.set(true);
          }
-@@ -1643,6 +2014,7 @@
+@@ -1643,6 +2022,7 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
@@ -5619,7 +6394,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
-@@ -1713,6 +2085,15 @@
+@@ -1713,6 +2093,15 @@
                  external_scroll_id,
              );
  
@@ -5635,7 +6410,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -1854,6 +2235,7 @@
+@@ -1854,6 +2243,7 @@
                  let user_agent_stylesheets = vec![
                      parse_ua_stylesheet(shared_lock, "user-agent.css", USER_AGENT_CSS),
                      parse_ua_stylesheet(shared_lock, "servo.css", SERVO_CSS),
@@ -5643,7 +6418,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      parse_ua_stylesheet(
                          shared_lock,
                          "presentational-hints.css",
-@@ -1951,7 +2333,7 @@
+@@ -1951,7 +2341,7 @@
          _vertical: bool,
          font: &Font,
          base_size: CSSPixelLength,
@@ -5652,7 +6427,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> FontMetrics {
          let font_context = &self.0;
          let font_group = self
-@@ -1991,17 +2373,40 @@
+@@ -1991,17 +2381,40 @@
              })
              .map(CSSPixelLength::from);
  
@@ -10313,7 +11088,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  :root {
    color: CanvasText;
  }
-@@ -441,13 +444,13 @@
+@@ -332,6 +335,25 @@
+   content: "✔";
+ }
+ 
++/* (kweb) `accent-color`: the parts that are of that colour when it names one. */
++input[type="checkbox"]:checked:not(:disabled),
++input[type="checkbox"]:indeterminate:not(:disabled),
++input[type="radio"]:checked:not(:disabled)::after,
++input[type="range"]:not(:disabled)::slider-fill,
++input[type="range"]:not(:disabled)::slider-thumb,
++progress::-moz-progress-bar {
++  -servo-accent: fill;
++}
++
++input[type="checkbox"]:checked:not(:disabled)::before,
++input[type="checkbox"]:indeterminate:not(:disabled)::before {
++  -servo-accent: contrast;
++}
++
++input[type="radio"]:checked:not(:disabled)::before {
++  -servo-accent: border;
++}
++
+ input[type="checkbox"]:indeterminate::before {
+   content: "—";
+ }
+@@ -441,13 +463,13 @@
  }
  
  /*
@@ -10333,7 +11134,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
  *|*::-servo-anonymous-box {
    unicode-bidi: inherit;
-@@ -564,3 +567,79 @@
+@@ -564,3 +586,79 @@
  *::selection {
    background: rgba(176, 214, 255, 1.0);
  }

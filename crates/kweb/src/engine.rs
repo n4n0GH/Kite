@@ -196,6 +196,10 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // Firefox) and `text-box-trim`, `text-box-edge`: kweb's line layout.
     stylo_static_prefs::set_pref!("layout.css.dominant-baseline.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.text-box.enabled", true);
+    // `hyphens`, `hyphenate-character`, `hyphenate-limit-chars`: a line that ends at a
+    // soft hyphen shows a hyphen, and `auto` breaks words by the patterns of their
+    // language, where the system has them.
+    stylo_static_prefs::set_pref!("layout.css.hyphens.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.starting-style-at-rules.enabled", true);
 

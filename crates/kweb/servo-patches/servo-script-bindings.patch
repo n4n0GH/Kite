@@ -1281,6 +1281,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  // (kweb) https://drafts.css-houdini.org/css-typed-om-1/#dom-elementcssinlinestyle-attributestylemap
 +  [SameObject] readonly attribute StylePropertyMap attributeStyleMap;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EventHandler.webidl b/servo-script-bindings/webidls/EventHandler.webidl
+--- a/servo-script-bindings/webidls/EventHandler.webidl
++++ b/servo-script-bindings/webidls/EventHandler.webidl
+@@ -86,6 +86,9 @@
+            attribute EventHandler onresize;
+            attribute EventHandler onscroll;
+            attribute EventHandler onscrollend;
++           // (kweb) https://drafts.csswg.org/css-scroll-snap-2/#snap-events
++           attribute EventHandler onscrollsnapchange;
++           attribute EventHandler onscrollsnapchanging;
+            attribute EventHandler onsecuritypolicyviolation;
+            attribute EventHandler onseeked;
+            attribute EventHandler onseeking;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FontFaceSet.webidl b/servo-script-bindings/webidls/FontFaceSet.webidl
 --- a/servo-script-bindings/webidls/FontFaceSet.webidl
 +++ b/servo-script-bindings/webidls/FontFaceSet.webidl
@@ -2028,6 +2041,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Throws] constructor(optional ScrollTimelineOptions options = {});
 +  readonly attribute Element? source;
 +  readonly attribute ScrollAxis axis;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SnapEvent.webidl b/servo-script-bindings/webidls/SnapEvent.webidl
+--- a/servo-script-bindings/webidls/SnapEvent.webidl
++++ b/servo-script-bindings/webidls/SnapEvent.webidl
+@@ -0,0 +1,16 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://drafts.csswg.org/css-scroll-snap-2/#snapevent-interface
++[Exposed=Window]
++interface SnapEvent : Event {
++  constructor(DOMString type, optional SnapEventInit eventInitDict = {});
++  readonly attribute Node? snapTargetBlock;
++  readonly attribute Node? snapTargetInline;
++};
++
++dictionary SnapEventInit : EventInit {
++  Node? snapTargetBlock = null;
++  Node? snapTargetInline = null;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SourceBufferList.webidl b/servo-script-bindings/webidls/SourceBufferList.webidl
 --- a/servo-script-bindings/webidls/SourceBufferList.webidl
