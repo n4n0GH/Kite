@@ -688,6 +688,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        Some(Length::new(size.to_f32_px()))
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/construct_modern.rs b/servo-layout/construct_modern.rs
+--- a/servo-layout/construct_modern.rs
++++ b/servo-layout/construct_modern.rs
+@@ -96,6 +96,7 @@
+                         true,  /* has_first_formatted_line */
+                         false, /* is_single_line_text_box */
+                         builder.info.style.to_bidi_level(),
++                        None, /* style_of_first_line */
+                     )
+                     .expect("Did not expect document white space only text runs");
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/context.rs b/servo-layout/context.rs
 --- a/servo-layout/context.rs
 +++ b/servo-layout/context.rs
@@ -1908,7 +1919,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// A tuple composed of the number of real WebRender stacking contexts pushed
      /// and the previous `Self::current_reference_frame_scroll_node_id` value of
      /// the `DisplayListBuilder` when a stacking context was visited (or `None` if
-@@ -1187,7 +1394,7 @@
+@@ -1024,8 +1231,25 @@
+         Fragment::build_display_list_for_text_fragment(fragment, self, state, &line_box_rect);
+     }
+ 
+-    fn visit_positioning(&mut self, _state: &TraversalState, fragment: &Arc<PositioningFragment>) {
++    fn visit_positioning(&mut self, state: &TraversalState, fragment: &Arc<PositioningFragment>) {
+         fragment.base.visit_fragment(self);
++
++        // (kweb) `::first-line`: the background colour of a first line with a style of
++        // its own, behind the line's text.
++        let Some(area) = fragment.first_line_area else {
++            return;
++        };
++        let style = fragment.style.borrow();
++        if style.get_inherited_box().visibility != Visibility::Visible {
++            return;
++        }
++        let color = style.resolve_color(&style.get_background().background_color);
++        if color.alpha > 0.0 {
++            let origin = state.origin.to_vector() + fragment.base.rect().origin.to_vector();
++            let area = area.translate(origin).to_webrender();
++            let common = self.common_properties(state, area, &style);
++            self.wr().push_rect(&common, area, rgba(color));
++        }
+     }
+ 
+     /// This is an implementation of step 3 from:
+@@ -1187,7 +1411,7 @@
          }
  
          let parent_style = fragment.style();
@@ -1917,7 +1955,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Gecko gets the text bounding box based on the ink overflow bounds. Since
          // we don't need to calculate this yet (as we do not implement `contain:
          // paint`), we just need to make sure these boundaries are big enough to
-@@ -1199,6 +1406,21 @@
+@@ -1199,6 +1423,21 @@
              .to_webrender();
          let common = builder.common_properties(state, glyph_bounds, &parent_style);
  
@@ -1939,7 +1977,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
          // back).
          let shadows = &parent_style.get_inherited_text().text_shadow;
-@@ -1244,6 +1466,71 @@
+@@ -1244,6 +1483,71 @@
              None,
          );
  
@@ -2011,7 +2049,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if builder
              .paint_timing_handler
              .check_if_paintable(glyph_bounds, state.accumulated_opacity)
-@@ -1338,10 +1625,17 @@
+@@ -1338,10 +1642,17 @@
  
              let (color, style, y_offset, height) = match text_decoration_line {
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
@@ -2030,7 +2068,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1468,6 +1762,86 @@
+@@ -1468,6 +1779,86 @@
          );
      }
  
@@ -2117,7 +2155,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      // TODO: This caret/text selection implementation currently does not account for vertical text
      // and RTL text properly.
      fn build_display_list_for_text_selection(
-@@ -1603,7 +1977,11 @@
+@@ -1603,7 +1994,11 @@
              builder.common_properties(state, insertion_point_rect, &parent_style);
  
          let caret_color = rgba(caret_color);
@@ -2130,7 +2168,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              // It's okay to always use the same property binding key for this pipeline, as
              // there is currently only a single thing that animates in this way (the caret).
              // This code should be updated if we ever add more paint-side animations.
-@@ -1764,6 +2142,7 @@
+@@ -1764,6 +2159,7 @@
          if !self.fragment.is_table_grid_with_collapsed_borders() {
              self.build_border(builder, state);
          }
@@ -2138,7 +2176,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let overflow = self
              .fragment
-@@ -1823,7 +2202,8 @@
+@@ -1823,7 +2219,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -2148,7 +2186,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1866,12 +2246,21 @@
+@@ -1866,12 +2263,21 @@
          }
  
          let current_color = style.get_color();
@@ -2171,7 +2209,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut common = builder.common_properties(state, self.border_rect, style);
          if let Some(clip_chain_id) = self.border_edge_clip(builder, state, false) {
-@@ -1880,6 +2269,42 @@
+@@ -1880,6 +2286,42 @@
          builder.wr().push_backdrop_filter(&common, &filters, &[]);
      }
  
@@ -2214,7 +2252,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1924,9 +2349,184 @@
+@@ -1924,9 +2366,184 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -2399,7 +2437,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2255,8 +2855,17 @@
+@@ -2255,8 +2872,17 @@
              return;
          }
  
@@ -2419,7 +2457,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2388,7 +2997,58 @@
+@@ -2388,7 +3014,58 @@
          true
      }
  
@@ -2478,7 +2516,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.fragment.style();
          let outline = style.get_outline();
          if outline.outline_style.none_or_hidden() {
-@@ -2421,7 +3081,10 @@
+@@ -2421,7 +3098,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -2490,7 +2528,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
-@@ -2742,7 +3405,7 @@
+@@ -2742,7 +3422,7 @@
  }
  
  impl BoxFragment {
@@ -2502,7 +2540,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/paint_traversal.rs b/servo-layout/display_list/paint_traversal.rs
 --- a/servo-layout/display_list/paint_traversal.rs
 +++ b/servo-layout/display_list/paint_traversal.rs
-@@ -42,6 +42,24 @@
+@@ -18,6 +18,7 @@
+     PositioningFragment, Tag, TextFragment,
+ };
+ use crate::geom::{PhysicalPoint, PhysicalRect};
++use style::properties::ComputedValues;
+ use crate::style_ext::ComputedValuesExt;
+ 
+ pub(crate) struct PaintTraversal<'a, Handler: PaintTraversalHandler> {
+@@ -42,6 +43,24 @@
          state: &TraversalState,
          stacking_context: &StackingContext,
      ) {
@@ -2527,7 +2573,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let old_outlines_length = self.outlines.len();
          let state = state.push_stacking_context(stacking_context);
          let stacking_context_state = self.handler.visit_stacking_context(stacking_context);
-@@ -119,13 +137,18 @@
+@@ -119,13 +138,18 @@
          state: &TraversalState,
          root: &BoxFragmentWithStyle<'_>,
      ) {
@@ -2547,7 +2593,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              saw_inline_level_or_replaced |=
                  self.traverse_block_level_descendants_decorations(&inner_state, child);
          }
-@@ -239,6 +262,12 @@
+@@ -239,6 +263,12 @@
                      return false;
                  }
  
@@ -2560,7 +2606,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  // If this box establishes a stacking context or stacking container, do not paint
                  // it during this phase. Instead it is painted when the stacking context or container
                  // is processed.
-@@ -263,7 +292,7 @@
+@@ -263,7 +293,7 @@
                  }
  
                  let state_for_children = state.push_box_fragment(box_fragment);
@@ -2569,7 +2615,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      saw_inline_level_or_replaced |= self
                          .traverse_block_level_descendants_decorations(&state_for_children, child);
                  }
-@@ -276,7 +305,11 @@
+@@ -276,7 +306,11 @@
                  }
              },
              Fragment::Float(float_box_fragment) => {
@@ -2582,7 +2628,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      self.floats
                          .push((state.without_text_decorations(), float_box_fragment.clone()));
                  }
-@@ -328,7 +361,7 @@
+@@ -328,7 +362,7 @@
          }
  
          let inner_state = state.push_box_fragment(fragment);
@@ -2591,7 +2637,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              self.traverse_line_boxes_and_replaced(
                  &inner_state,
                  child,
-@@ -360,6 +393,12 @@
+@@ -360,6 +394,12 @@
                      return;
                  }
  
@@ -2604,7 +2650,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  // If this box establishes a stacking context or stacking container, do not paint
                  // it during this phase. Instead it is painted when the stacking context or container
                  // is processed.
-@@ -437,6 +476,14 @@
+@@ -437,6 +477,14 @@
          line_box_rect: PhysicalRect<Au>,
          at_stacking_context_root: bool,
      ) {
@@ -2619,7 +2665,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // If this box establishes a stacking context or stacking container, do not paint
          // it during this phase. Instead it is painted when the stacking context or container
          // is processed.
-@@ -479,7 +526,7 @@
+@@ -479,7 +527,7 @@
          // Note: This is handled via recursion into `paint_a_fragment_in_a_line_box`.
          } else {
              let state = state.push_box_fragment(box_fragment);
@@ -2628,7 +2674,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  self.traverse_fragment_in_a_line_box(&state, child, line_box_rect);
              }
          }
-@@ -521,7 +568,11 @@
+@@ -521,7 +569,11 @@
      }
  
      fn handle_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>) {
@@ -2641,7 +2687,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              self.outlines
                  .push((state.clone(), fragment.box_fragment.clone()));
          }
-@@ -532,6 +583,31 @@
+@@ -532,6 +584,31 @@
  pub(crate) trait PaintTraversalHandler {
      type StackingContextState;
  
@@ -2673,36 +2719,90 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn visit_stacking_context(
          &mut self,
          stacking_context: &StackingContext,
-@@ -628,12 +704,27 @@
-             &TextDecorationLine::NONE => propagated_text_decorations,
-             line => {
-                 let mut new_vector = (*propagated_text_decorations).clone();
--                let color = &style.get_inherited_text().color;
-+                let colors = super::style_for_colors(style);
-+                let color = &colors.get_inherited_text().color;
-                 new_vector.push(FragmentTextDecoration {
-                     line: *line,
--                    color: style.get_text_decoration_color().resolve_to_absolute(color),
-+                    color: colors.get_text_decoration_color().resolve_to_absolute(color),
-                     style: style.slow_clone_text_decoration_style(),
-                     thickness: style.slow_clone_text_decoration_thickness(),
-+                    // (kweb) `text-underline-offset` in pixels, and whether
-+                    // `text-underline-position` has the line under the letters' descenders.
-+                    underline_offset: match &style.get_inherited_text().text_underline_offset {
-+                        style::values::generics::length::GenericLengthPercentageOrAuto::LengthPercentage(offset) => {
-+                            Some(Au::from_f32_px(
-+                                offset.resolve(style.get_font().font_size.computed_size.0).px(),
-+                            ))
-+                        },
-+                        _ => None,
+@@ -603,6 +680,43 @@
+     }
+ }
+ 
++/// The text decorations that are drawn on the text within a fragment of this style:
++/// those from around it and its own.
++fn with_text_decoration_of(
++    decorations: Rc<Vec<FragmentTextDecoration>>,
++    style: &ComputedValues,
++) -> Rc<Vec<FragmentTextDecoration>> {
++    match style.get_text_decoration_line() {
++        &TextDecorationLine::NONE => decorations,
++        line => {
++            let mut new_vector = (*decorations).clone();
++            let colors = super::style_for_colors(style);
++            let color = &colors.get_inherited_text().color;
++            new_vector.push(FragmentTextDecoration {
++                line: *line,
++                color: colors.get_text_decoration_color().resolve_to_absolute(color),
++                style: style.slow_clone_text_decoration_style(),
++                thickness: style.slow_clone_text_decoration_thickness(),
++                // (kweb) `text-underline-offset` in pixels, and whether
++                // `text-underline-position` has the line under the letters' descenders.
++                underline_offset: match &style.get_inherited_text().text_underline_offset {
++                    style::values::generics::length::GenericLengthPercentageOrAuto::LengthPercentage(offset) => {
++                        Some(Au::from_f32_px(
++                            offset.resolve(style.get_font().font_size.computed_size.0).px(),
++                        ))
 +                    },
-+                    underline_under: style
-+                        .get_inherited_text()
-+                        .text_underline_position
-+                        .contains(style::values::computed::TextUnderlinePosition::UNDER),
-                 });
-                 Rc::new(new_vector)
-             },
++                    _ => None,
++                },
++                underline_under: style
++                    .get_inherited_text()
++                    .text_underline_position
++                    .contains(style::values::computed::TextUnderlinePosition::UNDER),
++            });
++            Rc::new(new_vector)
++        },
++    }
++}
++
+ impl TraversalState {
+     pub(crate) fn push_box_fragment(&self, box_fragment: &BoxFragmentWithStyle<'_>) -> Self {
+         let style = box_fragment.style();
+@@ -624,20 +738,7 @@
+             propagated_text_decorations = Default::default();
+         }
+ 
+-        let text_decorations = match style.get_text_decoration_line() {
+-            &TextDecorationLine::NONE => propagated_text_decorations,
+-            line => {
+-                let mut new_vector = (*propagated_text_decorations).clone();
+-                let color = &style.get_inherited_text().color;
+-                new_vector.push(FragmentTextDecoration {
+-                    line: *line,
+-                    color: style.get_text_decoration_color().resolve_to_absolute(color),
+-                    style: style.slow_clone_text_decoration_style(),
+-                    thickness: style.slow_clone_text_decoration_thickness(),
+-                });
+-                Rc::new(new_vector)
+-            },
+-        };
++        let text_decorations = with_text_decoration_of(propagated_text_decorations, style);
+ 
+         Self {
+             origin: self.origin + box_fragment.content_rect().origin.to_vector(),
+@@ -692,7 +793,16 @@
+             origin: self.origin + positioning_fragment.base.rect().origin.to_vector(),
+             spatial_id: self.spatial_id,
+             clip_id: self.clip_id,
+-            text_decorations: self.text_decorations.clone(),
++            // (kweb) `::first-line`: the line box of a first line with a style of its
++            // own gives that style's text decoration to the text on the line.
++            text_decorations: if positioning_fragment.first_line_area.is_some() {
++                with_text_decoration_of(
++                    self.text_decorations.clone(),
++                    &positioning_fragment.style.borrow(),
++                )
++            } else {
++                self.text_decorations.clone()
++            },
+             accumulated_opacity: self.accumulated_opacity *
+                 positioning_fragment.style.borrow().slow_clone_opacity(),
+             containing_element_tag: self.containing_element_tag,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/stacking_context.rs b/servo-layout/display_list/stacking_context.rs
 --- a/servo-layout/display_list/stacking_context.rs
 +++ b/servo-layout/display_list/stacking_context.rs
@@ -3242,6 +3342,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn repair_style(&self, node: &ServoLayoutNode, context: &SharedStyleContext) {
+@@ -541,6 +561,10 @@
+     fn with_layout_box_base<T>(&self, callback: impl FnOnce(&LayoutBoxBase) -> T) -> Option<T>;
+     fn with_layout_box_base_including_pseudos(&self, callback: impl FnMut(&LayoutBoxBase));
+ 
++    /// (kweb) `::first-line`: whether this node's box has a second style, for the
++    /// first line of its block.
++    fn is_styled_for_a_first_line(&self) -> bool;
++
+     fn repair_style(&self, context: &SharedStyleContext);
+ 
+     /// Whether or not this node isolates downward flowing box tree rebuild damage and
+@@ -687,6 +711,19 @@
+         })
+     }
+ 
++    fn is_styled_for_a_first_line(&self) -> bool {
++        let Some(layout_data) = self.inner_layout_data() else {
++            return false;
++        };
++        match &*layout_data.self_box.borrow() {
++            Some(LayoutBox::DisplayContents(styles)) => styles.first_line.borrow().is_some(),
++            Some(LayoutBox::InlineLevel(InlineItem::StartInlineBox(inline_box))) => {
++                inline_box.borrow().is_styled_for_a_first_line()
++            },
++            _ => false,
++        }
++    }
++
+     fn inner_layout_data_mut(&self) -> Option<AtomicRefMut<'dom, InnerDOMLayoutData>> {
+         self.layout_data().map(|data| {
+             data.as_any()
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/dom_traversal.rs b/servo-layout/dom_traversal.rs
 --- a/servo-layout/dom_traversal.rs
 +++ b/servo-layout/dom_traversal.rs
@@ -3460,7 +3591,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/construct.rs b/servo-layout/flow/construct.rs
 --- a/servo-layout/flow/construct.rs
 +++ b/servo-layout/flow/construct.rs
-@@ -457,7 +457,13 @@
+@@ -275,11 +275,23 @@
+     }
+ 
+     fn finish_ongoing_inline_formatting_context(&mut self) -> Option<InlineFormattingContext> {
+-        self.inline_formatting_context_builder.take()?.finish(
++        let builder = self.inline_formatting_context_builder.take()?;
++        // (kweb) `::first-line`: the style of the block's first line, if it has one of
++        // its own and this is the text that the line is in.
++        let style_of_first_line = (!self.have_already_seen_first_formatted_line &&
++            self.info.pseudo_element_chain().is_empty())
++        .then(|| {
++            self.info
++                .with_pseudo_element(self.context, PseudoElement::FirstLine)
++        })
++        .flatten()
++        .map(|info| info.style);
++        builder.finish(
+             self.context,
+             !self.have_already_seen_first_formatted_line,
+             self.info.node.is_single_line_text_input(),
+             self.info.style.to_bidi_level(),
++            style_of_first_line,
+         )
+     }
+ 
+@@ -457,7 +469,13 @@
          self.inline_formatting_context_builder
              .as_mut()
              .expect("Should be guaranteed by line above")
@@ -4124,7 +4280,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/construct.rs b/servo-layout/flow/inline/construct.rs
 --- a/servo-layout/flow/inline/construct.rs
 +++ b/servo-layout/flow/inline/construct.rs
-@@ -329,6 +329,7 @@
+@@ -15,6 +15,8 @@
+ use style::computed_values::direction::T as Direction;
+ use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
+ use style::dom::NodeInfo;
++use servo_arc::Arc as ServoArc;
++use style::properties::ComputedValues;
+ use style::selector_parser::PseudoElement;
+ use unicode_bidi::Level;
+ use unicode_categories::UnicodeCategories;
+@@ -329,6 +331,7 @@
          info: &NodeAndStyleInfo<'dom>,
          container_info: &NodeAndStyleInfo<'dom>,
          layout_context: &LayoutContext,
@@ -4132,7 +4297,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> bool {
          let selection = info.node.text_node_selection();
          if !self.should_process_first_letter || !container_info.pseudo_element_chain().is_empty() {
-@@ -369,26 +370,59 @@
+@@ -369,26 +372,59 @@
              );
          }
  
@@ -4210,7 +4375,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.should_process_first_letter = false;
  
          // Now push the non-first-letter text.
-@@ -700,3 +734,96 @@
+@@ -526,6 +562,7 @@
+         has_first_formatted_line: bool,
+         is_single_line_text_input: bool,
+         default_bidi_level: Level,
++        style_of_first_line: Option<ServoArc<ComputedValues>>,
+     ) -> Option<InlineFormattingContext> {
+         if self.is_empty {
+             return None;
+@@ -543,6 +580,7 @@
+             has_first_formatted_line,
+             is_single_line_text_input,
+             default_bidi_level,
++            style_of_first_line,
+         ))
+     }
+ 
+@@ -700,3 +738,96 @@
          assert_first_letter_eq("一） ）", "一）");
      }
  }
@@ -4306,6 +4487,223 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        raised,
 +        at_the_right,
 +    ))
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/first_line.rs b/servo-layout/flow/inline/first_line.rs
+--- a/servo-layout/flow/inline/first_line.rs
++++ b/servo-layout/flow/inline/first_line.rs
+@@ -0,0 +1,213 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `::first-line`: the first line of a block in a style of its own.
++//! <https://drafts.csswg.org/css-pseudo-4/#first-line-pseudo>
++//!
++//! What is on the first line inherits from the block's `::first-line` style, as if
++//! the line were wrapped in an element of that style. Which text that is depends on
++//! the style itself: a larger font has fewer words on the line. So it is done in
++//! these steps:
++//!
++//!  - When the inline formatting context is made, every inline box in it gets a
++//!    second style, the one it has as a descendant of the `::first-line` style
++//!    ([`set_styles`]), and every run of text is shaped a second time in it
++//!    ([`super::text_run::TextRun::first_line_items`]). Both shapings are cut into
++//!    pieces at the same places, the places where a line may be broken.
++//!  - The layout of the lines is run twice. The first run sets everything in the
++//!    first line's style and stops when that line is full: it tells before which
++//!    piece of content the line ends ([`FirstLinePass::Measure`]). The second run
++//!    sets what is before that piece in the first line's style, ends the line there
++//!    and sets the rest as it is beyond the first line
++//!    ([`FirstLinePass::InItsStyle`]).
++//!  - The line box of the first line carries the `::first-line` style: its
++//!    background colour is drawn behind the line's text and its text decoration goes
++//!    to the text on it.
++//!
++//! `text-transform` of the first line: the text of an inline formatting context is
++//! one string, transformed when it is made. For a first line with another case than
++//! the text beyond it has, a second string is made from it
++//! ([`text_in_the_case_of_the_first_line`]), letter for letter, so that a character
++//! has the same number in both; a letter whose other case is more than one character
++//! (ß) stays as it is. `text-transform: none` on the first line of a block whose text
++//! is transformed does not give the letters back as they were written.
++//!
++//! What is left out: the first line of a block within the block (`div::first-line`
++//! where the line is a paragraph's in the `div`); the sizes that a block takes from
++//! its content (`min-content`, `max-content`), which are measured in the style beyond
++//! the first line.
++
++use fonts::FontRef;
++use malloc_size_of_derive::MallocSizeOf;
++use script::layout_dom::ServoDangerousStyleElement;
++use servo_arc::Arc as ServoArc;
++use servo_base::text::Utf8CodeUnits;
++use style::properties::ComputedValues;
++use style::values::specified::text::TextTransformCase;
++
++use super::{InlineItem, SharedInlineStyles};
++use crate::context::LayoutContext;
++
++/// What the first line of a block is set in, for the root of its inline formatting
++/// context.
++#[derive(Debug, MallocSizeOf)]
++pub(crate) struct FirstLine {
++    /// The block's `::first-line` style.
++    pub style: ServoArc<ComputedValues>,
++    /// The first font of that style.
++    pub default_font: Option<FontRef>,
++}
++
++/// Which of the two runs of the layout of the lines this is.
++#[derive(Clone, Copy, PartialEq)]
++pub(super) enum FirstLinePass {
++    /// The first line has no style of its own.
++    None,
++    /// The run that finds where the first line ends.
++    Measure,
++    /// The run that sets the lines; with the number of the piece of content that the
++    /// first line ends before, if it ends because that piece does not fit on it.
++    InItsStyle(Option<usize>),
++}
++
++/// Gives the root of an inline formatting context and the inline boxes in it their
++/// styles for the first line; with no `::first-line` style, takes those away that are
++/// left from an earlier box tree.
++pub(super) fn set_styles(
++    inline_items: &[InlineItem],
++    styles_of_root: &SharedInlineStyles,
++    style_of_first_line: Option<&ServoArc<ComputedValues>>,
++    layout_context: &LayoutContext,
++) {
++    *styles_of_root.first_line.borrow_mut() = style_of_first_line.cloned();
++    let Some(style_of_first_line) = style_of_first_line else {
++        for item in inline_items {
++            if let InlineItem::StartInlineBox(inline_box) = item {
++                let inline_box = inline_box.borrow();
++                let mut style = inline_box.shared_inline_styles.first_line.borrow_mut();
++                if style.is_some() {
++                    *style = None;
++                }
++            }
++        }
++        return;
++    };
++
++    let reparented = |style: &ComputedValues, parent: &ComputedValues| {
++        style::servo::first_line::reparented::<ServoDangerousStyleElement>(
++            &layout_context.style_context,
++            style,
++            parent,
++        )
++    };
++    let mut stack = vec![(styles_of_root.clone(), style_of_first_line.clone())];
++    for item in inline_items {
++        match item {
++            InlineItem::StartInlineBox(inline_box) => {
++                let inline_box = inline_box.borrow();
++                let style = {
++                    let (_, parent) = stack.last().expect("the root is never left");
++                    reparented(&inline_box.base.style, parent)
++                };
++                *inline_box.shared_inline_styles.first_line.borrow_mut() = Some(style.clone());
++                stack.push((inline_box.shared_inline_styles.clone(), style));
++            },
++            InlineItem::EndInlineBox(..) => {
++                if stack.len() > 1 {
++                    stack.pop();
++                }
++            },
++            InlineItem::TextRun(text_run) => {
++                let text_run = text_run.borrow();
++                let styles = text_run.inline_styles();
++                let (enclosing, parent) = stack.last().expect("the root is never left");
++                if !styles.ptr_eq(enclosing) {
++                    // Text of an element that has no box of its own (`display: contents`).
++                    let style = reparented(&styles.style.borrow(), parent);
++                    *styles.first_line.borrow_mut() = Some(style);
++                }
++            },
++            _ => {},
++        }
++    }
++}
++
++/// The text of an inline formatting context in the case that `text-transform` gives it
++/// on the first line of the block, if that is another case than it has beyond that
++/// line for some of the text: `None` if not. Every text run is told where its text is
++/// in the new string ([`super::text_run::TextRun::first_line_text_range`]).
++///
++/// A character is replaced by one character, so that it has the same number in both
++/// strings (the places in the text where the two shapings are cut are counted in
++/// characters).
++pub(super) fn text_in_the_case_of_the_first_line(
++    text: &str,
++    inline_items: &[InlineItem],
++) -> Option<String> {
++    let case_of = |style: &ComputedValues| style.get_inherited_text().text_transform.case();
++    let wanted = |item: &InlineItem| {
++        let InlineItem::TextRun(text_run) = item else {
++            return None;
++        };
++        let text_run = text_run.borrow();
++        let styles = text_run.inline_styles();
++        let on_first_line = case_of(&styles.style_on_line(true));
++        (on_first_line != case_of(&styles.style.borrow()) &&
++            matches!(
++                on_first_line,
++                TextTransformCase::Uppercase |
++                    TextTransformCase::Lowercase |
++                    TextTransformCase::Capitalize
++            ))
++        .then_some(on_first_line)
++    };
++    if !inline_items.iter().any(|item| wanted(item).is_some()) {
++        return None;
++    }
++
++    fn one_for_one(character: char, mut mapped: impl Iterator<Item = char>) -> char {
++        match (mapped.next(), mapped.next()) {
++            (Some(other), None) => other,
++            _ => character,
++        }
++    }
++    let mut result = String::with_capacity(text.len() + 16);
++    let mut copied_to = 0;
++    for item in inline_items {
++        let InlineItem::TextRun(text_run) = item else {
++            continue;
++        };
++        let case = wanted(item);
++        let mut text_run = text_run.borrow_mut();
++        let range = Utf8CodeUnits::to_usize_range(&text_run.text_range);
++        if range.start < copied_to {
++            continue;
++        }
++        result.push_str(&text[copied_to..range.start]);
++        let start = result.len();
++        let mut before = text[..range.start].chars().next_back().unwrap_or(' ');
++        for character in text[range.clone()].chars() {
++            result.push(match case {
++                Some(TextTransformCase::Uppercase) => {
++                    one_for_one(character, character.to_uppercase())
++                },
++                Some(TextTransformCase::Lowercase) => {
++                    one_for_one(character, character.to_lowercase())
++                },
++                Some(TextTransformCase::Capitalize)
++                    if !(before.is_alphanumeric() || before == '\'' || before == '\u{2019}') =>
++                {
++                    one_for_one(character, character.to_uppercase())
++                },
++                _ => character,
++            });
++            before = character;
++        }
++        text_run.first_line_text_range =
++            Utf8CodeUnits(start as u32)..Utf8CodeUnits(result.len() as u32);
++        copied_to = range.end;
++    }
++    result.push_str(&text[copied_to..]);
++    Some(result)
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/hyphenation.rs b/servo-layout/flow/inline/hyphenation.rs
 --- a/servo-layout/flow/inline/hyphenation.rs
@@ -4568,6 +4966,61 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        assert!(hyphenator.places("at", 2, 2).is_empty());
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/inline_box.rs b/servo-layout/flow/inline/inline_box.rs
+--- a/servo-layout/flow/inline/inline_box.rs
++++ b/servo-layout/flow/inline/inline_box.rs
+@@ -41,6 +41,9 @@
+     /// The index of the default font in the [`super::InlineFormattingContext`]'s font metrics store.
+     /// This is initialized during IFC shaping.
+     pub default_font: Option<FontRef>,
++    /// (kweb) `::first-line`: the same for the style that the box has on the first line
++    /// of its block, if that line has a style of its own.
++    pub first_line_default_font: Option<FontRef>,
+     /// Whether or not this [`InlineBox`] breaks shaping at the start.
+     pub breaks_shaping_at_start: bool,
+     /// Whether or not this [`InlineBox`] breaks shaping at the end.
+@@ -48,6 +51,12 @@
+ }
+ 
+ impl InlineBox {
++    /// (kweb) `::first-line`: whether this box has a second style, for the first line
++    /// of its block.
++    pub(crate) fn is_styled_for_a_first_line(&self) -> bool {
++        self.shared_inline_styles.first_line.borrow().is_some()
++    }
++
+     pub(crate) fn new(info: &NodeAndStyleInfo, context: &LayoutContext) -> Self {
+         let (breaks_shaping_at_start, breaks_shaping_at_end) =
+             inline_box_style_breaks_shaping(&info.style);
+@@ -57,6 +66,7 @@
+             // This will be assigned later, when the box is actually added to the IFC.
+             identifier: InlineBoxIdentifier::default(),
+             default_font: None,
++            first_line_default_font: None,
+             breaks_shaping_at_start,
+             breaks_shaping_at_end,
+         }
+@@ -237,8 +247,19 @@
+         layout_context: &LayoutContext,
+         parent_container: &InlineContainerState,
+         default_font: Option<FontRef>,
++        on_first_line: bool,
+     ) -> Self {
+-        let style = inline_box.base.style.clone();
++        // (kweb) `::first-line`: on the first line of the block the box may have
++        // another font, and with it another strut and baseline.
++        let style_on_first_line = if on_first_line {
++            inline_box.shared_inline_styles.first_line.borrow().clone()
++        } else {
++            None
++        };
++        let (style, default_font) = match style_on_first_line {
++            Some(style) => (style, inline_box.first_line_default_font.clone()),
++            None => (inline_box.base.style.clone(), default_font),
++        };
+         let pbm = inline_box
+             .layout_style()
+             .padding_border_margin(containing_block);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/line.rs b/servo-layout/flow/inline/line.rs
 --- a/servo-layout/flow/inline/line.rs
 +++ b/servo-layout/flow/inline/line.rs
@@ -4580,27 +5033,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use itertools::Either;
  use servo_base::text::Utf32CodeUnits;
  use style::Zero;
-@@ -700,6 +700,11 @@
+@@ -700,6 +700,14 @@
              self.layout.layout_context.painter_id,
              &self.layout.layout_context.font_context,
          );
 +        let emphasis_mark = emphasis_mark(
 +            self.layout.layout_context,
-+            &text_item.text_fragment_run_data.inline_styles.style.borrow(),
++            &text_item
++                .text_fragment_run_data
++                .inline_styles
++                .style_on_line(text_item.on_first_line),
 +            font_metrics,
 +        );
  
          self.current_state.inline_advance += inline_advance;
          self.current_state
-@@ -714,6 +719,7 @@
+@@ -714,6 +722,8 @@
                      justification_adjustment: self.justification_adjustment,
                      character_range_in_dom_node: text_item.character_range_in_dom_node,
                      is_empty_for_text_cursor: text_item.is_empty_for_text_cursor,
++                    on_first_line: text_item.on_first_line,
 +                    emphasis_mark,
                  })),
                  content_rect,
              ));
-@@ -952,6 +958,188 @@
+@@ -952,6 +962,193 @@
      }
  }
  
@@ -4651,8 +5108,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    };
 +
 +    // The ellipsis is in the font of the line's first text.
-+    let Some(info) = items.iter().find_map(|item| match item {
-+        LineItem::TextRun(_, text) if !text.text.is_empty() => Some(text.info.clone()),
++    let Some((info, on_first_line)) = items.iter().find_map(|item| match item {
++        LineItem::TextRun(_, text) if !text.text.is_empty() => {
++            Some((text.info.clone(), text.on_first_line))
++        },
 +        _ => None,
 +    }) else {
 +        return false;
@@ -4766,6 +5225,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            text: vec![ellipsis],
 +            character_range_in_dom_node: at..at,
 +            is_empty_for_text_cursor: false,
++            // (The ellipsis is in the font of the line's first text; it has the
++            // style of the text it belongs to.)
++            on_first_line,
 +        },
 +    ));
 +
@@ -4789,7 +5251,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub(super) struct TextRunLineItem {
      pub text_fragment_run_data: Arc<SharedTextRunData>,
      pub info: FontAndScriptInfo,
-@@ -1106,3 +1294,64 @@
+@@ -963,6 +1160,9 @@
+     /// Whether or not this [`TextFragment`] is an empty fragment added for the
+     /// benefit of placing a text cursor on an otherwise empty editable line.
+     pub is_empty_for_text_cursor: bool,
++    /// (kweb) `::first-line`: whether this text is set in the style of the first line
++    /// of its block.
++    pub on_first_line: bool,
+ }
+ 
+ impl TextRunLineItem {
+@@ -1106,3 +1306,64 @@
          }
      }
  }
@@ -4857,9 +5329,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/mod.rs b/servo-layout/flow/inline/mod.rs
 --- a/servo-layout/flow/inline/mod.rs
 +++ b/servo-layout/flow/inline/mod.rs
-@@ -70,10 +70,11 @@
+@@ -69,11 +69,13 @@
+ //!
  
  pub mod construct;
++pub(crate) mod first_line;
  mod full_width;
 +mod hyphenation;
  pub mod inline_box;
@@ -4870,7 +5344,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  mod shaping_queue;
  mod small_kana;
  pub mod text_run;
-@@ -484,6 +485,10 @@
+@@ -116,6 +118,7 @@
+ use style::values::specified::box_::BaselineSource;
+ use style::values::specified::text::TextAlignKeyword;
+ use style::values::specified::{AlignmentBaseline, TextAlignLast, TextJustify};
++use first_line::FirstLinePass;
+ use text_run::{TextRun, get_font_for_first_font_for_style};
+ use unicode_bidi::{BidiInfo, Level};
+ 
+@@ -177,6 +180,10 @@
+     /// <https://www.w3.org/TR/css-pseudo-4/#first-formatted-line>.
+     has_first_formatted_line: bool,
+ 
++    /// (kweb) `::first-line`: what the first line of the block is set in, if this
++    /// inline formatting context has that line and the line has a style of its own.
++    pub(super) first_line: Option<first_line::FirstLine>,
++
+     /// Whether or not this [`InlineFormattingContext`] contains floats.
+     pub(super) contains_floats: bool,
+ 
+@@ -203,6 +210,10 @@
+ pub(crate) struct SharedInlineStyles {
+     pub style: SharedStyle,
+     pub selected: SharedStyle,
++    /// (kweb) `::first-line`: the style that this has on the first line of its block,
++    /// if that line has a style of its own. It is set when the inline formatting
++    /// context is made. See [`first_line`].
++    pub first_line: ArcRefCell<Option<ServoArc<ComputedValues>>>,
+ }
+ 
+ impl SharedInlineStyles {
+@@ -214,7 +225,17 @@
+         Self {
+             style: SharedStyle::new(info.style.clone()),
+             selected: SharedStyle::new(info.node.selected_style(&context.style_context)),
++            first_line: ArcRefCell::new(None),
++        }
++    }
++
++    /// (kweb) The style on the first line of the block, if that is asked for and the
++    /// first line has a style of its own; the style else.
++    pub(crate) fn style_on_line(&self, on_first_line: bool) -> ServoArc<ComputedValues> {
++        if on_first_line && let Some(style) = &*self.first_line.borrow() {
++            return style.clone();
+         }
++        self.style.borrow().clone()
+     }
+ }
+ 
+@@ -226,6 +247,9 @@
+             true, /* forced_line_break */
+             true, /* for_block_level */
+         );
++        if layout.first_line_measured {
++            return;
++        }
+ 
+         let fragment = layout_block_level_child(
+             layout.layout_context,
+@@ -484,6 +508,10 @@
      /// currently inside of.
      cloneable_inline_box_pbm_size: LogicalSides1D<Au>,
  
@@ -4881,7 +5413,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// The inline size of any trailing hangable white space in this line.
      trailing_hangable_white_space: Au,
  
-@@ -504,6 +509,7 @@
+@@ -504,6 +532,7 @@
              for_block_level: false,
              caret_placeholder: None,
              cloneable_inline_box_pbm_size: Default::default(),
@@ -4889,7 +5421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              trailing_hangable_white_space: Au::zero(),
              trailing_removable_white_space: Au::zero(),
          }
-@@ -514,6 +520,23 @@
+@@ -514,6 +543,23 @@
          let _ = self.placement_among_floats.set(new_placement);
      }
  
@@ -4913,7 +5445,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Trim the trailing removable white space in this line, returning the amount of
      /// white space that hangs.
      ///
-@@ -812,6 +835,10 @@
+@@ -812,6 +858,10 @@
      /// The LineItems for the segment under construction
      line_items: Vec<LineItem>,
  
@@ -4924,7 +5456,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether any active linebox has added a glyph or atomic element to this line
      /// segment, which indicates that the next run that exceeds the line length can cause
      /// a line break.
-@@ -838,6 +865,7 @@
+@@ -838,6 +888,7 @@
                  size_for_baseline_positioning: BaselineRelativeSize::zero(),
              },
              line_items: Vec::new(),
@@ -4932,7 +5464,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              has_content: false,
              trailing_hangable_white_space: Au::zero(),
              trailing_removable_white_space: Au::zero(),
-@@ -848,6 +876,7 @@
+@@ -848,6 +899,7 @@
      /// Reset this segment after its contents have been committed to a line.
      fn reset(&mut self) {
          assert!(self.line_items.is_empty()); // Preserve allocated memory.
@@ -4940,7 +5472,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.inline_size = Au::zero();
          self.max_block_size = LineBlockSizes::zero();
          self.has_content = false;
-@@ -1052,6 +1081,30 @@
+@@ -1052,6 +1104,46 @@
      /// is encountered.
      pub have_deferred_soft_wrap_opportunity: bool,
  
@@ -4952,6 +5484,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    line_clamp: Option<usize>,
 +    /// (kweb) How many lines with something on them are done, for `line_clamp`.
 +    lines_done: usize,
++    /// (kweb) `::first-line` (see [`first_line`]): whether what comes now is set in the
++    /// first line's style.
++    pub(super) on_first_line: bool,
++    /// (kweb) Whether this layout only finds out where the first line ends.
++    measuring_first_line: bool,
++    /// (kweb) In such a layout: that the first line is done, and with it the layout.
++    pub(super) first_line_measured: bool,
++    /// (kweb) What such a layout found: the number of the piece of content that the
++    /// first line ends before, if it ends because that piece does not fit on it.
++    first_line_end: Option<usize>,
++    /// (kweb) The same in the layout that sets the lines: where it ends the first line.
++    first_line_ends_before: Option<usize>,
++    /// (kweb) How many pieces of content were taken so far, and how many of them are
++    /// on a line (the others are in the segment that is not on a line yet).
++    content_count: usize,
++    committed_content_count: usize,
 +    /// (kweb) `text-wrap: balance` and `pretty`: from the line of this number on, lines
 +    /// are broken as if the box were only this wide. See
 +    /// [`InlineFormattingContext::narrowing_for_wrap_style`].
@@ -4971,7 +5519,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether or not the layout of this InlineFormattingContext depends on the block size
      /// of its container for the purposes of flexbox layout.
      depends_on_block_constraints: bool,
-@@ -1230,10 +1283,12 @@
+@@ -1129,6 +1221,7 @@
+             self.layout_context,
+             self.current_inline_container_state(),
+             inline_box.default_font.clone(),
++            self.on_first_line,
+         );
+ 
+         self.depends_on_block_constraints |= inline_box
+@@ -1230,10 +1323,12 @@
  
          // Finally we finish the line itself and convert all of the LineItems into
          // fragments.
@@ -4984,10 +5540,88 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Finish layout of all inline boxes for the current line. This will gather all
-@@ -1244,6 +1299,41 @@
+@@ -1244,6 +1339,119 @@
          last_line_or_forced_line_break: bool,
          for_block_level: bool,
      ) {
++        // (kweb) `::first-line`: with the first line that has something on it, the
++        // first line's style ends.
++        let lines_done = self.lines_done;
++        self.finish_current_line_and_reset_as_it_is(last_line_or_forced_line_break, for_block_level);
++        if self.on_first_line && self.lines_done > lines_done {
++            if self.measuring_first_line && !last_line_or_forced_line_break {
++                self.first_line_end = Some(self.committed_content_count);
++            }
++            self.leave_first_line();
++        }
++    }
++
++    /// (kweb) `::first-line`: from here on everything is set in the style it has
++    /// beyond the first line. The inline boxes that are open get their states anew:
++    /// their fonts, struts and baselines are other ones now.
++    fn leave_first_line(&mut self) {
++        self.on_first_line = false;
++        if self.measuring_first_line {
++            self.first_line_measured = true;
++            return;
++        }
++        if self.ifc.first_line.is_none() {
++            return;
++        }
++        let flags = InlineContainerStateFlags::from_bits_retain(self.root_nesting_level.flags.bits());
++        self.root_nesting_level = InlineContainerState::new(
++            self.containing_block().style.to_arc(),
++            flags,
++            None, /* parent_container */
++            self.ifc.default_font.clone(),
++        );
++        for old_state in mem::take(&mut self.inline_box_state_stack) {
++            let inline_box = self.ifc.inline_boxes.get(&old_state.identifier);
++            let state = {
++                let inline_box = inline_box.borrow();
++                InlineBoxContainerState::new(
++                    &inline_box,
++                    self.containing_block(),
++                    self.layout_context,
++                    self.current_inline_container_state(),
++                    inline_box.default_font.clone(),
++                    false, /* on_first_line */
++                )
++            };
++            state.base.has_content.set(old_state.base.has_content.get());
++            let state = Rc::new(state);
++            self.inline_box_states[old_state.identifier.index_in_inline_boxes as usize] =
++                state.clone();
++            self.inline_box_state_stack.push(state);
++        }
++    }
++
++    /// (kweb) `::first-line`: ends the first line here, if this is where the measuring
++    /// found it to end: before a piece of content that does not fit on it. To be asked
++    /// before a piece of content is taken, after the soft wrap opportunity before it.
++    pub(super) fn end_first_line_if_it_ends_here(&mut self) {
++        if !self.on_first_line ||
++            self.measuring_first_line ||
++            self.first_line_ends_before != Some(self.content_count)
++        {
++            return;
++        }
++        self.first_line_ends_before = None;
++        self.rewind_trailing_inline_box_starts();
++        self.process_line_break(
++            false, /* forced_line_break */
++            false, /* for_block_level */
++        );
++        if self.on_first_line {
++            self.leave_first_line();
++        }
++    }
++
++    fn finish_current_line_and_reset_as_it_is(
++        &mut self,
++        last_line_or_forced_line_break: bool,
++        for_block_level: bool,
++    ) {
 +        // (kweb) `line-clamp` and `text-overflow: ellipsis`.
 +        let counts = !self.current_line.for_block_level && !self.current_line.is_phantom();
 +        if counts && self.line_clamp.is_some_and(|lines| self.lines_done >= lines) {
@@ -5026,7 +5660,54 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let hanging_white_space = self
              .current_line
              .trim_trailing_white_space_and_calculate_hanging(
-@@ -1621,7 +1711,7 @@
+@@ -1265,6 +1473,14 @@
+                 hanging_white_space,
+                 last_line_or_forced_line_break,
+             );
++        // (kweb) How long the line's content is, for the background of a first line.
++        let first_line_length = if justification_adjustment.is_zero() {
++            self.current_line.inline_position -
++                hanging_white_space -
++                self.current_line.start_position.inline
++        } else {
++            self.available_line_space() - self.current_line.start_position.inline
++        };
+ 
+         // https://drafts.csswg.org/css-inline-3/#invisible-line-boxes
+         // > Line boxes that contain no text, no preserved white space, no inline boxes with non-zero
+@@ -1405,6 +1621,31 @@
+             },
+         }
+         .as_physical(Some(containing_block));
++        // (kweb) `::first-line`: the line box of the first line has that style, and
++        // knows where the line's text is: its background is drawn there.
++        if counts && self.on_first_line && !self.measuring_first_line {
++            let metrics = &self.root_nesting_level.font_metrics;
++            let area = LogicalRect {
++                start_corner: LogicalVec2 {
++                    inline: inline_start_position,
++                    block: block_start_position + baseline_offset - metrics.ascent,
++                },
++                size: LogicalVec2 {
++                    inline: first_line_length,
++                    block: metrics.ascent + metrics.descent,
++                },
++            }
++            .as_physical(Some(containing_block))
++            .translate(-physical_line_rect.origin.to_vector());
++            self.fragments
++                .push(Fragment::Positioning(PositioningFragment::new_first_line(
++                    self.root_nesting_level.style.clone(),
++                    physical_line_rect,
++                    fragments,
++                    area,
++                )));
++            return;
++        }
+         self.fragments
+             .push(Fragment::Positioning(PositioningFragment::new_anonymous(
+                 self.root_nesting_level.style.clone(),
+@@ -1621,7 +1862,7 @@
          };
  
          let ceiling = self.current_line_block_start_considering_placement_among_floats();
@@ -5035,7 +5716,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              &sequential_layout_state.floats,
              ceiling + ifc_offset_in_float_container.block,
              LogicalVec2 {
-@@ -1658,6 +1748,17 @@
+@@ -1658,6 +1899,17 @@
                  block: MAX_AU,
              }
          };
@@ -5053,7 +5734,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let inline_would_overflow = potential_line_size.inline > available_line_space.inline;
          let block_would_overflow = potential_line_size.block > available_line_space.block;
-@@ -1687,7 +1788,7 @@
+@@ -1687,7 +1939,7 @@
  
          // If the potential line is larger than the containing block we do not even need to consider
          // floats. We definitely have to do a linebreak.
@@ -5062,7 +5743,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              return true;
          }
  
-@@ -1818,6 +1919,14 @@
+@@ -1782,6 +2034,7 @@
+         text_run: &TextRun,
+         info: &FontAndScriptInfo,
+         character_range: Range<Utf32CodeUnits>,
++        on_first_line: bool,
+     ) {
+         let mut block_contribution = LineBlockSizes::zero();
+         let quirks_mode = self.layout_context.style_context.quirks_mode() != QuirksMode::NoQuirks;
+@@ -1818,6 +2071,14 @@
              block_contribution.max_assign(&font_block_conribution);
          }
  
@@ -5077,8 +5766,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut segment_flags = SegmentContentFlags::empty();
          if slice.has_non_hangable_non_removable_content() {
              segment_flags.insert(SegmentContentFlags::IncorporateTrailingWhiteSpace);
-@@ -1846,6 +1955,36 @@
+@@ -1844,8 +2105,39 @@
+                 info: info.clone(),
+                 character_range_in_dom_node: character_range,
                  is_empty_for_text_cursor: false,
++                on_first_line,
              },
          ));
 +        self.current_line_segment.hyphen_at_end = hyphen;
@@ -5114,7 +5806,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// If the current line is empty and this [`InlineFormattingContext`] has a selection, push an
-@@ -1942,6 +2081,9 @@
+@@ -1882,6 +2174,7 @@
+                 character_range_in_dom_node: caret_placeholder.character_index..
+                     caret_placeholder.character_index + Utf32CodeUnits(1),
+                 is_empty_for_text_cursor: true,
++                on_first_line: false,
+             },
+         ));
+ 
+@@ -1909,6 +2202,11 @@
+         removable_size: Au,
+         segment_flags: SegmentContentFlags,
+     ) {
++        // (kweb) `::first-line`: every piece of content is counted, and the first line
++        // ends before the piece that the measuring found not to fit on it.
++        self.end_first_line_if_it_ends_here();
++        self.content_count += 1;
++
+         if segment_flags.contains(SegmentContentFlags::IncorporateTrailingWhiteSpace) {
+             self.current_line_segment.trailing_hangable_white_space = Au::zero();
+             self.current_line_segment.trailing_removable_white_space = Au::zero();
+@@ -1942,6 +2240,9 @@
              .max_assign(block_sizes_of_content);
  
          self.current_line_segment.inline_size += inline_size;
@@ -5124,7 +5836,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          // Propagate the whitespace setting to the current nesting level.
          self.current_inline_container_state().has_content.set(true);
-@@ -1978,7 +2120,13 @@
+@@ -1978,7 +2279,13 @@
      }
  
      fn unbreakable_segment_fits_on_line(&mut self) -> bool {
@@ -5139,7 +5851,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// After a line break triggered by a soft wrap opportunity, any trailing opening
-@@ -2107,6 +2255,7 @@
+@@ -2033,6 +2340,9 @@
+     /// Commit the current unbreakable segment to the current line. In addition, this will
+     /// place all floats in the unbreakable segment and expand the line dimensions.
+     fn commit_current_segment_to_line(&mut self) {
++        // (kweb) `::first-line`: what was taken so far is on a line with this.
++        self.committed_content_count = self.content_count;
++
+         // Take a snapshot of the IFC layout's current cloneable PBM. This ensures that the
+         // line reflects the reality of *only* the committed segments.
+         self.current_line.cloneable_inline_box_pbm_size = self.cloneable_inline_box_pbm_size;
+@@ -2107,6 +2417,7 @@
          self.current_line.line_items.append(&mut segment_items);
          self.current_line_segment.line_items = segment_items;
          self.current_line.has_content |= self.current_line_segment.has_content;
@@ -5147,7 +5869,103 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          self.current_line_segment.reset();
      }
-@@ -2286,6 +2435,179 @@
+@@ -2132,6 +2443,7 @@
+         has_first_formatted_line: bool,
+         is_single_line_text_input: bool,
+         starting_bidi_level: Level,
++        style_of_first_line: Option<ServoArc<ComputedValues>>,
+     ) -> Self {
+         // This is to prevent a double borrow.
+         let text_content: String = builder.text_segments.into_iter().collect();
+@@ -2157,6 +2469,23 @@
+             )
+         };
+ 
++        // (kweb) `::first-line`: the inline boxes get their styles for the first line,
++        // and the text is shaped a second time in them.
++        first_line::set_styles(
++            &builder.inline_items,
++            &shared_inline_styles,
++            style_of_first_line.as_ref(),
++            layout_context,
++        );
++        let content_locale = lang.0.parse::<LanguageIdentifier>().ok();
++        let first_line_text = style_of_first_line.as_ref().and_then(|_| {
++            first_line::text_in_the_case_of_the_first_line(&text_content, &builder.inline_items)
++        });
++
++        for for_first_line in [false, true] {
++        if for_first_line && style_of_first_line.is_none() {
++            break;
++        }
+         let mut options = LineBreakOptions::default();
+ 
+         // TODO: These settings need to be handled on an inline box basis and not based
+@@ -2179,10 +2508,13 @@
+ 
+         // Enable Chinese/Japanese line breaking behavior when this inline formatting context
+         // has a Japanese or Chinese language set.
+-        let content_locale = lang.0.parse::<LanguageIdentifier>().ok();
+         options.content_locale = content_locale.as_ref();
+ 
+-        let mut shaping_queue = ShapingQueue::new(&text_content, options);
++        let text_to_shape = first_line_text
++            .as_deref()
++            .filter(|_| for_first_line)
++            .unwrap_or(&text_content);
++        let mut shaping_queue = ShapingQueue::new(text_to_shape, options);
+         for item in &mut builder.inline_items {
+             match item {
+                 InlineItem::TextRun(text_run) => {
+@@ -2191,6 +2523,8 @@
+                         &text_content,
+                         layout_context,
+                         &bidi_levels,
++                        for_first_line,
++                        first_line_text.as_deref(),
+                     );
+                     for entry in shaping_queue_entries.into_iter() {
+                         shaping_queue.push(entry);
+@@ -2198,7 +2532,12 @@
+                 },
+                 InlineItem::StartInlineBox(inline_box) => {
+                     let inline_box = &mut *inline_box.borrow_mut();
+-                    if let Some(font) = get_font_for_first_font_for_style(
++                    if for_first_line {
++                        inline_box.first_line_default_font = get_font_for_first_font_for_style(
++                            &inline_box.shared_inline_styles.style_on_line(true),
++                            &layout_context.font_context,
++                        );
++                    } else if let Some(font) = get_font_for_first_font_for_style(
+                         &inline_box.base.style,
+                         &layout_context.font_context,
+                     ) {
+@@ -2225,11 +2564,16 @@
+         }
+ 
+         shaping_queue.flush();
++        }
+ 
+         let default_font = get_font_for_first_font_for_style(
+             &shared_inline_styles.style.borrow(),
+             &layout_context.font_context,
+         );
++        let first_line = style_of_first_line.map(|style| first_line::FirstLine {
++            default_font: get_font_for_first_font_for_style(&style, &layout_context.font_context),
++            style,
++        });
+ 
+         let has_right_to_left_content = bidi_levels.info.as_ref().is_some_and(BidiInfo::has_rtl);
+         builder
+@@ -2244,6 +2588,7 @@
+             shared_inline_styles,
+             default_font,
+             has_first_formatted_line,
++            first_line,
+             contains_floats: builder.contains_floats,
+             is_single_line_text_input,
+             has_right_to_left_content,
+@@ -2286,6 +2631,222 @@
          collapsible_with_parent_start_margin: CollapsibleWithParentStartMargin,
          ignore_block_margins_for_stretch: LogicalSides1D<bool>,
      ) -> IndependentFormattingContextLayoutResult {
@@ -5324,10 +6142,82 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        ignore_block_margins_for_stretch: LogicalSides1D<bool>,
 +        narrowed: Option<(usize, Au)>,
 +    ) -> (IndependentFormattingContextLayoutResult, usize, Au) {
++        // (kweb) `::first-line`: a first run, which leaves nothing behind, finds where
++        // the first line ends when it is set in its own style. See [`first_line`].
++        let first_line = if self.first_line.is_some() {
++            let mut floats = sequential_layout_state.as_deref().cloned();
++            let (.., first_line_end) = self.layout_lines_in_pass(
++                layout_context,
++                &mut PositioningContext::default(),
++                containing_block,
++                floats.as_mut(),
++                collapsible_with_parent_start_margin,
++                ignore_block_margins_for_stretch,
++                narrowed,
++                FirstLinePass::Measure,
++            );
++            FirstLinePass::InItsStyle(first_line_end)
++        } else {
++            FirstLinePass::None
++        };
++        let (result, lines, last_line, _) = self.layout_lines_in_pass(
++            layout_context,
++            positioning_context,
++            containing_block,
++            sequential_layout_state,
++            collapsible_with_parent_start_margin,
++            ignore_block_margins_for_stretch,
++            narrowed,
++            first_line,
++        );
++        (result, lines, last_line)
++    }
++
++    #[expect(clippy::too_many_arguments)]
++    fn layout_lines_in_pass(
++        &self,
++        layout_context: &LayoutContext,
++        positioning_context: &mut PositioningContext,
++        containing_block: &ContainingBlock,
++        sequential_layout_state: Option<&mut SequentialLayoutState>,
++        collapsible_with_parent_start_margin: CollapsibleWithParentStartMargin,
++        ignore_block_margins_for_stretch: LogicalSides1D<bool>,
++        narrowed: Option<(usize, Au)>,
++        first_line: FirstLinePass,
++    ) -> (IndependentFormattingContextLayoutResult, usize, Au, Option<usize>) {
          // Clear any cached inline fragments from previous layouts.
          for inline_box in self.inline_boxes.iter() {
              inline_box.borrow().base.clear_fragments();
-@@ -2330,6 +2652,20 @@
+@@ -2316,12 +2877,22 @@
+                 inline: self.inline_start_for_first_line(containing_block.into()),
+                 block: Au::zero(),
+             }),
+-            root_nesting_level: InlineContainerState::new(
+-                style.to_arc(),
+-                inline_container_state_flags,
+-                None, /* parent_container */
+-                self.default_font.clone(),
+-            ),
++            root_nesting_level: match &self.first_line {
++                Some(of_first_line) if first_line != FirstLinePass::None => {
++                    InlineContainerState::new(
++                        of_first_line.style.clone(),
++                        inline_container_state_flags,
++                        None, /* parent_container */
++                        of_first_line.default_font.clone(),
++                    )
++                },
++                _ => InlineContainerState::new(
++                    style.to_arc(),
++                    inline_container_state_flags,
++                    None, /* parent_container */
++                    self.default_font.clone(),
++                ),
++            },
+             inline_box_state_stack: Vec::new(),
+             cloneable_inline_box_pbm_size: Default::default(),
+             inline_box_states: Vec::with_capacity(self.inline_boxes.len()),
+@@ -2330,6 +2901,30 @@
              caret_placeholder: None,
              deferred_br_clear: Clear::None,
              have_deferred_soft_wrap_opportunity: false,
@@ -5336,6 +6226,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                _ => None,
 +            },
 +            lines_done: 0,
++            on_first_line: first_line != FirstLinePass::None,
++            measuring_first_line: first_line == FirstLinePass::Measure,
++            first_line_measured: false,
++            first_line_end: None,
++            first_line_ends_before: match first_line {
++                FirstLinePass::InItsStyle(before) => before,
++                _ => None,
++            },
++            content_count: 0,
++            committed_content_count: 0,
 +            narrowed,
 +            shaped_hyphens: Vec::new(),
 +            last_line_inline_size: Au::zero(),
@@ -5348,10 +6248,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              depends_on_block_constraints: false,
              white_space_collapse: style_text.white_space_collapse,
              text_wrap_mode: style_text.text_wrap_mode,
-@@ -2377,18 +2713,23 @@
+@@ -2337,6 +2932,10 @@
+         };
+ 
+         for item in self.inline_items.iter() {
++            // (kweb) `::first-line`: the run that measures the first line ends with it.
++            if layout.first_line_measured {
++                break;
++            }
+             // Any new box should flush a pending hard line break.
+             if !matches!(item, InlineItem::EndInlineBox(..)) {
+                 layout.possibly_flush_deferred_forced_line_break();
+@@ -2376,19 +2975,28 @@
+             }
          }
  
-         layout.finish_last_line();
+-        layout.finish_last_line();
++        if !layout.first_line_measured {
++            layout.finish_last_line();
++        }
++        let first_line_end = layout.first_line_end;
 +        let (lines, last_line) = (layout.lines_done, layout.last_line_inline_size);
          let (content_block_size, collapsible_margins_in_children, baselines) =
              layout.placement_state.finish();
@@ -5377,11 +6293,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            },
 +            lines,
 +            last_line,
++            first_line_end,
 +        )
      }
  
      pub(crate) fn subtree_size(&self) -> usize {
-@@ -2595,8 +2936,13 @@
+@@ -2595,8 +3203,13 @@
          parent_container: Option<&InlineContainerState>,
          default_font: Option<FontRef>,
      ) -> Self {
@@ -5395,7 +6312,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              .map(|font| font.metrics().clone())
              .unwrap_or_else(FontMetrics::empty);
          let mut baseline_offset = Au::zero();
-@@ -2739,9 +3085,61 @@
+@@ -2739,9 +3352,61 @@
              &self.font_metrics,
              &self.font_metrics,
          );
@@ -5458,7 +6375,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  AlignmentBaseline::TextTop => {
                      child_block_size.size_for_baseline_positioning.ascent - self.font_metrics.ascent
                  },
-@@ -3276,6 +3674,17 @@
+@@ -2838,6 +3503,8 @@
+         {
+             layout.process_soft_wrap_opportunity();
+         }
++        // (kweb) `::first-line`
++        layout.end_first_line_if_it_ends_here();
+ 
+         let size = pbm_sums.sum() + fragment.base.rect().size.to_logical(container_writing_mode);
+         let baseline_offset = self
+@@ -3276,6 +3943,17 @@
                  self.commit_pending_whitespace();
                  self.add_inline_size(advance - removable_advance - hangable_advance);
              }
@@ -5494,7 +6420,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use style::computed_values::text_wrap_mode::T as TextWrapMode;
  use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
  use style::computed_values::word_break::T as WordBreak;
-@@ -96,29 +99,64 @@
+@@ -30,6 +33,9 @@
+     text_run: ArcRefCell<TextRun>,
+     index_in_text_run: usize,
+     old_shaped_text: Option<Arc<ShapedText>>,
++    /// (kweb) `::first-line`: whether this is text as it is in the style of the first
++    /// line of the block ([`TextRun::first_line_items`]).
++    for_first_line: bool,
+ }
+ 
+ /// A new entry for the [`ShapingQueue`].
+@@ -44,6 +50,7 @@
+         text_run_item: &TextRunItem,
+         index_in_text_run: usize,
+         old_text_run_line_item: Option<TextRunItem>,
++        for_first_line: bool,
+     ) -> Self {
+         let text_segment = match text_run_item {
+             TextRunItem::LineBreak { .. } | TextRunItem::Tab { .. } => {
+@@ -69,6 +76,7 @@
+             text_run,
+             index_in_text_run,
+             old_shaped_text,
++            for_first_line,
+         })
+     }
+ }
+@@ -96,29 +104,64 @@
          let linebreaks = self
              .line_breaker
              .advance_to_linebreaks_in_range(segment.byte_range.clone());
@@ -5572,29 +6524,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              {
                  break_at_start = true;
                  continue;
-@@ -130,10 +168,20 @@
+@@ -130,10 +173,20 @@
              // is done here, but not in the case that the line break is the last one for this
              // segment (in order to push the rest of the text).
              if *break_index != segment.byte_range.end &&
 -                line_break_ignored_for_keep_all(self.text, text_style, *break_index)
 +                line_break_ignored_for_keep_all(self.text, text_style, *break_index) &&
 +                places_in_words.binary_search(break_index).is_err()
-             {
-                 continue;
-             }
-+            if *break_index != segment.byte_range.end &&
-+                hyphens == Hyphens::None &&
-+                after_soft_hyphen(*break_index)
 +            {
 +                continue;
 +            }
++            if *break_index != segment.byte_range.end &&
++                hyphens == Hyphens::None &&
++                after_soft_hyphen(*break_index)
+             {
+                 continue;
+             }
 +            let at_hyphenation_point = hyphens != Hyphens::None &&
 +                (after_soft_hyphen(*break_index) ||
 +                    places_in_words.binary_search(break_index).is_ok());
  
              last_slice_end = *break_index;
              if slice.is_empty() {
-@@ -142,10 +190,17 @@
+@@ -142,10 +195,17 @@
  
              let full_slice_text = &self.text[Utf8CodeUnits::to_usize_range(&slice)];
              if text_style.white_space_collapse != WhiteSpaceCollapse::BreakSpaces {
@@ -5615,7 +6567,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  }
              }
          }
-@@ -164,6 +219,82 @@
+@@ -164,6 +224,82 @@
      }
  }
  
@@ -5698,7 +6650,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  fn line_break_ignored_for_keep_all(
      text: &str,
      text_style: &InheritedText,
-@@ -362,13 +493,56 @@
+@@ -362,13 +498,56 @@
      fn shape_batch(&self) -> Option<Arc<ShapedText>> {
          let first = self.queue.first()?;
  
@@ -5709,7 +6661,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        let autospace = {
 +            use style::values::computed::TextAutospace;
 +            let text_run = first.text_run.borrow();
-+            let style = text_run.inline_styles().style.borrow();
++            let style = text_run.inline_styles().style_on_line(first.for_first_line);
 +            let value = style.get_inherited_text().text_autospace;
 +            let mut flags = ShapingFlags::empty();
 +            if value.intersects(
@@ -5756,6 +6708,378 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let font = &first.info.font_info.font;
          Some(font.shape_text(
+@@ -394,13 +573,21 @@
+ 
+         for entry in self.queue.drain(..) {
+             let mut text_run = entry.text_run.borrow_mut();
++            // (kweb: for the text as it is on a first line with a style of its own
++            // too, the places where it is cut are those of the style beyond that
++            // line: both are cut alike, so that the one can go on where the other
++            // ends.)
+             let style = text_run.inline_styles().style.borrow().clone();
+             let (runs, break_at_start) =
+                 slicer.slice_shaped_text_at_line_break_opportunities(&entry, &style);
+ 
+-            if let TextRunItem::TextSegment(text_segment) =
+-                &mut text_run.items[entry.index_in_text_run]
+-            {
++            let text_run = &mut *text_run;
++            let items = if entry.for_first_line {
++                &mut text_run.first_line_items
++            } else {
++                &mut text_run.items
++            };
++            if let TextRunItem::TextSegment(text_segment) = &mut items[entry.index_in_text_run] {
+                 text_segment.shaped_text = Some(shaped_text.clone());
+                 text_segment.runs = runs;
+                 text_segment.break_at_start = break_at_start;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/text_run.rs b/servo-layout/flow/inline/text_run.rs
+--- a/servo-layout/flow/inline/text_run.rs
++++ b/servo-layout/flow/inline/text_run.rs
+@@ -261,12 +261,19 @@
+         self.byte_range.end = next_byte_index;
+     }
+ 
++    /// (kweb: `from` and `for_first_line` are for `::first-line`. This segment may be
++    /// one of the text as it is shaped for the first line of the block: then the
++    /// layout stops where that line ends, and the place in the text is given back. Or
++    /// it is one of the text as it is beyond the first line: then what is before
++    /// `from` is on the first line already and is left out.)
+     fn layout_into_line_items(
+         &self,
+         text_run: &TextRun,
+         mut soft_wrap_policy: SegmentStartSoftWrapPolicy,
+         ifc: &mut InlineFormattingContextLayout,
+-    ) {
++        from: Option<Utf32CodeUnits>,
++        for_first_line: bool,
++    ) -> Option<Utf32CodeUnits> {
+         if self.break_at_start && soft_wrap_policy == SegmentStartSoftWrapPolicy::FollowLinebreaker
+         {
+             soft_wrap_policy = SegmentStartSoftWrapPolicy::Force;
+@@ -275,12 +282,22 @@
+         let mut character_range_start = self.character_range.start;
+         for (run_index, run) in self.runs.iter().enumerate() {
+             let new_character_range_end = character_range_start + run.character_count();
++            if from.is_some_and(|from| new_character_range_end <= from) {
++                character_range_start = new_character_range_end;
++                continue;
++            }
+ 
+             // Break before each unbreakable run in this TextRun, except the first unless the
+             // linebreaker was set to break before the first run.
+             if run_index != 0 || soft_wrap_policy == SegmentStartSoftWrapPolicy::Force {
+                 ifc.process_soft_wrap_opportunity();
+             }
++            if for_first_line {
++                ifc.end_first_line_if_it_ends_here();
++                if !ifc.on_first_line {
++                    return Some(character_range_start);
++                }
++            }
+ 
+             let run_start = text_run.run_data.character_range_in_ifc_text.start;
+             ifc.push_shaped_text_slice_to_unbreakable_segment(
+@@ -288,10 +305,12 @@
+                 text_run,
+                 &self.info,
+                 character_range_start - run_start..new_character_range_end - run_start,
++                for_first_line,
+             );
+ 
+             character_range_start = new_character_range_end;
+         }
++        None
+     }
+ 
+     pub(crate) fn is_compatible_with_old_shaping_result(&self, old_segment: &Self) -> bool {
+@@ -443,6 +462,17 @@
+     /// by things such as font and script as well as separating out hard line breaks.
+     /// segments, and shaped.
+     pub items: Vec<TextRunItem>,
++
++    /// (kweb) `::first-line`: the same text as it is in the style of the first line of
++    /// the block, if that line has a style of its own: in other fonts it is other
++    /// segments, shaped anew. Both are cut into pieces at the same places. See
++    /// [`super::first_line`].
++    pub first_line_items: Vec<TextRunItem>,
++
++    /// (kweb) Where this run's text is in the text as `text-transform` has it on the
++    /// first line, if there is such a text
++    /// ([`super::first_line::text_in_the_case_of_the_first_line`]). UTF-8 offsets.
++    pub first_line_text_range: Range<Utf8CodeUnits>,
+ }
+ 
+ impl TextRun {
+@@ -460,8 +490,10 @@
+             base_fragment_info,
+             run_data,
+             parent_box: None,
++            first_line_text_range: text_range.clone(),
+             text_range,
+             items,
++            first_line_items: Vec::new(),
+         }
+     }
+ 
+@@ -475,15 +507,51 @@
+         formatting_context_text: &str,
+         layout_context: &LayoutContext,
+         bidi_levels: &BidiLevels,
++        for_first_line: bool,
++        first_line_text: Option<&str>,
+     ) -> SmallVec<[ShapingQueueEntry; 1]> {
+-        let parent_style = self.inline_styles().style.borrow().clone();
++        let parent_style = self.inline_styles().style_on_line(for_first_line);
++        // (kweb) `::first-line` with a `text-transform` of its own has a text of its own.
++        let (text, text_range) = match first_line_text.filter(|_| for_first_line) {
++            Some(text) => (text, self.first_line_text_range.clone()),
++            None => (formatting_context_text, self.text_range.clone()),
++        };
+         let items = self.segment_text_by_font(
+             layout_context,
+             formatting_context_text,
+             bidi_levels,
+             &parent_style,
++            text,
++            text_range,
+         );
+ 
++        // (kweb) `::first-line`: the text in the first line's style. A segment that is
++        // the same in both styles (the same font and settings) is not shaped again.
++        if for_first_line {
++            self.first_line_items = items;
++            return self
++                .first_line_items
++                .iter()
++                .enumerate()
++                .map(|(index, text_run_item)| {
++                    let shaped_already = match self.items.get(index) {
++                        _ if first_line_text.is_some() => None,
++                        Some(TextRunItem::TextSegment(segment)) => {
++                            Some(TextRunItem::TextSegment(segment.clone()))
++                        },
++                        _ => None,
++                    };
++                    ShapingQueueEntry::new(
++                        self_arc_ref_cell.clone(),
++                        text_run_item,
++                        index,
++                        shaped_already,
++                        true,
++                    )
++                })
++                .collect();
++        }
++
+         // If a previous box tree layout seeded this [`TextRun`] with old shaping results, use those
+         // to try to prevent re-shaping.
+         let mut old_text_run_items = std::mem::replace(&mut self.items, items).into_iter();
+@@ -498,6 +566,7 @@
+                     text_run_item,
+                     index,
+                     old_text_run_item,
++                    false,
+                 )
+             })
+             .collect()
+@@ -506,12 +575,18 @@
+     /// Take the [`TextRun`]'s text and turn it into [`TextRunSegment`]s. Each segment has a matched
+     /// font and script. Fonts may differ when glyphs are found in fallback fonts.
+     /// [`super::InlineFormattingContext`].
++    ///
++    /// (kweb: `text` and `text_range` are the text that is segmented: that of the
++    /// inline formatting context, or the one in the case of the first line, which has
++    /// the same characters in other bytes. The BiDi levels are those of the first.)
+     fn segment_text_by_font(
+         &mut self,
+         layout_context: &LayoutContext,
+         formatting_context_text: &str,
+         bidi_levels: &BidiLevels,
+         parent_style: &ServoArc<ComputedValues>,
++        text: &str,
++        text_range: Range<Utf8CodeUnits>,
+     ) -> Vec<TextRunItem> {
+         let font_style = parent_style.clone_font();
+         let language = font_style._x_lang.0.parse().unwrap_or(Language::UNKNOWN);
+@@ -561,13 +636,20 @@
+                 }
+             };
+ 
+-        let text_run_text =
+-            &formatting_context_text[Utf8CodeUnits::to_usize_range(&self.text_range)];
++        let text_run_text = &text[Utf8CodeUnits::to_usize_range(&text_range)];
+         let char_iterator = TwoCharsAtATimeIterator::new(text_run_text.chars());
++        let mut characters_of_levels = formatting_context_text
++            [Utf8CodeUnits::to_usize_range(&self.text_range)]
++            .chars();
++        let mut next_byte_index_of_levels = self.text_range.start;
+ 
+         // The next bytes index of the character within the entire inline formatting context's text.
+-        let mut next_byte_index = self.text_range.start;
++        let mut next_byte_index = text_range.start;
+         for (relative_character_index, (character, next_character)) in char_iterator.enumerate() {
++            let byte_index_of_level = next_byte_index_of_levels;
++            if let Some(character) = characters_of_levels.next() {
++                next_byte_index_of_levels += Utf8CodeUnits::length_of_char(character);
++            }
+             // The current character index within the entire inline formatting context's text.
+             let current_character_index = self.run_data.character_range_in_ifc_text.start +
+                 Utf32CodeUnits(relative_character_index as u32);
+@@ -597,13 +679,13 @@
+                 // under `break-spaces`.
+                 let break_at_start = *parent_style.get_white_space_collapse() ==
+                     WhiteSpaceCollapse::BreakSpaces &&
+-                    formatting_context_text[0..current_byte_index.0 as usize]
++                    text[0..current_byte_index.0 as usize]
+                         .chars()
+                         .next_back()
+                         .is_some_and(breaks_for_break_spaces);
+ 
+                 results.push(TextRunItem::Tab {
+-                    bidi_level: bidi_levels.level(current_byte_index.into()),
++                    bidi_level: bidi_levels.level(byte_index_of_level.into()),
+                     break_at_start,
+                 });
+                 continue;
+@@ -613,7 +695,7 @@
+                 (
+                     None,
+                     Script::Common,
+-                    bidi_levels.level(current_byte_index.into()),
++                    bidi_levels.level(byte_index_of_level.into()),
+                 )
+             } else {
+                 (
+@@ -624,7 +706,7 @@
+                         language,
+                     ),
+                     Script::from(character),
+-                    bidi_levels.level(current_byte_index.into()),
++                    bidi_levels.level(byte_index_of_level.into()),
+                 )
+             };
+ 
+@@ -706,7 +788,40 @@
+             false => SegmentStartSoftWrapPolicy::FollowLinebreaker,
+         };
+ 
++        // (kweb) `::first-line`: what of this text is on the first line of the block is
++        // taken from the text as it is shaped for that line; the rest goes on below,
++        // from the place where the first line ended.
++        let mut resume = None;
++        if ifc.on_first_line && !self.first_line_items.is_empty() {
++            resume = self.layout_first_line_into_line_items(ifc, &mut soft_wrap_policy);
++            if resume.is_none() {
++                return;
++            }
++        }
++        let mut others_to_skip = resume.map_or(0, |(others, _)| others);
++        let from = resume.map(|(_, from)| from);
++
+         for item in self.items.iter() {
++            if ifc.first_line_measured {
++                return;
++            }
++            if resume.is_some() {
++                match item {
++                    TextRunItem::TextSegment(segment) => {
++                        if others_to_skip > 0 ||
++                            from.is_some_and(|from| segment.character_range.end <= from)
++                        {
++                            continue;
++                        }
++                    },
++                    _ => {
++                        if others_to_skip > 0 {
++                            others_to_skip -= 1;
++                            continue;
++                        }
++                    },
++                }
++            }
+             ifc.possibly_flush_deferred_forced_line_break();
+ 
+             match item {
+@@ -721,13 +836,68 @@
+                     break_at_start,
+                 } => self.process_preserved_tab(ifc, *bidi_level, *break_at_start),
+                 TextRunItem::TextSegment(segment) => {
+-                    segment.layout_into_line_items(self, soft_wrap_policy, ifc)
++                    segment.layout_into_line_items(self, soft_wrap_policy, ifc, from, false);
+                 },
+             }
+             soft_wrap_policy = SegmentStartSoftWrapPolicy::FollowLinebreaker;
+         }
+     }
+ 
++    /// (kweb) `::first-line`: lays out this text as it is shaped for the first line of
++    /// the block, as long as that line goes. Gives `None` if all of the text is on the
++    /// first line, and else the place where it goes on beyond that line: how many of
++    /// the items that are no text (forced line breaks, tabs) are done, and the
++    /// character up to which the text is done. (The two lists of items have those
++    /// items at the same places, and their text is cut at the same characters.)
++    fn layout_first_line_into_line_items(
++        &self,
++        ifc: &mut InlineFormattingContextLayout,
++        soft_wrap_policy: &mut SegmentStartSoftWrapPolicy,
++    ) -> Option<(usize, Utf32CodeUnits)> {
++        let mut others = 0;
++        let mut reached = self.run_data.character_range_in_ifc_text.start;
++        for item in self.first_line_items.iter() {
++            ifc.possibly_flush_deferred_forced_line_break();
++            if !ifc.on_first_line {
++                return Some((others, reached));
++            }
++
++            match item {
++                TextRunItem::LineBreak(caret_placeholder) => {
++                    ifc.defer_forced_line_break_at_character_offset(caret_placeholder);
++                    others += 1;
++                },
++                TextRunItem::Tab {
++                    bidi_level,
++                    break_at_start,
++                } => {
++                    if *break_at_start {
++                        ifc.process_soft_wrap_opportunity();
++                    }
++                    ifc.end_first_line_if_it_ends_here();
++                    if !ifc.on_first_line {
++                        return Some((others, reached));
++                    }
++                    self.process_preserved_tab(ifc, *bidi_level, false);
++                    others += 1;
++                },
++                TextRunItem::TextSegment(segment) => {
++                    let policy = std::mem::replace(
++                        soft_wrap_policy,
++                        SegmentStartSoftWrapPolicy::FollowLinebreaker,
++                    );
++                    if let Some(at) = segment.layout_into_line_items(self, policy, ifc, None, true)
++                    {
++                        return Some((others, at));
++                    }
++                    reached = segment.character_range.end;
++                },
++            }
++            *soft_wrap_policy = SegmentStartSoftWrapPolicy::FollowLinebreaker;
++        }
++        None
++    }
++
+     fn process_preserved_tab(
+         &self,
+         ifc_layout: &mut InlineFormattingContextLayout,
+@@ -737,6 +907,8 @@
+         if break_at_start {
+             ifc_layout.process_soft_wrap_opportunity();
+         }
++        // (kweb) `::first-line`
++        ifc_layout.end_first_line_if_it_ends_here();
+ 
+         let position_after_current_segment =
+             ifc_layout.current_line.inline_position + ifc_layout.current_line_segment.inline_size;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/mod.rs b/servo-layout/flow/mod.rs
 --- a/servo-layout/flow/mod.rs
 +++ b/servo-layout/flow/mod.rs
@@ -7170,10 +8494,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/fragment_tree/fragment.rs b/servo-layout/fragment_tree/fragment.rs
 --- a/servo-layout/fragment_tree/fragment.rs
 +++ b/servo-layout/fragment_tree/fragment.rs
-@@ -107,6 +107,19 @@
+@@ -107,6 +107,22 @@
      /// Whether or not this [`TextFragment`] is an empty fragment added for the
      /// benefit of placing a text cursor on an otherwise empty editable line.
      pub is_empty_for_text_cursor: bool,
++    /// (kweb) `::first-line`: whether this text is on the first line of its block and
++    /// in that line's style.
++    pub on_first_line: bool,
 +    /// (kweb) The mark that `text-emphasis` sets over or under each character.
 +    pub emphasis_mark: Option<EmphasisMark>,
 +}
@@ -7190,6 +8517,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(MallocSizeOf)]
+@@ -433,6 +449,15 @@
+ 
+ impl TextFragment {
+     pub(crate) fn style<'a>(&'a self) -> AtomicRef<'a, ServoArc<ComputedValues>> {
++        // (kweb) `::first-line`
++        if self.on_first_line {
++            let style = self.run_data.inline_styles.first_line.borrow();
++            if style.is_some() {
++                return AtomicRef::map(style, |style| {
++                    style.as_ref().expect("looked at just before")
++                });
++            }
++        }
+         self.run_data.inline_styles.style.borrow()
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/fragment_tree/fragment_tree.rs b/servo-layout/fragment_tree/fragment_tree.rs
 --- a/servo-layout/fragment_tree/fragment_tree.rs
 +++ b/servo-layout/fragment_tree/fragment_tree.rs
@@ -7206,6 +8549,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let scrollable_overflow =
              self.root_fragments
                  .iter()
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/fragment_tree/positioning_fragment.rs b/servo-layout/fragment_tree/positioning_fragment.rs
+--- a/servo-layout/fragment_tree/positioning_fragment.rs
++++ b/servo-layout/fragment_tree/positioning_fragment.rs
+@@ -39,6 +39,11 @@
+ 
+     /// Whether or not this [`PositioningFragment`] is a line box.
+     is_line_box: bool,
++
++    /// (kweb) `::first-line`: for the line box of a first line that has a style of its
++    /// own (which is this fragment's style then), where the line's text is, from the
++    /// corner of the line box. The background of the first line is drawn there.
++    pub first_line_area: Option<PhysicalRect<Au>>,
+ }
+ 
+ impl PositioningFragment {
+@@ -80,6 +85,26 @@
+             scrollable_overflow_is_up_to_date: AtomicBool::new(false),
+             cumulative_parent_content_rect: Default::default(),
+             is_line_box,
++            first_line_area: None,
++        })
++    }
++
++    /// (kweb) The line box of a first line with a style of its own.
++    pub fn new_first_line(
++        style: ServoArc<ComputedValues>,
++        rect: PhysicalRect<Au>,
++        children: Vec<Fragment>,
++        area: PhysicalRect<Au>,
++    ) -> Arc<Self> {
++        Arc::new(Self {
++            base: BaseFragment::new(BaseFragmentInfo::anonymous(), rect),
++            style: style.into(),
++            children,
++            scrollable_overflow: Default::default(),
++            scrollable_overflow_is_up_to_date: AtomicBool::new(false),
++            cumulative_parent_content_rect: Default::default(),
++            is_line_box: true,
++            first_line_area: Some(area),
+         })
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/geom.rs b/servo-layout/geom.rs
 --- a/servo-layout/geom.rs
 +++ b/servo-layout/geom.rs
@@ -15016,7 +16401,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      #[inline]
-@@ -335,7 +353,11 @@
+@@ -191,6 +209,19 @@
+         )
+     };
+ 
++    // (kweb) `::first-line`: an element that has a second style for the first line of
++    // its block (see `flow/inline/first_line.rs`) gets its boxes anew when its style
++    // changes. That second style is worked out from the styles around it when the
++    // boxes are made, and it is what the text on the first line is drawn in.
++    let element_damage = if !element_damage.is_empty() &&
++        !element_damage.contains(LayoutDamage::BoxDamage) &&
++        node.is_styled_for_a_first_line()
++    {
++        element_damage | LayoutDamage::BoxDamage
++    } else {
++        element_damage
++    };
++
+     let has_dirty_descendants;
+     #[expect(unsafe_code)]
+     unsafe {
+@@ -335,7 +366,11 @@
              layout_roots.truncate(self.incoming_layout_root_count);
          };
  
@@ -15029,7 +16434,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let will_rebuild_box = action.rebuilds_box();
          let damage_for_parent = match action {
              BoxDamageAction::TryRebuild => {
-@@ -459,7 +481,9 @@
+@@ -459,7 +494,9 @@
          damage_for_parent
      }
  
@@ -15040,7 +16445,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // When a parent box is going to be reconstructed, that overrides everything else.
          if self
              .from_parent
-@@ -477,6 +501,7 @@
+@@ -477,6 +514,7 @@
  
          if element_and_children_damage.contains(LayoutDamage::Relayout) &&
              !self.from_parent.contains(LayoutDamage::Relayout) &&

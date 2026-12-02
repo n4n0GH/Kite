@@ -1126,7 +1126,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
  
          // If the ElementAnimationSet is empty, and don't store it in order to
          // save memory and to avoid extra processing later.
-@@ -806,6 +858,12 @@
+@@ -806,8 +858,24 @@
  
          let difference = self.compute_style_difference(old_values, new_values, pseudo);
  
@@ -1138,7 +1138,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
 +
          *damage |= difference.damage;
  
++        // (kweb) The `::first-line` style has no box of its own that could take a
++        // change of it: the layout works the first line's styles out when it makes
++        // the block's boxes, so those are made anew.
++        #[cfg(feature = "servo")]
++        if pseudo.is_some_and(|pseudo| pseudo.is_first_line()) &&
++            !matches!(difference.change, StyleChange::Unchanged)
++        {
++            *damage |= RestyleDamage::reconstruct();
++        }
++
          debug!(" > style difference: {:?}", difference);
+ 
+         let mut children_hint = RestyleHint::empty();
+@@ -1161,6 +1229,13 @@
+                     // actually having a useful pseudo-element.  Check for that
+                     // case.
+                     let pseudo = PseudoElement::from_eager_index(i);
++                    // (kweb) A `::first-line` style that comes or goes: the first
++                    // line is set anew.
++                    #[cfg(feature = "servo")]
++                    if pseudo.is_first_line() {
++                        data.damage |= RestyleDamage::reconstruct();
++                        return child_restyle_hint;
++                    }
+                     let new_pseudo_should_exist =
+                         new.as_ref().is_some_and(|s| pseudo.should_exist(s));
+                     let old_pseudo_should_exist =
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/build.py b/stylo/properties/build.py
 --- a/stylo/properties/build.py
 +++ b/stylo/properties/build.py
@@ -1199,7 +1225,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
                  #[cfg(feature = "gecko")]
                  self.constrain_font_size_if_needed(&mut context.builder);
              },
-@@ -1330,6 +1360,7 @@
+@@ -1198,7 +1228,12 @@
+     ) where
+         E: TElement,
+     {
+-        let is_link = context.builder.pseudo.is_none() && element.unwrap().is_link();
++        // (kweb: a style that is worked out anew for the first line of a block, see
++        // `servo/first_line.rs`, comes with no element. What it inherits its visited
++        // style from is the same for a link and for another element then, unless the
++        // link is within a link.)
++        let is_link =
++            context.builder.pseudo.is_none() && element.is_some_and(|element| element.is_link());
+ 
+         macro_rules! visited_parent {
+             ($parent:expr) => {
+@@ -1330,6 +1365,7 @@
              | ComputedValueFlags::DEPENDS_ON_SELF_FONT_METRICS
              | ComputedValueFlags::DEPENDS_ON_INHERITED_FONT_METRICS
              | ComputedValueFlags::IS_IN_APPEARANCE_BASE_SUBTREE
@@ -1207,7 +1247,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
              | ComputedValueFlags::USES_CONTAINER_UNITS
              | ComputedValueFlags::USES_VIEWPORT_UNITS
              | ComputedValueFlags::USES_FONT_OR_WM_RELATIVE_UNITS
-@@ -1651,6 +1682,65 @@
+@@ -1651,6 +1687,65 @@
          font.mScriptUnconstrainedSize = NonNegative(new_unconstrained_size);
      }
  
@@ -1273,7 +1313,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
      /// Seeds `context.builder.substitution_functions` with the inherited custom properties and the
      /// registered initial values, before custom-property declarations are cascaded into it.
      fn init_custom_properties(&mut self, context: &mut computed::Context) {
-@@ -2295,6 +2385,20 @@
+@@ -2295,6 +2390,20 @@
          while let Some(refs) = refs_stack.pop() {
              *non_custom_references |= refs.flags;
              for next in &refs.refs {
@@ -1294,7 +1334,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
                  if next.substitution_kind == SubstitutionFunctionKind::Env {
                      // env() doesn't reference custom properties, so it never participates in
                      // cycles; its fallback is used only when the environment doesn't provide
-@@ -2352,7 +2456,11 @@
+@@ -2352,7 +2461,11 @@
                          context.map().get_var(registration, &next.name)
                      },
                      SubstitutionFunctionKind::Attr => context.map().get_attr(&next.name),
@@ -4345,6 +4385,59 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +        other => other,
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/first_line.rs b/stylo/servo/first_line.rs
+--- a/stylo/servo/first_line.rs
++++ b/stylo/servo/first_line.rs
+@@ -0,0 +1,49 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `::first-line`: the style that an inline box has while it is on the first
++//! line of its block. <https://drafts.csswg.org/css-pseudo-4/#first-line-pseudo>
++//!
++//! What is on the first line inherits from the block's `::first-line` style and not
++//! from the block's own. The layout, which finds out what is on that line, asks here
++//! for the style of each inline box as a child of another parent: the rules that
++//! matched the box are gone through again for the properties that inherit, over the
++//! new parent's values; the others stay as they are.
++
++use crate::context::{CascadeInputs, SharedStyleContext};
++use crate::dom::TElement;
++use crate::properties::cascade::{cascade, FirstLineReparenting};
++use crate::properties::ComputedValues;
++use crate::rule_cache::RuleCacheConditions;
++use servo_arc::Arc;
++
++/// `style` as it is with `parent` as the style it inherits from.
++pub fn reparented<E: TElement>(
++    shared: &SharedStyleContext,
++    style: &ComputedValues,
++    parent: &ComputedValues,
++) -> Arc<ComputedValues> {
++    let inputs = CascadeInputs::new_from_style(style);
++    let mut conditions = RuleCacheConditions::default();
++    let mut tree_counting_caches = Default::default();
++    cascade::<E>(
++        shared.stylist,
++        None,
++        inputs.rules.as_ref().unwrap_or(shared.stylist.rule_tree().root()),
++        &shared.guards,
++        Some(parent),
++        Some(parent),
++        FirstLineReparenting::Yes {
++            style_to_reparent: style,
++        },
++        &Default::default(),
++        inputs.visited_rules.as_ref(),
++        inputs.flags,
++        inputs.included_cascade_flags,
++        None,
++        &mut conditions,
++        None,
++        &mut tree_counting_caches,
++    )
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/initial_letter.rs b/stylo/servo/initial_letter.rs
 --- a/stylo/servo/initial_letter.rs
 +++ b/stylo/servo/initial_letter.rs
@@ -4475,7 +4568,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/mod.rs b/stylo/servo/mod.rs
 --- a/stylo/servo/mod.rs
 +++ b/stylo/servo/mod.rs
-@@ -6,11 +6,16 @@
+@@ -6,11 +6,17 @@
  //!
  //! These get compiled out on a Gecko build.
  
@@ -4487,6 +4580,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  pub mod media_features;
  pub mod restyle_damage;
 +pub mod calc_size;
++pub mod first_line;
 +pub mod initial_letter;
 +pub mod motion_urls;
 +pub mod restyled_svg;

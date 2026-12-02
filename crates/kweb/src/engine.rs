@@ -203,6 +203,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // Ruby: `display: ruby` and `ruby-text`, `ruby-position`, `ruby-align`, laid out by
     // kweb (`ruby.rs` in the layout crate).
     stylo_static_prefs::set_pref!("layout.css.ruby.enabled", true);
+    // `::first-line`: the first line of a block in a style of its own, which kweb's
+    // inline layout does (`flow/inline/first_line.rs`).
+    stylo_static_prefs::set_pref!("layout.css.first-line.enabled", true);
     // `initial-letter`: a first letter that is sunk into the lines after it or raised
     // above them, which kweb's layout makes a float of a size it works out.
     stylo_static_prefs::set_pref!("layout.css.initial-letter.enabled", true);
