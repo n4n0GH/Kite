@@ -95,7 +95,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['AppendRule', 'SetName'],
  },
  
-@@ -205,7 +280,7 @@
+@@ -196,6 +271,15 @@
+     'cx': ['Media'],
+ },
+ 
++'CSSFunctionDeclarations': {
++    'cx': ['Style'],
++},
++
++'CSSFunctionDescriptors': {
++    'no_gc': ['SetResult'],
++    'cx': ['Length'],
++},
++
+ 'CSSNestedDeclarations': {
+     'cx': ['Style'],
+ },
+@@ -205,7 +289,7 @@
  },
  
  'CSSStyleRule': {
@@ -104,7 +120,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['SetSelectorText'],
  },
  
-@@ -262,6 +337,8 @@
+@@ -262,6 +346,8 @@
  'Document': {
      'additionalTraits': ["crate::interfaces::DocumentHelpers"],
      'cx': [
@@ -113,7 +129,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AdoptNode',
          'Anchors',
          'Append',
-@@ -380,7 +457,7 @@
+@@ -380,7 +466,7 @@
      'cx': ['FromRect', 'FromQuad', 'GetBounds'],
  },
  'DOMRect': {
@@ -122,7 +138,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  'DOMRectReadOnly': {
      'cx': ['FromRect'],
-@@ -396,6 +473,7 @@
+@@ -396,6 +482,7 @@
  
  'Element': {
      'cx': [
@@ -130,7 +146,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'After',
          'Animate',
          'Append',
-@@ -509,6 +587,10 @@
+@@ -509,6 +596,10 @@
      'cx': ['Add', 'Load', 'Ready', 'Clear', 'Size'],
  },
  
@@ -141,7 +157,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'FormData': {
      'cx': ['Append', 'Append_', 'Set', 'Set_'],
  },
-@@ -694,6 +776,7 @@
+@@ -694,6 +785,7 @@
  
  'HTMLElement': {
      'cx': [
@@ -149,7 +165,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -730,7 +813,7 @@
+@@ -730,7 +822,7 @@
  },
  
  'HTMLImageElement': {
@@ -158,7 +174,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'HTMLInputElement': {
-@@ -897,7 +980,29 @@
+@@ -897,7 +989,29 @@
  },
  
  'KeyframeEffect': {
@@ -189,7 +205,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -915,7 +1020,7 @@
+@@ -915,7 +1029,7 @@
  },
  
  'MathMLElement': {
@@ -198,7 +214,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaDevices': {
-@@ -935,6 +1040,10 @@
+@@ -935,6 +1049,10 @@
      'cx': ['GetMetadata'],
  },
  
@@ -209,7 +225,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -989,7 +1098,40 @@
+@@ -989,7 +1107,40 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -250,7 +266,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1071,6 +1213,10 @@
+@@ -1071,6 +1222,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -261,7 +277,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1204,8 +1350,12 @@
+@@ -1204,8 +1359,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -275,7 +291,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1472,6 +1622,7 @@
+@@ -1472,6 +1631,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -542,6 +558,55 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  readonly attribute /* [LegacyNullToEmptyString] */ CSSOMString sizeAdjust;
 +  readonly attribute /* [LegacyNullToEmptyString] */ CSSOMString size-adjust;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSFunctionDeclarations.webidl b/servo-script-bindings/webidls/CSSFunctionDeclarations.webidl
+--- a/servo-script-bindings/webidls/CSSFunctionDeclarations.webidl
++++ b/servo-script-bindings/webidls/CSSFunctionDeclarations.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://drafts.csswg.org/css-mixins-1/#cssfunctiondeclarations
++[Exposed=Window]
++interface CSSFunctionDeclarations : CSSRule {
++  [SameObject, PutForwards=cssText] readonly attribute CSSFunctionDescriptors style;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSFunctionDescriptors.webidl b/servo-script-bindings/webidls/CSSFunctionDescriptors.webidl
+--- a/servo-script-bindings/webidls/CSSFunctionDescriptors.webidl
++++ b/servo-script-bindings/webidls/CSSFunctionDescriptors.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://drafts.csswg.org/css-mixins-1/#cssfunctiondescriptors
++// The local variables of a function are custom properties of this style declaration;
++// the result is beside them.
++[Exposed=Window]
++interface CSSFunctionDescriptors : CSSStyleDeclaration {
++  attribute [LegacyNullToEmptyString] CSSOMString result;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSFunctionRule.webidl b/servo-script-bindings/webidls/CSSFunctionRule.webidl
+--- a/servo-script-bindings/webidls/CSSFunctionRule.webidl
++++ b/servo-script-bindings/webidls/CSSFunctionRule.webidl
+@@ -0,0 +1,17 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://drafts.csswg.org/css-mixins-1/#cssom
++[Exposed=Window]
++interface CSSFunctionRule : CSSGroupingRule {
++  readonly attribute CSSOMString name;
++  sequence<FunctionParameter> getParameters();
++  readonly attribute CSSOMString returnType;
++};
++
++dictionary FunctionParameter {
++  required CSSOMString name;
++  required CSSOMString type;
++  CSSOMString? defaultValue;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSImageValue.webidl b/servo-script-bindings/webidls/CSSImageValue.webidl
 --- a/servo-script-bindings/webidls/CSSImageValue.webidl
 +++ b/servo-script-bindings/webidls/CSSImageValue.webidl

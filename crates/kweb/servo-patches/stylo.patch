@@ -44,27 +44,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/cou
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/custom_properties.rs b/stylo/custom_properties.rs
 --- a/stylo/custom_properties.rs
 +++ b/stylo/custom_properties.rs
-@@ -666,6 +666,9 @@
+@@ -666,6 +666,13 @@
      Env,
      /// DOM attribute
      Attr,
 +    /// (kweb) `if()`: one of several values, by conditions. The reference keeps what
 +    /// is between the parentheses as its fallback, with the references in it.
 +    If,
++    /// (kweb) A call of a function that a `@function` rule makes, `--name(…)`. The
++    /// reference has the name (without the dashes), and keeps the arguments as `if()`
++    /// keeps its branches.
++    Function,
  }
  
  /// A wrapper map that encapsulates both the custom properties and attributes
-@@ -1197,6 +1200,86 @@
+@@ -1197,8 +1204,115 @@
                  let e = StyleParseErrorKind::UnbalancedCloseCurlyBracketInDeclarationValueBlock;
                  return Err(ParseError::custom(e));
              },
 +            // (kweb) `if()`: what is between its parentheses is kept whole, with the
 +            // references in it, and is looked into when the value is worked out.
-+            Token::Function(ref name) if name.eq_ignore_ascii_case("if") => {
++            Token::Function(ref name)
++                if name.eq_ignore_ascii_case("if") || parse_name(name).is_ok() =>
++            {
++                // (kweb) And a call of a function of the page's own, `--name(…)`: its
++                // arguments are kept in the same way.
++                let is_if = name.eq_ignore_ascii_case("if");
++                let function_name = match parse_name(name) {
++                    Ok(name) if !is_if => Atom::from(name),
++                    _ => Atom::from("if"),
++                };
 +                let our_ref_index = references.refs.len();
 +                let start = token_start.byte_index() - input_start.byte_index();
 +                references.refs.push(SubstitutionFunctionReference {
-+                    name: Atom::from("if"),
++                    name: function_name,
 +                    start,
 +                    end: start,
 +                    prev_token_type,
@@ -74,7 +87,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/cus
 +                        kind: AttributeType::None,
 +                        namespace: ParsedNamespace::Known(Namespace::default()),
 +                    },
-+                    substitution_kind: SubstitutionFunctionKind::If,
++                    substitution_kind: if is_if {
++                        SubstitutionFunctionKind::If
++                    } else {
++                        SubstitutionFunctionKind::Function
++                    },
 +                });
 +                let mut input_end_position = None;
 +                let mut arguments = String::new();
@@ -107,10 +124,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/cus
 +                // The branches must read; and the custom properties that their
 +                // `style()` conditions ask for are noted as references with nothing to
 +                // replace, so that those properties are worked out before this value.
-+                let Ok(branches) = crate::if_function::parse(&arguments) else {
-+                    return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
++                let asked_for = if is_if {
++                    let Ok(branches) = crate::if_function::parse(&arguments) else {
++                        return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
++                    };
++                    crate::if_function::properties_asked_for(&branches)
++                } else {
++                    Vec::new()
 +                };
-+                let asked_for = crate::if_function::properties_asked_for(&branches);
 +                if !asked_for.is_empty() {
 +                    inner.references.flags |= ReferenceFlags::VAR;
 +                    let at = inner.start.get();
@@ -139,25 +160,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/cus
 +                reference.fallback = Some(inner);
 +            },
              Token::Function(ref name) => {
-                 let substitution_kind = SubstitutionFunctionKind::from_ident(name).ok();
+-                let substitution_kind = SubstitutionFunctionKind::from_ident(name).ok();
++                // (kweb: `if` is taken above, and a function called `function` is
++                // none of these.)
++                let substitution_kind =
++                    SubstitutionFunctionKind::from_ident(name)
++                        .ok()
++                        .filter(|kind| {
++                            !matches!(
++                                kind,
++                                SubstitutionFunctionKind::If | SubstitutionFunctionKind::Function
++                            )
++                        });
                  if let Some(substitution_kind) = substitution_kind {
-@@ -1316,6 +1399,7 @@
+                     let our_ref_index = references.refs.len();
+                     let mut input_end_position = None;
+@@ -1316,6 +1430,9 @@
                          SubstitutionFunctionKind::Var => ReferenceFlags::VAR,
                          SubstitutionFunctionKind::Env => ReferenceFlags::ENV,
                          SubstitutionFunctionKind::Attr => ReferenceFlags::ATTR,
-+                        SubstitutionFunctionKind::If => unreachable!("Handled above"),
++                        SubstitutionFunctionKind::If | SubstitutionFunctionKind::Function => {
++                            unreachable!("Handled above")
++                        },
                      };
                      // Bubble up flags from our fallback, so we know what we might reference from the outer scope.
                      if let Some(ref fb) = reference.fallback {
-@@ -1589,6 +1673,7 @@
+@@ -1589,6 +1706,9 @@
                  .insert_attr(name, value);
          },
          SubstitutionFunctionKind::Env => unreachable!("Kind cannot be env."),
-+        SubstitutionFunctionKind::If => unreachable!("Kind cannot be if."),
++        SubstitutionFunctionKind::If | SubstitutionFunctionKind::Function => {
++            unreachable!("Kind cannot be if or a function.")
++        },
      }
  }
  
-@@ -1824,6 +1909,19 @@
+@@ -1824,6 +1944,31 @@
          ))
      };
      let substitution: Option<_> = match reference.substitution_kind {
@@ -174,16 +212,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/cus
 +                seen,
 +            );
 +        },
++        SubstitutionFunctionKind::Function => {
++            return substitute_custom_function(
++                css,
++                url_data,
++                substitution_functions,
++                reference,
++                stylist,
++                computed_context,
++                attribute_tracker,
++                seen,
++            );
++        },
          SubstitutionFunctionKind::Var => {
              let registration = stylist.get_custom_property_registration(&reference.name);
              match substitution_functions.get_var(registration, &reference.name) {
-@@ -1989,6 +2087,150 @@
-         attribute_tracker,
-         seen,
-         /* attr_taint */ None,
-+    )
-+}
-+
+@@ -1992,6 +2137,419 @@
+     )
+ }
+ 
 +/// (kweb) <https://drafts.csswg.org/css-values-5/#if-notation>: an `if()` is replaced by
 +/// the value of its first branch whose condition holds, with the references in that
 +/// value replaced in their turn; by nothing if no condition holds.
@@ -325,9 +372,281 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/cus
 +        attribute_tracker,
 +        seen,
 +        /* attr_taint */ None,
-     )
- }
- 
++    )
++}
++
++/// The kinds of the first and the last token of a text.
++fn token_types_of(text: &str) -> (TokenSerializationType, TokenSerializationType) {
++    let mut parser = Parser::new(text);
++    let mut first = TokenSerializationType::Nothing;
++    let mut last = TokenSerializationType::Nothing;
++    let mut is_first = true;
++    while let Ok(token) = parser.next_including_whitespace_and_comments() {
++        last = token.serialization_type();
++        if is_first {
++            first = last;
++            is_first = false;
++        }
++    }
++    (first, last)
++}
++
++/// Where the arguments of a call are in the text between its parentheses: they are
++/// parted by commas that are not in brackets.
++fn argument_ranges(arguments: &str) -> Vec<std::ops::Range<usize>> {
++    let mut ranges = Vec::new();
++    if arguments.trim().is_empty() {
++        return ranges;
++    }
++    let mut parser = Parser::new(arguments);
++    loop {
++        let start = parser.position().byte_index();
++        let _ = parser.parse_until_before(cssparser::Delimiter::Comma, |input| {
++            while input.next_including_whitespace_and_comments().is_ok() {}
++            Ok::<(), ParseError>(())
++        });
++        let end = parser.position().byte_index();
++        ranges.push(start..end);
++        if parser.next().is_err() {
++            break;
++        }
++    }
++    ranges
++}
++
++thread_local! {
++    /// The functions that are being worked out now, the innermost last: a function
++    /// that calls itself, straight or through others, gives nothing.
++    static FUNCTION_CALLS: std::cell::RefCell<Vec<Atom>> = const { std::cell::RefCell::new(Vec::new()) };
++}
++
++/// (kweb) <https://drafts.csswg.org/css-mixins-1/#evaluating-custom-functions>: a call
++/// of a function that a `@function` rule makes is replaced by the function's result.
++///
++/// The arguments are worked out where the call is; they and the function's local
++/// variables are custom properties while the result is worked out, over those of the
++/// element (and of a function that calls this one), which the result may also use.
++fn substitute_custom_function<'a>(
++    css: &'a str,
++    url_data: &UrlExtraData,
++    substitution_functions: &'a ComputedSubstitutionFunctions,
++    reference: &'a SubstitutionFunctionReference,
++    stylist: &Stylist,
++    computed_context: &computed::Context,
++    attribute_tracker: &mut AttributeTracker,
++    seen: &mut SmallVec<[&'a Name; 8]>,
++) -> Result<Substitution<'a>, ()> {
++    use crate::properties_and_values::rule::Inherits;
++    use crate::stylesheets::{CustomMediaEvaluator, FunctionBodyItem, FunctionType};
++    use crate::values::specified::ViewportVariant;
++
++    let Some(ref inner) = reference.fallback else {
++        return Err(());
++    };
++    let function = stylist.custom_function(&reference.name).ok_or(())?.clone();
++    let calls_itself = FUNCTION_CALLS.with(|calls| {
++        let calls = calls.borrow();
++        calls.len() >= 32 || calls.contains(&reference.name)
++    });
++    if calls_itself {
++        return Err(());
++    }
++
++    let typed = |ty: &FunctionType| PropertyDescriptors {
++        syntax: Some(ty.descriptor.clone()),
++        inherits: Some(Inherits::False),
++        initial_value: None,
++    };
++
++    let arguments_start = inner.start.get();
++    // (Without the closing parenthesis.)
++    let arguments_end = reference.end - 1;
++    let ranges = argument_ranges(&css[arguments_start..arguments_end]);
++    let parameters = &function.rule.parameters;
++    if ranges.len() > parameters.len() {
++        return Err(());
++    }
++
++    // What the function sees: the custom properties where it is called, and over
++    // them its parameters and its local variables.
++    let mut scope = substitution_functions.clone();
++    for (index, parameter) in parameters.iter().enumerate() {
++        let descriptors = match parameter.ty {
++            Some(ref ty) => Cow::Owned(typed(ty)),
++            None => Cow::Borrowed(PropertyDescriptors::unregistered()),
++        };
++        // The argument, worked out where the call is.
++        let argument = ranges.get(index).and_then(|range| {
++            let text = &css[arguments_start + range.start..arguments_start + range.end];
++            let mut start = arguments_start + range.start + (text.len() - text.trim_start().len());
++            let mut end = start + text.trim().len();
++            // An argument with commas in it is written in braces.
++            if end - start >= 2 && css[start..end].starts_with('{') && css[start..end].ends_with('}') {
++                let inside = &css[start + 1..end - 1];
++                start = start + 1 + (inside.len() - inside.trim_start().len());
++                end = start + inside.trim().len();
++            }
++            if start >= end {
++                return None;
++            }
++            let (first_token_type, last_token_type) = token_types_of(&css[start..end]);
++            let references = &inner.references.refs;
++            let from = references.partition_point(|reference| reference.start < start);
++            let to = references.partition_point(|reference| reference.start < end);
++            do_substitute_chunk(
++                css,
++                start,
++                end,
++                first_token_type,
++                last_token_type,
++                url_data,
++                None,
++                substitution_functions,
++                stylist,
++                computed_context,
++                &references[from..to],
++                attribute_tracker,
++                seen,
++                /* attr_taint */ None,
++            )
++            .ok()
++            .and_then(|substitution| {
++                substitution
++                    .into_value(url_data, &descriptors, computed_context, None)
++                    .ok()
++            })
++        });
++        // Or what the parameter is where it is left out, worked out in the function.
++        let value = argument.or_else(|| {
++            let default = parameter.default.as_ref()?;
++            let mut seen = SmallVec::new();
++            let substitution = substitute_internal(
++                default,
++                None,
++                &scope,
++                stylist,
++                computed_context,
++                attribute_tracker,
++                &mut seen,
++                /* attr_taint */ None,
++            )
++            .ok()?;
++            let substitution = Substitution::new(
++                Cow::Owned(substitution.css.into_owned()),
++                substitution.first_token_type,
++                substitution.last_token_type,
++                substitution.attr_tainted,
++            );
++            substitution
++                .into_value(&default.url_data, &descriptors, computed_context, None)
++                .ok()
++        });
++        let registration = stylist.get_custom_property_registration(&parameter.name);
++        match value {
++            Some(value) => scope.insert_var(registration, &parameter.name, value),
++            // Nothing that fits: the parameter is not there at all.
++            None => scope.remove_var(registration, &parameter.name),
++        }
++    }
++
++    // The local variables and the result: the last of each name counts, of those
++    // whose conditions hold.
++    let device = computed_context.device();
++    let quirks_mode = computed_context.quirks_mode;
++    let mut result = None;
++    // (In the order of the text: what is in a conditional rule comes where the rule
++    // is.)
++    fn walk<'f>(
++        items: &'f [FunctionBodyItem],
++        holds: &mut dyn FnMut(&crate::media_queries::MediaList) -> bool,
++        each: &mut dyn FnMut(&'f FunctionBodyItem),
++    ) {
++        for item in items {
++            match item {
++                FunctionBodyItem::Media(list, inner) => {
++                    if holds(list) {
++                        walk(inner, holds, each);
++                    }
++                },
++                FunctionBodyItem::Supports(enabled, inner) => {
++                    if *enabled {
++                        walk(inner, holds, each);
++                    }
++                },
++                _ => each(item),
++            }
++        }
++    }
++    walk(
++        &function.body,
++        &mut |list| {
++            // What this element's style is depends on the size of the window now, as
++            // with a length in `vw`.
++            device.au_viewport_size_for_viewport_unit_resolution(ViewportVariant::UADefault);
++            list.evaluate(device, quirks_mode, &mut CustomMediaEvaluator::none())
++        },
++        &mut |item| match item {
++            FunctionBodyItem::Local(name, value) => {
++                let registration = stylist.get_custom_property_registration(name);
++                scope.insert_var(
++                    registration,
++                    name,
++                    ComputedRegisteredValue::universal(value.clone()),
++                );
++            },
++            FunctionBodyItem::Result(value) => result = Some(value),
++            _ => {},
++        },
++    );
++    let result = result.ok_or(())?;
++
++    FUNCTION_CALLS.with(|calls| calls.borrow_mut().push(reference.name.clone()));
++    let substitution = {
++        let mut seen = SmallVec::new();
++        substitute_internal(
++            result,
++            None,
++            &scope,
++            stylist,
++            computed_context,
++            attribute_tracker,
++            &mut seen,
++            /* attr_taint */ None,
++        )
++        .map(|substitution| {
++            Substitution::new(
++                Cow::Owned(substitution.css.trim().to_owned()),
++                substitution.first_token_type,
++                substitution.last_token_type,
++                substitution.attr_tainted,
++            )
++        })
++    };
++    FUNCTION_CALLS.with(|calls| calls.borrow_mut().pop());
++    let substitution: Substitution<'a> = substitution?;
++
++    // A result of a kind that the function names is worked out as that kind: a
++    // length in `em` is of the element's font, and what does not fit gives nothing.
++    match function.rule.return_type {
++        Some(ref ty) => {
++            let value = substitution.into_value(
++                &result.url_data,
++                &typed(ty),
++                computed_context,
++                None,
++            )?;
++            Ok(Substitution::from_value(
++                value.to_variable_value(),
++                value.attr_tainted,
++            ))
++        },
++        None => Ok(substitution),
++    }
++}
++
+ /// Replace `var()`, `env()`, and `attr()` functions. Return `Err(..)` for invalid at computed time.
+ fn substitute_internal<'a>(
+     variable_value: &'a VariableValue,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/device/servo.rs b/stylo/device/servo.rs
 --- a/stylo/device/servo.rs
 +++ b/stylo/device/servo.rs
@@ -696,6 +1015,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/if_
 +        assert!(parse("").is_err());
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/invalidation/stylesheets.rs b/stylo/invalidation/stylesheets.rs
+--- a/stylo/invalidation/stylesheets.rs
++++ b/stylo/invalidation/stylesheets.rs
+@@ -680,6 +680,10 @@
+                 // @position-try changes doesn't change style-time information (only layout
+                 // information) and is handled by invalidate_position_try. So do nothing.
+             },
++            // (kweb) Any value anywhere may call the function.
++            Function(..) | FunctionDeclarations(..) => {
++                self.invalidate_fully();
++            },
+             ViewTransition(..) => {
+                 // @view-transition doesn't affect element styles.
+             },
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/lib.rs b/stylo/lib.rs
 --- a/stylo/lib.rs
 +++ b/stylo/lib.rs
@@ -901,14 +1234,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
      /// Seeds `context.builder.substitution_functions` with the inherited custom properties and the
      /// registered initial values, before custom-property declarations are cascaded into it.
      fn init_custom_properties(&mut self, context: &mut computed::Context) {
-@@ -2295,6 +2360,15 @@
+@@ -2295,6 +2360,20 @@
          while let Some(refs) = refs_stack.pop() {
              *non_custom_references |= refs.flags;
              for next in &refs.refs {
 +                // (kweb) `if()`: what any of its branches refers to is worked out first,
 +                // and the custom properties its conditions ask for (which are noted
 +                // among the references within it).
-+                if next.substitution_kind == SubstitutionFunctionKind::If {
++                // (And a call of a function of the page's own: what its arguments
++                // refer to.)
++                if matches!(
++                    next.substitution_kind,
++                    SubstitutionFunctionKind::If | SubstitutionFunctionKind::Function
++                ) {
 +                    if let Some(ref inner) = next.fallback {
 +                        refs_stack.push(&inner.references);
 +                    }
@@ -917,12 +1255,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
                  if next.substitution_kind == SubstitutionFunctionKind::Env {
                      // env() doesn't reference custom properties, so it never participates in
                      // cycles; its fallback is used only when the environment doesn't provide
-@@ -2352,7 +2426,9 @@
+@@ -2352,7 +2431,11 @@
                          context.map().get_var(registration, &next.name)
                      },
                      SubstitutionFunctionKind::Attr => context.map().get_attr(&next.name),
 -                    SubstitutionFunctionKind::Env => unreachable!("Handled above"),
-+                    SubstitutionFunctionKind::Env | SubstitutionFunctionKind::If => {
++                    SubstitutionFunctionKind::Env |
++                    SubstitutionFunctionKind::If |
++                    SubstitutionFunctionKind::Function => {
 +                        unreachable!("Handled above")
 +                    },
                  };
@@ -1938,16 +2278,61 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/mod.rs b/stylo/properties/mod.rs
 --- a/stylo/properties/mod.rs
 +++ b/stylo/properties/mod.rs
-@@ -787,7 +787,8 @@
+@@ -787,7 +787,39 @@
  }
  
  /// The arbitrary substitution functions we support.
 -pub const ARBITRARY_SUBSTITUTION_FUNCTIONS: &[&str] = &["var", "env", "attr"];
 +// (kweb: and `if()`, see `if_function.rs`.)
 +pub const ARBITRARY_SUBSTITUTION_FUNCTIONS: &[&str] = &["var", "env", "attr", "if"];
++
++/// (kweb) Whether there is a call of a function with a dashed name in what is left of
++/// the input, at any depth.
++fn contains_dashed_function(input: &mut Parser) -> bool {
++    use cssparser::Token;
++    loop {
++        let (dashed, block) = match input.next() {
++            Ok(&Token::Function(ref name)) => (name.starts_with("--") && name.len() > 2, true),
++            Ok(&Token::ParenthesisBlock) |
++            Ok(&Token::SquareBracketBlock) |
++            Ok(&Token::CurlyBracketBlock) => (false, true),
++            Ok(_) => (false, false),
++            Err(_) => return false,
++        };
++        if dashed {
++            return true;
++        }
++        if block {
++            // (The block must be read to its end, or what it gave is not handed out.)
++            let mut found = false;
++            let _ = input.parse_nested_block(|input| {
++                found = contains_dashed_function(input);
++                while input.next().is_ok() {}
++                Ok::<_, ParseError>(())
++            });
++            if found {
++                return true;
++            }
++        }
++    }
++}
  
  fn parse_non_custom_property_declaration_value_into(
      declarations: &mut SourcePropertyDeclaration,
+@@ -854,6 +886,13 @@
+     }
+     saw_arbitrary_substitution_functions =
+         saw_arbitrary_substitution_functions || input.seen_arbitrary_substitution_functions();
++    // (kweb) A call of a function of the page's own, `--name(…)`, is replaced as
++    // `var()` is. The tokenizer cannot be told to look for it (it looks for names it
++    // is given), so the value is gone through for it here.
++    if !saw_arbitrary_substitution_functions && !invalid {
++        input.reset(start);
++        saw_arbitrary_substitution_functions = contains_dashed_function(input);
++    }
+     if !saw_arbitrary_substitution_functions || invalid {
+         return Err(err);
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/properties.mako.rs b/stylo/properties/properties.mako.rs
 --- a/stylo/properties/properties.mako.rs
 +++ b/stylo/properties/properties.mako.rs
@@ -4452,10 +4837,676 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
  }
  
  fn eval_width(context: &Context) -> Option<CSSPixelLength> {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/stylesheets/function_rule.rs b/stylo/stylesheets/function_rule.rs
+--- a/stylo/stylesheets/function_rule.rs
++++ b/stylo/stylesheets/function_rule.rs
+@@ -0,0 +1,538 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `@function`: a function of the page's own, called as `--name(…)` wherever a
++//! value is written. <https://drafts.csswg.org/css-mixins-1/#function-rule>
++//!
++//! The rule is kept as scripts see it (a grouping rule that holds declarations rules
++//! and `@media`/`@supports` rules), and is made into a [`CustomFunction`] when the
++//! stylist takes it in: that is what a call is worked out from, in
++//! `custom_properties.rs`.
++
++use crate::custom_properties::{Name, SpecifiedValue as VariableValue};
++use crate::media_queries::MediaList;
++use crate::parser::ParserContext;
++use crate::properties::{
++    CustomDeclaration, CustomDeclarationValue, Importance, PropertyDeclaration,
++    PropertyDeclarationBlock,
++};
++use crate::properties_and_values::syntax::Descriptor;
++use crate::shared_lock::{
++    DeepCloneWithLock, Locked, SharedRwLock, SharedRwLockReadGuard, ToCssWithGuard,
++};
++use crate::stylesheets::supports_rule::SupportsCondition;
++use crate::stylesheets::{CssRule, CssRuleType, CssRules, MediaRule, SupportsRule};
++use crate::Atom;
++use cssparser::{Delimiter, Parser, SourceLocation, Token};
++use servo_arc::Arc;
++use std::fmt::{self, Write};
++use style_traits::{CssStringWriter, ParseError, StyleParseErrorKind};
++use to_shmem::{SharedMemoryBuilder, ToShmem};
++
++/// The kind of value a parameter takes or a function gives: as it is written, and as
++/// the syntax of a registered custom property.
++#[derive(Clone, Debug)]
++pub struct FunctionType {
++    /// As written: `<length>`, `type(<number> | <percentage>)`.
++    pub css: String,
++    /// What it means.
++    pub descriptor: Descriptor,
++}
++
++/// A parameter of a function.
++#[derive(Clone, Debug)]
++pub struct FunctionParameter {
++    /// Its name, without the two dashes.
++    pub name: Name,
++    /// The kind of value it takes; any, if none is given.
++    pub ty: Option<FunctionType>,
++    /// What it is where the call leaves it out.
++    pub default: Option<Arc<VariableValue>>,
++}
++
++/// A `@function` rule.
++#[derive(Debug)]
++pub struct FunctionRule {
++    /// The function's name, without the two dashes.
++    pub name: Name,
++    /// Its parameters, in their order.
++    pub parameters: Vec<FunctionParameter>,
++    /// The kind of value it gives, if it says.
++    pub return_type: Option<FunctionType>,
++    /// What is in it: declarations rules, and `@media` and `@supports` rules that hold
++    /// more of them.
++    pub rules: Arc<Locked<CssRules>>,
++    /// Where the rule was found.
++    pub source_location: SourceLocation,
++}
++
++/// The declarations in a function: its local variables and its result.
++#[derive(Clone, Debug)]
++pub struct FunctionDeclarationsRule {
++    /// The local variables, as custom properties.
++    pub block: Arc<Locked<PropertyDeclarationBlock>>,
++    /// The `result` descriptor, if there is one.
++    pub result: Option<Arc<VariableValue>>,
++    /// Where the declarations were found.
++    pub source_location: SourceLocation,
++}
++
++impl ToShmem for FunctionRule {
++    fn to_shmem(&self, _builder: &mut SharedMemoryBuilder) -> to_shmem::Result<Self> {
++        Err(String::from("ToShmem failed for FunctionRule"))
++    }
++}
++
++impl ToShmem for FunctionDeclarationsRule {
++    fn to_shmem(&self, _builder: &mut SharedMemoryBuilder) -> to_shmem::Result<Self> {
++        Err(String::from("ToShmem failed for FunctionDeclarationsRule"))
++    }
++}
++
++impl DeepCloneWithLock for FunctionRule {
++    fn deep_clone_with_lock(&self, lock: &SharedRwLock, guard: &SharedRwLockReadGuard) -> Self {
++        let rules = self.rules.read_with(guard);
++        FunctionRule {
++            name: self.name.clone(),
++            parameters: self.parameters.clone(),
++            return_type: self.return_type.clone(),
++            rules: Arc::new(lock.wrap(rules.deep_clone_with_lock(lock, guard))),
++            source_location: self.source_location,
++        }
++    }
++}
++
++impl DeepCloneWithLock for FunctionDeclarationsRule {
++    fn deep_clone_with_lock(&self, lock: &SharedRwLock, guard: &SharedRwLockReadGuard) -> Self {
++        Self {
++            block: Arc::new(lock.wrap(self.block.read_with(guard).clone())),
++            result: self.result.clone(),
++            source_location: self.source_location,
++        }
++    }
++}
++
++impl FunctionRule {
++    /// The parameters and the return type as they are written in the rule.
++    pub fn signature_to_css(&self, dest: &mut CssStringWriter) -> fmt::Result {
++        dest.write_str("--")?;
++        cssparser::serialize_identifier(&self.name, dest)?;
++        dest.write_char('(')?;
++        for (index, parameter) in self.parameters.iter().enumerate() {
++            if index > 0 {
++                dest.write_str(", ")?;
++            }
++            dest.write_str("--")?;
++            cssparser::serialize_identifier(&parameter.name, dest)?;
++            if let Some(ref ty) = parameter.ty {
++                dest.write_char(' ')?;
++                dest.write_str(&ty.css)?;
++            }
++            if let Some(ref default) = parameter.default {
++                dest.write_str(": ")?;
++                dest.write_str(default.css.trim())?;
++            }
++        }
++        dest.write_char(')')?;
++        if let Some(ref ty) = self.return_type {
++            dest.write_str(" returns ")?;
++            dest.write_str(&ty.css)?;
++        }
++        Ok(())
++    }
++}
++
++impl ToCssWithGuard for FunctionRule {
++    fn to_css(&self, guard: &SharedRwLockReadGuard, dest: &mut CssStringWriter) -> fmt::Result {
++        dest.write_str("@function ")?;
++        self.signature_to_css(dest)?;
++        self.rules.read_with(guard).to_css_block(guard, dest)
++    }
++}
++
++impl ToCssWithGuard for FunctionDeclarationsRule {
++    fn to_css(&self, guard: &SharedRwLockReadGuard, dest: &mut CssStringWriter) -> fmt::Result {
++        let block = self.block.read_with(guard);
++        block.to_css(dest)?;
++        if let Some(ref result) = self.result {
++            if !block.is_empty() {
++                dest.write_char(' ')?;
++            }
++            dest.write_str("result: ")?;
++            dest.write_str(result.css.trim())?;
++            dest.write_char(';')?;
++        }
++        Ok(())
++    }
++}
++
++fn error() -> ParseError {
++    ParseError::custom(StyleParseErrorKind::UnspecifiedError)
++}
++
++/// The text from here to the end of what the parser has, or to a colon that is not in
++/// brackets: a type, as it is written.
++fn text_until_colon<'i>(input: &mut Parser<'i>) -> &'i str {
++    let start = input.position();
++    loop {
++        let state = input.state();
++        match input.next_including_whitespace() {
++            Ok(&Token::Colon) => {
++                input.reset(&state);
++                break;
++            },
++            Ok(_) => {},
++            Err(_) => break,
++        }
++    }
++    input.slice_from(start).trim()
++}
++
++/// `<css-type> = <syntax-component> | type( <syntax> )`
++fn parse_type<'i>(input: &mut Parser<'i>) -> Result<FunctionType, ParseError> {
++    input.skip_whitespace();
++    let css = text_until_colon(input);
++    if css.is_empty() {
++        return Err(error());
++    }
++    let syntax = if css.len() > 5 && css[..5].eq_ignore_ascii_case("type(") && css.ends_with(')')
++    {
++        &css[5..css.len() - 1]
++    } else if css.contains('|') {
++        // More than one component is only for `type()`.
++        return Err(error());
++    } else {
++        css
++    };
++    let descriptor = Descriptor::from_str(syntax, /* save_specified = */ false)
++        .map_err(|_| error())?;
++    Ok(FunctionType {
++        css: css.to_owned(),
++        descriptor,
++    })
++}
++
++/// `<function-parameter> = <custom-property-name> <css-type>? [ : <default-value> ]?`
++fn parse_parameter<'i>(
++    context: &ParserContext,
++    input: &mut Parser<'i>,
++) -> Result<FunctionParameter, ParseError> {
++    let name = {
++        let ident = input.expect_ident()?;
++        match crate::custom_properties::parse_name(ident) {
++            Ok(name) => Atom::from(name),
++            Err(()) => return Err(error()),
++        }
++    };
++    input.skip_whitespace();
++    if input.is_exhausted() {
++        return Ok(FunctionParameter {
++            name,
++            ty: None,
++            default: None,
++        });
++    }
++    let mut ty = None;
++    if input.try_parse(|input| input.expect_colon()).is_err() {
++        ty = Some(parse_type(input)?);
++        if input.is_exhausted() {
++            return Ok(FunctionParameter {
++                name,
++                ty,
++                default: None,
++            });
++        }
++        input.expect_colon()?;
++    }
++    input.skip_whitespace();
++    let default = VariableValue::parse(input, Some(&context.namespaces.prefixes), context.url_data)?;
++    Ok(FunctionParameter {
++        name,
++        ty,
++        default: Some(Arc::new(default)),
++    })
++}
++
++/// What is before the block of a `@function` rule:
++/// `--name( <function-parameter>#? ) [ returns <css-type> ]?`
++pub fn parse_prelude<'i>(
++    context: &ParserContext,
++    input: &mut Parser<'i>,
++) -> Result<(Name, Vec<FunctionParameter>, Option<FunctionType>), ParseError> {
++    let name = match *input.next()? {
++        Token::Function(ref name) => match crate::custom_properties::parse_name(name) {
++            Ok(name) => Atom::from(name),
++            Err(()) => return Err(error()),
++        },
++        _ => return Err(error()),
++    };
++    let parameters = input.parse_nested_block(|input| {
++        let mut parameters: Vec<FunctionParameter> = Vec::new();
++        input.skip_whitespace();
++        if input.is_exhausted() {
++            return Ok(parameters);
++        }
++        loop {
++            let parameter = input
++                .parse_until_before(Delimiter::Comma, |input| parse_parameter(context, input))?;
++            // A name is a parameter's once.
++            if parameters.iter().any(|other| other.name == parameter.name) {
++                return Err(error());
++            }
++            parameters.push(parameter);
++            match input.next() {
++                Ok(&Token::Comma) => {},
++                Ok(_) => return Err(error()),
++                Err(_) => break,
++            }
++        }
++        Ok(parameters)
++    })?;
++    let return_type = if input
++        .try_parse(|input| input.expect_ident_matching("returns"))
++        .is_ok()
++    {
++        let ty = parse_type(input)?;
++        Some(ty)
++    } else {
++        None
++    };
++    input.expect_exhausted()?;
++    Ok((name, parameters, return_type))
++}
++
++/// Read to the end of a statement that could not be read: past its block, or past its
++/// semicolon.
++fn skip_statement(input: &mut Parser) {
++    loop {
++        match input.next() {
++            Ok(&Token::Semicolon) | Ok(&Token::CurlyBracketBlock) | Err(_) => break,
++            Ok(_) => {},
++        }
++    }
++}
++
++struct BodyParser<'a, 'b> {
++    context: &'a mut ParserContext<'b>,
++    lock: &'a SharedRwLock,
++    rules: Vec<CssRule>,
++    locals: PropertyDeclarationBlock,
++    result: Option<Arc<VariableValue>>,
++    location: Option<SourceLocation>,
++}
++
++impl BodyParser<'_, '_> {
++    /// The declarations read so far become a rule of their own, before a nested rule
++    /// and at the end.
++    fn flush(&mut self) {
++        let Some(source_location) = self.location.take() else {
++            return;
++        };
++        let block = std::mem::replace(&mut self.locals, PropertyDeclarationBlock::new());
++        self.rules.push(CssRule::FunctionDeclarations(Arc::new(self.lock.wrap(
++            FunctionDeclarationsRule {
++                block: Arc::new(self.lock.wrap(block)),
++                result: self.result.take(),
++                source_location,
++            },
++        ))));
++    }
++
++    fn parse(&mut self, input: &mut Parser) {
++        loop {
++            input.skip_whitespace();
++            let location = input.current_source_location();
++            let state = input.state();
++            let token = match input.next() {
++                Ok(token) => token.clone(),
++                Err(_) => break,
++            };
++            match token {
++                Token::Semicolon => {},
++                Token::Ident(name) => {
++                    let url_data = self.context.url_data;
++                    let namespaces = &self.context.namespaces.prefixes;
++                    let value = input.parse_until_after(Delimiter::Semicolon, |input| {
++                        input.expect_colon()?;
++                        input.skip_whitespace();
++                        VariableValue::parse(input, Some(namespaces), url_data)
++                    });
++                    let Ok(value) = value else { continue };
++                    let value = Arc::new(value);
++                    if name.eq_ignore_ascii_case("result") {
++                        self.result = Some(value);
++                    } else if let Ok(name) = crate::custom_properties::parse_name(&name) {
++                        self.locals.push(
++                            PropertyDeclaration::Custom(CustomDeclaration {
++                                name: Atom::from(name),
++                                value: CustomDeclarationValue::Unparsed(value),
++                            }),
++                            Importance::Normal,
++                        );
++                    } else {
++                        continue;
++                    }
++                    self.location.get_or_insert(location);
++                },
++                Token::AtKeyword(name) => {
++                    self.flush();
++                    if self.parse_conditional(&name, location, input).is_err() {
++                        input.reset(&state);
++                        let _ = input.next();
++                        skip_statement(input);
++                    }
++                },
++                _ => {
++                    input.reset(&state);
++                    skip_statement(input);
++                },
++            }
++        }
++        self.flush();
++    }
++
++    /// `@media` and `@supports` in a function: their declarations count where the
++    /// condition holds.
++    fn parse_conditional<'i>(
++        &mut self,
++        name: &str,
++        source_location: SourceLocation,
++        input: &mut Parser<'i>,
++    ) -> Result<(), ParseError> {
++        enum Condition {
++            Media(MediaList),
++            Supports(SupportsCondition, bool),
++        }
++        let context = &mut *self.context;
++        let condition = input.parse_until_before(
++            Delimiter::CurlyBracketBlock | Delimiter::Semicolon,
++            |input| {
++                if name.eq_ignore_ascii_case("media") {
++                    Ok(Condition::Media(MediaList::parse(context, input)))
++                } else if name.eq_ignore_ascii_case("supports") {
++                    let condition = SupportsCondition::parse(input)?;
++                    input.expect_exhausted()?;
++                    let old = context.nesting_context.save(CssRuleType::Style);
++                    let enabled = condition.eval(context);
++                    context.nesting_context.restore(old);
++                    Ok(Condition::Supports(condition, enabled))
++                } else {
++                    Err(error())
++                }
++            },
++        )?;
++        input.expect_curly_bracket_block()?;
++        let lock = self.lock;
++        let rules = input.parse_nested_block(|input| {
++            let mut inner = BodyParser {
++                context: &mut *self.context,
++                lock,
++                rules: Vec::new(),
++                locals: PropertyDeclarationBlock::new(),
++                result: None,
++                location: None,
++            };
++            inner.parse(input);
++            Ok::<_, ParseError>(CssRules::new(inner.rules, lock))
++        })?;
++        self.rules.push(match condition {
++            Condition::Media(list) => CssRule::Media(Arc::new(MediaRule {
++                media_queries: Arc::new(lock.wrap(list)),
++                rules,
++                source_location,
++            })),
++            Condition::Supports(condition, enabled) => CssRule::Supports(Arc::new(SupportsRule {
++                condition,
++                rules,
++                enabled,
++                source_location,
++            })),
++        });
++        Ok(())
++    }
++}
++
++/// What is in the block of a `@function` rule.
++pub fn parse_body(
++    context: &mut ParserContext,
++    input: &mut Parser,
++    lock: &SharedRwLock,
++) -> Arc<Locked<CssRules>> {
++    let mut parser = BodyParser {
++        context,
++        lock,
++        rules: Vec::new(),
++        locals: PropertyDeclarationBlock::new(),
++        result: None,
++        location: None,
++    };
++    parser.parse(input);
++    CssRules::new(parser.rules, lock)
++}
++
++/// A thing in a function, as a call goes through it.
++#[derive(Clone, Debug)]
++pub enum FunctionBodyItem {
++    /// A local variable.
++    Local(Name, Arc<VariableValue>),
++    /// The result.
++    Result(Arc<VariableValue>),
++    /// What counts where a media query holds.
++    Media(MediaList, Vec<FunctionBodyItem>),
++    /// What counts where a `@supports` condition held.
++    Supports(bool, Vec<FunctionBodyItem>),
++}
++
++/// A function as a call is worked out from it.
++#[derive(Debug)]
++pub struct CustomFunction {
++    /// The rule: the name, the parameters and the return type.
++    pub rule: Arc<FunctionRule>,
++    /// What is in it.
++    pub body: Vec<FunctionBodyItem>,
++}
++
++fn items_of(rules: &[CssRule], guard: &SharedRwLockReadGuard) -> Vec<FunctionBodyItem> {
++    let mut items = Vec::new();
++    for rule in rules {
++        match *rule {
++            CssRule::FunctionDeclarations(ref lock) => {
++                let rule = lock.read_with(guard);
++                for declaration in rule.block.read_with(guard).declarations() {
++                    if let PropertyDeclaration::Custom(ref declaration) = *declaration {
++                        if let CustomDeclarationValue::Unparsed(ref value) = declaration.value {
++                            items.push(FunctionBodyItem::Local(
++                                declaration.name.clone(),
++                                value.clone(),
++                            ));
++                        }
++                    }
++                }
++                if let Some(ref result) = rule.result {
++                    items.push(FunctionBodyItem::Result(result.clone()));
++                }
++            },
++            CssRule::Media(ref rule) => items.push(FunctionBodyItem::Media(
++                rule.media_queries.read_with(guard).clone(),
++                items_of(&rule.rules.read_with(guard).0, guard),
++            )),
++            CssRule::Supports(ref rule) => items.push(FunctionBodyItem::Supports(
++                rule.enabled,
++                items_of(&rule.rules.read_with(guard).0, guard),
++            )),
++            _ => {},
++        }
++    }
++    items
++}
++
++impl CustomFunction {
++    /// The function of a rule, as it is now.
++    pub fn new(rule: &Arc<FunctionRule>, guard: &SharedRwLockReadGuard) -> Self {
++        Self {
++            rule: rule.clone(),
++            body: items_of(&rule.rules.read_with(guard).0, guard),
++        }
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/stylesheets/mod.rs b/stylo/stylesheets/mod.rs
+--- a/stylo/stylesheets/mod.rs
++++ b/stylo/stylesheets/mod.rs
+@@ -9,6 +9,7 @@
+ mod counter_style_rule;
+ mod document_rule;
+ mod font_face_rule;
++pub mod function_rule;
+ pub mod font_feature_values_rule;
+ pub mod font_palette_values_rule;
+ pub mod import_rule;
+@@ -72,6 +73,10 @@
+ pub use self::nested_declarations_rule::NestedDeclarationsRule;
+ pub use self::origin::{Origin, OriginSet, OriginSetIterator, PerOrigin, PerOriginIter};
+ pub use self::page_rule::{PagePseudoClassFlags, PageRule, PageSelector, PageSelectors};
++pub use self::function_rule::{
++    CustomFunction, FunctionBodyItem, FunctionDeclarationsRule, FunctionParameter, FunctionRule,
++    FunctionType,
++};
+ pub use self::position_try_rule::PositionTryRule;
+ pub use self::property_rule::PropertyRule;
+ pub use self::rule_list::CssRules;
+@@ -360,6 +365,10 @@
+     PositionTry(Arc<Locked<PositionTryRule>>),
+     NestedDeclarations(Arc<Locked<NestedDeclarationsRule>>),
+     ViewTransition(Arc<ViewTransitionRule>),
++    /// (kweb) `@function`, see `function_rule.rs`.
++    Function(Arc<FunctionRule>),
++    /// (kweb) The declarations in a `@function`.
++    FunctionDeclarations(Arc<Locked<FunctionDeclarationsRule>>),
+ }
+ 
+ impl CssRule {
+@@ -430,6 +439,7 @@
+ 
+                 rule.unconditional_shallow_size_of(ops) + rule.size_of(ops)
+             },
++            CssRule::Function(_) | CssRule::FunctionDeclarations(_) => 0,
+         }
+     }
+ 
+@@ -457,7 +467,11 @@
+             | CssRule::FontPaletteValues(_)
+             | CssRule::NestedDeclarations(_)
+             | CssRule::PositionTry(_)
++            | CssRule::FunctionDeclarations(_)
+             | CssRule::ViewTransition(_) => &[],
++            // (kweb) What is in a function: declarations rules, and `@media` and
++            // `@supports` rules that hold more of them.
++            CssRule::Function(ref rule) => rule.rules.read_with(guard).0.as_slice(),
+             CssRule::Page(ref page_rule) => {
+                 let page_rule = page_rule.read_with(guard);
+                 let rules = page_rule.rules.read_with(guard);
+@@ -536,6 +550,8 @@
+     PositionTry(&'a LockedPositionTryRule),
+     NestedDeclarations(&'a LockedNestedDeclarationsRule),
+     ViewTransition(&'a ViewTransitionRule),
++    Function(&'a FunctionRule),
++    FunctionDeclarations(&'a Locked<FunctionDeclarationsRule>),
+ }
+ 
+ impl<'a> From<&'a CssRule> for CssRuleRef<'a> {
+@@ -565,6 +581,8 @@
+             CssRule::PositionTry(r) => CssRuleRef::PositionTry(r.as_ref()),
+             CssRule::NestedDeclarations(r) => CssRuleRef::NestedDeclarations(r.as_ref()),
+             CssRule::ViewTransition(r) => CssRuleRef::ViewTransition(r.as_ref()),
++            CssRule::Function(r) => CssRuleRef::Function(r.as_ref()),
++            CssRule::FunctionDeclarations(r) => CssRuleRef::FunctionDeclarations(r.as_ref()),
+         }
+     }
+ }
+@@ -615,6 +633,9 @@
+     AppearanceBase = 26,
+     // https://drafts.csswg.org/css-view-transitions-2/#view-transition-rule
+     ViewTransition = 27,
++    // (kweb) https://drafts.csswg.org/css-mixins-1/#function-rule
++    Function = 28,
++    FunctionDeclarations = 29,
+ }
+ 
+ impl CssRuleType {
+@@ -722,6 +743,8 @@
+             CssRule::PositionTry(_) => CssRuleType::PositionTry,
+             CssRule::NestedDeclarations(_) => CssRuleType::NestedDeclarations,
+             CssRule::ViewTransition(_) => CssRuleType::ViewTransition,
++            CssRule::Function(_) => CssRuleType::Function,
++            CssRule::FunctionDeclarations(_) => CssRuleType::FunctionDeclarations,
+         }
+     }
+ 
+@@ -885,6 +908,15 @@
+             CssRule::ViewTransition(ref arc) => {
+                 CssRule::ViewTransition(Arc::new(arc.deep_clone_with_lock(lock, guard)))
+             },
++            CssRule::Function(ref arc) => {
++                CssRule::Function(Arc::new(arc.deep_clone_with_lock(lock, guard)))
++            },
++            CssRule::FunctionDeclarations(ref arc) => {
++                let rule = arc.read_with(guard);
++                CssRule::FunctionDeclarations(Arc::new(
++                    lock.wrap(rule.deep_clone_with_lock(lock, guard)),
++                ))
++            },
+         }
+     }
+ }
+@@ -917,6 +949,8 @@
+             CssRule::PositionTry(ref lock) => lock.read_with(guard).to_css(guard, dest),
+             CssRule::NestedDeclarations(ref lock) => lock.read_with(guard).to_css(guard, dest),
+             CssRule::ViewTransition(ref rule) => rule.to_css(guard, dest),
++            CssRule::Function(ref rule) => rule.to_css(guard, dest),
++            CssRule::FunctionDeclarations(ref lock) => lock.read_with(guard).to_css(guard, dest),
+         }
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/stylesheets/rule_parser.rs b/stylo/stylesheets/rule_parser.rs
 --- a/stylo/stylesheets/rule_parser.rs
 +++ b/stylo/stylesheets/rule_parser.rs
-@@ -279,15 +279,19 @@
+@@ -270,6 +270,8 @@
+     AppearanceBase,
+     PositionTry,
+     ViewTransition,
++    /// (kweb) `@function`
++    Function,
+     Margin(MarginRuleType),
+ }
+ 
+@@ -279,15 +281,20 @@
              "font-face" => Self::FontFace,
              "font-feature-values" => Self::FontFeatureValues,
              "font-palette-values" if crate::pref!("layout.css.font-palette.enabled", gecko = true) => Self::FontPaletteValues,
@@ -4468,6 +5519,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
 +            // (kweb) Also for Servo, where the layout now says how large a container is.
 +            "container" if crate::pref!("layout.css.container-queries.enabled", gecko = true) => Self::Container,
              "supports" => Self::Supports,
++            "function" => Self::Function,
              "keyframes" => Self::Keyframes(None),
              "-webkit-keyframes" => Self::Keyframes(Some(VendorPrefix::WebKit)),
              "-moz-keyframes" if cfg!(feature = "gecko") => Self::Keyframes(Some(VendorPrefix::Moz)),
@@ -4478,7 +5530,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
              "property" if crate::pref!("layout.css.properties-and-values.enabled") => Self::Property,
              "-moz-document" if cfg!(feature = "gecko") => Self::Document,
              "import" => Self::Import,
-@@ -300,7 +304,8 @@
+@@ -300,7 +307,8 @@
              "view-transition" if crate::pref!("dom.viewTransitions.cross-document.enabled") => Self::ViewTransition,
              _ => {
                  // The margin at-rules supported within @page.
@@ -4488,6 +5540,87 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
                      && let Some(rule_type) = MarginRuleType::from_name(name) {
                          return Some(Self::Margin(rule_type));
                      }
+@@ -372,6 +380,13 @@
+     CustomMedia(DashedIdent, CustomMediaCondition),
+     /// A @view-transition prelude.
+     ViewTransition,
++    /// (kweb) What is before the block of a `@function`: the name, the parameters and
++    /// the return type.
++    Function(
++        crate::custom_properties::Name,
++        Vec<crate::stylesheets::FunctionParameter>,
++        Option<crate::stylesheets::FunctionType>,
++    ),
+ }
+ 
+ impl<'a, 'i> AtRuleParser<'i> for TopLevelRuleParser<'a, 'i> {
+@@ -680,6 +695,11 @@
+                 AtRulePrelude::CustomMedia(name, condition)
+             },
+             AtRuleType::ViewTransition => AtRulePrelude::ViewTransition,
++            AtRuleType::Function => {
++                let (name, parameters, return_type) =
++                    crate::stylesheets::function_rule::parse_prelude(&self.context, input)?;
++                AtRulePrelude::Function(name, parameters, return_type)
++            },
+             AtRuleType::Margin(rule_type) => AtRulePrelude::Margin(rule_type),
+             AtRuleType::Import | AtRuleType::Namespace | AtRuleType::FontFeatureValuesBlock => {
+                 // @import and @namespace are only valid and handled at the
+@@ -722,6 +742,7 @@
+             | AtRulePrelude::Property(..)
+             | AtRulePrelude::Import(..)
+             | AtRulePrelude::PositionTry(..)
++            | AtRulePrelude::Function(..)
+             | AtRulePrelude::ViewTransition => !self.in_style_or_page_rule(),
+             AtRulePrelude::Margin(..) => self.in_page_rule(),
+         }
+@@ -1072,6 +1093,19 @@
+                     source_location,
+                 )))
+             }),
++            AtRulePrelude::Function(name, parameters, return_type) => {
++                let lock = self.shared_lock;
++                let rules = self.nest_for_rule(CssRuleType::Function, |p| {
++                    crate::stylesheets::function_rule::parse_body(&mut p.context, input, lock)
++                });
++                CssRule::Function(Arc::new(crate::stylesheets::FunctionRule {
++                    name,
++                    parameters,
++                    return_type,
++                    rules,
++                    source_location,
++                }))
++            },
+         };
+         self.rules.push(rule);
+         Ok(())
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/stylesheets/rules_iterator.rs b/stylo/stylesheets/rules_iterator.rs
+--- a/stylo/stylesheets/rules_iterator.rs
++++ b/stylo/stylesheets/rules_iterator.rs
+@@ -94,7 +94,11 @@
+             | CssRule::FontPaletteValues(_)
+             | CssRule::NestedDeclarations(_)
+             | CssRule::PositionTry(_)
++            | CssRule::FunctionDeclarations(_)
+             | CssRule::ViewTransition(_) => &[],
++            // (kweb) Into a function, for the `@media` rules in it: a change of what
++            // they ask for must be seen.
++            CssRule::Function(ref rule) => rule.rules.read_with(guard).0.as_slice(),
+             CssRule::Page(ref page_rule) => {
+                 let page_rule = page_rule.read_with(guard);
+                 let rules = page_rule.rules.read_with(guard);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/stylesheets/stylesheet.rs b/stylo/stylesheets/stylesheet.rs
+--- a/stylo/stylesheets/stylesheet.rs
++++ b/stylo/stylesheets/stylesheet.rs
+@@ -384,6 +384,8 @@
+             CssRule::FontFeatureValues(..) |
+             CssRule::FontPaletteValues(..) |
+             CssRule::CounterStyle(..) |
++            CssRule::Function(..) |
++            CssRule::FunctionDeclarations(..) |
+             CssRule::ViewTransition(..) => !is_standard,
+         }
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/stylist.rs b/stylo/stylist.rs
 --- a/stylo/stylist.rs
 +++ b/stylo/stylist.rs
@@ -4515,7 +5648,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
  use crate::values::specified::position::PositionTryFallbacksItem;
  use crate::values::specified::position::PositionTryFallbacksTryTactic;
  use crate::values::{AtomIdent, Parser, SourceLocation, computed};
-@@ -1372,7 +1369,7 @@
+@@ -907,6 +904,18 @@
+         PropertyDescriptors::unregistered()
+     }
+ 
++    /// (kweb) The function of this name that the page's `@function` rules make, if
++    /// there is one. (Looked for in the document's sheets, not in those of shadow
++    /// trees.)
++    pub fn custom_function(&self, name: &Atom) -> Option<&Arc<crate::stylesheets::CustomFunction>> {
++        for (data, _) in self.iter_extra_data_origins() {
++            if let Some(function) = data.custom_functions.get(name) {
++                return Some(function);
++            }
++        }
++        None
++    }
++
+     /// Returns custom properties with their registered initial values.
+     pub fn get_custom_property_initial_values(&self) -> &ComputedCustomProperties {
+         &self.initial_values_for_custom_properties
+@@ -1372,7 +1381,7 @@
      }
  
      /// Computes a fallback style lazily given the current and parent styles, and name.
@@ -4524,7 +5676,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
      pub fn resolve_position_try<E>(
          &self,
          style: &ComputedValues,
-@@ -1781,6 +1778,19 @@
+@@ -1781,6 +1790,19 @@
              };
          }
  
@@ -4544,7 +5696,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
          let mut result = None;
          let doc_rules_apply =
              element.each_applicable_non_document_style_rule_data(|data, _host| {
-@@ -1828,7 +1838,6 @@
+@@ -1828,7 +1850,6 @@
  
      /// Returns the registered `@position-try-rule` animation for the specified name.
      #[inline]
@@ -4552,6 +5704,59 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
      fn lookup_position_try<'a, E>(
          &'a self,
          name: &Atom,
+@@ -2363,6 +2384,9 @@
+     /// A map of effective @position-try rules.
+     pub position_try_rules: PositionTryMap,
+ 
++    /// (kweb) The functions that `@function` rules make, by name.
++    pub custom_functions: LayerOrderedMap<Arc<crate::stylesheets::CustomFunction>>,
++
+     /// A map of effective page rules.
+     pub pages: PageRuleMap,
+ 
+@@ -2442,6 +2466,7 @@
+         self.font_palette_values.sort(layers);
+         self.counter_styles.sort(layers);
+         self.position_try_rules.sort(layers);
++        self.custom_functions.sort(layers);
+         self.view_transitions.sort(layers);
+     }
+ 
+@@ -2451,6 +2476,7 @@
+         self.font_palette_values.clear();
+         self.counter_styles.clear();
+         self.position_try_rules.clear();
++        self.custom_functions.clear();
+         self.pages.clear();
+     }
+ }
+@@ -4181,6 +4207,17 @@
+                         .add_page(guard, rule, containing_rule_state.layer_id)?;
+                     handled = false;
+                 },
++                // (kweb) A function, as calls are worked out from it. (And on into
++                // the rule, for the `@media` rules in it.)
++                CssRule::Function(ref rule) => {
++                    let function = Arc::new(crate::stylesheets::CustomFunction::new(rule, guard));
++                    self.extra_data.custom_functions.try_insert(
++                        &rule.name,
++                        function,
++                        containing_rule_state.layer_id,
++                    )?;
++                    handled = false;
++                },
+                 CssRule::ViewTransition(ref rule) => {
+                     self.extra_data
+                         .add_view_transition(rule, containing_rule_state.layer_id);
+@@ -4598,6 +4635,8 @@
+                 | CssRule::AppearanceBase(..)
+                 | CssRule::CustomMedia(..)
+                 | CssRule::PositionTry(..)
++                | CssRule::Function(..)
++                | CssRule::FunctionDeclarations(..)
+                 | CssRule::ViewTransition(..) => {
+                     // Not affected by device changes. @custom-media is handled by the potential
+                     // @media rules referencing it being handled.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/basic_shape.rs b/stylo/values/computed/basic_shape.rs
 --- a/stylo/values/computed/basic_shape.rs
 +++ b/stylo/values/computed/basic_shape.rs
