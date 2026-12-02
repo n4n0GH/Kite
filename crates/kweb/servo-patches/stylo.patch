@@ -41,6 +41,293 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/cou
      /// Expose the descriptors as read-only, since we rely on updating our generation when they
      /// change, and some setters need extra validation.
      pub fn descriptors(&self) -> &Descriptors {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/custom_properties.rs b/stylo/custom_properties.rs
+--- a/stylo/custom_properties.rs
++++ b/stylo/custom_properties.rs
+@@ -666,6 +666,9 @@
+     Env,
+     /// DOM attribute
+     Attr,
++    /// (kweb) `if()`: one of several values, by conditions. The reference keeps what
++    /// is between the parentheses as its fallback, with the references in it.
++    If,
+ }
+ 
+ /// A wrapper map that encapsulates both the custom properties and attributes
+@@ -1197,6 +1200,86 @@
+                 let e = StyleParseErrorKind::UnbalancedCloseCurlyBracketInDeclarationValueBlock;
+                 return Err(ParseError::custom(e));
+             },
++            // (kweb) `if()`: what is between its parentheses is kept whole, with the
++            // references in it, and is looked into when the value is worked out.
++            Token::Function(ref name) if name.eq_ignore_ascii_case("if") => {
++                let our_ref_index = references.refs.len();
++                let start = token_start.byte_index() - input_start.byte_index();
++                references.refs.push(SubstitutionFunctionReference {
++                    name: Atom::from("if"),
++                    start,
++                    end: start,
++                    prev_token_type,
++                    next_token_type: TokenSerializationType::Nothing,
++                    fallback: None,
++                    attribute_data: AttributeData {
++                        kind: AttributeType::None,
++                        namespace: ParsedNamespace::Known(Namespace::default()),
++                    },
++                    substitution_kind: SubstitutionFunctionKind::If,
++                });
++                let mut input_end_position = None;
++                let mut arguments = String::new();
++                let mut inner = input.parse_nested_block(|input| {
++                    let arguments_start = input.position();
++                    let start = num::NonZeroUsize::new(
++                        arguments_start.byte_index() - input_start.byte_index(),
++                    )
++                    .unwrap();
++                    let mut references = References::default();
++                    let (first, last) = parse_declaration_value_block(
++                        input,
++                        input_start,
++                        namespaces,
++                        &mut references,
++                        missing_closing_characters,
++                    )?;
++                    input_end_position = Some(input.position());
++                    arguments.push_str(input.slice_from(arguments_start));
++                    Ok(VariableFallback {
++                        start,
++                        first_token_type: first,
++                        last_token_type: last,
++                        references,
++                    })
++                })?;
++                if input_end_position.unwrap() == input.position() {
++                    missing_closing_characters.push(')');
++                }
++                // The branches must read; and the custom properties that their
++                // `style()` conditions ask for are noted as references with nothing to
++                // replace, so that those properties are worked out before this value.
++                let Ok(branches) = crate::if_function::parse(&arguments) else {
++                    return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
++                };
++                let asked_for = crate::if_function::properties_asked_for(&branches);
++                if !asked_for.is_empty() {
++                    inner.references.flags |= ReferenceFlags::VAR;
++                    let at = inner.start.get();
++                    inner.references.refs.splice(
++                        0..0,
++                        asked_for.into_iter().map(|name| SubstitutionFunctionReference {
++                            name,
++                            start: at,
++                            end: at,
++                            prev_token_type: TokenSerializationType::Nothing,
++                            next_token_type: TokenSerializationType::Nothing,
++                            fallback: None,
++                            attribute_data: AttributeData {
++                                kind: AttributeType::None,
++                                namespace: ParsedNamespace::Known(Namespace::default()),
++                            },
++                            substitution_kind: SubstitutionFunctionKind::Var,
++                        }),
++                    );
++                }
++                prev_reference_index = Some(our_ref_index);
++                references.flags |= inner.references.flags;
++                let reference = &mut references.refs[our_ref_index];
++                reference.end = input.position().byte_index() - input_start.byte_index()
++                    + missing_closing_characters.len();
++                reference.fallback = Some(inner);
++            },
+             Token::Function(ref name) => {
+                 let substitution_kind = SubstitutionFunctionKind::from_ident(name).ok();
+                 if let Some(substitution_kind) = substitution_kind {
+@@ -1316,6 +1399,7 @@
+                         SubstitutionFunctionKind::Var => ReferenceFlags::VAR,
+                         SubstitutionFunctionKind::Env => ReferenceFlags::ENV,
+                         SubstitutionFunctionKind::Attr => ReferenceFlags::ATTR,
++                        SubstitutionFunctionKind::If => unreachable!("Handled above"),
+                     };
+                     // Bubble up flags from our fallback, so we know what we might reference from the outer scope.
+                     if let Some(ref fb) = reference.fallback {
+@@ -1589,6 +1673,7 @@
+                 .insert_attr(name, value);
+         },
+         SubstitutionFunctionKind::Env => unreachable!("Kind cannot be env."),
++        SubstitutionFunctionKind::If => unreachable!("Kind cannot be if."),
+     }
+ }
+ 
+@@ -1824,6 +1909,19 @@
+         ))
+     };
+     let substitution: Option<_> = match reference.substitution_kind {
++        SubstitutionFunctionKind::If => {
++            return substitute_if(
++                css,
++                url_data,
++                property_id,
++                substitution_functions,
++                reference,
++                stylist,
++                computed_context,
++                attribute_tracker,
++                seen,
++            );
++        },
+         SubstitutionFunctionKind::Var => {
+             let registration = stylist.get_custom_property_registration(&reference.name);
+             match substitution_functions.get_var(registration, &reference.name) {
+@@ -1989,6 +2087,150 @@
+         attribute_tracker,
+         seen,
+         /* attr_taint */ None,
++    )
++}
++
++/// (kweb) <https://drafts.csswg.org/css-values-5/#if-notation>: an `if()` is replaced by
++/// the value of its first branch whose condition holds, with the references in that
++/// value replaced in their turn; by nothing if no condition holds.
++fn substitute_if<'a>(
++    css: &'a str,
++    url_data: &UrlExtraData,
++    property_id: Option<PropertyIdRef>,
++    substitution_functions: &'a ComputedSubstitutionFunctions,
++    reference: &'a SubstitutionFunctionReference,
++    stylist: &Stylist,
++    computed_context: &computed::Context,
++    attribute_tracker: &mut AttributeTracker,
++    seen: &mut SmallVec<[&'a Name; 8]>,
++) -> Result<Substitution<'a>, ()> {
++    use crate::media_queries::MediaList;
++    use crate::parser::ParserContext;
++    use crate::stylesheets::supports_rule::SupportsCondition;
++    use crate::stylesheets::{CssRuleType, CustomMediaEvaluator, Origin};
++    use crate::values::specified::ViewportVariant;
++    use style_traits::{ParsingMode, ToCss};
++
++    let Some(ref inner) = reference.fallback else {
++        return Err(());
++    };
++    let arguments_start = inner.start.get();
++    // (Without the closing parenthesis.)
++    let arguments_end = reference.end - 1;
++    let arguments = &css[arguments_start..arguments_end];
++    let branches = crate::if_function::parse(arguments)?;
++
++    let device = computed_context.device();
++    let quirks_mode = computed_context.quirks_mode;
++    let mut media = |text: &str| {
++        // What this element's style is depends on the size of the window now, as with
++        // a length in `vw`: it is worked out anew when the window is resized.
++        device.au_viewport_size_for_viewport_unit_resolution(ViewportVariant::UADefault);
++        let evaluate = |text: &str| -> (bool, bool) {
++            let mut context = ParserContext::new(
++                Origin::Author,
++                url_data,
++                Some(CssRuleType::Media),
++                ParsingMode::DEFAULT,
++                quirks_mode,
++                Default::default(),
++                None,
++                None,
++                AttrTaint::default(),
++            );
++            let mut parser = Parser::new(text);
++            let list = MediaList::parse(&mut context, &mut parser);
++            let not_read = list.to_css_string() == "not all";
++            (
++                list.evaluate(device, quirks_mode, &mut CustomMediaEvaluator::none()),
++                not_read,
++            )
++        };
++        // A media query, or a media feature that is not in parentheses of its own
++        // ("width < 600px"), which a query cannot be.
++        let (holds, not_read) = evaluate(text);
++        if not_read && !text.eq_ignore_ascii_case("not all") {
++            return evaluate(&format!("({text})")).0;
++        }
++        holds
++    };
++    let mut supports = |text: &str| {
++        let mut context = ParserContext::new(
++            Origin::Author,
++            url_data,
++            Some(CssRuleType::Style),
++            ParsingMode::DEFAULT,
++            quirks_mode,
++            Default::default(),
++            None,
++            None,
++            AttrTaint::default(),
++        );
++        // A condition as `@supports` has it, or a declaration that is not in
++        // parentheses of its own ("display: grid").
++        let read = |text: &str| {
++            let mut parser = Parser::new(text);
++            parser.parse_entirely(SupportsCondition::parse).ok()
++        };
++        let condition = read(text).or_else(|| read(&format!("({text})")));
++        condition.is_some_and(|condition| condition.eval(&mut context))
++    };
++    let mut property = |name: &Atom, value: Option<&str>| {
++        let registration = stylist.get_custom_property_registration(name);
++        let Some(current) = substitution_functions.get_var(registration, name) else {
++            return false;
++        };
++        match value {
++            None => true,
++            Some(value) => current.to_variable_value().css.trim() == value.trim(),
++        }
++    };
++    let Some(branch) = branches.iter().find(|branch| {
++        crate::if_function::holds(&branch.condition, &mut media, &mut supports, &mut property)
++    }) else {
++        return Ok(Substitution::default());
++    };
++
++    // The value of the branch, without the white space about it.
++    let text = &arguments[branch.value.clone()];
++    let start = arguments_start + branch.value.start + (text.len() - text.trim_start().len());
++    let end = start + text.trim().len();
++    if start >= end {
++        return Ok(Substitution::default());
++    }
++    let (first_token_type, last_token_type) = {
++        let mut parser = Parser::new(&css[start..end]);
++        let mut first = TokenSerializationType::Nothing;
++        let mut last = TokenSerializationType::Nothing;
++        let mut is_first = true;
++        while let Ok(token) = parser.next_including_whitespace_and_comments() {
++            last = token.serialization_type();
++            if is_first {
++                first = last;
++                is_first = false;
++            }
++        }
++        (first, last)
++    };
++    // The references within the value: they are in the order of the text.
++    let references = &inner.references.refs;
++    let from = references.partition_point(|reference| reference.start < start);
++    let to = references.partition_point(|reference| reference.start < end);
++    do_substitute_chunk(
++        css,
++        start,
++        end,
++        first_token_type,
++        last_token_type,
++        url_data,
++        property_id,
++        substitution_functions,
++        stylist,
++        computed_context,
++        &references[from..to],
++        attribute_tracker,
++        seen,
++        /* attr_taint */ None,
+     )
+ }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/device/servo.rs b/stylo/device/servo.rs
 --- a/stylo/device/servo.rs
 +++ b/stylo/device/servo.rs
@@ -93,6 +380,333 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dom
      /// Returns true if the element has all of specified selector flags.
      fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool;
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/if_function.rs b/stylo/if_function.rs
+--- a/stylo/if_function.rs
++++ b/stylo/if_function.rs
+@@ -0,0 +1,312 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The `if()` function of CSS Values 5
++//! (<https://drafts.csswg.org/css-values-5/#if-notation>): a value that is one of
++//! several, by conditions on the media (`media()`), on what the browser reads
++//! (`supports()`) and on the custom properties of the element (`style()`).
++//!
++//! ```css
++//! width: if(media(width < 600px): 100%; style(--wide): 60rem; else: 40rem);
++//! ```
++//!
++//! This module reads what is between the parentheses and says which branch holds. The
++//! function is replaced by the value of that branch where `var()` is replaced, in
++//! `custom_properties.rs`; the first branch whose condition is true is taken, and if
++//! none is, the function stands for nothing.
++//!
++//! What a `style()` condition asks for is compared as text with the value of the
++//! custom property, once that is worked out; a `var()` within the condition itself is
++//! not replaced.
++
++use crate::Atom;
++use cssparser::{Delimiter, ParseError, Parser, Token};
++use std::ops::Range;
++
++/// A condition of a branch.
++#[derive(Clone, Debug, PartialEq)]
++pub enum Condition {
++    /// `else`: always true.
++    Else,
++    /// `not <condition>`.
++    Not(Box<Condition>),
++    /// Conditions joined by `and`.
++    And(Vec<Condition>),
++    /// Conditions joined by `or`.
++    Or(Vec<Condition>),
++    /// `media(…)`, with what is between its parentheses.
++    Media(String),
++    /// `supports(…)`, with what is between its parentheses.
++    Supports(String),
++    /// `style(…)`.
++    Style(StyleCondition),
++}
++
++/// What is within `style()`.
++#[derive(Clone, Debug, PartialEq)]
++pub enum StyleCondition {
++    /// `not <style condition>`.
++    Not(Box<StyleCondition>),
++    /// Joined by `and`.
++    And(Vec<StyleCondition>),
++    /// Joined by `or`.
++    Or(Vec<StyleCondition>),
++    /// `--name`, which asks whether the custom property has a value, or
++    /// `--name: value`, which asks whether it has this one.
++    Property {
++        /// The name of the custom property, without its two dashes.
++        name: Atom,
++        /// The value asked for.
++        value: Option<String>,
++    },
++}
++
++/// A branch: its condition, and where its value is in the text that was read.
++#[derive(Clone, Debug, PartialEq)]
++pub struct Branch {
++    /// When the branch is taken.
++    pub condition: Condition,
++    /// The value, as a range of bytes of the text.
++    pub value: Range<usize>,
++}
++
++/// Reads what is between the parentheses of an `if()`.
++pub fn parse(arguments: &str) -> Result<Vec<Branch>, ()> {
++    let mut parser = Parser::new(arguments);
++    let mut branches = Vec::new();
++    loop {
++        parser.skip_whitespace();
++        if parser.is_exhausted() {
++            break;
++        }
++        let branch = parser
++            .parse_until_after(Delimiter::Semicolon, |parser| {
++                let condition = parse_condition(parser).map_err(|_| ParseError::custom(()))?;
++                parser.expect_colon()?;
++                let start = parser.position().byte_index();
++                while parser.next_including_whitespace_and_comments().is_ok() {}
++                let end = parser.position().byte_index();
++                Ok::<_, ParseError<()>>(Branch {
++                    condition,
++                    value: start..end,
++                })
++            })
++            .map_err(|_| ())?;
++        branches.push(branch);
++    }
++    if branches.is_empty() {
++        return Err(());
++    }
++    Ok(branches)
++}
++
++/// The custom properties that the `style()` conditions of these branches ask for.
++pub fn properties_asked_for(branches: &[Branch]) -> Vec<Atom> {
++    fn of_style(condition: &StyleCondition, names: &mut Vec<Atom>) {
++        match condition {
++            StyleCondition::Not(inner) => of_style(inner, names),
++            StyleCondition::And(all) | StyleCondition::Or(all) => {
++                all.iter().for_each(|one| of_style(one, names))
++            },
++            StyleCondition::Property { name, .. } => {
++                if !names.contains(name) {
++                    names.push(name.clone());
++                }
++            },
++        }
++    }
++    fn of(condition: &Condition, names: &mut Vec<Atom>) {
++        match condition {
++            Condition::Not(inner) => of(inner, names),
++            Condition::And(all) | Condition::Or(all) => all.iter().for_each(|one| of(one, names)),
++            Condition::Style(style) => of_style(style, names),
++            Condition::Else | Condition::Media(_) | Condition::Supports(_) => {},
++        }
++    }
++    let mut names = Vec::new();
++    for branch in branches {
++        of(&branch.condition, &mut names);
++    }
++    names
++}
++
++fn parse_condition<'i>(parser: &mut Parser<'i>) -> Result<Condition, ()> {
++    if parser
++        .try_parse(|parser| parser.expect_ident_matching("else"))
++        .is_ok()
++    {
++        return Ok(Condition::Else);
++    }
++    parse_boolean(parser, &mut parse_test, Condition::Not, Condition::And, Condition::Or)
++}
++
++/// `not <one>`, or `<one>` and more of them joined by `and`, or by `or`.
++fn parse_boolean<'i, T>(
++    parser: &mut Parser<'i>,
++    one: &mut dyn FnMut(&mut Parser<'i>) -> Result<T, ()>,
++    not: fn(Box<T>) -> T,
++    and: fn(Vec<T>) -> T,
++    or: fn(Vec<T>) -> T,
++) -> Result<T, ()> {
++    if parser
++        .try_parse(|parser| parser.expect_ident_matching("not"))
++        .is_ok()
++    {
++        return Ok(not(Box::new(one(parser)?)));
++    }
++    let mut all = vec![one(parser)?];
++    let mut joined_by_and = None;
++    loop {
++        let state = parser.state();
++        let is_and = match parser.next() {
++            Ok(Token::Ident(word)) if word.eq_ignore_ascii_case("and") => true,
++            Ok(Token::Ident(word)) if word.eq_ignore_ascii_case("or") => false,
++            _ => {
++                parser.reset(&state);
++                break;
++            },
++        };
++        if joined_by_and.is_some_and(|before| before != is_and) {
++            return Err(());
++        }
++        joined_by_and = Some(is_and);
++        all.push(one(parser)?);
++    }
++    Ok(match joined_by_and {
++        None => all.pop().unwrap(),
++        Some(true) => and(all),
++        Some(false) => or(all),
++    })
++}
++
++/// What is left of a block, as text.
++fn rest_as_text<'i>(parser: &mut Parser<'i>) -> String {
++    let start = parser.position();
++    while parser.next_including_whitespace_and_comments().is_ok() {}
++    parser.slice_from(start).trim().to_owned()
++}
++
++fn parse_test<'i>(parser: &mut Parser<'i>) -> Result<Condition, ()> {
++    let function = match parser.next().map_err(|_| ())? {
++        Token::ParenthesisBlock => None,
++        Token::Function(name) => Some(name.to_ascii_lowercase()),
++        _ => return Err(()),
++    };
++    parser
++        .parse_nested_block(|parser| -> Result<Condition, ParseError<()>> {
++            let error = |_: &Parser<'i>| ParseError::custom(());
++            match function.as_deref() {
++                None => parse_boolean(
++                    parser,
++                    &mut parse_test,
++                    Condition::Not,
++                    Condition::And,
++                    Condition::Or,
++                )
++                .map_err(|_| error(parser)),
++                Some("media") => {
++                    let text = rest_as_text(parser);
++                    if text.is_empty() {
++                        return Err(error(parser));
++                    }
++                    Ok(Condition::Media(text))
++                },
++                Some("supports") => {
++                    let text = rest_as_text(parser);
++                    if text.is_empty() {
++                        return Err(error(parser));
++                    }
++                    Ok(Condition::Supports(text))
++                },
++                Some("style") => parse_style(parser)
++                    .map(Condition::Style)
++                    .map_err(|_| error(parser)),
++                Some(_) => Err(error(parser)),
++            }
++        })
++        .map_err(|_| ())
++}
++
++fn parse_style<'i>(parser: &mut Parser<'i>) -> Result<StyleCondition, ()> {
++    parse_boolean(
++        parser,
++        &mut parse_style_test,
++        StyleCondition::Not,
++        StyleCondition::And,
++        StyleCondition::Or,
++    )
++}
++
++fn parse_style_test<'i>(parser: &mut Parser<'i>) -> Result<StyleCondition, ()> {
++    match parser.next().map_err(|_| ())? {
++        Token::ParenthesisBlock => parser
++            .parse_nested_block(|parser| -> Result<StyleCondition, ParseError<()>> {
++                parse_style(parser).map_err(|_| ParseError::custom(()))
++            })
++            .map_err(|_| ()),
++        Token::Ident(name) if name.starts_with("--") && name.len() > 2 => {
++            let name = Atom::from(&name[2..]);
++            let value = if parser.try_parse(|parser| parser.expect_colon()).is_ok() {
++                Some(rest_as_text(parser))
++            } else {
++                None
++            };
++            Ok(StyleCondition::Property { name, value })
++        },
++        _ => Err(()),
++    }
++}
++
++/// Whether a condition holds, by what the three kinds of test say.
++pub fn holds(
++    condition: &Condition,
++    media: &mut dyn FnMut(&str) -> bool,
++    supports: &mut dyn FnMut(&str) -> bool,
++    property: &mut dyn FnMut(&Atom, Option<&str>) -> bool,
++) -> bool {
++    fn style_holds(
++        condition: &StyleCondition,
++        property: &mut dyn FnMut(&Atom, Option<&str>) -> bool,
++    ) -> bool {
++        match condition {
++            StyleCondition::Not(inner) => !style_holds(inner, property),
++            StyleCondition::And(all) => all.iter().all(|one| style_holds(one, property)),
++            StyleCondition::Or(all) => all.iter().any(|one| style_holds(one, property)),
++            StyleCondition::Property { name, value } => property(name, value.as_deref()),
++        }
++    }
++    match condition {
++        Condition::Else => true,
++        Condition::Not(inner) => !holds(inner, media, supports, property),
++        Condition::And(all) => all
++            .iter()
++            .all(|one| holds(one, media, supports, property)),
++        Condition::Or(all) => all
++            .iter()
++            .any(|one| holds(one, media, supports, property)),
++        Condition::Media(text) => media(text),
++        Condition::Supports(text) => supports(text),
++        Condition::Style(style) => style_holds(style, property),
++    }
++}
++
++#[cfg(test)]
++mod test {
++    use super::*;
++
++    #[test]
++    fn branches_are_read() {
++        let text = "media(width < 600px): 100%; style(--wide) and not style(--x: 1): 60rem; else: 40rem";
++        let branches = parse(text).unwrap();
++        assert_eq!(branches.len(), 3);
++        assert_eq!(branches[0].condition, Condition::Media("width < 600px".into()));
++        assert_eq!(text[branches[0].value.clone()].trim(), "100%");
++        assert_eq!(text[branches[2].value.clone()].trim(), "40rem");
++        assert_eq!(branches[2].condition, Condition::Else);
++        assert_eq!(properties_asked_for(&branches).len(), 2);
++        assert!(parse("100px").is_err());
++        assert!(parse("unknown(x): 1px").is_err());
++        assert!(parse("").is_err());
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/lib.rs b/stylo/lib.rs
+--- a/stylo/lib.rs
++++ b/stylo/lib.rs
+@@ -75,6 +75,7 @@
+ pub mod counter_style;
+ pub mod custom_properties;
+ pub mod custom_properties_map;
++pub mod if_function;
+ pub mod data;
+ pub mod device;
+ pub mod dom;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/matching.rs b/stylo/matching.rs
 --- a/stylo/matching.rs
 +++ b/stylo/matching.rs
@@ -287,6 +901,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
      /// Seeds `context.builder.substitution_functions` with the inherited custom properties and the
      /// registered initial values, before custom-property declarations are cascaded into it.
      fn init_custom_properties(&mut self, context: &mut computed::Context) {
+@@ -2295,6 +2360,15 @@
+         while let Some(refs) = refs_stack.pop() {
+             *non_custom_references |= refs.flags;
+             for next in &refs.refs {
++                // (kweb) `if()`: what any of its branches refers to is worked out first,
++                // and the custom properties its conditions ask for (which are noted
++                // among the references within it).
++                if next.substitution_kind == SubstitutionFunctionKind::If {
++                    if let Some(ref inner) = next.fallback {
++                        refs_stack.push(&inner.references);
++                    }
++                    continue;
++                }
+                 if next.substitution_kind == SubstitutionFunctionKind::Env {
+                     // env() doesn't reference custom properties, so it never participates in
+                     // cycles; its fallback is used only when the environment doesn't provide
+@@ -2352,7 +2426,9 @@
+                         context.map().get_var(registration, &next.name)
+                     },
+                     SubstitutionFunctionKind::Attr => context.map().get_attr(&next.name),
+-                    SubstitutionFunctionKind::Env => unreachable!("Handled above"),
++                    SubstitutionFunctionKind::Env | SubstitutionFunctionKind::If => {
++                        unreachable!("Handled above")
++                    },
+                 };
+                 // The primary is guaranteed-invalid if it's absent from the map, or still
+                 // present but unresolved (i.e. part of a cycle currently being resolved).
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/counted_unknown_properties.py b/stylo/properties/counted_unknown_properties.py
 --- a/stylo/properties/counted_unknown_properties.py
 +++ b/stylo/properties/counted_unknown_properties.py
@@ -1179,6 +1820,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
  spec = "https://drafts.csswg.org/scroll-animations-1/#timeline-scope"
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/mod.rs b/stylo/properties/mod.rs
+--- a/stylo/properties/mod.rs
++++ b/stylo/properties/mod.rs
+@@ -787,7 +787,8 @@
+ }
+ 
+ /// The arbitrary substitution functions we support.
+-pub const ARBITRARY_SUBSTITUTION_FUNCTIONS: &[&str] = &["var", "env", "attr"];
++// (kweb: and `if()`, see `if_function.rs`.)
++pub const ARBITRARY_SUBSTITUTION_FUNCTIONS: &[&str] = &["var", "env", "attr", "if"];
+ 
+ fn parse_non_custom_property_declaration_value_into(
+     declarations: &mut SourcePropertyDeclaration,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/properties.mako.rs b/stylo/properties/properties.mako.rs
 --- a/stylo/properties/properties.mako.rs
 +++ b/stylo/properties/properties.mako.rs
@@ -4071,6 +4725,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              BackgroundOrigin::ViewBox => Self::ViewBox,
          }
      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/basic_shape.rs b/stylo/values/specified/basic_shape.rs
+--- a/stylo/values/specified/basic_shape.rs
++++ b/stylo/values/specified/basic_shape.rs
+@@ -281,7 +281,13 @@
+             input,
+             ShapeOutside::Shape,
+             ShapeOutside::Box,
+-            AllowedBasicShapes::SHAPE_OUTSIDE,
++            // (kweb: with `path()`, which Servo's layout takes as it takes the others;
++            // Firefox does not.)
++            if cfg!(feature = "servo") {
++                AllowedBasicShapes::SHAPE_OUTSIDE | AllowedBasicShapes::PATH
++            } else {
++                AllowedBasicShapes::SHAPE_OUTSIDE
++            },
+         )
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/box.rs b/stylo/values/specified/box.rs
 --- a/stylo/values/specified/box.rs
 +++ b/stylo/values/specified/box.rs

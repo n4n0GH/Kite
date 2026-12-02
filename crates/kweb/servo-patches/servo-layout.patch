@@ -3286,7 +3286,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/float_shape.rs b/servo-layout/flow/float_shape.rs
 --- a/servo-layout/flow/float_shape.rs
 +++ b/servo-layout/flow/float_shape.rs
-@@ -0,0 +1,415 @@
+@@ -0,0 +1,424 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -3306,6 +3306,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +//! `shape-margin` widens the shape by so much all around, and all of it is cut off at
 +//! the margin box, as the standard has it. For a picture, the shape is where its alpha
 +//! is above `shape-image-threshold`; the picture is as large as the content box.
++//!
++//! A `path()` is a shape as the others are (which the standard does not have yet, and
++//! Chromium reads).
 +//!
 +//! Not done: gradients as shapes (such a float keeps its margin box), and shapes in a
 +//! block whose lines do not run from the top down.
@@ -3552,8 +3555,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            let (left, top, w, h) = box_of(shape_box);
 +            let outlines = crate::motion_path::outline_of_shape(shape, w, h)?;
 +            for outline in outlines {
-+                let moved: Vec<(f64, f64)> =
++                let mut moved: Vec<(f64, f64)> =
 +                    outline.iter().map(|(x, y)| (x + left, y + top)).collect();
++                // What is within a path that is left open is as if it were closed.
++                if let (Some(first), Some(last)) = (moved.first().copied(), moved.last().copied()) &&
++                    first != last
++                {
++                    moved.push(first);
++                }
 +                add_outline(&mut rows, &moved);
 +            }
 +        },

@@ -210,8 +210,11 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - `accent-color` (`accent1.html`): checked checkboxes and radio buttons, sliders and
   progress bars are of the colour the page names. Masks in the box that `mask-clip`
   and `mask-origin` name (`mask2.html`).
-- Shapes (`shapes1.html`, and `shapes2.html` for a picture that comes late; both over
-  HTTP): the lines beside a float follow
+- `if()` in values (`if1.html`): one of several values by conditions on the media
+  (`media()`), on what is read (`supports()`) and on the element's custom properties
+  (`style()`), in any property and in custom properties.
+- Shapes (`shapes1.html`, `shapes2.html` for a picture that comes late, both over
+  HTTP; `shapes3.html` for `path()`): the lines beside a float follow
   its `shape-outside` (a circle, an ellipse, a polygon, an inset box, one of its
   boxes with its round corners, or what is not transparent of a picture, by
   `shape-image-threshold`), widened by `shape-margin`.
@@ -513,7 +516,7 @@ kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 wit
 |---|---|---|---|
 | [css3test.com](https://css3test.com) | Whether a property, value, selector or at-rule is *read*, for 1,262 features of 140 specifications of the W3C's CSS working group, drafts no browser has among them. Nothing about whether it is drawn right | 48 % (47 % before that day's work) | — |
 | The HTML standard's own interface test, `html/dom/idlharness` of the Web Platform Tests (the test suite kept with the WHATWG's and W3C's standards) | Whether every interface, property and method the HTML standard defines is there, of the right kind: 6,154 checks | 5,339 (87 %); before that day's work 5,056 (82 %) | Servo's nightly as published on wpt.fyi: 5,287 (86 %). Chrome 158: 5,885 (96 %) |
-| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 66 % (1,074 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
+| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 66 % (1,081 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
 | [html5test.com](https://html5test.com) | 555 points for a list of features drawn up until 2016, standards of then and proposals that have since been dropped among them (HTML imports, `registerElement`, Web SQL, the application cache) | 395 | Not kept up: not a measure of today's standard |
 
 The whole of the Web Platform Tests was not run on kweb. What wpt.fyi publishes for
@@ -586,8 +589,8 @@ Of the 1,404 features it tests one by one, kweb passed 655 and Chromium (QtWebEn
 882; 272 passed in Chromium and not in kweb. After the work of 2026-11-29 to 12-01
 kweb passed 739, with none lost; after a second round on 2026-12-01 it passed 832,
 and with motion path, the font properties, MathML, a third round of text and
-scrolling features, hyphenation, the snap events and `accent-color` on 2026-12-02 it
-passes 882; 55 are left that Chromium has. What was added
+scrolling features, hyphenation, the snap events, `accent-color`, the shapes of floats and `if()` on
+2026-12-02 it passes 888; 50 are left that Chromium has. What was added
 (`crates/kweb/servo-patches/README.md` has each with its files):
 
 | | What | Left out |
@@ -610,7 +613,8 @@ passes 882; 55 are left that Chromium has. What was added
 | Hyphenation | `hyphens`, `hyphenate-character`, `hyphenate-limit-chars` | `auto` needs the pattern file of the language on the system; a Flatpak's runtime has none, and there `auto` is as `manual` (which the standard allows: no resource, no hyphenation). Patterns that change a word's spelling at the break are not read. A word in two fonts is not broken by `auto` |
 | Snap events and the first scroll position | `SnapEvent`, `scrollsnapchange`, `scrollsnapchanging` (with the `on…` attributes), `scroll-initial-target` | Block is down and inline is across, as the snapping itself takes it. What a box rests at before its first scroll is worked out when that scroll comes, so a page whose layout changes between the two may get one event too many or too few |
 | Form controls and masks | `accent-color`; `mask-clip` and `mask-origin` (which were read and not done), with `fill-box`, `stroke-box`, `view-box` and `no-clip` | The tick of a checkbox is black or white, whichever is read better on the colour. Masks are still only done for an element of one plain colour (see above) |
-| Shapes | `shape-outside`, `shape-margin`, `shape-image-threshold` | `path()` is not read as a shape yet. A gradient as a shape is read and the float keeps its box. The shape is kept in rows two pixels high, and with a `shape-margin` it may reach a few pixels further than a true outline where that is steep. Not in a block whose lines do not run from the top down. A picture from another site must be allowed to be read (CORS), as the standard asks |
+| `if()` | `if()` with `media()`, `supports()`, `style()`, `else`, and `not`, `and`, `or` | What `style()` asks for is compared as text with the property's value, and a `var()` within the condition is not replaced. What all branches refer to is worked out before the value, so a loop through a branch that is not taken still counts as one. A style with `media()` is worked out anew when the window is resized, as one with `vw` is; not when another media feature alone changes (the colour scheme) |
+| Shapes | `shape-outside` (with `path()`), `shape-margin`, `shape-image-threshold` | A gradient as a shape is read and the float keeps its box. The shape is kept in rows two pixels high, and with a `shape-margin` it may reach a few pixels further than a true outline where that is steep. Not in a block whose lines do not run from the top down. A picture from another site must be allowed to be read (CORS), as the standard asks |
 | MathML | `display: math`, `block math` and `inline math`; `font-size: math`, `math-depth`, `math-style`, `math-shift`; the family `math` (the first installed font with a MATH table); MathML Core's style sheet and its layout: `<math>`, `<mrow>` and its like, `<mi>`, `<mn>`, `<mo>` with the operator dictionary (space around operators, stretching across and along the line, large operators, movable limits, `minsize`, `maxsize`), `<mtext>`, `<ms>`, `<mspace>`, `<mfrac>`, `<msqrt>`, `<mroot>`, `<msub>`, `<msup>`, `<msubsup>`, `<munder>`, `<mover>`, `<munderover>`, `<mmultiscripts>`, `<mpadded>`, `<mphantom>`, `<merror>`, `<mtable>` with its rows and cells; the attributes `displaystyle`, `scriptlevel`, `mathcolor`, `mathbackground`, `mathsize`; `MathMLElement` with `style` | Right-to-left formulas (laid out left to right); `width` and `height` set by a page on an element of a formula (but the attributes of `<mspace>` and `<mpadded>`); `calc()` in the lengths of attributes; `columnspan` of `<mtd>`; a font with no MATH table gives the standard's fallback distances and stretches nothing; a stretched operator is not in a text selection |
 | Motion path | `offset-path` with `path()`, `ray()`, `circle()`, `ellipse()`, `inset()`, `rect()`, `xywh()`, `polygon()` and a box alone, in the box of the containing block that the property names; `offset-distance` (a closed path goes round, an open one ends), `offset-rotate`, `offset-anchor`, `offset-position`, the `offset` shorthand; animated like any transform | `url()` (a shape of SVG as the path); `shape()` (off in the style engine, as for `clip-path`); the rounded corners of the containing block where only a box is named |
 | Fonts | All of `font-variant-caps`: a font's own small, petite, unicase and titling capitals where it has them (also for `small-caps`, which was always made up), made up of smaller capitals where not; `font-synthesis` and its four properties: a slanted face is made of an upright one (italic text in a family without italics was upright), and that, made-up small capitals and made-up bold can be forbidden; `font-size-adjust` with every measure and `from-font`; `size-adjust` of `@font-face`; `font-variant-emoji`; `FontFace.variant`; `document.fonts.status`, its `loading`, `loadingdone` and `loadingerror` events and `FontFaceSetLoadEvent` | `font-palette`, `palette-mix()`, `@font-palette-values`; `font-synthesis-position` has nothing to forbid (no sub- or superscript glyphs are made up); a load of a font for a style sheet's `@font-face` fires no events of `document.fonts` |
@@ -619,16 +623,16 @@ passes 882; 55 are left that Chromium has. What was added
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
 | No effect here | The properties of print (`break-*`, `print-color-adjust`), `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
 
-The 55 that are left, by what they would take:
+The 50 that are left, by what they would take:
 
 - **Whole features, each a piece of work of its own:** view transitions between
-  documents and nested groups (4), ruby (4), a path as the shape of a float (1),
+  documents and nested groups (4), ruby (4),
   subgrid (2), the highlight API (3), `@function` (3).
 - **Need glyphs of coloured layers, which the renderer here draws in one colour:**
   `font-palette`, `palette-mix()`, `@font-palette-values` and its rule object (4).
 - **Need an element of SVG as a path:** `offset-path: url()` (2).
-- **New in the style engine's own ground:** `calc-size()`, `if()`, `interpolate-size`
-  (8), `CSSAnimation` and `CSSTransition` as objects (2).
+- **New in the style engine's own ground:** `calc-size()` and `interpolate-size`
+  (4), `CSSAnimation` and `CSSTransition` as objects (2).
 - **Need the renderer:** `background-clip: text`, `background-attachment: local`,
   filters and masks by `url()`.
 - **Need drawing or controls that are not there:** `appearance`, `resize`,
