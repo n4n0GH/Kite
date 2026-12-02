@@ -10493,7 +10493,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(inner_target_rect) => inner_target_rect.translate(
                  self.upcast::<Node>()
                      .content_box(cx)
-@@ -2942,6 +3034,10 @@
+@@ -1380,9 +1472,11 @@
+                 }
+             });
+ 
++        // (kweb: as the width that the field has of itself, not as `width`: see
++        // `adjust_for_field_sizing` in the style crate.)
+         if let Some(size) = size {
+             let value = specified::NoCalcLength::from_servo_character_width(size);
+-            push(PropertyDeclaration::Width(
++            push(PropertyDeclaration::ServoFieldWidth(
+                 specified::Size::LengthPercentage(NonNegative(
+                     specified::LengthPercentage::Length(value),
+                 )),
+@@ -1529,7 +1623,7 @@
+                 //
+                 // https://html.spec.whatwg.org/multipage/#textarea-effective-width
+                 let value = specified::NoCalcLength::from_servo_character_width(cols);
+-                push(PropertyDeclaration::Width(
++                push(PropertyDeclaration::ServoFieldWidth(
+                     specified::Size::LengthPercentage(NonNegative(
+                         specified::LengthPercentage::Length(value),
+                     )),
+@@ -1547,7 +1641,7 @@
+                 //
+                 // https://html.spec.whatwg.org/multipage/#textarea-effective-height
+                 let value = specified::NoCalcLength::from_em(rows as CSSFloat);
+-                push(PropertyDeclaration::Height(
++                push(PropertyDeclaration::ServoFieldHeight(
+                     specified::Size::LengthPercentage(NonNegative(
+                         specified::LengthPercentage::Length(value),
+                     )),
+@@ -2942,6 +3036,10 @@
      fn insert_selector_flags(&self, flags: ElementSelectorFlags) {
          self.selector_flags
              .fetch_or(flags.bits(), Ordering::Relaxed);
@@ -10504,7 +10535,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -3441,19 +3537,26 @@
+@@ -3441,19 +3539,26 @@
          let delta_top = options.top.unwrap_or(0.0f64);
          let left = self.ScrollLeft();
          let top = self.ScrollTop();
@@ -10531,7 +10562,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-scrolltop>
-@@ -4745,6 +4848,21 @@
+@@ -4745,6 +4850,21 @@
          part
      }
  
@@ -10553,7 +10584,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4780,11 +4898,19 @@
+@@ -4780,11 +4900,19 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -10573,7 +10604,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent)
              },
          };
-@@ -4802,14 +4928,46 @@
+@@ -4802,14 +4930,46 @@
              Some(Some(&timeline)),
          );
  
@@ -10622,7 +10653,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +4996,18 @@
+@@ -4838,6 +4998,18 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -10641,7 +10672,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -5075,17 +5245,66 @@
+@@ -5075,17 +5247,66 @@
              s.children_changed(cx, mutation);
          }
  
@@ -10709,7 +10740,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5312,9 @@
+@@ -5093,6 +5314,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -10719,7 +10750,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +5430,11 @@
+@@ -5208,6 +5432,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -10731,7 +10762,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +5547,9 @@
+@@ -5320,6 +5549,9 @@
              return;
          }
  

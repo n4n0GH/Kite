@@ -238,6 +238,9 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - `if()` in values (`if1.html`): one of several values by conditions on the media
   (`media()`), on what is read (`supports()`) and on the element's custom properties
   (`style()`), in any property and in custom properties.
+- `field-sizing: content` (`fieldsize1.html`): a text field or text area is as large
+  as what is in it, and grows and shrinks with it; `size`, `cols` and `rows` do
+  not count then, a width or height of the page's style still does.
 - Functions of a page's own (`function1.html`): `@function --name(--a <length>: 5px)
   returns <length> { --local: …; result: …; }`, called as `--name(…)` wherever a
   value is written. Parameters with kinds and defaults, local variables, the result,
@@ -555,7 +558,7 @@ kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 wit
 |---|---|---|---|
 | [css3test.com](https://css3test.com) | Whether a property, value, selector or at-rule is *read*, for 1,262 features of 140 specifications of the W3C's CSS working group, drafts no browser has among them. Nothing about whether it is drawn right | 48 % (47 % before that day's work) | — |
 | The HTML standard's own interface test, `html/dom/idlharness` of the Web Platform Tests (the test suite kept with the WHATWG's and W3C's standards) | Whether every interface, property and method the HTML standard defines is there, of the right kind: 6,154 checks | 5,339 (87 %); before that day's work 5,056 (82 %) | Servo's nightly as published on wpt.fyi: 5,287 (86 %). Chrome 158: 5,885 (96 %) |
-| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 68 % (1,105 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
+| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 68 % (1,106 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
 | [html5test.com](https://html5test.com) | 555 points for a list of features drawn up until 2016, standards of then and proposals that have since been dropped among them (HTML imports, `registerElement`, Web SQL, the application cache) | 395 | Not kept up: not a measure of today's standard |
 
 The whole of the Web Platform Tests was not run on kweb. What wpt.fyi publishes for
@@ -630,8 +633,8 @@ kweb passed 739, with none lost; after a second round on 2026-12-01 it passed 83
 and with motion path, the font properties, MathML, a third round of text and
 scrolling features, hyphenation, the snap events, `accent-color`, the shapes of floats, `if()`, ruby, three
 small properties, `reading-flow`, the highlight API, `resize`, local backgrounds,
-`object-view-box`, the one-way values of `touch-action` and `@function` on 2026-12-02
-it passes 906; 34 are left that Chromium has. What was added
+`object-view-box`, the one-way values of `touch-action`, `@function` and `field-sizing`
+on 2026-12-02 it passes 907; 33 are left that Chromium has. What was added
 (`crates/kweb/servo-patches/README.md` has each with its files):
 
 | | What | Left out |
@@ -664,6 +667,7 @@ it passes 906; 34 are left that Chromium has. What was added
 | Highlights | `Highlight`, `HighlightRegistry`, `CSS.highlights`, `::highlight()` | Drawn are `background-color` and `color`; a highlight's `text-decoration` and `text-shadow` are not. The style is that of the rules that match the element the text is directly in: a highlight's style is not handed down from an ancestor's `::highlight()` to the text in its descendants, as the standard would have it. `getComputedStyle(element, "::highlight(name)")` does not tell the names apart. `type` is kept and does nothing, and there is no `highlightsFromPoint()`. In lines that run from left to right, as the selection |
 | The order of reading | `reading-flow`, `reading-order` | For the Tab key. `grid-rows` and `grid-columns` go by where the boxes lie, so a box that spans is where its top left corner is. A `tabindex` above zero inside such a container still comes first, which the standard for HTML would have as zero there. There is no tree for assistive technology in kweb to give the order to |
 | Ruby | `display: ruby`, `ruby-text`, `ruby-base`, `ruby-text-container`, `ruby-base-container`, `block ruby`; `ruby-position`; `ruby-align` | A ruby is one box on its line and is not broken between its pairs. `ruby-align: space-between` and `space-around` are as `center`: the letters of the narrower part are not spread. `ruby-position: alternate` is `over`. A base or annotation that is not in a ruby is as an `inline-block` |
+| Text fields | `field-sizing` | An empty field with no placeholder is as wide as its padding, with no room kept for the text cursor. For `<select>` the property changes nothing: the box is as wide as the option that is shown either way |
 | Functions | `@function`, calls `--name(…)` in any value, `CSSFunctionRule`, `CSSFunctionDeclarations`, `CSSFunctionDescriptors` | `@container` in a function. Functions in the style sheets of a shadow tree are not found. A local variable that names itself gives nothing, where the standard lets it mean the parameter of its name. The style object of the declarations holds the local variables; `result` is beside them, an attribute of its own, and not in `cssText` or `length`. Rules put into a function by `insertRule` are read as ordinary rules |
 | `if()` | `if()` with `media()`, `supports()`, `style()`, `else`, and `not`, `and`, `or` | What `style()` asks for is compared as text with the property's value, and a `var()` within the condition is not replaced. What all branches refer to is worked out before the value, so a loop through a branch that is not taken still counts as one. A style with `media()` is worked out anew when the window is resized, as one with `vw` is; not when another media feature alone changes (the colour scheme) |
 | Shapes | `shape-outside` (with `path()`), `shape-margin`, `shape-image-threshold` | A gradient as a shape is read and the float keeps its box. The shape is kept in rows two pixels high, and with a `shape-margin` it may reach a few pixels further than a true outline where that is steep. Not in a block whose lines do not run from the top down. A picture from another site must be allowed to be read (CORS), as the standard asks |
@@ -675,7 +679,7 @@ it passes 906; 34 are left that Chromium has. What was added
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
 | No effect here | The properties of print (`break-*`, `print-color-adjust`), `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
 
-The 34 that are left, by what they would take:
+The 33 that are left, by what they would take:
 
 - **Whole features, each a piece of work of its own:** view transitions between
   documents and nested groups (4),
@@ -687,7 +691,7 @@ The 34 that are left, by what they would take:
   (4), `CSSAnimation` and `CSSTransition` as objects (2).
 - **Need the renderer:** `background-clip: text`, filters and masks by `url()`.
 - **Need drawing or controls that are not there:** `appearance`,
-  `field-sizing`, `initial-letter`, text
+  `initial-letter`, text
   that runs sideways, the trimming of East Asian punctuation
   (`text-spacing-trim`).
 

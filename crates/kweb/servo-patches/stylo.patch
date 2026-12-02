@@ -2153,13 +2153,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.7"
-@@ -3701,6 +3822,19 @@
+@@ -3701,6 +3822,45 @@
  type = "TopLayer"
  initial = "computed::TopLayer::None"
  
 +# (kweb) Which colours of a part of a form control are the accent colour, when
 +# `accent-color` names one: said by the user agent's style sheet of the parts it draws
 +# (the box of a checked checkbox, its tick, the bullet of a radio button).
++# (kweb) The size that a text field's `size`, `cols` and `rows` attributes ask for.
++# It is the field's width or height where the style gives none and `field-sizing`
++# is `fixed`; the attributes set these and not `width` and `height` themselves, so
++# that it can be told what the page's style asked for.
++[-servo-field-width]
++struct = "position"
++engine = "servo"
++spec = "Internal (not web-exposed)"
++animation_type = "none"
++enabled_in = "ua"
++servo_restyle_damage = "rebuild_box"
++affects = "layout"
++type = "Size"
++initial = "computed::Size::auto()"
++
++[-servo-field-height]
++struct = "position"
++engine = "servo"
++spec = "Internal (not web-exposed)"
++animation_type = "none"
++enabled_in = "ua"
++servo_restyle_damage = "rebuild_box"
++affects = "layout"
++type = "Size"
++initial = "computed::Size::auto()"
++
 +[-servo-accent]
 +struct = "box"
 +engine = "servo"
@@ -2173,7 +2199,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [-servo-top-layer]
  struct = "box"
  engine = "servo"
-@@ -3751,7 +3885,9 @@
+@@ -3751,7 +3911,9 @@
  
  [column-fill]
  struct = "column"
@@ -2184,7 +2210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-multicol/#propdef-column-fill"
  animation_type = "discrete"
  affects = "layout"
-@@ -3826,7 +3962,8 @@
+@@ -3826,7 +3988,8 @@
  
  [math-shift]
  struct = "font"
@@ -2194,7 +2220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://w3c.github.io/mathml-core/#the-math-shift"
  animation_type = "discrete"
  affects = "layout"
-@@ -3884,7 +4021,7 @@
+@@ -3884,7 +4047,7 @@
  
  [image-orientation]
  struct = "inherited_box"
@@ -2203,7 +2229,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-images/#propdef-image-orientation"
  animation_type = "discrete"
  affects = "layout"
-@@ -3893,7 +4030,7 @@
+@@ -3893,7 +4056,7 @@
  
  [text-anchor]
  struct = "inherited_svg"
@@ -2212,7 +2238,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/text.html#TextAnchorProperty"
  animation_type = "discrete"
  affects = "layout"
-@@ -3902,7 +4039,7 @@
+@@ -3902,7 +4065,7 @@
  
  [color-interpolation]
  struct = "inherited_svg"
@@ -2221,7 +2247,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3911,7 +4048,7 @@
+@@ -3911,7 +4074,7 @@
  
  [color-interpolation-filters]
  struct = "inherited_svg"
@@ -2230,7 +2256,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationFiltersProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3920,7 +4057,7 @@
+@@ -3920,7 +4083,7 @@
  
  [shape-rendering]
  struct = "inherited_svg"
@@ -2239,7 +2265,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ShapeRenderingProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3988,6 +4125,7 @@
+@@ -3988,6 +4151,7 @@
  spec = "https://drafts.csswg.org/css-ruby/#ruby-align-property"
  animation_type = "discrete"
  affects = "layout"
@@ -2247,7 +2273,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  type = "RubyAlign"
  initial = "computed::RubyAlign::SpaceAround"
  
-@@ -4074,6 +4212,17 @@
+@@ -4074,6 +4238,17 @@
  type = "BoxSizing"
  initial = "computed::BoxSizing::ContentBox"
  
@@ -2265,7 +2291,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [object-fit]
  struct = "position"
  spec = "https://drafts.csswg.org/css-images/#propdef-object-fit"
-@@ -4325,7 +4474,8 @@
+@@ -4228,13 +4403,15 @@
+ type = "WindowShadow"
+ initial = "computed::WindowShadow::Auto"
+ 
++# (kweb: also for Servo. With `content` a text field is as large as what is in it;
++# see `-servo-field-width` and `adjust_for_field_sizing` in `style_adjuster.rs`.)
+ [field-sizing]
+ struct = "ui"
+-engine = "gecko"
+ spec = "https://drafts.csswg.org/css-ui/#field-sizing"
+ animation_type = "discrete"
+ affects = "layout"
+ gecko_pref = "layout.css.field-sizing.enabled"
++servo_restyle_damage = "rebuild_box"
+ type = "FieldSizing"
+ initial = "computed::FieldSizing::Fixed"
+ 
+@@ -4325,7 +4502,8 @@
  type = "ScopedName"
  initial = "computed::ScopedName::none()"
  struct = "ui"
@@ -4583,7 +4626,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sha
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/style_adjuster.rs b/stylo/style_adjuster.rs
 --- a/stylo/style_adjuster.rs
 +++ b/stylo/style_adjuster.rs
-@@ -532,6 +532,93 @@
+@@ -532,6 +532,124 @@
          }
      }
  
@@ -4642,6 +4685,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
 +    #[cfg(not(feature = "servo"))]
 +    fn adjust_for_accent_color(&mut self) {}
 +
++    /// (kweb) <https://drafts.csswg.org/css-ui-4/#field-sizing>: a text field whose
++    /// style gives no width (or height) has the one that its `size`, `cols` and
++    /// `rows` attributes ask for, which `-servo-field-width` and
++    /// `-servo-field-height` carry. Not with `field-sizing: content`: then it is as
++    /// large as what is in it, which is what the layout makes of `auto`.
++    #[cfg(feature = "servo")]
++    fn adjust_for_field_sizing(&mut self) {
++        use crate::values::specified::FieldSizing;
++
++        let position = self.style.get_position();
++        let field_width = position.slow_clone__servo_field_width();
++        let field_height = position.slow_clone__servo_field_height();
++        if field_width.is_auto() && field_height.is_auto() {
++            return;
++        }
++        if self.style.get_ui().field_sizing != FieldSizing::Fixed {
++            return;
++        }
++        let needs_width = !field_width.is_auto() && position.width.is_auto();
++        let needs_height = !field_height.is_auto() && position.height.is_auto();
++        if needs_width {
++            self.style.mutate_position().set_width(field_width);
++        }
++        if needs_height {
++            self.style.mutate_position().set_height(field_height);
++        }
++    }
++
++    #[cfg(not(feature = "servo"))]
++    fn adjust_for_field_sizing(&mut self) {}
++
 +    /// (kweb) <https://w3c.github.io/mathml-core/#new-display-math-value>: `math` is
 +    /// the display of MathML elements only. For another element it computes to
 +    /// `flow`, and for the elements of a MathML table to what they are in a table.
@@ -4677,16 +4751,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
      /// <textarea>'s editor root needs to inherit the overflow value from its
      /// parent, but we need to make sure it's still scrollable.
      #[cfg(feature = "gecko")]
-@@ -1045,6 +1132,8 @@
+@@ -1045,6 +1163,9 @@
  
          self.adjust_for_visited(element);
          self.adjust_for_prohibited_display_contents(element);
 +        self.adjust_for_display_math(element);
 +        self.adjust_for_accent_color();
++        self.adjust_for_field_sizing();
          #[cfg(feature = "gecko")]
          {
              self.adjust_for_fieldset_content();
-@@ -1072,6 +1161,15 @@
+@@ -1072,6 +1193,15 @@
          if !try_tactic.is_empty() {
              self.adjust_for_try_tactic(try_tactic);
          }
