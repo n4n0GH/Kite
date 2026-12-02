@@ -4283,7 +4283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/motion_urls.rs b/stylo/servo/motion_urls.rs
 --- a/stylo/servo/motion_urls.rs
 +++ b/stylo/servo/motion_urls.rs
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,70 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -4320,6 +4320,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +            (!id.is_empty()).then(|| (url.clone(), id.to_owned()))
 +        })
 +        .collect()
++}
++
++/// A colour written in an attribute of an element of SVG (`flood-color="…"`), which
++/// the layout reads when it reads a `<filter>`: as a declaration of a colour is read.
++/// `currentcolor` is `current`.
++pub fn parse_color(
++    text: &str,
++    document: &url::Url,
++    current: &crate::color::AbsoluteColor,
++) -> Option<crate::color::AbsoluteColor> {
++    use crate::parser::{Parse, ParserContext};
++    use crate::stylesheets::{CssRuleType, Origin, UrlExtraData};
++    use crate::values::specified::Color;
++    use crate::custom_properties::AttrTaint;
++    use style_traits::ParsingMode;
++
++    let url_data = UrlExtraData(servo_arc::Arc::new(document.clone()));
++    let context = ParserContext::new(
++        Origin::Author,
++        &url_data,
++        Some(CssRuleType::Style),
++        ParsingMode::DEFAULT,
++        crate::context::QuirksMode::NoQuirks,
++        Default::default(),
++        None,
++        None,
++        AttrTaint::default(),
++    );
++    let mut parser = cssparser::Parser::new(text);
++    let color = parser
++        .parse_entirely(|input| Color::parse(&context, input))
++        .ok()?;
++    Some(color.to_computed_color(None).ok()?.resolve_to_absolute(current))
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/restyle_damage.rs b/stylo/servo/restyle_damage.rs
 --- a/stylo/servo/restyle_damage.rs
@@ -5027,7 +5060,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sha
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/style_adjuster.rs b/stylo/style_adjuster.rs
 --- a/stylo/style_adjuster.rs
 +++ b/stylo/style_adjuster.rs
-@@ -532,6 +532,141 @@
+@@ -532,6 +532,149 @@
          }
      }
  
@@ -5129,6 +5162,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
 +                crate::servo::motion_urls::note(url.as_str());
 +            }
 +        }
++        // And the `<filter>` elements that `filter` and `backdrop-filter` name.
++        use crate::values::generics::effects::GenericFilter;
++        let effects = self.style.get_effects();
++        for filter in effects.filter.0.iter().chain(effects.backdrop_filter.0.iter()) {
++            if let GenericFilter::Url(ComputedUrl::Valid(ref url)) = *filter {
++                crate::servo::motion_urls::note(url.as_str());
++            }
++        }
 +    }
 +
 +    #[cfg(not(feature = "servo"))]
@@ -5169,7 +5210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
      /// <textarea>'s editor root needs to inherit the overflow value from its
      /// parent, but we need to make sure it's still scrollable.
      #[cfg(feature = "gecko")]
-@@ -1045,6 +1180,10 @@
+@@ -1045,6 +1188,10 @@
  
          self.adjust_for_visited(element);
          self.adjust_for_prohibited_display_contents(element);
@@ -5180,7 +5221,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
          #[cfg(feature = "gecko")]
          {
              self.adjust_for_fieldset_content();
-@@ -1072,6 +1211,15 @@
+@@ -1072,6 +1219,15 @@
          if !try_tactic.is_empty() {
              self.adjust_for_try_tactic(try_tactic);
          }
@@ -6458,6 +6499,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/tra
  
              // Insert into the cache, but only if this style isn't reused from a
              // sibling or cousin. Otherwise, recascading a bunch of identical
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/animated/effects.rs b/stylo/values/animated/effects.rs
+--- a/stylo/values/animated/effects.rs
++++ b/stylo/values/animated/effects.rs
+@@ -4,11 +4,8 @@
+ 
+ //! Animated types for CSS values related to effects.
+ 
+-#[cfg(not(feature = "gecko"))]
+-use crate::values::Impossible;
+ use crate::values::animated::color::Color;
+ use crate::values::computed::length::Length;
+-#[cfg(feature = "gecko")]
+ use crate::values::computed::url::ComputedUrl;
+ use crate::values::computed::{Angle, NonNegativeLength, Number};
+ use crate::values::generics::effects::Filter as GenericFilter;
+@@ -18,9 +15,5 @@
+ pub type AnimatedSimpleShadow = GenericSimpleShadow<Color, Length, NonNegativeLength>;
+ 
+ /// An animated value for a single `filter`.
+-#[cfg(feature = "gecko")]
++// (kweb: with `url()` for Servo too.)
+ pub type AnimatedFilter = GenericFilter<Angle, Number, Length, AnimatedSimpleShadow, ComputedUrl>;
+-
+-/// An animated value for a single `filter`.
+-#[cfg(not(feature = "gecko"))]
+-pub type AnimatedFilter = GenericFilter<Angle, Number, Length, AnimatedSimpleShadow, Impossible>;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/animation.rs b/stylo/values/computed/animation.rs
 --- a/stylo/values/computed/animation.rs
 +++ b/stylo/values/computed/animation.rs
@@ -6498,6 +6565,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      Visibility, WillChange, WritingModeProperty,
  };
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/effects.rs b/stylo/values/computed/effects.rs
+--- a/stylo/values/computed/effects.rs
++++ b/stylo/values/computed/effects.rs
+@@ -4,11 +4,8 @@
+ 
+ //! Computed types for CSS values related to effects.
+ 
+-#[cfg(not(feature = "gecko"))]
+-use crate::values::Impossible;
+ use crate::values::computed::color::Color;
+ use crate::values::computed::length::{Length, NonNegativeLength};
+-#[cfg(feature = "gecko")]
+ use crate::values::computed::url::ComputedUrl;
+ use crate::values::computed::{Angle, Number};
+ use crate::values::generics::effects::BoxShadow as GenericBoxShadow;
+@@ -20,12 +17,8 @@
+ pub type BoxShadow = GenericBoxShadow<Color, Length, NonNegativeLength, Length>;
+ 
+ /// A computed value for a single `filter`.
+-#[cfg(feature = "gecko")]
++// (kweb: with `url()` for Servo too.)
+ pub type Filter = GenericFilter<Angle, Number, Length, SimpleShadow, ComputedUrl>;
+ 
+-/// A computed value for a single `filter`.
+-#[cfg(feature = "servo")]
+-pub type Filter = GenericFilter<Angle, Number, Length, SimpleShadow, Impossible>;
+-
+ /// A computed value for the `drop-shadow()` filter.
+ pub type SimpleShadow = GenericSimpleShadow<Color, Length, NonNegativeLength>;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/font.rs b/stylo/values/computed/font.rs
 --- a/stylo/values/computed/font.rs
 +++ b/stylo/values/computed/font.rs
@@ -7849,6 +7945,72 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              })
              .unwrap_or_else(|_| CounterStyle::decimal())
      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/effects.rs b/stylo/values/specified/effects.rs
+--- a/stylo/values/specified/effects.rs
++++ b/stylo/values/specified/effects.rs
+@@ -7,8 +7,6 @@
+ use crate::Zero;
+ use crate::derives::*;
+ use crate::parser::{Parse, ParserContext};
+-#[cfg(feature = "servo")]
+-use crate::values::Impossible;
+ use crate::values::computed::Angle as ComputedAngle;
+ use crate::values::computed::CSSPixelLength as ComputedCSSPixelLength;
+ use crate::values::computed::Filter as ComputedFilter;
+@@ -19,7 +17,6 @@
+ use crate::values::computed::ZeroToOneNumber as ComputedZeroToOneNumber;
+ use crate::values::computed::effects::BoxShadow as ComputedBoxShadow;
+ use crate::values::computed::effects::SimpleShadow as ComputedSimpleShadow;
+-#[cfg(feature = "gecko")]
+ use crate::values::computed::url::ComputedUrl;
+ use crate::values::computed::{Context, ToComputedValue};
+ use crate::values::generics::effects::BoxShadow as GenericBoxShadow;
+@@ -28,7 +25,6 @@
+ use crate::values::generics::{NonNegative, ZeroToOne};
+ use crate::values::specified::color::Color;
+ use crate::values::specified::length::{Length, NonNegativeLength};
+-#[cfg(feature = "gecko")]
+ use crate::values::specified::url::SpecifiedUrl;
+ use crate::values::specified::{Angle, NonNegativeNumberOrPercentage, Number, NumberOrPercentage};
+ use cssparser::{Parser, match_ignore_ascii_case};
+@@ -39,13 +35,10 @@
+     GenericBoxShadow<Option<Color>, Length, Option<NonNegativeLength>, Option<Length>>;
+ 
+ /// A specified value for a single `filter`.
+-#[cfg(feature = "gecko")]
++// (kweb: with `url()` for Servo too: a `<filter>` element of the document, which the
++// layout looks up, see `svg_filter.rs` there.)
+ pub type SpecifiedFilter = GenericFilter<Angle, FilterFactor, Length, SimpleShadow, SpecifiedUrl>;
+ 
+-/// A specified value for a single `filter`.
+-#[cfg(feature = "servo")]
+-pub type SpecifiedFilter = GenericFilter<Angle, FilterFactor, Length, SimpleShadow, Impossible>;
+-
+ pub use self::SpecifiedFilter as Filter;
+ 
+ /// The factor for a filter function.
+@@ -279,8 +272,12 @@
+             },
+             #[cfg(feature = "gecko")]
+             Filter::Url(ref url) => Ok(ComputedFilter::Url(ComputedUrl(url.clone()))),
++            // (kweb) The address as it was made out when the value was read.
+             #[cfg(feature = "servo")]
+-            Filter::Url(_) => Err(()),
++            Filter::Url(ref url) => Ok(ComputedFilter::Url(match url.url() {
++                Some(resolved) => ComputedUrl::Valid(resolved.clone()),
++                None => ComputedUrl::Invalid(servo_arc::Arc::new(url.as_str().to_owned())),
++            })),
+         }
+     }
+ }
+@@ -288,7 +285,6 @@
+ impl Parse for Filter {
+     #[inline]
+     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
+-        #[cfg(feature = "gecko")]
+         {
+             if let Ok(url) = input.try_parse(|i| SpecifiedUrl::parse(context, i)) {
+                 return Ok(GenericFilter::Url(url));
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/font.rs b/stylo/values/specified/font.rs
 --- a/stylo/values/specified/font.rs
 +++ b/stylo/values/specified/font.rs

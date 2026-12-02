@@ -1530,6 +1530,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(super) fn add_for_clip_path(
          &mut self,
          clip_path: &ClipPath,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/conversions.rs b/servo-layout/display_list/conversions.rs
+--- a/servo-layout/display_list/conversions.rs
++++ b/servo-layout/display_list/conversions.rs
+@@ -44,8 +44,10 @@
+                 offset: units::LayoutVector2D::new(shadow.horizontal.px(), shadow.vertical.px()),
+                 color: super::rgba(shadow.color.clone().resolve_to_absolute(current_color)),
+             }),
+-            // Statically check that Url is impossible.
+-            ComputedFilter::Url(ref url) => match *url {},
++            // (kweb) A `<filter>` element. Where one is found, the whole list of
++            // filters goes to the renderer as a graph (`svg_filter.rs`), not through
++            // here; one that is not found does nothing.
++            ComputedFilter::Url(_) => FilterOp::Identity,
+         }
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/hit_test.rs b/servo-layout/display_list/hit_test.rs
 --- a/servo-layout/display_list/hit_test.rs
 +++ b/servo-layout/display_list/hit_test.rs
@@ -1848,7 +1864,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      effects.filter.0.is_empty() &&
                      effects.backdrop_filter.0.is_empty() &&
                      effects.opacity == 1.0 &&
-@@ -574,7 +760,7 @@
+@@ -540,6 +726,23 @@
+                         effects.opacity,
+                     ));
+                 }
++                // (kweb) `filter: url(#id)`: with a `<filter>` element among them, the
++                // filters are a graph of steps.
++                if crate::svg_filter::has_svg_filter(&effects.filter.0) {
++                    let border_box = fragment
++                        .cumulative_border_box_rect(
++                            crate::fragment_tree::CumulativeContentRectCalculation::AlreadyDoneWithStackingContextTree,
++                        )
++                        .to_webrender();
++                    if let Some(graph) = crate::svg_filter::graph(
++                        &effects.filter.0,
++                        effects.opacity,
++                        border_box,
++                        current_color,
++                    ) {
++                        filters = graph;
++                    }
++                }
+             },
+             // WebRender only needs a stacking context at the root when the root stacking
+             // context itself is a blend container.
+@@ -574,7 +777,7 @@
              &[], // filter_datas
              wr::RasterSpace::Screen,
              stacking_context_flags,
@@ -1857,7 +1897,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          true
-@@ -828,6 +1014,10 @@
+@@ -828,6 +1031,10 @@
  }
  
  impl PaintTraversalHandler for DisplayListBuilder<'_> {
@@ -1868,7 +1908,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// A tuple composed of the number of real WebRender stacking contexts pushed
      /// and the previous `Self::current_reference_frame_scroll_node_id` value of
      /// the `DisplayListBuilder` when a stacking context was visited (or `None` if
-@@ -1187,7 +1377,7 @@
+@@ -1187,7 +1394,7 @@
          }
  
          let parent_style = fragment.style();
@@ -1877,7 +1917,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Gecko gets the text bounding box based on the ink overflow bounds. Since
          // we don't need to calculate this yet (as we do not implement `contain:
          // paint`), we just need to make sure these boundaries are big enough to
-@@ -1199,6 +1389,21 @@
+@@ -1199,6 +1406,21 @@
              .to_webrender();
          let common = builder.common_properties(state, glyph_bounds, &parent_style);
  
@@ -1899,7 +1939,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
          // back).
          let shadows = &parent_style.get_inherited_text().text_shadow;
-@@ -1244,6 +1449,71 @@
+@@ -1244,6 +1466,71 @@
              None,
          );
  
@@ -1971,7 +2011,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if builder
              .paint_timing_handler
              .check_if_paintable(glyph_bounds, state.accumulated_opacity)
-@@ -1338,10 +1608,17 @@
+@@ -1338,10 +1625,17 @@
  
              let (color, style, y_offset, height) = match text_decoration_line {
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
@@ -1990,7 +2030,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1468,6 +1745,86 @@
+@@ -1468,6 +1762,86 @@
          );
      }
  
@@ -2077,7 +2117,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      // TODO: This caret/text selection implementation currently does not account for vertical text
      // and RTL text properly.
      fn build_display_list_for_text_selection(
-@@ -1603,7 +1960,11 @@
+@@ -1603,7 +1977,11 @@
              builder.common_properties(state, insertion_point_rect, &parent_style);
  
          let caret_color = rgba(caret_color);
@@ -2090,7 +2130,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              // It's okay to always use the same property binding key for this pipeline, as
              // there is currently only a single thing that animates in this way (the caret).
              // This code should be updated if we ever add more paint-side animations.
-@@ -1764,6 +2125,7 @@
+@@ -1764,6 +2142,7 @@
          if !self.fragment.is_table_grid_with_collapsed_borders() {
              self.build_border(builder, state);
          }
@@ -2098,7 +2138,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let overflow = self
              .fragment
-@@ -1823,7 +2185,8 @@
+@@ -1823,7 +2202,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -2108,7 +2148,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1880,6 +2243,42 @@
+@@ -1866,12 +2246,21 @@
+         }
+ 
+         let current_color = style.get_color();
+-        let filters: Vec<_> = effects
++        let mut filters: Vec<_> = effects
+             .backdrop_filter
+             .0
+             .iter()
+             .map(|filter| FilterToWebRender::to_webrender(filter, current_color))
+             .collect();
++        // (kweb) `backdrop-filter: url(#id)`
++        if let Some(graph) = crate::svg_filter::graph(
++            &effects.backdrop_filter.0,
++            1.0,
++            self.border_rect,
++            current_color,
++        ) {
++            filters = graph;
++        }
+ 
+         let mut common = builder.common_properties(state, self.border_rect, style);
+         if let Some(clip_chain_id) = self.border_edge_clip(builder, state, false) {
+@@ -1880,6 +2269,42 @@
          builder.wr().push_backdrop_filter(&common, &filters, &[]);
      }
  
@@ -2151,7 +2214,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1924,9 +2323,184 @@
+@@ -1924,9 +2349,184 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -2336,7 +2399,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2255,8 +2829,17 @@
+@@ -2255,8 +2855,17 @@
              return;
          }
  
@@ -2356,7 +2419,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2388,7 +2971,58 @@
+@@ -2388,7 +2997,58 @@
          true
      }
  
@@ -2415,7 +2478,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.fragment.style();
          let outline = style.get_outline();
          if outline.outline_style.none_or_hidden() {
-@@ -2421,7 +3055,10 @@
+@@ -2421,7 +3081,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -2427,7 +2490,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
-@@ -2742,7 +3379,7 @@
+@@ -2742,7 +3405,7 @@
  }
  
  impl BoxFragment {
@@ -7356,7 +7419,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
-@@ -1146,11 +1437,41 @@
+@@ -1146,11 +1437,46 @@
                  accessibility_damage.as_mut(),
              );
  
@@ -7369,7 +7432,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                .pending_svg_elements_for_serialization
 +                .lock()
 +                .push(svg.into());
-+        }
+         }
+-        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
+-            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
 +
 +        // (kweb) Container queries: if this layout found containers of another size
 +        // than the styles were worked out with, script styles and lays out again right
@@ -7389,9 +7454,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        // shape that is another now moves its boxes anew.
 +        if crate::motion_path::find_shapes_for_urls(root_element.as_node(), self.url.as_url()) {
 +            self.need_new_stacking_context_tree.set(true);
-         }
--        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
--            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
++        }
++        // And `filter: url()`: the `<filter>` elements that boxes are drawn through.
++        if crate::svg_filter::find_filters_for_urls(root_element.as_node(), self.url.as_url()) {
++            self.need_new_stacking_context_tree.set(true);
++            self.need_new_display_list.set(true);
++        }
 +        if container_sizes_changed.is_empty() && counters_changed.is_empty() {
 +            if self.build_stacking_context_tree_for_reflow(&reflow_request) {
 +                reflow_phases_run.insert(ReflowPhasesRun::BuiltStackingContextTree);
@@ -7402,7 +7470,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          if self.handle_update_scroll_node_request(&reflow_request) {
              reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
-@@ -1187,6 +1508,8 @@
+@@ -1187,6 +1513,8 @@
              .unwrap_or_default();
  
          Some(ReflowResult {
@@ -7411,7 +7479,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              reflow_phases_run,
              pending_images,
              pending_rasterization_images,
-@@ -1203,6 +1526,48 @@
+@@ -1203,6 +1531,48 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -7460,7 +7528,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
-@@ -1245,6 +1610,33 @@
+@@ -1245,6 +1615,33 @@
              self.have_added_user_agent_stylesheets = true;
          }
  
@@ -7494,7 +7562,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if reflow_request.stylesheets_changed() {
              self.stylist
                  .force_stylesheet_origins_dirty(Origin::Author.into());
-@@ -1326,12 +1718,48 @@
+@@ -1326,12 +1723,48 @@
              .invalidation_set
              .process_style(dangerous_root_element, Some(&snapshot_map));
  
@@ -7543,7 +7611,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let layout_context = LayoutContext {
              style_context: self.build_shared_style_context(
                  guards,
-@@ -1351,6 +1779,12 @@
+@@ -1351,6 +1784,12 @@
              parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
              parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
              device_size: reflow_request.viewport_details.device_size.cast_unit(),
@@ -7556,7 +7624,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let restyle = reflow_request
-@@ -1387,7 +1821,8 @@
+@@ -1387,7 +1826,8 @@
          }
  
          let root_node = root_element.as_node();
@@ -7566,7 +7634,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              LayoutDamage::Relayout
          } else {
              LayoutDamage::empty()
-@@ -1415,6 +1850,27 @@
+@@ -1415,6 +1855,27 @@
              }
          };
  
@@ -7594,7 +7662,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if damage.contains(LayoutDamage::RebuildStackingContextTree) {
              self.need_new_stacking_context_tree.set(true);
          }
-@@ -1643,6 +2099,8 @@
+@@ -1643,6 +2104,8 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
@@ -7603,7 +7671,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
-@@ -1713,6 +2171,15 @@
+@@ -1713,6 +2176,15 @@
                  external_scroll_id,
              );
  
@@ -7619,7 +7687,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -1854,6 +2321,7 @@
+@@ -1854,6 +2326,7 @@
                  let user_agent_stylesheets = vec![
                      parse_ua_stylesheet(shared_lock, "user-agent.css", USER_AGENT_CSS),
                      parse_ua_stylesheet(shared_lock, "servo.css", SERVO_CSS),
@@ -7627,7 +7695,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      parse_ua_stylesheet(
                          shared_lock,
                          "presentational-hints.css",
-@@ -1951,7 +2419,7 @@
+@@ -1951,7 +2424,7 @@
          _vertical: bool,
          font: &Font,
          base_size: CSSPixelLength,
@@ -7636,7 +7704,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> FontMetrics {
          let font_context = &self.0;
          let font_group = self
-@@ -1991,17 +2459,40 @@
+@@ -1991,17 +2464,40 @@
              })
              .map(CSSPixelLength::from);
  
@@ -7704,6 +7772,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  mod positioned;
  mod query;
  mod quotes;
+@@ -32,6 +38,7 @@
+ mod selection;
+ mod sizing;
+ mod style_ext;
++mod svg_filter;
+ pub mod table;
+ mod traversal;
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/lists.rs b/servo-layout/lists.rs
 --- a/servo-layout/lists.rs
 +++ b/servo-layout/lists.rs
@@ -13715,6 +13791,853 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
  /*
   * All tag names that can be links are listed here, because applying pseudo-class selectors
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/svg_filter.rs b/servo-layout/svg_filter.rs
+--- a/servo-layout/svg_filter.rs
++++ b/servo-layout/svg_filter.rs
+@@ -0,0 +1,843 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `filter: url(#id)` and `backdrop-filter: url(#id)`: a `<filter>` element of
++//! SVG in the document, as the filter of a box.
++//! <https://drafts.fxtf.org/filter-effects-1/#FilterElement>
++//!
++//! As for the shapes that boxes are moved along (`motion_path.rs`), the layout has
++//! the document's tree only between styling and drawing: the `<filter>` elements
++//! whose addresses styles name (`style::servo::motion_urls`) are read then
++//! ([`find_filters_for_urls`]) and kept as what they say. When a box is drawn, its
++//! list of filters is made the renderer's graph of filter steps ([`graph`]), each
++//! step naming the earlier steps it takes its pictures from.
++//!
++//! Read are `feGaussianBlur`, `feOffset`, `feFlood`, `feColorMatrix`, `feBlend`,
++//! `feComposite`, `feMerge`, `feDropShadow` and `feMorphology`. A `<filter>` with
++//! another primitive in it is left out whole: the box is drawn as without it.
++
++use std::collections::BTreeMap;
++use std::sync::{Arc, Mutex};
++
++use layout_api::{LayoutElement, LayoutNode};
++use style::color::AbsoluteColor;
++use style::values::computed::Filter as ComputedFilter;
++use style::values::computed::url::ComputedUrl;
++use url::Url;
++use web_atoms::{LocalName, ns};
++use webrender_api as wr;
++use webrender_api::units::{LayoutPoint, LayoutRect, LayoutSize};
++
++/// A length of a filter's or a primitive's region.
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Dimension {
++    Number(f32),
++    /// As a fraction.
++    Percent(f32),
++}
++
++#[derive(Clone, Debug, PartialEq)]
++enum Input {
++    /// What the primitive before gave; for the first, the box as it is drawn.
++    Previous,
++    SourceGraphic,
++    SourceAlpha,
++    Named(String),
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Blend {
++    Normal,
++    Multiply,
++    Screen,
++    Darken,
++    Lighten,
++    Overlay,
++    ColorDodge,
++    ColorBurn,
++    HardLight,
++    SoftLight,
++    Difference,
++    Exclusion,
++    Hue,
++    Saturation,
++    Color,
++    Luminosity,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Composite {
++    Over,
++    In,
++    Out,
++    Atop,
++    Xor,
++    Lighter,
++    Arithmetic(f32, f32, f32, f32),
++}
++
++#[derive(Clone, Debug, PartialEq)]
++enum Kind {
++    Blur(f32, f32),
++    Offset(f32, f32),
++    /// The colour, with its opacity.
++    Flood([f32; 4]),
++    /// Four rows of five, as SVG writes them.
++    ColorMatrix([f32; 20]),
++    Blend(Blend),
++    Composite(Composite),
++    /// The pictures laid over each other, the first undermost.
++    Merge(Vec<Input>),
++    DropShadow {
++        dx: f32,
++        dy: f32,
++        deviation: (f32, f32),
++        color: [f32; 4],
++    },
++    Morphology {
++        dilate: bool,
++        radius: (f32, f32),
++    },
++}
++
++#[derive(Clone, Debug, PartialEq)]
++struct Primitive {
++    kind: Kind,
++    input: Input,
++    input2: Input,
++    result: Option<String>,
++    /// `x`, `y`, `width`, `height`
++    region: [Option<Dimension>; 4],
++    /// `color-interpolation-filters: linearRGB`, which is as it comes.
++    linear: bool,
++}
++
++/// A `<filter>` element, as far as it is read.
++#[derive(Clone, Debug, PartialEq)]
++pub(crate) struct SvgFilter {
++    /// `filterUnits="objectBoundingBox"`, which is as it comes: the region is in
++    /// fractions of the box.
++    region_of_box: bool,
++    /// `primitiveUnits="objectBoundingBox"`
++    primitives_of_box: bool,
++    region: [Option<Dimension>; 4],
++    primitives: Vec<Primitive>,
++}
++
++/// The filters that styles name, by their addresses, as of the last layout of their
++/// document. An address whose element is no `<filter>`, or one with something in it
++/// that is not read, is not here.
++static FILTERS: Mutex<BTreeMap<String, Arc<SvgFilter>>> = Mutex::new(BTreeMap::new());
++
++fn attribute<'dom, 'a, Element: LayoutElement<'dom>>(
++    element: &'a Element,
++    name: &str,
++) -> Option<&'a str> {
++    element.attribute_as_str(&ns!(), &LocalName::from(name))
++}
++
++fn number(text: Option<&str>) -> Option<f32> {
++    text?
++        .trim()
++        .trim_end_matches("px")
++        .trim()
++        .parse::<f32>()
++        .ok()
++        .filter(|value| value.is_finite())
++}
++
++/// One number, or two (`stdDeviation="2 4"`): for across and for down.
++fn pair(text: Option<&str>, default: f32) -> (f32, f32) {
++    let mut numbers = text
++        .unwrap_or("")
++        .split(|c: char| c.is_ascii_whitespace() || c == ',')
++        .filter(|part| !part.is_empty())
++        .map(|part| part.parse::<f32>().ok().filter(|value| value.is_finite()));
++    match (numbers.next().flatten(), numbers.next().flatten()) {
++        (Some(x), Some(y)) => (x, y),
++        (Some(x), None) => (x, x),
++        _ => (default, default),
++    }
++}
++
++fn dimension(text: Option<&str>) -> Option<Dimension> {
++    let text = text?.trim();
++    match text.strip_suffix('%') {
++        Some(percent) => percent
++            .trim()
++            .parse::<f32>()
++            .ok()
++            .map(|value| Dimension::Percent(value / 100.0)),
++        None => number(Some(text)).map(Dimension::Number),
++    }
++}
++
++fn region<'dom, Element: LayoutElement<'dom>>(element: &Element) -> [Option<Dimension>; 4] {
++    ["x", "y", "width", "height"].map(|name| dimension(attribute(element, name)))
++}
++
++fn input(text: Option<&str>) -> Input {
++    match text.map(str::trim) {
++        None | Some("") => Input::Previous,
++        Some("SourceGraphic") => Input::SourceGraphic,
++        Some("SourceAlpha") => Input::SourceAlpha,
++        Some(name) => Input::Named(name.to_owned()),
++    }
++}
++
++/// `flood-color` with `flood-opacity`, as attributes.
++fn flood<'dom, Element: LayoutElement<'dom>>(element: &Element, document: &Url) -> [f32; 4] {
++    let black = AbsoluteColor::BLACK;
++    let color = attribute(element, "flood-color")
++        .and_then(|text| style::servo::motion_urls::parse_color(text, document, &black))
++        .unwrap_or(black)
++        .to_color_space(style::color::ColorSpace::Srgb);
++    let opacity = number(attribute(element, "flood-opacity"))
++        .unwrap_or(1.0)
++        .clamp(0.0, 1.0);
++    [
++        color.components.0.clamp(0.0, 1.0),
++        color.components.1.clamp(0.0, 1.0),
++        color.components.2.clamp(0.0, 1.0),
++        (color.alpha * opacity).clamp(0.0, 1.0),
++    ]
++}
++
++const IDENTITY: [f32; 20] = [
++    1.0, 0.0, 0.0, 0.0, 0.0, //
++    0.0, 1.0, 0.0, 0.0, 0.0, //
++    0.0, 0.0, 1.0, 0.0, 0.0, //
++    0.0, 0.0, 0.0, 1.0, 0.0,
++];
++
++/// <https://drafts.fxtf.org/filter-effects-1/#element-attrdef-fecolormatrix-values>
++fn saturate_matrix(s: f32) -> [f32; 20] {
++    [
++        0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s, 0.0, 0.0, //
++        0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s, 0.0, 0.0, //
++        0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s, 0.0, 0.0, //
++        0.0, 0.0, 0.0, 1.0, 0.0,
++    ]
++}
++
++fn hue_rotate_matrix(degrees: f32) -> [f32; 20] {
++    let (sin, cos) = degrees.to_radians().sin_cos();
++    [
++        0.213 + cos * 0.787 - sin * 0.213,
++        0.715 - cos * 0.715 - sin * 0.715,
++        0.072 - cos * 0.072 + sin * 0.928,
++        0.0,
++        0.0,
++        0.213 - cos * 0.213 + sin * 0.143,
++        0.715 + cos * 0.285 + sin * 0.140,
++        0.072 - cos * 0.072 - sin * 0.283,
++        0.0,
++        0.0,
++        0.213 - cos * 0.213 - sin * 0.787,
++        0.715 - cos * 0.715 + sin * 0.715,
++        0.072 + cos * 0.928 + sin * 0.072,
++        0.0,
++        0.0,
++        0.0,
++        0.0,
++        0.0,
++        1.0,
++        0.0,
++    ]
++}
++
++/// One primitive of a filter; `None` for one that is not read.
++fn primitive<'dom, Node: LayoutNode<'dom>>(
++    node: Node,
++    filter_is_linear: bool,
++    document: &Url,
++) -> Option<Primitive> {
++    let element = node.as_element()?;
++    let name: &str = element.local_name();
++    let kind = match name {
++        "feGaussianBlur" => {
++            let (x, y) = pair(attribute(&element, "stdDeviation"), 0.0);
++            Kind::Blur(x.max(0.0), y.max(0.0))
++        },
++        "feOffset" => Kind::Offset(
++            number(attribute(&element, "dx")).unwrap_or(0.0),
++            number(attribute(&element, "dy")).unwrap_or(0.0),
++        ),
++        "feFlood" => Kind::Flood(flood(&element, document)),
++        "feColorMatrix" => {
++            let values: Vec<f32> = attribute(&element, "values")
++                .unwrap_or("")
++                .split(|c: char| c.is_ascii_whitespace() || c == ',')
++                .filter(|part| !part.is_empty())
++                .filter_map(|part| part.parse::<f32>().ok())
++                .collect();
++            Kind::ColorMatrix(match attribute(&element, "type").map(str::trim) {
++                Some("saturate") => saturate_matrix(values.first().copied().unwrap_or(1.0)),
++                Some("hueRotate") => hue_rotate_matrix(values.first().copied().unwrap_or(0.0)),
++                Some("luminanceToAlpha") => {
++                    let mut matrix = [0.0; 20];
++                    matrix[15] = 0.2125;
++                    matrix[16] = 0.7154;
++                    matrix[17] = 0.0721;
++                    matrix
++                },
++                _ => match <[f32; 20]>::try_from(values) {
++                    Ok(matrix) => matrix,
++                    Err(_) => IDENTITY,
++                },
++            })
++        },
++        "feBlend" => Kind::Blend(match attribute(&element, "mode").map(str::trim) {
++            Some("multiply") => Blend::Multiply,
++            Some("screen") => Blend::Screen,
++            Some("darken") => Blend::Darken,
++            Some("lighten") => Blend::Lighten,
++            Some("overlay") => Blend::Overlay,
++            Some("color-dodge") => Blend::ColorDodge,
++            Some("color-burn") => Blend::ColorBurn,
++            Some("hard-light") => Blend::HardLight,
++            Some("soft-light") => Blend::SoftLight,
++            Some("difference") => Blend::Difference,
++            Some("exclusion") => Blend::Exclusion,
++            Some("hue") => Blend::Hue,
++            Some("saturation") => Blend::Saturation,
++            Some("color") => Blend::Color,
++            Some("luminosity") => Blend::Luminosity,
++            _ => Blend::Normal,
++        }),
++        "feComposite" => {
++            let k = |name: &str| number(attribute(&element, name)).unwrap_or(0.0);
++            Kind::Composite(match attribute(&element, "operator").map(str::trim) {
++                Some("in") => Composite::In,
++                Some("out") => Composite::Out,
++                Some("atop") => Composite::Atop,
++                Some("xor") => Composite::Xor,
++                Some("lighter") => Composite::Lighter,
++                Some("arithmetic") => Composite::Arithmetic(k("k1"), k("k2"), k("k3"), k("k4")),
++                _ => Composite::Over,
++            })
++        },
++        "feMerge" => Kind::Merge(
++            node.dom_children()
++                .filter_map(|child| {
++                    let child = child.as_element()?;
++                    let name: &str = child.local_name();
++                    (name == "feMergeNode").then(|| input(attribute(&child, "in")))
++                })
++                .collect(),
++        ),
++        "feDropShadow" => Kind::DropShadow {
++            dx: number(attribute(&element, "dx")).unwrap_or(2.0),
++            dy: number(attribute(&element, "dy")).unwrap_or(2.0),
++            deviation: {
++                let (x, y) = pair(attribute(&element, "stdDeviation"), 2.0);
++                (x.max(0.0), y.max(0.0))
++            },
++            color: flood(&element, document),
++        },
++        "feMorphology" => Kind::Morphology {
++            dilate: attribute(&element, "operator").map(str::trim) == Some("dilate"),
++            radius: {
++                let (x, y) = pair(attribute(&element, "radius"), 0.0);
++                (x.max(0.0), y.max(0.0))
++            },
++        },
++        _ => return None,
++    };
++    let linear = match attribute(&element, "color-interpolation-filters").map(str::trim) {
++        Some("sRGB") => false,
++        Some("linearRGB") => true,
++        _ => filter_is_linear,
++    };
++    Some(Primitive {
++        kind,
++        input: input(attribute(&element, "in")),
++        input2: input(attribute(&element, "in2")),
++        result: attribute(&element, "result")
++            .map(|name| name.trim().to_owned())
++            .filter(|name| !name.is_empty()),
++        region: region(&element),
++        linear,
++    })
++}
++
++/// A `<filter>` element as it is read; `None` if the element is none, or has
++/// something in it that is not read.
++fn read<'dom, Node: LayoutNode<'dom>>(node: Node, document: &Url) -> Option<SvgFilter> {
++    let element = node.as_element()?;
++    let name: &str = element.local_name();
++    if name != "filter" || element.is_html_element_in_html_document() {
++        return None;
++    }
++    let linear = attribute(&element, "color-interpolation-filters").map(str::trim) != Some("sRGB");
++    let mut primitives = Vec::new();
++    for child in node.dom_children() {
++        let Some(child_element) = child.as_element() else {
++            continue;
++        };
++        let name: &str = child_element.local_name();
++        // (Something that says what the filter is, and draws nothing.)
++        if matches!(name, "desc" | "title" | "metadata" | "script" | "animate" | "set") {
++            continue;
++        }
++        primitives.push(primitive(child, linear, document)?);
++    }
++    Some(SvgFilter {
++        region_of_box: attribute(&element, "filterUnits").map(str::trim) != Some("userSpaceOnUse"),
++        primitives_of_box: attribute(&element, "primitiveUnits").map(str::trim) ==
++            Some("objectBoundingBox"),
++        region: region(&element),
++        primitives,
++    })
++}
++
++/// The `<filter>` elements of this document that styles name are looked up and
++/// read. Whether any of them is another than at the last layout.
++pub(crate) fn find_filters_for_urls<'dom, Node: LayoutNode<'dom>>(root: Node, document: &Url) -> bool {
++    let mut document = document.clone();
++    document.set_fragment(None);
++    let prefix = format!("{}#", document.as_str());
++    let wanted = style::servo::motion_urls::wanted_in(&prefix);
++    if wanted.is_empty() {
++        return false;
++    }
++
++    let mut found: BTreeMap<String, Option<SvgFilter>> = BTreeMap::new();
++    let mut stack = vec![root];
++    while let Some(node) = stack.pop() {
++        if found.len() == wanted.len() {
++            break;
++        }
++        if let Some(element) = node.as_element() {
++            if let Some(id) = attribute(&element, "id") {
++                for (url, wanted_id) in &wanted {
++                    if wanted_id == id && !found.contains_key(url) {
++                        found.insert(url.clone(), read(node, &document));
++                    }
++                }
++            }
++        }
++        let children: Vec<Node> = node.dom_children().collect();
++        stack.extend(children.into_iter().rev());
++    }
++
++    let mut filters = FILTERS.lock().unwrap();
++    let mut changed = false;
++    for (url, _) in &wanted {
++        let new = found.remove(url).flatten();
++        let same = match (filters.get(url), &new) {
++            (None, None) => true,
++            (Some(old), Some(new)) => **old == *new,
++            _ => false,
++        };
++        if same {
++            continue;
++        }
++        changed = true;
++        match new {
++            Some(new) => {
++                filters.insert(url.clone(), Arc::new(new));
++            },
++            None => {
++                filters.remove(url);
++            },
++        }
++    }
++    changed
++}
++
++fn filter_of(filter: &ComputedFilter) -> Option<Arc<SvgFilter>> {
++    match filter {
++        ComputedFilter::Url(ComputedUrl::Valid(url)) => {
++            FILTERS.lock().unwrap().get(url.as_str()).cloned()
++        },
++        _ => None,
++    }
++}
++
++/// Whether one of these filters is a `<filter>` element that was found.
++pub(crate) fn has_svg_filter(filters: &[ComputedFilter]) -> bool {
++    filters.iter().any(|filter| filter_of(filter).is_some())
++}
++
++/// The renderer's steps, each with the number that later steps name it by.
++struct Graph {
++    steps: Vec<wr::FilterOp>,
++}
++
++impl Graph {
++    fn node(
++        linear: bool,
++        input: Option<usize>,
++        input2: Option<usize>,
++        subregion: LayoutRect,
++    ) -> wr::FilterOpGraphNode {
++        let reference = |index: Option<usize>| wr::FilterOpGraphPictureReference {
++            buffer_id: match index {
++                Some(index) => wr::FilterOpGraphPictureBufferId::BufferId(index as i16),
++                None => wr::FilterOpGraphPictureBufferId::None,
++            },
++        };
++        wr::FilterOpGraphNode {
++            linear,
++            input: reference(input),
++            input2: reference(input2),
++            subregion,
++        }
++    }
++
++    fn push(&mut self, step: wr::FilterOp) -> usize {
++        self.steps.push(step);
++        self.steps.len() - 1
++    }
++
++    fn color_matrix(&mut self, linear: bool, input: usize, region: LayoutRect, rows: &[f32; 20]) -> usize {
++        // The renderer has the matrix by its columns.
++        let mut values = [0.0; 20];
++        for row in 0..4 {
++            for column in 0..5 {
++                values[column * 4 + row] = rows[row * 5 + column];
++            }
++        }
++        self.push(wr::FilterOp::SVGFEColorMatrix {
++            node: Self::node(linear, Some(input), None, region),
++            values,
++        })
++    }
++}
++
++fn resolve(dimension: Option<Dimension>, of_box: bool, origin: f32, extent: f32, default: f32) -> f32 {
++    let length = match dimension {
++        // (A percentage is of the box here, also where the standard has it of the
++        // viewport.)
++        Some(Dimension::Percent(fraction)) => fraction * extent,
++        Some(Dimension::Number(number)) if of_box => number * extent,
++        Some(Dimension::Number(number)) => number,
++        None => default * extent,
++    };
++    length + origin
++}
++
++fn region_in(
++    dimensions: &[Option<Dimension>; 4],
++    of_box: bool,
++    bbox: &LayoutRect,
++    default: LayoutRect,
++) -> LayoutRect {
++    let width = bbox.width();
++    let height = bbox.height();
++    let coordinate = |index: usize, origin: f32, extent: f32, default: f32| match dimensions[index] {
++        Some(_) => resolve(dimensions[index], of_box, origin, extent, 0.0),
++        None => default,
++    };
++    let x = coordinate(0, bbox.min.x, width, default.min.x);
++    let y = coordinate(1, bbox.min.y, height, default.min.y);
++    let w = coordinate(2, 0.0, width, default.width()).max(0.0);
++    let h = coordinate(3, 0.0, height, default.height()).max(0.0);
++    LayoutRect::from_origin_and_size(LayoutPoint::new(x, y), LayoutSize::new(w, h))
++}
++
++/// <https://drafts.fxtf.org/filter-effects-1/#FilterProperty>: the list of filters of
++/// a box as the renderer's graph of filter steps, with the box's own `opacity` after
++/// them. `None` if none of them is a `<filter>` element: then they go to the
++/// renderer as ever.
++///
++/// `bbox` is the border box of the box, in the coordinates that it is drawn in.
++pub(crate) fn graph(
++    filters: &[ComputedFilter],
++    opacity: f32,
++    bbox: LayoutRect,
++    current_color: &AbsoluteColor,
++) -> Option<Vec<wr::FilterOp>> {
++    if !has_svg_filter(filters) || bbox.is_empty() {
++        return None;
++    }
++    let color = |color: [f32; 4]| wr::ColorF::new(color[0], color[1], color[2], color[3]);
++
++    // What the box is drawn in to begin with: its own box and all that a `<filter>`
++    // may reach.
++    let mut area = bbox;
++    for filter in filters {
++        if let Some(filter) = filter_of(filter) {
++            let default = LayoutRect::from_origin_and_size(
++                LayoutPoint::new(bbox.min.x - 0.1 * bbox.width(), bbox.min.y - 0.1 * bbox.height()),
++                LayoutSize::new(1.2 * bbox.width(), 1.2 * bbox.height()),
++            );
++            area = area.union(&region_in(&filter.region, filter.region_of_box, &bbox, default));
++        }
++    }
++
++    let mut graph = Graph { steps: Vec::new() };
++    let source = graph.push(wr::FilterOp::SVGFESourceGraphic {
++        node: Graph::node(false, None, None, area),
++    });
++    let mut current = source;
++    for filter in filters {
++        if let Some(svg) = filter_of(filter) {
++            let default = LayoutRect::from_origin_and_size(
++                LayoutPoint::new(bbox.min.x - 0.1 * bbox.width(), bbox.min.y - 0.1 * bbox.height()),
++                LayoutSize::new(1.2 * bbox.width(), 1.2 * bbox.height()),
++            );
++            let filter_region = region_in(&svg.region, svg.region_of_box, &bbox, default);
++            let scale = if svg.primitives_of_box {
++                (bbox.width(), bbox.height())
++            } else {
++                (1.0, 1.0)
++            };
++            let source_graphic = current;
++            let mut source_alpha = None;
++            let mut named: Vec<(String, usize)> = Vec::new();
++            let mut previous = source_graphic;
++            if svg.primitives.is_empty() {
++                // A filter with nothing in it gives nothing.
++                current = graph.push(wr::FilterOp::SVGFEFlood {
++                    node: Graph::node(false, None, None, filter_region),
++                    color: wr::ColorF::TRANSPARENT,
++                });
++                continue;
++            }
++            for primitive in &svg.primitives {
++                let region = region_in(
++                    &primitive.region,
++                    svg.primitives_of_box,
++                    &bbox,
++                    filter_region,
++                )
++                .intersection(&filter_region)
++                .unwrap_or(LayoutRect::zero());
++                let mut find = |graph: &mut Graph, input: &Input| -> usize {
++                    match input {
++                        Input::Previous => previous,
++                        Input::SourceGraphic => source_graphic,
++                        Input::SourceAlpha => *source_alpha.get_or_insert_with(|| {
++                            graph.push(wr::FilterOp::SVGFEToAlpha {
++                                node: Graph::node(false, Some(source_graphic), None, filter_region),
++                            })
++                        }),
++                        // (A name that nothing has: as the standard has it for a
++                        // first primitive, the box itself.)
++                        Input::Named(name) => named
++                            .iter()
++                            .rev()
++                            .find(|(other, _)| other == name)
++                            .map_or(source_graphic, |(_, index)| *index),
++                    }
++                };
++                let linear = primitive.linear;
++                let input = find(&mut graph, &primitive.input);
++                let one = Graph::node(linear, Some(input), None, region);
++                let index = match &primitive.kind {
++                    Kind::Blur(x, y) => graph.push(wr::FilterOp::SVGFEGaussianBlur {
++                        node: one,
++                        std_deviation_x: x * scale.0,
++                        std_deviation_y: y * scale.1,
++                    }),
++                    Kind::Offset(dx, dy) => graph.push(wr::FilterOp::SVGFEOffset {
++                        node: one,
++                        offset_x: dx * scale.0,
++                        offset_y: dy * scale.1,
++                    }),
++                    Kind::Flood(flood) => graph.push(wr::FilterOp::SVGFEFlood {
++                        node: Graph::node(linear, None, None, region),
++                        color: color(*flood),
++                    }),
++                    Kind::ColorMatrix(rows) => graph.color_matrix(linear, input, region, rows),
++                    Kind::DropShadow {
++                        dx,
++                        dy,
++                        deviation,
++                        color: shadow,
++                    } => graph.push(wr::FilterOp::SVGFEDropShadow {
++                        node: one,
++                        color: color(*shadow),
++                        dx: dx * scale.0,
++                        dy: dy * scale.1,
++                        std_deviation_x: deviation.0 * scale.0,
++                        std_deviation_y: deviation.1 * scale.1,
++                    }),
++                    Kind::Morphology { dilate, radius } => {
++                        let node = one;
++                        let (radius_x, radius_y) = (radius.0 * scale.0, radius.1 * scale.1);
++                        graph.push(if *dilate {
++                            wr::FilterOp::SVGFEMorphologyDilate {
++                                node,
++                                radius_x,
++                                radius_y,
++                            }
++                        } else {
++                            wr::FilterOp::SVGFEMorphologyErode {
++                                node,
++                                radius_x,
++                                radius_y,
++                            }
++                        })
++                    },
++                    Kind::Blend(mode) => {
++                        let input2 = find(&mut graph, &primitive.input2);
++                        let node = Graph::node(linear, Some(input), Some(input2), region);
++                        graph.push(match mode {
++                            Blend::Normal => wr::FilterOp::SVGFEBlendNormal { node },
++                            Blend::Multiply => wr::FilterOp::SVGFEBlendMultiply { node },
++                            Blend::Screen => wr::FilterOp::SVGFEBlendScreen { node },
++                            Blend::Darken => wr::FilterOp::SVGFEBlendDarken { node },
++                            Blend::Lighten => wr::FilterOp::SVGFEBlendLighten { node },
++                            Blend::Overlay => wr::FilterOp::SVGFEBlendOverlay { node },
++                            Blend::ColorDodge => wr::FilterOp::SVGFEBlendColorDodge { node },
++                            Blend::ColorBurn => wr::FilterOp::SVGFEBlendColorBurn { node },
++                            Blend::HardLight => wr::FilterOp::SVGFEBlendHardLight { node },
++                            Blend::SoftLight => wr::FilterOp::SVGFEBlendSoftLight { node },
++                            Blend::Difference => wr::FilterOp::SVGFEBlendDifference { node },
++                            Blend::Exclusion => wr::FilterOp::SVGFEBlendExclusion { node },
++                            Blend::Hue => wr::FilterOp::SVGFEBlendHue { node },
++                            Blend::Saturation => wr::FilterOp::SVGFEBlendSaturation { node },
++                            Blend::Color => wr::FilterOp::SVGFEBlendColor { node },
++                            Blend::Luminosity => wr::FilterOp::SVGFEBlendLuminosity { node },
++                        })
++                    },
++                    Kind::Composite(operator) => {
++                        let input2 = find(&mut graph, &primitive.input2);
++                        let node = Graph::node(linear, Some(input), Some(input2), region);
++                        graph.push(match *operator {
++                            Composite::Over => wr::FilterOp::SVGFECompositeOver { node },
++                            Composite::In => wr::FilterOp::SVGFECompositeIn { node },
++                            Composite::Out => wr::FilterOp::SVGFECompositeOut { node },
++                            Composite::Atop => wr::FilterOp::SVGFECompositeATop { node },
++                            Composite::Xor => wr::FilterOp::SVGFECompositeXOR { node },
++                            Composite::Lighter => wr::FilterOp::SVGFECompositeLighter { node },
++                            Composite::Arithmetic(k1, k2, k3, k4) => {
++                                wr::FilterOp::SVGFECompositeArithmetic {
++                                    node,
++                                    k1,
++                                    k2,
++                                    k3,
++                                    k4,
++                                }
++                            },
++                        })
++                    },
++                    Kind::Merge(inputs) => {
++                        // One over the other, from the first up.
++                        let mut under: Option<usize> = None;
++                        for merged in inputs {
++                            let over = find(&mut graph, merged);
++                            under = Some(match under {
++                                None => over,
++                                Some(under) => graph.push(wr::FilterOp::SVGFECompositeOver {
++                                    node: Graph::node(linear, Some(over), Some(under), region),
++                                }),
++                            });
++                        }
++                        match under {
++                            // (Cut to this primitive's region, if it has one.)
++                            Some(index) => graph.push(wr::FilterOp::SVGFEIdentity {
++                                node: Graph::node(linear, Some(index), None, region),
++                            }),
++                            None => graph.push(wr::FilterOp::SVGFEFlood {
++                                node: Graph::node(linear, None, None, region),
++                                color: wr::ColorF::TRANSPARENT,
++                            }),
++                        }
++                    },
++                };
++                if let Some(name) = &primitive.result {
++                    named.push((name.clone(), index));
++                }
++                previous = index;
++            }
++            current = previous;
++            area = area.union(&filter_region);
++            continue;
++        }
++
++        // A filter function of CSS, as a step of the graph. (These work in the
++        // colours as they are, not in linear light.)
++        let grow = |area: LayoutRect, by: f32| area.inflate(by, by);
++        current = match *filter {
++            ComputedFilter::Url(_) => current,
++            ComputedFilter::Blur(radius) => {
++                area = grow(area, 3.0 * radius.px());
++                graph.push(wr::FilterOp::SVGFEGaussianBlur {
++                    node: Graph::node(false, Some(current), None, area),
++                    std_deviation_x: radius.px(),
++                    std_deviation_y: radius.px(),
++                })
++            },
++            ComputedFilter::DropShadow(ref shadow) => {
++                let reach = 3.0 * shadow.blur.px() +
++                    shadow.horizontal.px().abs().max(shadow.vertical.px().abs());
++                area = grow(area, reach);
++                let shadow_color = shadow
++                    .color
++                    .clone()
++                    .resolve_to_absolute(current_color)
++                    .to_color_space(style::color::ColorSpace::Srgb);
++                graph.push(wr::FilterOp::SVGFEDropShadow {
++                    node: Graph::node(false, Some(current), None, area),
++                    color: wr::ColorF::new(
++                        shadow_color.components.0,
++                        shadow_color.components.1,
++                        shadow_color.components.2,
++                        shadow_color.alpha,
++                    ),
++                    dx: shadow.horizontal.px(),
++                    dy: shadow.vertical.px(),
++                    std_deviation_x: shadow.blur.px(),
++                    std_deviation_y: shadow.blur.px(),
++                })
++            },
++            ComputedFilter::Opacity(amount) => graph.push(wr::FilterOp::SVGFEOpacity {
++                node: Graph::node(false, Some(current), None, area),
++                valuebinding: amount.0.into(),
++                value: amount.0,
++            }),
++            ComputedFilter::Brightness(amount) => {
++                let a = amount.0;
++                let mut rows = IDENTITY;
++                (rows[0], rows[6], rows[12]) = (a, a, a);
++                graph.color_matrix(false, current, area, &rows)
++            },
++            ComputedFilter::Contrast(amount) => {
++                let a = amount.0;
++                let mut rows = IDENTITY;
++                (rows[0], rows[6], rows[12]) = (a, a, a);
++                (rows[4], rows[9], rows[14]) = (0.5 - 0.5 * a, 0.5 - 0.5 * a, 0.5 - 0.5 * a);
++                graph.color_matrix(false, current, area, &rows)
++            },
++            ComputedFilter::Invert(amount) => {
++                let a = amount.0;
++                let mut rows = IDENTITY;
++                (rows[0], rows[6], rows[12]) = (1.0 - 2.0 * a, 1.0 - 2.0 * a, 1.0 - 2.0 * a);
++                (rows[4], rows[9], rows[14]) = (a, a, a);
++                graph.color_matrix(false, current, area, &rows)
++            },
++            ComputedFilter::Saturate(amount) => {
++                graph.color_matrix(false, current, area, &saturate_matrix(amount.0))
++            },
++            ComputedFilter::Grayscale(amount) => {
++                graph.color_matrix(false, current, area, &saturate_matrix(1.0 - amount.0))
++            },
++            ComputedFilter::HueRotate(angle) => {
++                graph.color_matrix(false, current, area, &hue_rotate_matrix(angle.degrees()))
++            },
++            ComputedFilter::Sepia(amount) => {
++                let s = 1.0 - amount.0;
++                let rows = [
++                    0.393 + 0.607 * s, 0.769 - 0.769 * s, 0.189 - 0.189 * s, 0.0, 0.0, //
++                    0.349 - 0.349 * s, 0.686 + 0.314 * s, 0.168 - 0.168 * s, 0.0, 0.0, //
++                    0.272 - 0.272 * s, 0.534 - 0.534 * s, 0.131 + 0.869 * s, 0.0, 0.0, //
++                    0.0, 0.0, 0.0, 1.0, 0.0,
++                ];
++                graph.color_matrix(false, current, area, &rows)
++            },
++        };
++    }
++    if opacity != 1.0 {
++        graph.push(wr::FilterOp::SVGFEOpacity {
++            node: Graph::node(false, Some(current), None, area),
++            valuebinding: opacity.into(),
++            value: opacity,
++        });
++    }
++    Some(graph.steps)
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/table/construct.rs b/servo-layout/table/construct.rs
 --- a/servo-layout/table/construct.rs
 +++ b/servo-layout/table/construct.rs
