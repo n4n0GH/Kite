@@ -1850,7 +1850,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1764,6 +1999,7 @@
+@@ -1603,7 +1838,11 @@
+             builder.common_properties(state, insertion_point_rect, &parent_style);
+ 
+         let caret_color = rgba(caret_color);
+-        let property_binding = if prefs::get().editing_caret_blink_time().is_some() {
++        // (kweb) <https://drafts.csswg.org/css-ui-4/#caret-animation>: with `manual`
++        // the caret does not blink (the page moves or fades it itself).
++        let blinks = parent_style.get_inherited_ui().caret_animation ==
++            style::values::computed::CaretAnimation::Auto;
++        let property_binding = if blinks && prefs::get().editing_caret_blink_time().is_some() {
+             // It's okay to always use the same property binding key for this pipeline, as
+             // there is currently only a single thing that animates in this way (the caret).
+             // This code should be updated if we ever add more paint-side animations.
+@@ -1764,6 +2003,7 @@
          if !self.fragment.is_table_grid_with_collapsed_borders() {
              self.build_border(builder, state);
          }
@@ -1858,7 +1871,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let overflow = self
              .fragment
-@@ -1823,7 +2059,8 @@
+@@ -1823,7 +2063,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -1868,7 +1881,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1880,6 +2117,42 @@
+@@ -1880,6 +2121,42 @@
          builder.wr().push_backdrop_filter(&common, &filters, &[]);
      }
  
@@ -1911,7 +1924,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1924,9 +2197,184 @@
+@@ -1924,9 +2201,184 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -2096,7 +2109,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2255,8 +2703,17 @@
+@@ -2255,8 +2707,17 @@
              return;
          }
  
@@ -2116,7 +2129,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2421,7 +2878,10 @@
+@@ -2421,7 +2882,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -2128,7 +2141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
-@@ -2742,7 +3202,7 @@
+@@ -2742,7 +3206,7 @@
  }
  
  impl BoxFragment {
