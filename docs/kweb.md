@@ -250,6 +250,12 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   the distance set under "Mouse wheel" in Settings. (Since Qt 6.12 a wheel's event
   on Wayland also says a distance in pixels, of one line a notch; a touchpad is told
   from a wheel by other signs, see `kiteWheelIsNotches` in `bootstrap.cpp`.)
+- Finding what is under the pointer no longer goes through every box of a page
+  (`hittest1.html`; `kwebt/scrollcpu.py` shows which threads work while a page is
+  scrolled). Servo asks this for every move of the pointer and every notch of the
+  wheel, and scrolls only once it has the answer, so a long page with many boxes
+  (browserscore.dev) scrolled in jerks: the script thread was at 70 % of a core while
+  it was scrolled, and is at about 10 % now.
 - A scroll a page asks to be smooth is (`scroll-behavior`, `scrollTo({behavior:
   "smooth"})`; the same setting switches it), and scrolls come to rest where a page's
   scroll snap says, by the wheel too (`kwebt/snap.py`). Kite's scroll handle takes the

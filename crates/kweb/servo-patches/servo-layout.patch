@@ -1403,6 +1403,59 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(super) fn add_for_clip_path(
          &mut self,
          clip_path: &ClipPath,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/hit_test.rs b/servo-layout/display_list/hit_test.rs
+--- a/servo-layout/display_list/hit_test.rs
++++ b/servo-layout/display_list/hit_test.rs
+@@ -205,6 +205,49 @@
+         }
+     }
+ 
++    /// (kweb) A box is passed over, with all in it, when the point is not in the area
++    /// that holds them: Servo's hit test went through every box of a page for every
++    /// move of the pointer and every notch of the wheel, which on a long page took
++    /// longer than a frame. (A pixel is added: a point on an edge is in.)
++    fn skips_box_with_what_is_in_it(
++        &mut self,
++        state: &TraversalState,
++        fragment: &crate::fragment_tree::BoxFragment,
++    ) -> bool {
++        let Some((point, _)) = self.location_in_spatial_node(state.spatial_id) else {
++            return false;
++        };
++        let bounds = fragment
++            .bounds_for_hit_test()
++            .translate(state.origin.to_vector())
++            .inflate(Au::from_px(1), Au::from_px(1))
++            .to_webrender();
++        !bounds.contains(point)
++    }
++
++    fn skips_stacking_context_with_none_in_it(
++        &mut self,
++        stacking_context: &StackingContext,
++    ) -> bool {
++        let Some(fragment) = stacking_context.fragment() else {
++            return false;
++        };
++        // (The root element is under every point of the window.)
++        if fragment.base.flags.contains(FragmentFlags::IS_ROOT_ELEMENT) {
++            return false;
++        }
++        let Some((point, _)) = self.location_in_spatial_node(stacking_context.scroll_tree_node_id)
++        else {
++            return false;
++        };
++        let bounds = fragment
++            .bounds_for_hit_test()
++            .translate(stacking_context.containing_block_origin.to_vector())
++            .inflate(Au::from_px(1), Au::from_px(1))
++            .to_webrender();
++        !bounds.contains(point)
++    }
++
+     fn visit_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>) {
+         Fragment::Box(fragment.box_fragment.clone()).hit_test(state, self);
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/mod.rs b/servo-layout/display_list/mod.rs
 --- a/servo-layout/display_list/mod.rs
 +++ b/servo-layout/display_list/mod.rs
@@ -1959,7 +2012,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/paint_traversal.rs b/servo-layout/display_list/paint_traversal.rs
 --- a/servo-layout/display_list/paint_traversal.rs
 +++ b/servo-layout/display_list/paint_traversal.rs
-@@ -42,6 +42,15 @@
+@@ -42,6 +42,24 @@
          state: &TraversalState,
          stacking_context: &StackingContext,
      ) {
@@ -1972,10 +2025,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        {
 +            return;
 +        }
++        // (kweb) For a hit test: a stacking context with none in it, whose box and all
++        // in that box are not under the point. (Pages have thousands of these: every
++        // positioned box is one.)
++        if stacking_context.children.is_empty() &&
++            self.handler
++                .skips_stacking_context_with_none_in_it(stacking_context)
++        {
++            return;
++        }
          let old_outlines_length = self.outlines.len();
          let state = state.push_stacking_context(stacking_context);
          let stacking_context_state = self.handler.visit_stacking_context(stacking_context);
-@@ -125,7 +134,7 @@
+@@ -119,13 +137,18 @@
+         state: &TraversalState,
+         root: &BoxFragmentWithStyle<'_>,
+     ) {
++        // (kweb) For a hit test: nothing in this box is under the point. (What makes a
++        // stacking context of its own is come to by that.)
++        if self.handler.skips_box_with_what_is_in_it(state, root) {
++            return;
++        }
+         let old_float_length = self.floats.len();
+         let mut saw_inline_level_or_replaced = root.is_replaced();
+ 
          // > Step 6: For each of root’s in-flow, non-positioned, block-level descendants, in
          // > tree order, paint a block’s decorations given the descendant and canvas.
          let inner_state = state.push_box_fragment(root);
@@ -1984,7 +2057,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              saw_inline_level_or_replaced |=
                  self.traverse_block_level_descendants_decorations(&inner_state, child);
          }
-@@ -263,7 +272,7 @@
+@@ -239,6 +262,12 @@
+                     return false;
+                 }
+ 
++                // (kweb) For a hit test: the point is not in this box or in anything
++                // in it.
++                if self.handler.skips_box_with_what_is_in_it(state, box_fragment) {
++                    return false;
++                }
++
+                 // If this box establishes a stacking context or stacking container, do not paint
+                 // it during this phase. Instead it is painted when the stacking context or container
+                 // is processed.
+@@ -263,7 +292,7 @@
                  }
  
                  let state_for_children = state.push_box_fragment(box_fragment);
@@ -1993,7 +2079,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      saw_inline_level_or_replaced |= self
                          .traverse_block_level_descendants_decorations(&state_for_children, child);
                  }
-@@ -328,7 +337,7 @@
+@@ -276,7 +305,11 @@
+                 }
+             },
+             Fragment::Float(float_box_fragment) => {
+-                if float_box_fragment.stacking_context_type().is_none() {
++                if !self
++                    .handler
++                    .skips_box_with_what_is_in_it(state, float_box_fragment) &&
++                    float_box_fragment.stacking_context_type().is_none()
++                {
+                     self.floats
+                         .push((state.without_text_decorations(), float_box_fragment.clone()));
+                 }
+@@ -328,7 +361,7 @@
          }
  
          let inner_state = state.push_box_fragment(fragment);
@@ -2002,7 +2101,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              self.traverse_line_boxes_and_replaced(
                  &inner_state,
                  child,
-@@ -479,7 +488,7 @@
+@@ -360,6 +393,12 @@
+                     return;
+                 }
+ 
++                // (kweb) For a hit test: the point is not in this box or in anything
++                // in it.
++                if self.handler.skips_box_with_what_is_in_it(state, box_fragment) {
++                    return;
++                }
++
+                 // If this box establishes a stacking context or stacking container, do not paint
+                 // it during this phase. Instead it is painted when the stacking context or container
+                 // is processed.
+@@ -437,6 +476,14 @@
+         line_box_rect: PhysicalRect<Au>,
+         at_stacking_context_root: bool,
+     ) {
++        // (kweb) For a hit test: the point is not in this box or in anything in it.
++        if !at_stacking_context_root &&
++            self.handler
++                .skips_box_with_what_is_in_it(state, box_fragment)
++        {
++            return;
++        }
++
+         // If this box establishes a stacking context or stacking container, do not paint
+         // it during this phase. Instead it is painted when the stacking context or container
+         // is processed.
+@@ -479,7 +526,7 @@
          // Note: This is handled via recursion into `paint_a_fragment_in_a_line_box`.
          } else {
              let state = state.push_box_fragment(box_fragment);
@@ -2011,7 +2138,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  self.traverse_fragment_in_a_line_box(&state, child, line_box_rect);
              }
          }
-@@ -532,6 +541,11 @@
+@@ -532,6 +579,31 @@
  pub(crate) trait PaintTraversalHandler {
      type StackingContextState;
  
@@ -2020,10 +2147,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        false
 +    }
 +
++    /// (kweb) Whether a stacking context that has no stacking contexts in it is passed
++    /// over, see [`Self::skips_box_with_what_is_in_it`].
++    fn skips_stacking_context_with_none_in_it(
++        &mut self,
++        _stacking_context: &StackingContext,
++    ) -> bool {
++        false
++    }
++
++    /// (kweb) Whether this box, with all in it that is not a stacking context of its
++    /// own, is passed over: a hit test does so where the point is not in the box's
++    /// area. `state` is the one the box itself is visited in.
++    fn skips_box_with_what_is_in_it(
++        &mut self,
++        _state: &TraversalState,
++        _fragment: &BoxFragment,
++    ) -> bool {
++        false
++    }
++
      fn visit_stacking_context(
          &mut self,
          stacking_context: &StackingContext,
-@@ -628,12 +642,27 @@
+@@ -628,12 +700,27 @@
              &TextDecorationLine::NONE => propagated_text_decorations,
              line => {
                  let mut new_vector = (*propagated_text_decorations).clone();
@@ -4151,7 +4298,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      specific_layout_info: Some(info),
                      generated_clip_id: None,
                      generated_scroll_tree_node_id: None,
-@@ -167,6 +186,7 @@
+@@ -139,6 +158,12 @@
+     scrollable_overflow: SyncPhysicalRectAu,
+     scrollable_overflow_is_up_to_date: AtomicBool,
+ 
++    /// (kweb) The area that holds the border boxes of everything in this box, from
++    /// the origin of its content: worked out when a hit test first asks, see
++    /// [`Self::bounds_for_hit_test`].
++    #[ignore_malloc_size_of = "a rectangle"]
++    bounds_of_what_is_in_it: std::sync::OnceLock<Option<PhysicalRect<Au>>>,
++
+     pub background_mode: BackgroundMode,
+ 
+     /// Rare data that not all kinds of [`BoxFragment`] would have.
+@@ -167,6 +192,7 @@
          specific_layout_info: Option<SpecificLayoutInfo>,
      ) -> Self {
          let rare_data = BoxFragmentRareData::new(specific_layout_info);
@@ -4159,7 +4319,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          Self {
              base: BaseFragment::new(base_fragment_info, content_rect),
              style: style.into(),
-@@ -194,6 +214,17 @@
+@@ -178,6 +204,7 @@
+             baselines: Baselines::default(),
+             scrollable_overflow: Default::default(),
+             scrollable_overflow_is_up_to_date: AtomicBool::new(false),
++            bounds_of_what_is_in_it: Default::default(),
+             background_mode: BackgroundMode::Normal,
+             rare_data,
+             block_level_layout_info: None,
+@@ -194,6 +221,17 @@
          self.style.borrow()
      }
  
@@ -4177,7 +4345,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn with_style(self: &Arc<Self>) -> BoxFragmentWithStyle<'_> {
          BoxFragmentWithStyle {
              box_fragment: self,
-@@ -280,6 +311,124 @@
+@@ -280,6 +318,125 @@
          self.ensure_rare_data().resolved_sticky_insets = Some(sticky_insets.into());
      }
  
@@ -4253,6 +4421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            baselines: self.baselines,
 +            scrollable_overflow: Default::default(),
 +            scrollable_overflow_is_up_to_date: AtomicBool::new(false),
++            bounds_of_what_is_in_it: Default::default(),
 +            background_mode: self.background_mode.clone(),
 +            rare_data,
 +            block_level_layout_info: self.block_level_layout_info.clone(),
@@ -4302,7 +4471,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn generated_clip_id(&self) -> Option<ClipId> {
          self.rare_data.get()?.borrow().generated_clip_id
      }
-@@ -321,6 +470,9 @@
+@@ -321,6 +478,9 @@
  
      #[inline]
      pub(crate) fn set_cumulative_content_rect(&self, content_rect: &PhysicalRect<Au>) {
@@ -4312,7 +4481,61 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.cumulative_parent_content_rect.set(*content_rect);
      }
  
-@@ -631,6 +783,10 @@
+@@ -371,6 +531,53 @@
+         self.content_rect().outer_rect(self.padding)
+     }
+ 
++    /// (kweb) A rectangle, in the coordinates of [`Self::border_rect`], that holds the
++    /// border box of this box and of every box and piece of text in it that is not
++    /// positioned out of the flow: a hit test passes over the box with all in it when
++    /// the point is not in there (`display_list/hit_test.rs`). Unlike the scrollable
++    /// overflow, this leaves nothing out that a box does not scroll to (what is above
++    /// or to the left of it) and clips nothing; it is only ever too large.
++    ///
++    /// What is in the box is taken once: the pieces of a box are put where they are
++    /// by the layout that makes the box. A box that is positioned out of the flow is
++    /// not counted, it may be laid out again on its own; a hit test comes to it by
++    /// the stacking context it makes.
++    pub(crate) fn bounds_for_hit_test(&self) -> PhysicalRect<Au> {
++        fn bounds_of(fragment: &Fragment) -> Option<PhysicalRect<Au>> {
++            match fragment {
++                Fragment::Box(fragment) | Fragment::Float(fragment) => {
++                    Some(fragment.bounds_for_hit_test())
++                },
++                Fragment::Positioning(fragment) => {
++                    let rect = fragment.base.rect();
++                    let inside = fragment
++                        .children
++                        .iter()
++                        .filter_map(bounds_of)
++                        .map(|bounds| bounds.translate(rect.origin.to_vector()));
++                    Some(inside.fold(rect, |all, bounds| all.union(&bounds)))
++                },
++                Fragment::Text(fragment) => Some(fragment.base.rect()),
++                Fragment::Image(fragment) => Some(fragment.base.rect()),
++                Fragment::IFrame(fragment) => Some(fragment.base.rect()),
++                Fragment::LayoutRoot(_) | Fragment::AbsoluteOrFixedPositionedPlaceholder(_) => None,
++            }
++        }
++        let inside = self.bounds_of_what_is_in_it.get_or_init(|| {
++            self.children
++                .iter()
++                .filter_map(bounds_of)
++                .reduce(|all, bounds| all.union(&bounds))
++        });
++        let border_rect = self.border_rect();
++        match inside {
++            Some(inside) => {
++                border_rect.union(&inside.translate(self.content_rect().origin.to_vector()))
++            },
++            None => border_rect,
++        }
++    }
++
+     pub(crate) fn border_rect(&self) -> PhysicalRect<Au> {
+         self.padding_rect().outer_rect(self.border)
+     }
+@@ -631,6 +838,10 @@
          let physical_padding_rect = self.padding_rect();
          let content_origin = self.base.rect().origin.to_vector();
  
