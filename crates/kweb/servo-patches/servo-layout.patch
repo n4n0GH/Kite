@@ -11762,7 +11762,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/replaced.rs b/servo-layout/replaced.rs
 --- a/servo-layout/replaced.rs
 +++ b/servo-layout/replaced.rs
-@@ -198,6 +198,16 @@
+@@ -64,6 +64,12 @@
+     pub selected_style: SharedStyle,
+     /// The natural size of this replaced content.
+     natural_size: NaturalSizes,
++    /// (kweb) <https://drafts.csswg.org/css-images-5/#the-object-view-box>: the part
++    /// of the content that `object-view-box` has shown, as a rectangle in the
++    /// content's own lengths, and the size of all of the content. `natural_size` is
++    /// the size of the part then: the element is sized and fitted as if the part were
++    /// all there is, and the content is drawn so that the part lies where it would.
++    view_box: Option<(PhysicalRect<Au>, PhysicalSize<Au>)>,
+ }
+ 
+ /// The natural dimensions of a replaced element, including a height, width, and
+@@ -198,6 +204,16 @@
                      natural_size_in_dots
                          .map_or_else(NaturalSizes::empty, NaturalSizes::from_natural_size_in_dots),
                  )
@@ -11779,7 +11792,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              } else if let Some(svg_data) = node.as_svg() {
                  Self::svg_kind_size(svg_data, context, node)
              } else if node
-@@ -227,6 +237,17 @@
+@@ -227,6 +243,26 @@
                  .handle_animated_image(node.opaque(), image.clone());
          }
  
@@ -11794,9 +11807,101 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            }
 +        }
 +
++        // (kweb) `object-view-box`, for content with a size of its own.
++        let view_box = Self::view_box_of(&node.style(&context.style_context), &natural_size);
++        if let Some((part, _)) = &view_box {
++            natural_size = NaturalSizes::from_width_and_height(
++                part.size.width.to_f32_px(),
++                part.size.height.to_f32_px(),
++            );
++        }
++
          Some(Self {
              base_fragment_info: node.into(),
              kind,
+@@ -234,9 +270,41 @@
+             selected: Arc::new(AtomicBool::new(node.replaced_is_selected())),
+             selected_style: SharedStyle::new(node.selected_style(&context.style_context)),
+             natural_size,
++            view_box,
+         })
+     }
+ 
++    /// (kweb) The rectangle that `object-view-box` names, within content of this
++    /// natural size, with that size. None without the property, for content that has
++    /// no size of its own, and for a rectangle with nothing in it.
++    fn view_box_of(
++        style: &ComputedValues,
++        natural_size: &NaturalSizes,
++    ) -> Option<(PhysicalRect<Au>, PhysicalSize<Au>)> {
++        use style::values::computed::basic_shape::BasicShape;
++        use style::values::generics::basic_shape::ObjectViewBox;
++        let ObjectViewBox::Shape(shape) = &style.get_position().object_view_box else {
++            return None;
++        };
++        // (`rect()` and `xywh()` compute to an inset rectangle too.)
++        let BasicShape::Rect(inset) = &**shape else {
++            return None;
++        };
++        let (width, height) = (natural_size.width?, natural_size.height?);
++        let top = inset.rect.0.to_used_value(height);
++        let right = inset.rect.1.to_used_value(width);
++        let bottom = inset.rect.2.to_used_value(height);
++        let left = inset.rect.3.to_used_value(width);
++        let part = PhysicalSize::new(width - left - right, height - top - bottom);
++        if part.width <= Au::zero() || part.height <= Au::zero() {
++            return None;
++        }
++        Some((
++            PhysicalRect::new(PhysicalPoint::new(left, top), part),
++            PhysicalSize::new(width, height),
++        ))
++    }
++
+     fn svg_kind_size(
+         svg_data: SVGElementData,
+         context: &LayoutContext,
+@@ -398,6 +466,7 @@
+             selected: Arc::new(AtomicBool::new(node.replaced_is_selected())),
+             selected_style: SharedStyle::new(node.selected_style(&context.style_context)),
+             natural_size: NaturalSizes::from_width_and_height(width, height),
++            view_box: None,
+         })
+     }
+ 
+@@ -428,6 +497,7 @@
+             selected: Default::default(),
+             selected_style: SharedStyle::new(node.selected_style(&context.style_context)),
+             natural_size: NaturalSizes::from_width_and_height(0., 0.),
++            view_box: None,
+         }
+     }
+ 
+@@ -526,6 +596,24 @@
+     ) -> Vec<Fragment> {
+         let (object_fit_size, rect) = self.calculate_fragment_rect(style, size);
+         let clip = PhysicalRect::new(PhysicalPoint::origin(), size);
++        // (kweb) `object-view-box`: `rect` is where the part lies. All of the content
++        // is drawn, as much larger as the part is fitted, and so that the part comes
++        // to lie there; what is outside the part is cut off.
++        let (rect, clip) = match &self.view_box {
++            Some((part, whole)) if !part.size.width.is_zero() && !part.size.height.is_zero() => {
++                let across = rect.size.width.to_f32_px() / part.size.width.to_f32_px();
++                let down = rect.size.height.to_f32_px() / part.size.height.to_f32_px();
++                let drawn = PhysicalRect::new(
++                    PhysicalPoint::new(
++                        rect.origin.x - part.origin.x.scale_by(across),
++                        rect.origin.y - part.origin.y.scale_by(down),
++                    ),
++                    PhysicalSize::new(whole.width.scale_by(across), whole.height.scale_by(down)),
++                );
++                (drawn, clip.intersection(&rect).unwrap_or_default())
++            },
++            _ => (rect, clip),
++        };
+ 
+         let base = BaseFragment::new(self.base_fragment_info, rect);
+         match &self.kind {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/ruby.rs b/servo-layout/ruby.rs
 --- a/servo-layout/ruby.rs
 +++ b/servo-layout/ruby.rs

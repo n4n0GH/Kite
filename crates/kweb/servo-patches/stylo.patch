@@ -1907,7 +1907,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  type = "RubyAlign"
  initial = "computed::RubyAlign::SpaceAround"
  
-@@ -4325,7 +4463,8 @@
+@@ -4074,6 +4212,17 @@
+ type = "BoxSizing"
+ initial = "computed::BoxSizing::ContentBox"
+ 
++# (kweb: new. The layout crate's `replaced.rs` shows the part.)
++[object-view-box]
++struct = "position"
++engine = "servo"
++spec = "https://drafts.csswg.org/css-images-5/#the-object-view-box"
++animation_type = "discrete"
++affects = "layout"
++servo_restyle_damage = "rebuild_box"
++type = "basic_shape::ObjectViewBox"
++initial = "generics::basic_shape::ObjectViewBox::None"
++
+ [object-fit]
+ struct = "position"
+ spec = "https://drafts.csswg.org/css-images/#propdef-object-fit"
+@@ -4325,7 +4474,8 @@
  type = "ScopedName"
  initial = "computed::ScopedName::none()"
  struct = "ui"
@@ -4534,6 +4552,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
      fn lookup_position_try<'a, E>(
          &'a self,
          name: &Atom,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/basic_shape.rs b/stylo/values/computed/basic_shape.rs
+--- a/stylo/values/computed/basic_shape.rs
++++ b/stylo/values/computed/basic_shape.rs
+@@ -24,6 +24,9 @@
+ /// A computed `shape-outside` value.
+ pub type ShapeOutside = generic::GenericShapeOutside<BasicShape, Image>;
+ 
++/// (kweb) A computed `object-view-box` value.
++pub type ObjectViewBox = generic::GenericObjectViewBox<BasicShape>;
++
+ /// A computed basic shape.
+ pub type BasicShape =
+     generic::GenericBasicShape<Angle, LengthPercentage, Position, LengthPercentage, InsetRect>;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/box.rs b/stylo/values/computed/box.rs
 --- a/stylo/values/computed/box.rs
 +++ b/stylo/values/computed/box.rs
@@ -4751,6 +4782,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      StrokeLinejoin, TextAnchor,
  };
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/generics/basic_shape.rs b/stylo/values/generics/basic_shape.rs
+--- a/stylo/values/generics/basic_shape.rs
++++ b/stylo/values/generics/basic_shape.rs
+@@ -166,6 +166,31 @@
+ 
+ pub use self::GenericShapeOutside as ShapeOutside;
+ 
++/// (kweb) <https://drafts.csswg.org/css-images-5/#the-object-view-box>: the part of a
++/// picture (or of what else an element is replaced by) that is shown as if it were
++/// the whole of it: `none`, or a rectangle (`inset()`, `rect()`, `xywh()`).
++#[allow(missing_docs)]
++#[derive(
++    Clone,
++    Debug,
++    MallocSizeOf,
++    PartialEq,
++    SpecifiedValueInfo,
++    ToComputedValue,
++    ToCss,
++    ToResolvedValue,
++    ToShmem,
++    ToTyped,
++)]
++#[repr(u8)]
++pub enum GenericObjectViewBox<BasicShape> {
++    None,
++    #[typed(skip)]
++    Shape(Box<BasicShape>),
++}
++
++pub use self::GenericObjectViewBox as ObjectViewBox;
++
+ /// The <basic-shape>.
+ ///
+ /// https://drafts.csswg.org/css-shapes-1/#supported-basic-shapes
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/align.rs b/stylo/values/specified/align.rs
 --- a/stylo/values/specified/align.rs
 +++ b/stylo/values/specified/align.rs
@@ -4860,7 +4926,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/basic_shape.rs b/stylo/values/specified/basic_shape.rs
 --- a/stylo/values/specified/basic_shape.rs
 +++ b/stylo/values/specified/basic_shape.rs
-@@ -281,7 +281,13 @@
+@@ -40,6 +40,27 @@
+ /// A specified `shape-outside` value.
+ pub type ShapeOutside = generic::GenericShapeOutside<BasicShape, Image>;
+ 
++/// (kweb) A specified `object-view-box` value.
++pub type ObjectViewBox = generic::GenericObjectViewBox<BasicShape>;
++
++impl Parse for ObjectViewBox {
++    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
++        if input
++            .try_parse(|input| input.expect_ident_matching("none"))
++            .is_ok()
++        {
++            return Ok(Self::None);
++        }
++        let shape = BasicShape::parse(
++            context,
++            input,
++            AllowedBasicShapes::INSET | AllowedBasicShapes::XYWH | AllowedBasicShapes::RECT,
++            ShapeType::Filled,
++        )?;
++        Ok(Self::Shape(Box::new(shape)))
++    }
++}
++
+ /// A specified basic shape.
+ pub type BasicShape =
+     generic::GenericBasicShape<Angle, AxisPosition, Position, LengthPercentage, BasicShapeRect>;
+@@ -281,7 +302,13 @@
              input,
              ShapeOutside::Shape,
              ShapeOutside::Box,
