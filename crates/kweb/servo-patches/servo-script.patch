@@ -19439,7 +19439,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +2788,304 @@
+@@ -2631,11 +2788,314 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -19731,6 +19731,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                OneshotTimerCallback::SmoothScrollStep(generation),
 +                SMOOTH_SCROLL_STEP,
 +            );
++        } else {
++            // (kweb) The scroll is over, and the box rests where it is: what it rests at
++            // may be another element than before (the snap events). The last step may
++            // not have moved the box any more, and then no scroll event says so.
++            let document = self.Document();
++            let target: &EventTarget = match element.as_deref() {
++                Some(element) if !id.is_root() => element.upcast(),
++                _ => document.upcast(),
++            };
++            document.update_snap_targets(cx, target, true);
 +        }
 +    }
 +
@@ -19746,7 +19756,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3111,8 @@
+@@ -2661,6 +3121,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -19755,7 +19765,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2827,6 +3279,7 @@
+@@ -2827,6 +3289,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -19763,7 +19773,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2888,6 +3341,34 @@
+@@ -2888,6 +3351,34 @@
  
          document.update_animations_post_reflow();
  
@@ -19798,7 +19808,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3548,25 @@
+@@ -3067,6 +3558,25 @@
          );
      }
  
@@ -19824,7 +19834,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3162,6 +3662,41 @@
+@@ -3162,6 +3672,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -19866,7 +19876,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3991,9 +4526,14 @@
+@@ -3991,9 +4536,14 @@
  
          for node in pending_svg_element_for_serialization.into_iter() {
              let node = unsafe { from_untrusted_node_address(node) };
@@ -19884,7 +19894,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -4211,8 +4751,19 @@
+@@ -4211,8 +4761,19 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -19904,7 +19914,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,9 +4772,15 @@
+@@ -4221,9 +4782,15 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -19920,7 +19930,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              player_context,
              throttled: Cell::new(false),
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
-@@ -4235,6 +4792,7 @@
+@@ -4235,6 +4802,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
