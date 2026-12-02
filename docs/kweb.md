@@ -240,6 +240,10 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   (`js/kweb_scroll.js`). What scrolls inside a page has no bar yet.
 - The mouse wheel moves the page in an eased glide, a notch over about a fifth of a
   second ("Smooth scrolling" in Settings, as for QtWebEngine). `kwebt/scroll.py`.
+  A notch moves it as far as with QtWebEngine: the system's three lines of 20 px, or
+  the distance set under "Mouse wheel" in Settings. (Since Qt 6.12 a wheel's event
+  on Wayland also says a distance in pixels, of one line a notch; a touchpad is told
+  from a wheel by other signs, see `kiteWheelIsNotches` in `bootstrap.cpp`.)
 - A scroll a page asks to be smooth is (`scroll-behavior`, `scrollTo({behavior:
   "smooth"})`; the same setting switches it), and scrolls come to rest where a page's
   scroll snap says, by the wheel too (`kwebt/snap.py`). Kite's scroll handle takes the

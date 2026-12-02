@@ -58,6 +58,30 @@ static std::atomic<int> g_wheelPixels{0};
 extern "C" void kite_cpp_set_wheel_pixels(int px) { g_wheelPixels = px; }
 static int systemWheelPixels() { return QGuiApplication::styleHints()->wheelScrollLines() * 20; }
 extern "C" int kite_cpp_system_wheel_pixels() { return qApp ? systemWheelPixels() : 60; }
+// The distance a notch moves a page by, for kweb (kwebview.cpp), which is told in
+// pixels: the chosen one, or the system's as QtWebEngine has it.
+int kiteWheelPixels()
+{
+    const int px = g_wheelPixels;
+    return px > 0 ? px : systemWheelPixels();
+}
+// Whether a wheel event is a turn of a mouse's wheel, which moves a page by notches,
+// and not a touchpad's, which moves it by pixels. That it has a distance in pixels
+// does not tell: since Qt 6.12 every wheel event has one on Wayland, a mouse's too
+// (15 px a notch, a line of text), and with the libinput driver on X11 as well. A
+// touchpad's scroll has a beginning and an end and is marked as made up by the system
+// (Wayland), or comes from a device that says it is a touchpad (X11; on Wayland every
+// wheel event names the seat's one device, which Qt calls a touchpad).
+bool kiteWheelIsNotches(const QWheelEvent *w)
+{
+    if (w->pixelDelta().isNull()) return true;
+    if (w->angleDelta().isNull() || w->phase() != Qt::NoScrollPhase) return false;
+    if (w->source() != Qt::MouseEventNotSynthesized) return false;
+    static const bool x11 = QGuiApplication::platformName() == QLatin1String("xcb");
+    if (!x11) return true;
+    const QPointingDevice *device = w->pointingDevice();
+    return !device || device->type() != QInputDevice::DeviceType::TouchPad;
+}
 
 // A window's scale can change after it's shown: on Wayland, a new window
 // learns its fractional scale from the compositor only once it's on screen.
@@ -167,7 +191,7 @@ protected:
             const int px = g_wheelPixels;
             // Mouse wheels only (touchpads scroll by pixels), not Ctrl+wheel
             // (zoom), and only over pages.
-            if (m_rescaling || px <= 0 || !w->pixelDelta().isNull() || (w->modifiers() & Qt::ControlModifier)) break;
+            if (m_rescaling || px <= 0 || !kiteWheelIsNotches(w) || (w->modifiers() & Qt::ControlModifier)) break;
             const double f = double(px) / systemWheelPixels();
             if (qFuzzyCompare(f, 1.0) || !overWebView(win, w->scenePosition())) break;
             const QPoint a = w->angleDelta();
