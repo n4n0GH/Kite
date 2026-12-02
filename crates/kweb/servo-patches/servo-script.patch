@@ -13761,6 +13761,177 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod window;
  pub(crate) use self::window::*;
  pub(crate) mod workers;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/focus.rs b/servo-script/dom/node/focus.rs
+--- a/servo-script/dom/node/focus.rs
++++ b/servo-script/dom/node/focus.rs
+@@ -6,6 +6,7 @@
+ 
+ use html5ever::local_name;
+ use js::context::JSContext;
++use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
+ use script_bindings::codegen::GenericBindings::ShadowRootBinding::ShadowRootMethods;
+ use script_bindings::inheritance::Castable;
+ use script_bindings::root::{Dom, DomRoot};
+@@ -28,6 +29,101 @@
+         shadow_root: DomRoot<ShadowRoot>,
+     },
+     Slot(DomRoot<HTMLSlotElement>),
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#reading-flow-container>: an
++    /// element whose `reading-flow` says that what is in it is read in another order
++    /// than that of the source. Its children are gone through in that order.
++    ReadingFlow(DomRoot<Element>),
++}
++
++/// (kweb) <https://drafts.csswg.org/css-display-4/#reading-flow>: the children of an
++/// element in the order its `reading-flow` gives, if it gives one: lower
++/// `reading-order` first, and then, by the value,
++///
++/// - `source-order`: as in the source;
++/// - `flex-flow` and `grid-order`: by `order`, then as in the source;
++/// - `flex-visual`: the same, turned round where the flex direction is a reverse one,
++///   so that it is the order seen;
++/// - `grid-rows`: row by row as the boxes lie, each row from its start;
++/// - `grid-columns`: column by column.
++///
++/// The flex values are for a flex container and the grid values for a grid container;
++/// on another box they are as `normal`, and so is every value on a box that is not
++/// drawn.
++fn children_in_reading_flow(element: &Element) -> Option<Vec<DomRoot<Node>>> {
++    use style::computed_values::flex_direction::T as FlexDirection;
++    use style::values::computed::ReadingFlow;
++    use style::values::specified::box_::DisplayInside;
++
++    let style = element.style_without_reflow()?;
++    let flow = style.get_position().reading_flow;
++    if flow == ReadingFlow::Normal {
++        return None;
++    }
++    let inside = style.get_box().display.inside();
++    let applies = match flow {
++        ReadingFlow::Normal => false,
++        ReadingFlow::SourceOrder => matches!(
++            inside,
++            DisplayInside::Flow | DisplayInside::FlowRoot | DisplayInside::Flex | DisplayInside::Grid
++        ),
++        ReadingFlow::FlexVisual | ReadingFlow::FlexFlow => inside == DisplayInside::Flex,
++        ReadingFlow::GridRows | ReadingFlow::GridColumns | ReadingFlow::GridOrder => {
++            inside == DisplayInside::Grid
++        },
++    };
++    if !applies {
++        return None;
++    }
++    let reversed = flow == ReadingFlow::FlexVisual &&
++        matches!(
++            style.get_position().flex_direction,
++            FlexDirection::RowReverse | FlexDirection::ColumnReverse
++        );
++
++    // For each child: its `reading-order`, then two numbers by the value, then its
++    // place in the source.
++    let mut children: Vec<(i32, i64, i64, usize, DomRoot<Node>)> = element
++        .upcast::<Node>()
++        .children()
++        .enumerate()
++        .map(|(index, child)| {
++            let child_style = child
++                .downcast::<Element>()
++                .and_then(|child| child.style_without_reflow());
++            let (reading_order, order) = child_style
++                .as_ref()
++                .map(|style| {
++                    let position = style.get_position();
++                    (position.reading_order, position.order)
++                })
++                .unwrap_or_default();
++            let turn = |value: i64| if reversed { -value } else { value };
++            let (first, second) = match flow {
++                ReadingFlow::Normal | ReadingFlow::SourceOrder => (0, 0),
++                ReadingFlow::FlexFlow | ReadingFlow::GridOrder | ReadingFlow::FlexVisual => {
++                    (turn(order as i64), turn(index as i64))
++                },
++                ReadingFlow::GridRows | ReadingFlow::GridColumns => {
++                    let rect = child.border_box_without_reflow().unwrap_or_default();
++                    // (To a quarter of a pixel: boxes of one row begin at one height.)
++                    let (left, top) = (
++                        (rect.origin.x.to_f32_px() * 4.0).round() as i64,
++                        (rect.origin.y.to_f32_px() * 4.0).round() as i64,
++                    );
++                    if flow == ReadingFlow::GridRows {
++                        (top, left)
++                    } else {
++                        (left, top)
++                    }
++                },
++            };
++            (reading_order, first, second, index, child)
++        })
++        .collect();
++    children.sort_by_key(|(reading_order, first, second, index, _)| {
++        (*reading_order, *first, *second, *index)
++    });
++    Some(children.into_iter().map(|child| child.4).collect())
+ }
+ 
+ impl FocusNavigationScopeOwner {
+@@ -44,6 +140,11 @@
+                 .iter()
+                 .map(|slottable| slottable.node().traverse_preorder(ShadowIncluding::No))
+                 .collect(),
++            Self::ReadingFlow(element) => children_in_reading_flow(element)
++                .unwrap_or_default()
++                .iter()
++                .map(|child| child.traverse_preorder(ShadowIncluding::No))
++                .collect(),
+         };
+ 
+         FocusNavigationScopeIterator { iterators }
+@@ -57,6 +158,7 @@
+             FocusNavigationScopeOwner::Document(document) => document.upcast(),
+             FocusNavigationScopeOwner::ShadowHost { shadow_host, .. } => shadow_host.upcast(),
+             FocusNavigationScopeOwner::Slot(html_slot_element) => html_slot_element.upcast(),
++            FocusNavigationScopeOwner::ReadingFlow(element) => element.upcast(),
+         }
+     }
+ }
+@@ -73,7 +175,8 @@
+             element.is_shadow_host() ||
+                 element
+                     .downcast::<HTMLSlotElement>()
+-                    .is_some_and(|html_slot_element| html_slot_element.has_assigned_nodes())
++                    .is_some_and(|html_slot_element| html_slot_element.has_assigned_nodes()) ||
++                children_in_reading_flow(element).is_some()
+         };
+ 
+         while !self.iterators.is_empty() {
+@@ -424,6 +527,13 @@
+                     )));
+                 }
+             }
++
++            // (kweb) `reading-flow`.
++            if children_in_reading_flow(element).is_some() {
++                return Some(FocusNavigationScopeOwner::ReadingFlow(DomRoot::from_ref(
++                    element,
++                )));
++            }
+         }
+ 
+         Some(FocusNavigationScopeOwner::Document(DomRoot::from_ref(
+@@ -454,6 +564,13 @@
+             if let Some(html_slot_element) = ancestor.assigned_slot() {
+                 return Some(FocusNavigationScopeOwner::Slot(html_slot_element));
+             }
++
++            // (kweb) A child of an element with a `reading-flow`.
++            if let Some(parent) = ancestor.GetParentElement() &&
++                children_in_reading_flow(&parent).is_some()
++            {
++                return Some(FocusNavigationScopeOwner::ReadingFlow(parent));
++            }
+         }
+ 
+         if self.is::<Document>() {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/layout_dom.rs b/servo-script/dom/node/layout_dom.rs
 --- a/servo-script/dom/node/layout_dom.rs
 +++ b/servo-script/dom/node/layout_dom.rs

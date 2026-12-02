@@ -213,6 +213,9 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - `caret-animation` (`caret2.html` with `kwebt/caret.py`, in a window that has the
   focus): the text cursor blinks, and with `manual` it does not. `text-size-adjust`
   and `dynamic-range-limit` are read (`small1.html`).
+- `reading-flow` and `reading-order` (`readflow.html` with `kwebt/readflow.py`): the
+  Tab key goes through what is in a flex or grid container in the order that is seen,
+  or the one the page gives.
 - Ruby (`ruby1.html`): `<ruby>` with its `<rt>` annotations over or under their
   bases, pair by pair, also as a block and when a page makes one of other elements.
 - `if()` in values (`if1.html`): one of several values by conditions on the media
@@ -521,7 +524,7 @@ kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 wit
 |---|---|---|---|
 | [css3test.com](https://css3test.com) | Whether a property, value, selector or at-rule is *read*, for 1,262 features of 140 specifications of the W3C's CSS working group, drafts no browser has among them. Nothing about whether it is drawn right | 48 % (47 % before that day's work) | — |
 | The HTML standard's own interface test, `html/dom/idlharness` of the Web Platform Tests (the test suite kept with the WHATWG's and W3C's standards) | Whether every interface, property and method the HTML standard defines is there, of the right kind: 6,154 checks | 5,339 (87 %); before that day's work 5,056 (82 %) | Servo's nightly as published on wpt.fyi: 5,287 (86 %). Chrome 158: 5,885 (96 %) |
-| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 67 % (1,087 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
+| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 67 % (1,089 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
 | [html5test.com](https://html5test.com) | 555 points for a list of features drawn up until 2016, standards of then and proposals that have since been dropped among them (HTML imports, `registerElement`, Web SQL, the application cache) | 395 | Not kept up: not a measure of today's standard |
 
 The whole of the Web Platform Tests was not run on kweb. What wpt.fyi publishes for
@@ -594,8 +597,9 @@ Of the 1,404 features it tests one by one, kweb passed 655 and Chromium (QtWebEn
 882; 272 passed in Chromium and not in kweb. After the work of 2026-11-29 to 12-01
 kweb passed 739, with none lost; after a second round on 2026-12-01 it passed 832,
 and with motion path, the font properties, MathML, a third round of text and
-scrolling features, hyphenation, the snap events, `accent-color`, the shapes of floats, `if()`, ruby and three
-small properties on 2026-12-02 it passes 893; 47 are left that Chromium has. What was added
+scrolling features, hyphenation, the snap events, `accent-color`, the shapes of floats, `if()`, ruby, three
+small properties and `reading-flow` on 2026-12-02 it passes 895; 45 are left that
+Chromium has. What was added
 (`crates/kweb/servo-patches/README.md` has each with its files):
 
 | | What | Left out |
@@ -620,6 +624,7 @@ small properties on 2026-12-02 it passes 893; 47 are left that Chromium has. Wha
 | Form controls and masks | `accent-color`; `mask-clip` and `mask-origin` (which were read and not done), with `fill-box`, `stroke-box`, `view-box` and `no-clip` | The tick of a checkbox is black or white, whichever is read better on the colour. Masks are still only done for an element of one plain colour (see above) |
 | Read, with nothing to do here | `text-size-adjust` (and `-webkit-text-size-adjust`): this browser does not make the text of pages for wide screens larger on a small one. `dynamic-range-limit`: what is drawn is within the standard range in any case | A share of `dynamic-range-limit-mix()` is kept as it computes, `constrained-high` under its newer name `constrained` |
 | The text cursor | `caret-animation` | |
+| The order of reading | `reading-flow`, `reading-order` | For the Tab key. `grid-rows` and `grid-columns` go by where the boxes lie, so a box that spans is where its top left corner is. A `tabindex` above zero inside such a container still comes first, which the standard for HTML would have as zero there. There is no tree for assistive technology in kweb to give the order to |
 | Ruby | `display: ruby`, `ruby-text`, `ruby-base`, `ruby-text-container`, `ruby-base-container`, `block ruby`; `ruby-position`; `ruby-align` | A ruby is one box on its line and is not broken between its pairs. `ruby-align: space-between` and `space-around` are as `center`: the letters of the narrower part are not spread. `ruby-position: alternate` is `over`. A base or annotation that is not in a ruby is as an `inline-block` |
 | `if()` | `if()` with `media()`, `supports()`, `style()`, `else`, and `not`, `and`, `or` | What `style()` asks for is compared as text with the property's value, and a `var()` within the condition is not replaced. What all branches refer to is worked out before the value, so a loop through a branch that is not taken still counts as one. A style with `media()` is worked out anew when the window is resized, as one with `vw` is; not when another media feature alone changes (the colour scheme) |
 | Shapes | `shape-outside` (with `path()`), `shape-margin`, `shape-image-threshold` | A gradient as a shape is read and the float keeps its box. The shape is kept in rows two pixels high, and with a `shape-margin` it may reach a few pixels further than a true outline where that is steep. Not in a block whose lines do not run from the top down. A picture from another site must be allowed to be read (CORS), as the standard asks |
@@ -631,7 +636,7 @@ small properties on 2026-12-02 it passes 893; 47 are left that Chromium has. Wha
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
 | No effect here | The properties of print (`break-*`, `print-color-adjust`), `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
 
-The 47 that are left, by what they would take:
+The 45 that are left, by what they would take:
 
 - **Whole features, each a piece of work of its own:** view transitions between
   documents and nested groups (4),
