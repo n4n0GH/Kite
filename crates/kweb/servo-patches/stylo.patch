@@ -758,7 +758,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-overflow-3/#scrollbar-gutter-property"
  affects = "layout"
-@@ -1954,8 +1983,10 @@
+@@ -1931,7 +1960,7 @@
+ type = "Opacity"
+ initial = "0.0"
+ struct = "box"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://drafts.csswg.org/css-shapes/#shape-image-threshold-property"
+ affects = "layout"
+ 
+@@ -1939,7 +1968,7 @@
+ type = "NonNegativeLengthPercentage"
+ initial = "computed::NonNegativeLengthPercentage::zero()"
+ struct = "box"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://drafts.csswg.org/css-shapes/#shape-margin-property"
+ affects = "layout"
+ 
+@@ -1947,15 +1976,17 @@
+ type = "basic_shape::ShapeOutside"
+ initial = "generics::basic_shape::ShapeOutside::None"
+ struct = "box"
+-engine = "gecko"
++# (kweb: also for Servo.)
+ spec = "https://drafts.csswg.org/css-shapes/#shape-outside-property"
+ affects = "layout"
+ 
  [size]
  type = "PageSize"
  initial = "computed::PageSize::auto()"

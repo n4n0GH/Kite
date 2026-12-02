@@ -2128,6 +2128,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
+@@ -2742,7 +3202,7 @@
+ }
+ 
+ impl BoxFragment {
+-    fn border_radius(&self) -> BorderRadius {
++    pub(crate) fn border_radius(&self) -> BorderRadius {
+         let style = self.style();
+         let border = style.get_border();
+         if border.border_top_left_radius.0.is_zero() &&
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/paint_traversal.rs b/servo-layout/display_list/paint_traversal.rs
 --- a/servo-layout/display_list/paint_traversal.rs
 +++ b/servo-layout/display_list/paint_traversal.rs
@@ -3056,6 +3065,643 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn repair_style(
          &mut self,
          context: &SharedStyleContext,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/float.rs b/servo-layout/flow/float.rs
+--- a/servo-layout/flow/float.rs
++++ b/servo-layout/flow/float.rs
+@@ -80,6 +80,9 @@
+ pub(crate) struct PlacementAmongFloats<'a> {
+     /// The [FloatContext] to use for this placement.
+     float_context: &'a FloatContext,
++    /// (kweb) The bands the placement is made in: those of the float context, or for a
++    /// line those that follow the shapes of floats (`FloatContext::line_bands`).
++    bands: &'a FloatBandTree,
+     /// The current bands we are considering for this placement.
+     current_bands: VecDeque<FloatBand>,
+     /// The next band, needed to know the height of the last band in current_bands.
+@@ -103,13 +106,38 @@
+         object_size: LogicalVec2<Au>,
+         pbm: &PaddingBorderMargin,
+     ) -> Self {
+-        let mut ceiling_band = float_context.bands.find(ceiling).unwrap();
++        Self::new_in_bands(float_context, &float_context.bands, ceiling, object_size, pbm)
++    }
++
++    /// (kweb) <https://drafts.csswg.org/css-shapes-1/#float-area>: for a line, which
++    /// goes by the shapes of the floats where they have one.
++    pub(crate) fn new_for_line(
++        float_context: &'a FloatContext,
++        ceiling: Au,
++        object_size: LogicalVec2<Au>,
++        pbm: &PaddingBorderMargin,
++    ) -> Self {
++        let bands = float_context
++            .line_bands
++            .as_ref()
++            .unwrap_or(&float_context.bands);
++        Self::new_in_bands(float_context, bands, ceiling, object_size, pbm)
++    }
++
++    fn new_in_bands(
++        float_context: &'a FloatContext,
++        bands: &'a FloatBandTree,
++        ceiling: Au,
++        object_size: LogicalVec2<Au>,
++        pbm: &PaddingBorderMargin,
++    ) -> Self {
++        let mut ceiling_band = bands.find(ceiling).unwrap();
+         let (current_bands, next_band) = if ceiling == MAX_AU {
+             (VecDeque::new(), ceiling_band)
+         } else {
+             ceiling_band.top = ceiling;
+             let current_bands = VecDeque::from([ceiling_band]);
+-            let next_band = float_context.bands.find_next(ceiling).unwrap();
++            let next_band = bands.find_next(ceiling).unwrap();
+             (current_bands, next_band)
+         };
+         let min_inline_start = float_context.containing_block_info.inline_start +
+@@ -119,6 +147,7 @@
+         .max(min_inline_start + object_size.inline);
+         PlacementAmongFloats {
+             float_context,
++            bands,
+             current_bands,
+             next_band,
+             object_size,
+@@ -153,11 +182,7 @@
+     fn add_one_band(&mut self) {
+         assert!(self.next_band.top != MAX_AU);
+         self.current_bands.push_back(self.next_band);
+-        self.next_band = self
+-            .float_context
+-            .bands
+-            .find_next(self.next_band.top)
+-            .unwrap();
++        self.next_band = self.bands.find_next(self.next_band.top).unwrap();
+     }
+ 
+     /// Adds bands to the set of bands under consideration until their block size is at
+@@ -309,6 +334,10 @@
+ /// although such copies may share portions of the `bands` tree.
+ #[derive(Clone, Debug)]
+ pub struct FloatContext {
++    /// (kweb) The bands for lines, once a float with a shape (`shape-outside`) has been
++    /// placed: as `bands`, but such a float takes the room of its shape only. `None`
++    /// while the two would be the same.
++    pub line_bands: Option<FloatBandTree>,
+     /// A persistent AA tree of float bands.
+     ///
+     /// This tree is immutable; modification operations return the new tree, which may share nodes
+@@ -348,6 +377,7 @@
+         });
+         FloatContext {
+             bands,
++            line_bands: None,
+             ceiling_from_floats: Au::zero(),
+             ceiling_from_non_floats: Au::zero(),
+             containing_block_info: ContainingBlockPositionInfo::new_with_inline_offsets(
+@@ -456,6 +486,12 @@
+             },
+         }
+ 
++        // (kweb) The bands for lines: the first float with a shape begins them, as the
++        // bands were before it.
++        if new_float.shape.is_some() && self.line_bands.is_none() {
++            self.line_bands = Some(self.bands.clone());
++        }
++
+         // Split the first band if necessary.
+         let mut first_band = self.bands.find(new_float_rect.start_corner.block).unwrap();
+         first_band.top = new_float_rect.start_corner.block;
+@@ -475,6 +511,49 @@
+             .bands
+             .set_range(&block_range, new_float.side, new_float_extent);
+ 
++        // (kweb) And those for lines: the same for a float with no shape; for one with
++        // a shape, row by row, as far as the shape reaches in the row.
++        if let Some(line_bands) = self.line_bands.take() {
++            let split_at = |bands: FloatBandTree, position: Au| {
++                let mut band = bands.find(position).unwrap();
++                band.top = position;
++                bands.insert(band)
++            };
++            let mut line_bands = split_at(line_bands, block_range.start);
++            line_bands = split_at(line_bands, block_range.end);
++            match &new_float.shape {
++                None => {
++                    line_bands = line_bands.set_range(&block_range, new_float.side, new_float_extent);
++                },
++                Some(shape) => {
++                    let step = Au::from_f32_px(super::float_shape::STEP);
++                    let mut row_start = block_range.start;
++                    for extent in shape.rows.iter() {
++                        if row_start >= block_range.end {
++                            break;
++                        }
++                        let row_end = (row_start + step).min(block_range.end);
++                        if let Some((low, high)) = extent {
++                            let reach = match new_float.side {
++                                FloatSide::InlineStart => {
++                                    new_float_origin.inline + Au::from_f32_px(*high)
++                                },
++                                FloatSide::InlineEnd => {
++                                    new_float_origin.inline + Au::from_f32_px(*low)
++                                },
++                            };
++                            line_bands = split_at(line_bands, row_start);
++                            line_bands = split_at(line_bands, row_end);
++                            line_bands =
++                                line_bands.set_range(&(row_start..row_end), new_float.side, reach);
++                        }
++                        row_start = row_end;
++                    }
++                },
++            }
++            self.line_bands = Some(line_bands);
++        }
++
+         // CSS 2.1 § 9.5.1 rule 6: The outer top of a floating box may not be higher than the outer
+         // top of any block or floated box generated by an element earlier in the source document.
+         self.ceiling_from_floats
+@@ -519,6 +598,9 @@
+     pub side: FloatSide,
+     /// Which side or sides to clear existing floats on.
+     pub clear: Clear,
++    /// (kweb) The outline of the float for the lines beside it, if `shape-outside`
++    /// gives it one.
++    pub shape: Option<std::sync::Arc<super::float_shape::FloatShape>>,
+ }
+ 
+ /// Whether the float is aligned to the inline-start or inline-end side of its containing block.
+@@ -902,7 +984,7 @@
+         positioning_context: &mut PositioningContext,
+         containing_block: &ContainingBlock,
+     ) -> BoxFragment {
+-        positioning_context.layout_maybe_position_relative_fragment(
++        let fragment = positioning_context.layout_maybe_position_relative_fragment(
+             layout_context,
+             containing_block,
+             &self.contents.base,
+@@ -915,7 +997,15 @@
+                     )
+                     .fragment
+             },
+-        )
++        );
++        // (kweb) `shape-outside` with a picture: where the picture is opaque is asked
++        // for here, where the pictures are at hand.
++        if super::float_shape::has_shape(&fragment.style()) &&
++            let Some(rows) = super::float_shape::image_rows(layout_context, &fragment)
++        {
++            fragment.set_shape_image_rows(rows);
++        }
++        fragment
+     }
+ }
+ 
+@@ -1099,11 +1189,24 @@
+         let pbm_sums = box_fragment
+             .padding_border_margin()
+             .to_logical(container_writing_mode);
++        // (kweb) `shape-outside`, in a block whose lines run from the top down.
++        let shape = if super::float_shape::has_shape(&style) &&
++            container_writing_mode.is_horizontal()
++        {
++            super::float_shape::float_shape(
++                box_fragment,
++                containing_block.size.inline.to_f32_px(),
++                !container_writing_mode.is_bidi_ltr(),
++            )
++        } else {
++            None
++        };
+         let margin_box_start_corner = self.floats.add_float(&PlacementInfo {
+             size: logical_float_size + pbm_sums.sum(),
+             side: FloatSide::from_style_and_container_writing_mode(&style, container_writing_mode)
+                 .expect("Float box wasn't floated!"),
+             clear: Clear::from_style_and_container_writing_mode(&style, container_writing_mode),
++            shape,
+         });
+ 
+         // Re-calculate relative adjustment so that it is not lost when the BoxFragment's
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/float_shape.rs b/servo-layout/flow/float_shape.rs
+--- a/servo-layout/flow/float_shape.rs
++++ b/servo-layout/flow/float_shape.rs
+@@ -0,0 +1,415 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) CSS Shapes (<https://drafts.csswg.org/css-shapes-1/>): `shape-outside` gives
++//! a float another outline than its margin box for the lines beside it to follow: a
++//! circle, an ellipse, a polygon, one of its boxes with its rounded corners, or what
++//! is not transparent of a picture.
++//!
++//! The outline is kept as rows, each [`STEP`] pixels high, from the top of the float's
++//! margin box down: how far the shape reaches to the left and to the right within the
++//! row, if it is there at all. The float context keeps a second set of bands for lines
++//! (`FloatContext::line_bands`), in which a float with a shape takes the room of its
++//! rows only; boxes that are placed beside floats whole (other floats, tables, blocks
++//! that make a formatting context) keep clear of the margin box as ever.
++//!
++//! `shape-margin` widens the shape by so much all around, and all of it is cut off at
++//! the margin box, as the standard has it. For a picture, the shape is where its alpha
++//! is above `shape-image-threshold`; the picture is as large as the content box.
++//!
++//! Not done: gradients as shapes (such a float keeps its margin box), and shapes in a
++//! block whose lines do not run from the top down.
++
++use std::f64::consts::{FRAC_PI_2, PI};
++use std::sync::Arc;
++
++use kurbo::{BezPath, PathEl};
++use style::properties::ComputedValues;
++use style::values::computed::basic_shape::ShapeOutside;
++use style::values::computed::image::Image;
++use style::values::generics::basic_shape::ShapeBox;
++
++use crate::context::LayoutContext;
++use crate::fragment_tree::BoxFragment;
++
++/// The height of a row, in CSS pixels.
++pub(crate) const STEP: f32 = 2.0;
++
++/// The outline of a float for the lines beside it.
++#[derive(Debug)]
++pub struct FloatShape {
++    /// For each row from the top of the margin box: the least and the greatest
++    /// distance of the shape from the inline start edge of the margin box, in CSS
++    /// pixels, or `None` where the shape is not.
++    pub rows: Vec<Option<(f32, f32)>>,
++}
++
++/// The rows of a picture where it is opaque enough to be of a shape: for each row of
++/// its pixels, the first and the one past the last such pixel.
++#[derive(Debug)]
++pub(crate) struct ImageShapeRows {
++    width: u32,
++    rows: Vec<Option<(u32, u32)>>,
++}
++
++/// Whether this style gives its float a shape.
++pub(crate) fn has_shape(style: &ComputedValues) -> bool {
++    !matches!(style.get_box().shape_outside, ShapeOutside::None)
++}
++
++/// For a float whose shape is a picture: where the picture is opaque enough. Asked for
++/// when the float is laid out, which is when the pictures are at hand; the float is
++/// laid out again when the picture has come.
++pub(crate) fn image_rows(
++    layout_context: &LayoutContext,
++    fragment: &BoxFragment,
++) -> Option<Arc<ImageShapeRows>> {
++    use layout_api::LayoutImageDestination;
++    use net_traits::image_cache::Image as CachedImage;
++    use net_traits::request::InternalRequest;
++    use pixels::{CorsStatus, PixelFormat};
++
++    let style = fragment.style();
++    let style_box = style.get_box();
++    let ShapeOutside::Image(image) = &style_box.shape_outside else {
++        return None;
++    };
++    let Image::Url(url) = image else {
++        return None;
++    };
++    let url = url.url()?;
++    let node = fragment.base.tag?.node;
++    let image = layout_context
++        .image_resolver
++        .get_cached_image_for_url(
++            node,
++            url.clone().into(),
++            LayoutImageDestination::BoxTreeConstruction,
++            InternalRequest::No,
++        )
++        .ok()?;
++    let CachedImage::Raster(raster) = image else {
++        return None;
++    };
++    // A picture from elsewhere that the page may not read is no shape: its pixels
++    // would be read out of where the lines break.
++    if raster.cors_status != CorsStatus::Safe {
++        return None;
++    }
++    let (alpha_at, stride) = match raster.format {
++        PixelFormat::RGBA8 | PixelFormat::BGRA8 => (3, 4),
++        PixelFormat::KA8 => (1, 2),
++        // No alpha: all of the picture is the shape.
++        PixelFormat::K8 | PixelFormat::RGB8 => (0, 0),
++    };
++    let frame = raster.first_frame();
++    let (width, height) = (frame.width as usize, frame.height as usize);
++    if width == 0 || height == 0 {
++        return None;
++    }
++    let threshold = (style_box.shape_image_threshold.clamp(0.0, 1.0) * 255.0) as u8;
++    let mut rows = Vec::with_capacity(height);
++    for y in 0..height {
++        if stride == 0 {
++            rows.push(Some((0, width as u32)));
++            continue;
++        }
++        let row = frame.bytes.get(y * width * stride..(y + 1) * width * stride)?;
++        let opaque = |x: &usize| row[x * stride + alpha_at] > threshold;
++        let first = (0..width).find(opaque);
++        let last = (0..width).rev().find(opaque);
++        rows.push(match (first, last) {
++            (Some(first), Some(last)) => Some((first as u32, last as u32 + 1)),
++            _ => None,
++        });
++    }
++    Some(Arc::new(ImageShapeRows {
++        width: width as u32,
++        rows,
++    }))
++}
++
++/// The shape of a float, if its style gives it one. `mirrored` is for a block whose
++/// lines run from right to left, where the inline start edge is the right one.
++pub(crate) fn float_shape(
++    fragment: &BoxFragment,
++    containing_block_inline_size: f32,
++    mirrored: bool,
++) -> Option<Arc<FloatShape>> {
++    let style = fragment.style();
++    let style_box = style.get_box();
++    if matches!(style_box.shape_outside, ShapeOutside::None) {
++        return None;
++    }
++
++    // The boxes of the float, from the top left corner of its margin box.
++    let px = |au: app_units::Au| au.to_f32_px().max(0.0) as f64;
++    let content = fragment.content_rect().size;
++    let (margin, border, padding) = (fragment.margin, fragment.border, fragment.padding);
++    let width = px(content.width) +
++        px(margin.left) + px(margin.right) +
++        px(border.left) + px(border.right) +
++        px(padding.left) + px(padding.right);
++    let height = px(content.height) +
++        px(margin.top) + px(margin.bottom) +
++        px(border.top) + px(border.bottom) +
++        px(padding.top) + px(padding.bottom);
++    if width <= 0.0 || height <= 0.0 {
++        return None;
++    }
++    // Left, top, width, height.
++    let margin_box = (0.0, 0.0, width, height);
++    let border_box = (
++        px(margin.left),
++        px(margin.top),
++        width - px(margin.left) - px(margin.right),
++        height - px(margin.top) - px(margin.bottom),
++    );
++    let padding_box = (
++        border_box.0 + px(border.left),
++        border_box.1 + px(border.top),
++        border_box.2 - px(border.left) - px(border.right),
++        border_box.3 - px(border.top) - px(border.bottom),
++    );
++    let content_box = (
++        padding_box.0 + px(padding.left),
++        padding_box.1 + px(padding.top),
++        px(content.width),
++        px(content.height),
++    );
++    let box_of = |shape_box: &ShapeBox| match shape_box {
++        ShapeBox::MarginBox => margin_box,
++        ShapeBox::BorderBox => border_box,
++        ShapeBox::PaddingBox => padding_box,
++        ShapeBox::ContentBox => content_box,
++    };
++
++    let row_count = (height / STEP as f64).ceil() as usize;
++    let mut rows: Vec<Option<(f64, f64)>> = vec![None; row_count];
++    let mut widen = |rows: &mut Vec<Option<(f64, f64)>>, row: usize, low: f64, high: f64| {
++        if let Some(extent) = rows.get_mut(row) {
++            *extent = Some(match *extent {
++                Some((old_low, old_high)) => (old_low.min(low), old_high.max(high)),
++                None => (low, high),
++            });
++        }
++    };
++    // The rows that the edges of an outline pass through; of a closed outline that
++    // is how far what is within it reaches.
++    let mut add_outline = |rows: &mut Vec<Option<(f64, f64)>>, points: &[(f64, f64)]| {
++        for edge in points.windows(2) {
++            let ((x0, y0), (x1, y1)) = (edge[0], edge[1]);
++            let (top, bottom) = (y0.min(y1), y0.max(y1));
++            if bottom < 0.0 || top > height {
++                continue;
++            }
++            // (An edge that lies along the line between two rows is of neither: the
++            // edges it joins say what is within the rows.)
++            let first = (top.max(0.0) / STEP as f64).floor() as isize;
++            let last = (((bottom.min(height) / STEP as f64).ceil() as isize) - 1)
++                .min(row_count as isize - 1);
++            for row in first..=last {
++                let row = row as usize;
++                // The part of the edge within the row.
++                let (row_top, row_bottom) = (row as f64 * STEP as f64, (row + 1) as f64 * STEP as f64);
++                let at = |y: f64| {
++                    if (y1 - y0).abs() < 1e-9 {
++                        x0
++                    } else {
++                        x0 + (x1 - x0) * ((y - y0) / (y1 - y0)).clamp(0.0, 1.0)
++                    }
++                };
++                let (a, b) = (at(row_top.max(top)), at(row_bottom.min(bottom)));
++                let (low, high) = if (y1 - y0).abs() < 1e-9 {
++                    (x0.min(x1), x0.max(x1))
++                } else {
++                    (a.min(b), a.max(b))
++                };
++                widen(rows, row, low, high);
++            }
++        }
++    };
++
++    match &style_box.shape_outside {
++        ShapeOutside::None => return None,
++        ShapeOutside::Box(shape_box) => {
++            // The box with its rounded corners: those of the border box, made smaller
++            // or larger by what is between the two boxes.
++            let (left, top, w, h) = box_of(shape_box);
++            let radius = fragment.border_radius();
++            let grown = |corner: euclid::Size2D<f32, webrender_api::units::LayoutPixel>, by_x: f64, by_y: f64| {
++                let (rx, ry) = (corner.width as f64, corner.height as f64);
++                if rx <= 0.0 || ry <= 0.0 {
++                    return (0.0, 0.0);
++                }
++                ((rx + by_x).max(0.0), (ry + by_y).max(0.0))
++            };
++            // By how much the box is larger than the border box at each side.
++            let (by_left, by_top) = (border_box.0 - left, border_box.1 - top);
++            let by_right = (left + w) - (border_box.0 + border_box.2);
++            let by_bottom = (top + h) - (border_box.1 + border_box.3);
++            let corners = [
++                grown(radius.top_left, by_left, by_top),
++                grown(radius.top_right, by_right, by_top),
++                grown(radius.bottom_right, by_right, by_bottom),
++                grown(radius.bottom_left, by_left, by_bottom),
++            ];
++            for outline in flatten(&rounded_rect(left, top, w, h, corners)) {
++                add_outline(&mut rows, &outline);
++            }
++        },
++        ShapeOutside::Shape(shape, shape_box) => {
++            let (left, top, w, h) = box_of(shape_box);
++            let outlines = crate::motion_path::outline_of_shape(shape, w, h)?;
++            for outline in outlines {
++                let moved: Vec<(f64, f64)> =
++                    outline.iter().map(|(x, y)| (x + left, y + top)).collect();
++                add_outline(&mut rows, &moved);
++            }
++        },
++        ShapeOutside::Image(_) => {
++            let image = fragment.shape_image_rows()?;
++            let (left, top, w, h) = content_box;
++            if w <= 0.0 || h <= 0.0 || image.rows.is_empty() {
++                return None;
++            }
++            let scale_x = w / image.width as f64;
++            let scale_y = h / image.rows.len() as f64;
++            for (index, extent) in image.rows.iter().enumerate() {
++                let Some((first, end)) = extent else {
++                    continue;
++                };
++                let (row_top, row_bottom) =
++                    (top + index as f64 * scale_y, top + (index + 1) as f64 * scale_y);
++                let first_row = (row_top.max(0.0) / STEP as f64).floor() as usize;
++                let last_row = (((row_bottom - 1e-6).max(0.0) / STEP as f64).floor() as usize)
++                    .min(row_count - 1);
++                for row in first_row..=last_row {
++                    widen(
++                        &mut rows,
++                        row,
++                        left + *first as f64 * scale_x,
++                        left + *end as f64 * scale_x,
++                    );
++                }
++            }
++        },
++    }
++
++    // `shape-margin`: every point within so far of the shape is of it too. A row
++    // takes what the rows within that distance reach, by as much further as is left
++    // of the distance sideways.
++    let shape_margin = style_box
++        .shape_margin
++        .0
++        .to_used_value(app_units::Au::from_f32_px(containing_block_inline_size))
++        .to_f32_px()
++        .max(0.0) as f64;
++    if shape_margin > 0.0 {
++        let reach = (shape_margin / STEP as f64).ceil() as isize;
++        let widened: Vec<Option<(f64, f64)>> = (0..row_count as isize)
++            .map(|row| {
++                let mut extent: Option<(f64, f64)> = None;
++                for other in (row - reach).max(0)..=(row + reach).min(row_count as isize - 1) {
++                    let Some((low, high)) = rows[other as usize] else {
++                        continue;
++                    };
++                    // The least distance between the two rows, down the page.
++                    let apart = ((other - row).abs() as f64 - 1.0).max(0.0) * STEP as f64;
++                    if apart > shape_margin {
++                        continue;
++                    }
++                    let sideways = (shape_margin * shape_margin - apart * apart).sqrt();
++                    let (low, high) = (low - sideways, high + sideways);
++                    extent = Some(match extent {
++                        Some((old_low, old_high)) => (old_low.min(low), old_high.max(high)),
++                        None => (low, high),
++                    });
++                }
++                extent
++            })
++            .collect();
++        rows = widened;
++    }
++
++    // Cut off at the margin box, and from the inline start edge.
++    let rows = rows
++        .into_iter()
++        .map(|extent| {
++            let (low, high) = extent?;
++            let (low, high) = (low.clamp(0.0, width), high.clamp(0.0, width));
++            if high <= low && (high <= 0.0 || low >= width) {
++                return None;
++            }
++            Some(if mirrored {
++                ((width - high) as f32, (width - low) as f32)
++            } else {
++                (low as f32, high as f32)
++            })
++        })
++        .collect();
++    Some(Arc::new(FloatShape { rows }))
++}
++
++/// A rectangle with rounded corners as a path: the radii across and down of the top
++/// left, top right, bottom right and bottom left corner.
++fn rounded_rect(left: f64, top: f64, w: f64, h: f64, mut corners: [(f64, f64); 4]) -> BezPath {
++    let (w, h) = (w.max(0.0), h.max(0.0));
++    // Corners that would overlap are made smaller together.
++    let fit = |sum: f64, side: f64| if sum > side && sum > 0.0 { side / sum } else { 1.0 };
++    let scale = fit(corners[0].0 + corners[1].0, w)
++        .min(fit(corners[3].0 + corners[2].0, w))
++        .min(fit(corners[0].1 + corners[3].1, h))
++        .min(fit(corners[1].1 + corners[2].1, h));
++    for corner in corners.iter_mut() {
++        corner.0 *= scale;
++        corner.1 *= scale;
++    }
++    let [top_left, top_right, bottom_right, bottom_left] = corners;
++    let mut path = BezPath::new();
++    let round = |path: &mut BezPath, center: (f64, f64), radii: (f64, f64), from: f64| {
++        if radii.0 > 0.0 && radii.1 > 0.0 {
++            let arc = kurbo::Arc::new(center, radii, from, FRAC_PI_2, 0.0);
++            arc.to_cubic_beziers(0.05, |p1, p2, p3| path.curve_to(p1, p2, p3));
++        }
++    };
++    path.move_to((left + top_left.0, top));
++    path.line_to((left + w - top_right.0, top));
++    round(&mut path, (left + w - top_right.0, top + top_right.1), top_right, -FRAC_PI_2);
++    path.line_to((left + w, top + h - bottom_right.1));
++    round(
++        &mut path,
++        (left + w - bottom_right.0, top + h - bottom_right.1),
++        bottom_right,
++        0.0,
++    );
++    path.line_to((left + bottom_left.0, top + h));
++    round(&mut path, (left + bottom_left.0, top + h - bottom_left.1), bottom_left, FRAC_PI_2);
++    path.line_to((left, top + top_left.1));
++    round(&mut path, (left + top_left.0, top + top_left.1), top_left, PI);
++    path.close_path();
++    path
++}
++
++/// A path as runs of points, each run closed if the path closes it.
++pub(crate) fn flatten(path: &BezPath) -> Vec<Vec<(f64, f64)>> {
++    let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
++    kurbo::flatten(path.elements().iter().copied(), 0.1, |element| match element {
++        PathEl::MoveTo(point) => runs.push(vec![(point.x, point.y)]),
++        PathEl::LineTo(point) => {
++            if let Some(run) = runs.last_mut() {
++                run.push((point.x, point.y));
++            }
++        },
++        PathEl::ClosePath => {
++            if let Some(run) = runs.last_mut() &&
++                let Some(first) = run.first().copied()
++            {
++                run.push(first);
++            }
++        },
++        _ => {},
++    });
++    runs
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/hyphenation.rs b/servo-layout/flow/inline/hyphenation.rs
 --- a/servo-layout/flow/inline/hyphenation.rs
 +++ b/servo-layout/flow/inline/hyphenation.rs
@@ -3775,6 +4421,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let hanging_white_space = self
              .current_line
              .trim_trailing_white_space_and_calculate_hanging(
+@@ -1621,7 +1711,7 @@
+         };
+ 
+         let ceiling = self.current_line_block_start_considering_placement_among_floats();
+-        let mut placement = PlacementAmongFloats::new(
++        let mut placement = PlacementAmongFloats::new_for_line(
+             &sequential_layout_state.floats,
+             ceiling + ifc_offset_in_float_container.block,
+             LogicalVec2 {
 @@ -1658,6 +1748,17 @@
                  block: MAX_AU,
              }
@@ -4434,15 +5089,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/mod.rs b/servo-layout/flow/mod.rs
 --- a/servo-layout/flow/mod.rs
 +++ b/servo-layout/flow/mod.rs
-@@ -45,6 +45,7 @@
+@@ -45,7 +45,9 @@
  use crate::{ConstraintSpace, ContainingBlock, ContainingBlockSize, IndefiniteContainingBlock};
  
  mod construct;
 +mod multicol;
  pub mod float;
++pub mod float_shape;
  pub mod inline;
  mod root;
-@@ -442,6 +443,14 @@
+ mod same_formatting_context_block;
+@@ -442,6 +444,14 @@
          lazy_block_size: &LazySize,
          base: Option<&LayoutBoxBase>,
      ) -> IndependentFormattingContextLayoutResult {
@@ -4457,7 +5114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut sequential_layout_state =
              if self.contains_floats || !layout_context.allow_parallel_layout {
                  Some(SequentialLayoutState::new(containing_block.size.inline))
-@@ -1751,6 +1760,8 @@
+@@ -1751,6 +1761,8 @@
      };
      let is_ltr = |style: &ComputedValues| style.writing_mode.line_left_is_inline_start();
      let alignment_value = match alignment.value() {
@@ -5518,7 +6175,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(Clone, MallocSizeOf)]
-@@ -80,6 +82,20 @@
+@@ -80,6 +82,25 @@
      /// scroll container.
      pub(crate) resolved_sticky_insets: Option<Box<PhysicalSides<AuOrAuto>>>,
  
@@ -5536,20 +6193,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// by the fragment that holds it (see `motion_path.rs`).
 +    pub(crate) motion_reference: Option<crate::motion_path::MotionReference>,
 +
++    /// (kweb) For a float whose `shape-outside` is a picture: where the picture is
++    /// opaque enough to be of the shape.
++    #[ignore_malloc_size_of = "small"]
++    pub(crate) shape_image_rows: Option<std::sync::Arc<crate::flow::float_shape::ImageShapeRows>>,
++
      /// Information that is specific to a layout system (e.g., grid, table, etc.).
      pub specific_layout_info: Option<SpecificLayoutInfo>,
  
-@@ -100,6 +116,9 @@
+@@ -100,6 +121,10 @@
              .map(|info| {
                  OnceBox::with_value(Box::new(AtomicRefCell::new(BoxFragmentRareData {
                      resolved_sticky_insets: None,
 +                    hidden_by_position_visibility: false,
 +                    pieces: Vec::new(),
 +                    motion_reference: None,
++                    shape_image_rows: None,
                      specific_layout_info: Some(info),
                      generated_clip_id: None,
                      generated_scroll_tree_node_id: None,
-@@ -139,6 +158,12 @@
+@@ -139,6 +164,12 @@
      scrollable_overflow: SyncPhysicalRectAu,
      scrollable_overflow_is_up_to_date: AtomicBool,
  
@@ -5562,7 +6225,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub background_mode: BackgroundMode,
  
      /// Rare data that not all kinds of [`BoxFragment`] would have.
-@@ -167,6 +192,7 @@
+@@ -167,6 +198,7 @@
          specific_layout_info: Option<SpecificLayoutInfo>,
      ) -> Self {
          let rare_data = BoxFragmentRareData::new(specific_layout_info);
@@ -5570,7 +6233,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          Self {
              base: BaseFragment::new(base_fragment_info, content_rect),
              style: style.into(),
-@@ -178,6 +204,7 @@
+@@ -178,6 +210,7 @@
              baselines: Baselines::default(),
              scrollable_overflow: Default::default(),
              scrollable_overflow_is_up_to_date: AtomicBool::new(false),
@@ -5578,7 +6241,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              background_mode: BackgroundMode::Normal,
              rare_data,
              block_level_layout_info: None,
-@@ -194,6 +221,17 @@
+@@ -194,6 +227,17 @@
          self.style.borrow()
      }
  
@@ -5596,7 +6259,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn with_style(self: &Arc<Self>) -> BoxFragmentWithStyle<'_> {
          BoxFragmentWithStyle {
              box_fragment: self,
-@@ -280,6 +318,125 @@
+@@ -280,6 +324,139 @@
          self.ensure_rare_data().resolved_sticky_insets = Some(sticky_insets.into());
      }
  
@@ -5709,6 +6372,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        });
 +    }
 +
++    /// (kweb) See [`BoxFragmentRareData::shape_image_rows`].
++    pub(crate) fn shape_image_rows(
++        &self,
++    ) -> Option<std::sync::Arc<crate::flow::float_shape::ImageShapeRows>> {
++        self.rare_data.get()?.borrow().shape_image_rows.clone()
++    }
++
++    pub(crate) fn set_shape_image_rows(
++        &self,
++        rows: std::sync::Arc<crate::flow::float_shape::ImageShapeRows>,
++    ) {
++        self.ensure_rare_data().shape_image_rows = Some(rows);
++    }
++
 +    pub(crate) fn set_motion_reference(&self, reference: crate::motion_path::MotionReference) {
 +        if self.motion_reference() != Some(reference) {
 +            self.ensure_rare_data().motion_reference = Some(reference);
@@ -5722,7 +6399,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn generated_clip_id(&self) -> Option<ClipId> {
          self.rare_data.get()?.borrow().generated_clip_id
      }
-@@ -321,6 +478,9 @@
+@@ -321,6 +498,9 @@
  
      #[inline]
      pub(crate) fn set_cumulative_content_rect(&self, content_rect: &PhysicalRect<Au>) {
@@ -5732,7 +6409,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.cumulative_parent_content_rect.set(*content_rect);
      }
  
-@@ -371,6 +531,53 @@
+@@ -371,6 +551,53 @@
          self.content_rect().outer_rect(self.padding)
      }
  
@@ -5786,7 +6463,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn border_rect(&self) -> PhysicalRect<Au> {
          self.padding_rect().outer_rect(self.border)
      }
-@@ -631,6 +838,10 @@
+@@ -631,6 +858,10 @@
          let physical_padding_rect = self.padding_rect();
          let content_origin = self.base.rect().origin.to_vector();
  
@@ -9211,7 +9888,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/motion_path.rs b/servo-layout/motion_path.rs
 --- a/servo-layout/motion_path.rs
 +++ b/servo-layout/motion_path.rs
-@@ -0,0 +1,712 @@
+@@ -0,0 +1,737 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -9531,6 +10208,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                .min(along(origin.y, direction.y, 0.0, coord_rect.height))
 +        },
 +    }
++}
++
++/// (kweb) The outline of a basic shape in a box of this size, as runs of points from
++/// the top left corner of the box: for `shape-outside`. A circle or an ellipse that
++/// names no place is about the middle of the box.
++pub(crate) fn outline_of_shape(
++    shape: &BasicShape,
++    width: f64,
++    height: f64,
++) -> Option<Vec<Vec<(f64, f64)>>> {
++    let coord_rect = Rect {
++        x: 0.0,
++        y: 0.0,
++        width,
++        height,
++    };
++    let position_or_default = |position: &GenericPositionOrAuto<Position>| match position {
++        GenericPositionOrAuto::Position(position) => Point::new(
++            resolve(&position.horizontal, width),
++            resolve(&position.vertical, height),
++        ),
++        GenericPositionOrAuto::Auto => Point::new(width / 2.0, height / 2.0),
++    };
++    let path = path_of_shape(shape, &coord_rect, &position_or_default)?;
++    Some(crate::flow::float_shape::flatten(&path.path))
 +}
 +
 +/// The path of a basic shape, in the coordinates of the path's box.
@@ -11341,6 +12043,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          stylo::AlignFlags::BASELINE => taffy::AlignItemsKeyword::Baseline,
          // Should never be hit. But no real reason to panic here.
          _ => return None,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/tests/floats.rs b/servo-layout/tests/floats.rs
+--- a/servo-layout/tests/floats.rs
++++ b/servo-layout/tests/floats.rs
+@@ -350,6 +350,7 @@
+         let clear = u8::arbitrary(generator);
+         FloatInput {
+             info: PlacementInfo {
++                shape: None,
+                 size: LogicalVec2 {
+                     inline: Au::from_f32_px(width as f32),
+                     block: Au::from_f32_px(height as f32),
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/traversal.rs b/servo-layout/traversal.rs
 --- a/servo-layout/traversal.rs
 +++ b/servo-layout/traversal.rs
