@@ -213,6 +213,9 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - `caret-animation` (`caret2.html` with `kwebt/caret.py`, in a window that has the
   focus): the text cursor blinks, and with `manual` it does not. `text-size-adjust`
   and `dynamic-range-limit` are read (`small1.html`).
+- `text-autospace` (`autospace1.html`; it needs a font with ideographs, Noto Sans CJK
+  here): with `normal` an ideograph is set an eighth of its width apart from a
+  letter or digit of other writing beside it, also across elements and fonts.
 - `object-view-box` (`viewbox1.html` with `kwebt/viewbox.py`): a part of a picture
   shown as if it were all of it: the element is as large as the part, and
   `object-fit` fits the part.
@@ -538,7 +541,7 @@ kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 wit
 |---|---|---|---|
 | [css3test.com](https://css3test.com) | Whether a property, value, selector or at-rule is *read*, for 1,262 features of 140 specifications of the W3C's CSS working group, drafts no browser has among them. Nothing about whether it is drawn right | 48 % (47 % before that day's work) | — |
 | The HTML standard's own interface test, `html/dom/idlharness` of the Web Platform Tests (the test suite kept with the WHATWG's and W3C's standards) | Whether every interface, property and method the HTML standard defines is there, of the right kind: 6,154 checks | 5,339 (87 %); before that day's work 5,056 (82 %) | Servo's nightly as published on wpt.fyi: 5,287 (86 %). Chrome 158: 5,885 (96 %) |
-| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 67 % (1,095 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
+| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 67 % (1,096 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
 | [html5test.com](https://html5test.com) | 555 points for a list of features drawn up until 2016, standards of then and proposals that have since been dropped among them (HTML imports, `registerElement`, Web SQL, the application cache) | 395 | Not kept up: not a measure of today's standard |
 
 The whole of the Web Platform Tests was not run on kweb. What wpt.fyi publishes for
@@ -638,6 +641,7 @@ small properties, `reading-flow`, the highlight API, `resize`, local backgrounds
 | Form controls and masks | `accent-color`; `mask-clip` and `mask-origin` (which were read and not done), with `fill-box`, `stroke-box`, `view-box` and `no-clip` | The tick of a checkbox is black or white, whichever is read better on the colour. Masks are still only done for an element of one plain colour (see above) |
 | Read, with nothing to do here | `text-size-adjust` (and `-webkit-text-size-adjust`): this browser does not make the text of pages for wide screens larger on a small one. `dynamic-range-limit`: what is drawn is within the standard range in any case | A share of `dynamic-range-limit-mix()` is kept as it computes, `constrained-high` under its newer name `constrained` |
 | The text cursor | `caret-animation` | |
+| East Asian text | `text-autospace` (`normal`, `auto`, `no-autospace`, `ideograph-alpha`, `ideograph-numeric`, `insert`) | The value it has as it comes is `no-autospace`, as in the other engines today, and not the `normal` of the standard. The gap stays at the end of a line that is broken there. `punctuation` and `replace` are not read |
 | Pictures | `object-view-box` | For `<img>`, `<video>`, `<canvas>` and the like, which have a size of their own; not for a picture that the `content` property puts in. The corners that `round` gives the rectangle are read and not cut |
 | Backgrounds | `background-attachment: local` | The layer is placed in all that the box scrolls, from its padding edge, whatever `background-origin` says; on a box that scrolls nothing it is as `scroll` |
 | Resizing by the user | `resize` | The size is written into the element's `style` attribute, as other browsers do, and is not kept from below what the page's own style gave (only from below 20 pixels). The grip is in the lower right corner, or the lower left where lines run from right to left |
@@ -667,8 +671,8 @@ The 38 that are left, by what they would take:
 - **Need the renderer:** `background-clip: text`, filters and masks by `url()`.
 - **Need drawing or controls that are not there:** `appearance`,
   `field-sizing`, `initial-letter`, text
-  that runs sideways, the spacing of East Asian text (`text-autospace`,
-  `text-spacing-trim`).
+  that runs sideways, the trimming of East Asian punctuation
+  (`text-spacing-trim`).
 
 Chromium itself does not pass 477 of the 1,404.
 

@@ -367,7 +367,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  
      pub(crate) fn webrender_font_instance_platform_options(&self) -> FontInstancePlatformOptions {
-@@ -522,9 +680,16 @@
+@@ -462,6 +620,16 @@
+         const RTL_FLAG = 1 << 4;
+         /// Set if word-break is set to keep-all.
+         const KEEP_ALL_FLAG = 1 << 5;
++        /// (kweb) `text-autospace`: an ideograph is set a little apart from a letter
++        /// that is none, beside it.
++        const AUTOSPACE_ALPHA = 1 << 6;
++        /// (kweb) `text-autospace`: and from a digit.
++        const AUTOSPACE_NUMERIC = 1 << 7;
++        /// (kweb) What is before the text that is shaped is a character that an
++        /// ideograph at its start is set apart from.
++        const AUTOSPACE_BEFORE_START = 1 << 0;
++        /// (kweb) And what is after it, for an ideograph at its end.
++        const AUTOSPACE_AFTER_END = 1 << 1;
+     }
+ }
+ 
+@@ -522,9 +690,16 @@
  impl Font {
      #[servo_tracing::instrument(name = "Font::shape_text", skip_all)]
      pub fn shape_text(&self, text: &str, options: &ShapingOptions) -> Arc<ShapedText> {
@@ -387,7 +404,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          let lookup_key = ShapeCacheEntry {
              text: text.to_owned(),
              letter_spacing: options.letter_spacing,
-@@ -629,18 +794,15 @@
+@@ -629,18 +804,15 @@
                  return *glyph;
              }
          }
@@ -414,7 +431,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
          let mut cache = self.cached_shape_data.write();
          cache.glyph_indices.insert(codepoint, glyph_index);
-@@ -802,6 +964,10 @@
+@@ -802,6 +974,10 @@
      /// It's unclear if this is the right thing to do. Perhaps fallbacks should
      /// always be stored here as it's quite likely that they will be used again.
      fallbacks: RwLock<HashMap<FallbackKey, FontRef>>,
@@ -425,7 +442,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  impl FontGroup {
-@@ -817,6 +983,7 @@
+@@ -817,6 +993,7 @@
              descriptor,
              families,
              fallbacks: Default::default(),
@@ -433,7 +450,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          }
      }
  
-@@ -839,12 +1006,18 @@
+@@ -839,12 +1016,18 @@
              _ => codepoint,
          };
  
@@ -456,7 +473,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  return font.synthesized_small_caps.clone();
              }
              Some(font)
-@@ -889,11 +1062,11 @@
+@@ -889,11 +1072,11 @@
              &char_in_template,
              &font_has_glyph_and_presentation,
          ) {
@@ -476,6 +493,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/glyph.rs b/servo-fonts/glyph.rs
 --- a/servo-fonts/glyph.rs
 +++ b/servo-fonts/glyph.rs
+@@ -15,7 +15,7 @@
+ use malloc_size_of_derive::MallocSizeOf;
+ use servo_base::text::Utf32CodeUnits;
+ 
+-use crate::{GlyphShapingResult, ShapedGlyph, ShapingOptions};
++use crate::{GlyphShapingResult, ShapedGlyph, ShapingFlags, ShapingOptions};
+ 
+ /// GlyphEntry is a port of Gecko's CompressedGlyph scheme for storing glyph data compactly.
+ ///
 @@ -139,6 +139,9 @@
      character_count: Utf32CodeUnits,
      /// Whether or not the originating character for this glyph was a word separator
@@ -507,7 +533,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  /// Stores the glyph data belonging to a text run.
-@@ -356,7 +373,9 @@
+@@ -314,6 +331,34 @@
+             };
+ 
+             shaped_glyph.adjust_for_character(character, options);
++            // (kweb) `text-autospace`.
++            if !shaped_run_is_rtl &&
++                options
++                    .flags
++                    .intersects(ShapingFlags::AUTOSPACE_ALPHA | ShapingFlags::AUTOSPACE_NUMERIC) &&
++                is_ideograph(character)
++            {
++                let before = text[..glyph_cluster].chars().next_back();
++                let after = text[glyph_cluster + character.len_utf8()..].chars().next();
++                let apart_before = match before {
++                    Some(before) => is_set_apart_from_ideographs(before, options.flags),
++                    None => options.flags.contains(ShapingFlags::AUTOSPACE_BEFORE_START),
++                };
++                let apart_after = match after {
++                    Some(after) => is_set_apart_from_ideographs(after, options.flags),
++                    None => options.flags.contains(ShapingFlags::AUTOSPACE_AFTER_END),
++                };
++                // An eighth of the width of an ideograph, which this glyph has.
++                let gap = shaped_glyph.advance / 8;
++                if apart_before {
++                    let offset = shaped_glyph.offset.unwrap_or_default();
++                    shaped_glyph.offset = Some(Point2D::new(offset.x + gap, offset.y));
++                    shaped_glyph.advance += gap;
++                }
++                if apart_after {
++                    shaped_glyph.advance += gap;
++                }
++            }
+ 
+             // If the we are working from the end of the string to the start and
+             // characters were skipped to produce this glyph, they belong to this
+@@ -356,7 +401,9 @@
      /// Adds glyph that corresponds to a single character (as far we know) in the originating string.
      #[inline]
      pub(crate) fn add_glyph(&mut self, character: char, glyph: &ShapedGlyph) {
@@ -518,7 +579,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
              self.add_detailed_glyph(glyph, Some(character), Utf32CodeUnits(1));
              return;
          }
-@@ -391,6 +410,7 @@
+@@ -391,6 +438,7 @@
              offset: shaped_glyph.offset,
              character_count,
              is_word_separator,
@@ -526,7 +587,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          });
          self.glyphs
              .push(GlyphEntry::complex(self.detailed_glyphs.len() - 1));
-@@ -444,6 +464,7 @@
+@@ -444,6 +492,7 @@
              offset: Default::default(),
              character_count: Utf32CodeUnits(1),
              is_word_separator: last_glyph.char_is_word_separator(),
@@ -534,10 +595,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          });
  
          let detailed_glyph_index = self.detailed_glyphs.len() - 1;
-@@ -497,6 +518,54 @@
+@@ -497,6 +546,91 @@
      }
  }
  
++/// (kweb) <https://drafts.csswg.org/css-text-4/#ideographs>: the characters that
++/// `text-autospace` sets apart from letters and digits of other writing: Han, the kana,
++/// Bopomofo and the strokes of CJK.
++pub fn is_ideograph(character: char) -> bool {
++    matches!(
++        character as u32,
++        0x3041..=0x3096 |
++            0x309D..=0x309F |
++            0x30A1..=0x30FA |
++            0x30FD..=0x30FF |
++            0x3100..=0x312F |
++            0x31A0..=0x31FF |
++            0x3400..=0x4DBF |
++            0x4E00..=0x9FFF |
++            0xF900..=0xFAFF |
++            0x20000..=0x3FFFF
++    )
++}
++
++/// (kweb) <https://drafts.csswg.org/css-text-4/#text-autospace-property>: whether an
++/// ideograph beside this character is set apart from it: a letter of another kind of
++/// writing (`ideograph-alpha`) or a digit (`ideograph-numeric`), not one of the wide
++/// forms that East Asian writing has of them.
++pub fn is_set_apart_from_ideographs(character: char, flags: ShapingFlags) -> bool {
++    let code = character as u32;
++    let east_asian = matches!(
++        code,
++        0x1100..=0x11FF | 0x2E80..=0xA4CF | 0xAC00..=0xD7FF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F |
++            0xFF00..=0xFFEF | 0x20000..=0x3FFFF
++    );
++    if east_asian {
++        return false;
++    }
++    (flags.contains(ShapingFlags::AUTOSPACE_ALPHA) && character.is_alphabetic()) ||
++        (flags.contains(ShapingFlags::AUTOSPACE_NUMERIC) && character.is_numeric())
++}
++
 +/// (kweb) <https://drafts.csswg.org/css-text-decor-4/#text-emphasis-skip-property>, its
 +/// initial value `spaces punctuation`, with what no mark is ever drawn for: separators,
 +/// control and format characters, and punctuation but for the signs the standard
@@ -589,7 +687,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  fn character_is_word_separator(character: char) -> bool {
      // This list is taken from the non-exhaustive list of word separator characters in
      // the CSS Text Module Level 3 Spec:
-@@ -589,6 +658,11 @@
+@@ -589,6 +723,11 @@
      /// slice during inline line layout.
      trailing_white_space: TrailingWhiteSpace<GlyphCountAndAdvance>,
  
@@ -601,7 +699,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Whether or not the text that created this slice was entirely white space.
      all_white_space: bool,
  }
-@@ -608,6 +682,12 @@
+@@ -608,6 +747,12 @@
          self.character_count
      }
  
@@ -614,7 +712,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// The total advance of the characters represented by this [`ShapedTextSlice`].
      #[inline]
      pub fn total_advance(&self) -> Au {
-@@ -733,6 +813,7 @@
+@@ -733,6 +878,7 @@
              // white space. Once that changes this should be calculated based on what is
              // split off.
              all_white_space: true,
@@ -622,7 +720,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          })
      }
  
-@@ -767,6 +848,23 @@
+@@ -767,6 +913,23 @@
          }
      }
  
@@ -646,7 +744,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Given a desired character offset, consume glyphs until that character offset
      /// is reached (inclusive of glyphs that come from zero characters). Return those
      /// glyphs as a [`ShapedTextSlice`] tagged with the given whitespace-related
-@@ -866,6 +964,7 @@
+@@ -866,6 +1029,7 @@
                  removable: GlyphCountAndAdvance::new(removable_glyph_count, removable_advance),
              },
              all_white_space,
@@ -665,15 +763,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  #[expect(unsafe_code)]
  pub mod platform; // Public because integration tests need this
  mod shapers;
-@@ -28,6 +29,7 @@
+@@ -28,7 +29,11 @@
  pub use font_store::FontTemplates;
  pub use fonts_traits::*;
  pub(crate) use glyph::*;
+-pub use glyph::{GlyphInfo, ShapedText, ShapedTextSlice, ShapedTextSlicer, TrailingWhiteSpace};
 +pub use math::{MathConstants, StretchedGlyph};
- pub use glyph::{GlyphInfo, ShapedText, ShapedTextSlice, ShapedTextSlicer, TrailingWhiteSpace};
++pub use glyph::{
++    GlyphInfo, ShapedText, ShapedTextSlice, ShapedTextSlicer, TrailingWhiteSpace, is_ideograph,
++    is_set_apart_from_ideographs,
++};
  use icu_locale_core::subtags::Language;
  pub use platform::font_list::fallback_font_families;
-@@ -93,6 +95,34 @@
+ pub(crate) use shapers::*;
+@@ -93,6 +98,34 @@
              language,
          }
      }

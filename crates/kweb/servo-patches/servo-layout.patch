@@ -5195,7 +5195,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/shaping_queue.rs b/servo-layout/flow/inline/shaping_queue.rs
 --- a/servo-layout/flow/inline/shaping_queue.rs
 +++ b/servo-layout/flow/inline/shaping_queue.rs
-@@ -9,6 +9,7 @@
+@@ -5,10 +5,13 @@
+ use std::ops::Range;
+ use std::sync::Arc;
+ 
+-use fonts::{ShapedText, ShapedTextSlice, ShapedTextSlicer, ShapingOptions, TrailingWhiteSpace};
++use fonts::{
++    ShapedText, ShapedTextSlice, ShapedTextSlicer, ShapingFlags, ShapingOptions, TrailingWhiteSpace,
++};
  use icu_properties::props::{EnumeratedProperty, GeneralCategory, LineBreak};
  use icu_segmenter::options::LineBreakOptions;
  use servo_base::text::{AssumeUnder4GB, Utf8CodeUnits, Utf32CodeUnits};
@@ -5203,7 +5210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use style::computed_values::text_wrap_mode::T as TextWrapMode;
  use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
  use style::computed_values::word_break::T as WordBreak;
-@@ -96,29 +97,64 @@
+@@ -96,29 +99,64 @@
          let linebreaks = self
              .line_breaker
              .advance_to_linebreaks_in_range(segment.byte_range.clone());
@@ -5281,29 +5288,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              {
                  break_at_start = true;
                  continue;
-@@ -130,10 +166,20 @@
+@@ -130,10 +168,20 @@
              // is done here, but not in the case that the line break is the last one for this
              // segment (in order to push the rest of the text).
              if *break_index != segment.byte_range.end &&
 -                line_break_ignored_for_keep_all(self.text, text_style, *break_index)
 +                line_break_ignored_for_keep_all(self.text, text_style, *break_index) &&
 +                places_in_words.binary_search(break_index).is_err()
-+            {
-+                continue;
-+            }
-+            if *break_index != segment.byte_range.end &&
-+                hyphens == Hyphens::None &&
-+                after_soft_hyphen(*break_index)
              {
                  continue;
              }
++            if *break_index != segment.byte_range.end &&
++                hyphens == Hyphens::None &&
++                after_soft_hyphen(*break_index)
++            {
++                continue;
++            }
 +            let at_hyphenation_point = hyphens != Hyphens::None &&
 +                (after_soft_hyphen(*break_index) ||
 +                    places_in_words.binary_search(break_index).is_ok());
  
              last_slice_end = *break_index;
              if slice.is_empty() {
-@@ -142,10 +188,17 @@
+@@ -142,10 +190,17 @@
  
              let full_slice_text = &self.text[Utf8CodeUnits::to_usize_range(&slice)];
              if text_style.white_space_collapse != WhiteSpaceCollapse::BreakSpaces {
@@ -5324,7 +5331,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  }
              }
          }
-@@ -164,6 +217,82 @@
+@@ -164,6 +219,82 @@
      }
  }
  
@@ -5407,6 +5414,64 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  fn line_break_ignored_for_keep_all(
      text: &str,
      text_style: &InheritedText,
+@@ -362,13 +493,56 @@
+     fn shape_batch(&self) -> Option<Arc<ShapedText>> {
+         let first = self.queue.first()?;
+ 
++        // (kweb) <https://drafts.csswg.org/css-text-4/#text-autospace-property>:
++        // ideographs are set a little apart from letters and digits of other writing
++        // beside them. The shaper does it for what it shapes; what is before and after
++        // that is in another font or script, and it is told of it here.
++        let autospace = {
++            use style::values::computed::TextAutospace;
++            let text_run = first.text_run.borrow();
++            let style = text_run.inline_styles().style.borrow();
++            let value = style.get_inherited_text().text_autospace;
++            let mut flags = ShapingFlags::empty();
++            if value.intersects(
++                TextAutospace::NORMAL | TextAutospace::AUTO | TextAutospace::IDEOGRAPH_ALPHA,
++            ) {
++                flags.insert(ShapingFlags::AUTOSPACE_ALPHA);
++            }
++            if value.intersects(
++                TextAutospace::NORMAL | TextAutospace::AUTO | TextAutospace::IDEOGRAPH_NUMERIC,
++            ) {
++                flags.insert(ShapingFlags::AUTOSPACE_NUMERIC);
++            }
++            if !flags.is_empty() {
++                let range = Utf8CodeUnits::to_usize_range(&self.byte_range);
++                let kinds = flags;
++                let apart = |character: Option<char>| {
++                    character.is_some_and(|character| {
++                        fonts::is_set_apart_from_ideographs(character, kinds)
++                    })
++                };
++                if apart(self.text[..range.start].chars().next_back()) {
++                    flags.insert(ShapingFlags::AUTOSPACE_BEFORE_START);
++                }
++                if apart(self.text[range.end..].chars().next()) {
++                    flags.insert(ShapingFlags::AUTOSPACE_AFTER_END);
++                }
++            }
++            flags
++        };
++
+         let character_count = self.character_range.end - self.character_range.start;
+-        if let Some(old_shaping_result) = self.compatible_old_shaping_result(character_count) {
++        // (What was shaped before is not taken again where the spacing may be another:
++        // it depends on the text around.)
++        if autospace.is_empty() &&
++            let Some(old_shaping_result) = self.compatible_old_shaping_result(character_count)
++        {
+             return Some(old_shaping_result);
+         };
+ 
+         let mut options: ShapingOptions = (&first.info).into();
+         options.script = self.resolved_script.unwrap_or(first.info.script);
++        options.flags.insert(autospace);
+ 
+         let font = &first.info.font_info.font;
+         Some(font.shape_text(
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/mod.rs b/servo-layout/flow/mod.rs
 --- a/servo-layout/flow/mod.rs
 +++ b/servo-layout/flow/mod.rs
