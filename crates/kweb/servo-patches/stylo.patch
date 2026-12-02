@@ -3544,7 +3544,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                              let animation_value = composite_animation_value(
                                  &animation_values_from_style[property_index],
                                  animation_value,
-@@ -599,11 +619,138 @@
+@@ -599,11 +619,148 @@
      /// Whether or not this animation is new and or has already been tracked
      /// by the script thread.
      pub is_new: bool,
@@ -3557,6 +3557,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +    /// (kweb) What moves the animation, where that is not the clock but how far
 +    /// something is scrolled (`animation-timeline`).
 +    pub scroll: Option<ScrollDriven>,
++
++    /// (kweb) A script cancelled this animation of the style (`cancel()` of its
++    /// `CSSAnimation`): it shows nothing, and is not begun anew for as long as its
++    /// name stays in the element's style.
++    pub canceled_by_script: bool,
++
++    /// (kweb) A script paused this animation of the style, or had it play (`pause()`
++    /// and `play()` of its `CSSAnimation`): that counts from then on, and not what
++    /// `animation-play-state` says.
++    pub paused_by_script: Option<bool>,
 +}
 +
 +/// (kweb) A scroll-driven animation (<https://drafts.csswg.org/scroll-animations-1/>):
@@ -3683,7 +3693,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          let new_ui = new_style.get_ui();
          let index = new_ui
              .animation_name_iter()
-@@ -613,13 +760,22 @@
+@@ -613,13 +770,22 @@
              None => return true,
          };
  
@@ -3707,7 +3717,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          if !self.iteration_over(time) {
              return false;
          }
-@@ -636,6 +792,9 @@
+@@ -636,6 +802,9 @@
      /// the last iteration, and doesn't perform fractional iterations.
      /// Returns the actual number of iterations that happened.
      fn iterate_by(&mut self, n: f64) -> f64 {
@@ -3717,7 +3727,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          let n = n.trunc().min(self.remaining_iterations().ceil() - 1.0);
          if n < 1. {
              return 0.;
-@@ -711,6 +870,10 @@
+@@ -711,6 +880,10 @@
      /// not take into account canceling i.e. when an animation or transition is
      /// canceled due to changes in the style.
      pub fn has_ended(&self, time: f64) -> bool {
@@ -3728,7 +3738,93 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          if !self.on_last_iteration() {
              return false;
          }
-@@ -749,8 +912,14 @@
+@@ -725,6 +898,85 @@
+         progress >= self.current_iteration_end_progress()
+     }
+ 
++    /// (kweb) The time of this animation as scripts count it
++    /// (<https://drafts.csswg.org/web-animations-1/#animation-current-time>), in
++    /// seconds: from the beginning of its delay, through all its iterations so far.
++    pub fn time_for_script(&self, now: f64) -> f64 {
++        let iterations_done = match self.iteration_state {
++            KeyframesIterationState::Finite(current, _) => current,
++            KeyframesIterationState::Infinite(current) => current,
++        };
++        let within = match self.state {
++            AnimationState::Paused(progress) => progress,
++            AnimationState::Finished => self.current_iteration_end_progress(),
++            _ => (now - self.started_at) / self.duration,
++        };
++        self.delay + (iterations_done + within) * self.duration
++    }
++
++    /// (kweb) `pause()` of the animation's `CSSAnimation`.
++    pub fn pause_by_script(&mut self, now: f64) {
++        if matches!(self.state, AnimationState::Running | AnimationState::Pending) {
++            self.state = AnimationState::Paused((now - self.started_at) / self.duration);
++        }
++        self.paused_by_script = Some(true);
++    }
++
++    /// (kweb) `play()` of the animation's `CSSAnimation`: one that is paused goes on
++    /// from where it is, one that is over begins again.
++    pub fn play_by_script(&mut self, now: f64) {
++        match self.state {
++            AnimationState::Paused(progress) => {
++                self.started_at = now - self.duration * progress;
++                self.state = AnimationState::Running;
++            },
++            AnimationState::Finished => {
++                match self.iteration_state {
++                    KeyframesIterationState::Finite(ref mut current, _) => *current = 0.0,
++                    KeyframesIterationState::Infinite(ref mut current) => *current = 0.0,
++                }
++                self.started_at = now;
++                self.current_direction = match self.direction {
++                    AnimationDirection::Normal | AnimationDirection::Alternate => {
++                        AnimationDirection::Normal
++                    },
++                    AnimationDirection::Reverse | AnimationDirection::AlternateReverse => {
++                        AnimationDirection::Reverse
++                    },
++                };
++                self.state = AnimationState::Running;
++            },
++            _ => {},
++        }
++        self.paused_by_script = Some(false);
++    }
++
++    /// (kweb) `cancel()` of the animation's `CSSAnimation`: see `canceled_by_script`.
++    pub fn cancel_by_script(&mut self) {
++        self.state = AnimationState::Finished;
++        self.fill_mode = AnimationFillMode::None;
++        self.canceled_by_script = true;
++    }
++
++    /// (kweb) `finish()` of the animation's `CSSAnimation`: it is at its end, and is
++    /// found over at the next frame. Not for one that goes on for ever.
++    pub fn finish_by_script(&mut self, now: f64) -> Result<(), ()> {
++        if self.scroll.is_some() {
++            return Err(());
++        }
++        match self.iteration_state {
++            KeyframesIterationState::Infinite(_) => return Err(()),
++            KeyframesIterationState::Finite(ref mut current, max) => {
++                // On its last iteration (which may be a part of one).
++                *current = (max.ceil() - 1.0).max(0.0);
++            },
++        }
++        self.started_at = now - self.duration;
++        self.state = AnimationState::Running;
++        self.paused_by_script = Some(false);
++        Ok(())
++    }
++
+     /// Updates the appropiate state from other animation.
+     ///
+     /// This happens when an animation is re-submitted to layout, presumably
+@@ -749,8 +1001,14 @@
          let old_state = self.state.clone();
          let old_iteration_state = self.iteration_state.clone();
  
@@ -3743,7 +3839,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          if self.delay != old_delay {
              // `started_at` incorporates the delay, so changing the delay necessarily changes `started_at`.
-@@ -848,12 +1017,37 @@
+@@ -848,12 +1106,37 @@
  
          // Raw progress ratio of the animation: can be negative (before start) or
          // >1.0 (after end or during multiple iterations).
@@ -3786,7 +3882,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          };
  
          if progress < 0.
-@@ -862,7 +1056,7 @@
+@@ -862,7 +1145,7 @@
          {
              return;
          }
@@ -3795,7 +3891,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              && self.fill_mode != AnimationFillMode::Forwards
              && self.fill_mode != AnimationFillMode::Both
          {
-@@ -882,7 +1076,7 @@
+@@ -882,7 +1165,7 @@
  
          // Handle negative progress (before animation start) with backwards/both fill mode
          if progress < 0.0 {
@@ -3804,7 +3900,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  AnimationDirection::Normal => self.computed_steps.first(),
                  AnimationDirection::Reverse => self.computed_steps.last(),
                  _ => unreachable!("Current animation direction can only be `normal` or `reverse`."),
-@@ -893,11 +1087,11 @@
+@@ -893,11 +1176,11 @@
          }
  
          // Progress clamped to the current iteration [0.0, 1.0].
@@ -3818,7 +3914,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  AnimationDirection::Normal => self.computed_steps.last().unwrap(),
                  AnimationDirection::Reverse => self.computed_steps.first().unwrap(),
                  _ => unreachable!("Current animation direction can only be `normal` or `reverse`."),
-@@ -910,7 +1104,7 @@
+@@ -910,7 +1193,7 @@
          let next_keyframe_index;
          let prev_keyframe_index;
          let num_steps = self.computed_steps.len();
@@ -3827,7 +3923,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              AnimationDirection::Normal => {
                  next_keyframe_index = self
                      .computed_steps
-@@ -965,7 +1159,7 @@
+@@ -965,7 +1248,7 @@
          }
  
          // Interpolate a new value for each animating property
@@ -3836,7 +3932,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          for property_index in 0..self.number_of_animating_properties {
              let Some(previous_keyframe) = self.next_relevant_keyframe_for_property_in_direction(
                  property_index,
-@@ -992,7 +1186,7 @@
+@@ -992,7 +1275,7 @@
              let percentage_between_keyframes =
                  (next_keyframe.start_percentage - previous_keyframe.start_percentage).abs();
              let duration_between_keyframes = percentage_between_keyframes * self.duration;
@@ -3845,7 +3941,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  AnimationDirection::Normal => previous_keyframe.start_percentage,
                  AnimationDirection::Reverse => 1. - previous_keyframe.start_percentage,
                  _ => unreachable!(),
-@@ -1187,6 +1381,9 @@
+@@ -1161,6 +1444,22 @@
+         time >= self.start_time + (self.property_animation.duration)
+     }
+ 
++    /// (kweb) The time of this transition as scripts count it, in seconds: from the
++    /// beginning of its delay.
++    pub fn time_for_script(&self, now: f64) -> f64 {
++        let end = self.delay + self.property_animation.duration;
++        match self.state {
++            AnimationState::Finished => end,
++            _ => (now - (self.start_time - self.delay)).min(end),
++        }
++    }
++
++    /// (kweb) `finish()` of the transition's `CSSTransition`: it is found over at
++    /// the next frame.
++    pub fn finish_by_script(&mut self, now: f64) {
++        self.start_time = now - self.property_animation.duration;
++    }
++
+     /// Update the given animation at a given point of progress.
+     pub fn calculate_value(&self, time: f64) -> AnimationValue {
+         let progress = if time < self.start_time {
+@@ -1187,6 +1486,9 @@
      /// Whether or not this ElementAnimationSet has had animations or transitions
      /// which have been added, removed, or had their state changed.
      pub dirty: bool,
@@ -3855,7 +3974,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  }
  
  impl ElementAnimationSet {
-@@ -1241,7 +1438,7 @@
+@@ -1241,7 +1543,7 @@
      /// Whether this `ElementAnimationSet` is empty, which means it doesn't
      /// hold any animations in any state.
      pub fn is_empty(&self) -> bool {
@@ -3864,7 +3983,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      }
  
      /// Whether or not this state needs animation ticks for its transitions
-@@ -1249,7 +1446,7 @@
+@@ -1249,7 +1551,7 @@
      pub fn needs_animation_ticks(&self) -> bool {
          self.animations
              .iter()
@@ -3873,7 +3992,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              || self
                  .transitions
                  .iter()
-@@ -1260,7 +1457,7 @@
+@@ -1260,7 +1562,7 @@
      pub fn running_animation_and_transition_count(&self) -> usize {
          self.animations
              .iter()
@@ -3882,7 +4001,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              .count()
              + self
                  .transitions
-@@ -1296,6 +1493,13 @@
+@@ -1296,6 +1598,13 @@
      {
          for animation in self.animations.iter_mut() {
              if animation.is_cancelled_in_new_style(new_style) {
@@ -3896,7 +4015,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  animation.state = AnimationState::Canceled;
              }
          }
-@@ -1388,6 +1592,19 @@
+@@ -1388,6 +1697,19 @@
          else {
              return;
          };
@@ -3916,7 +4035,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          let timing_function = style.transition_timing_function_mod(index);
          let duration = style.transition_duration_mod(index).seconds() as f64;
-@@ -1807,6 +2024,97 @@
+@@ -1807,6 +2129,99 @@
      properties_that_transition
  }
  
@@ -4000,6 +4119,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +            is_new: true,
 +            from_script: true,
 +            scroll: request.scroll.clone(),
++            canceled_by_script: false,
++            paused_by_script: None,
 +        };
 +        if starting_progress > 0. {
 +            let done = animation.iterate_by(starting_progress);
@@ -4014,7 +4135,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  /// Triggers animations for a given node looking at the animation property
  /// values.
  pub fn maybe_start_animations<E>(
-@@ -1826,7 +2134,16 @@
+@@ -1826,7 +2241,16 @@
          };
  
          debug!("maybe_start_animations: name={}", name);
@@ -4032,7 +4153,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          if duration == 0. {
              continue;
          }
-@@ -1840,7 +2157,11 @@
+@@ -1840,7 +2264,11 @@
          // NB: This delay may be negative, meaning that the animation may be created
          // in a state where we have advanced one or more iterations or even that the
          // animation begins in a finished state.
@@ -4045,7 +4166,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          let iteration_count = style.animation_iteration_count_mod(i);
          let iteration_state = if iteration_count.0.is_infinite() {
-@@ -1864,9 +2185,19 @@
+@@ -1864,9 +2292,19 @@
          let started_at = now + delay;
          let starting_progress = (now - started_at) / duration;
          let state = match style.animation_play_state_mod(i) {
@@ -4067,15 +4188,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          // Determine the set of animating properties. This is not equivalent to the set of changed properties
          // when one changed property overrides another. (For example, "block-size" with writing-mode: initial
-@@ -1907,6 +2238,8 @@
+@@ -1907,6 +2345,10 @@
              current_direction: initial_direction,
              number_of_animating_properties,
              is_new: true,
 +            from_script: false,
 +            scroll,
++            canceled_by_script: false,
++            paused_by_script: None,
          };
  
          // If we started with a negative delay, make sure we iterate the animation if
+@@ -1922,6 +2364,19 @@
+             }
+ 
+             if new_animation.name == existing_animation.name {
++                // (kweb) One that a script cancelled stays as it is; one that a
++                // script paused or had play stays so, whatever the style says.
++                if existing_animation.canceled_by_script {
++                    return;
++                }
++                if let Some(paused) = existing_animation.paused_by_script {
++                    new_animation.paused_by_script = Some(paused);
++                    new_animation.state = if paused {
++                        AnimationState::Paused(starting_progress)
++                    } else {
++                        AnimationState::Pending
++                    };
++                }
+                 existing_animation
+                     .update_from_other(&new_animation, context.current_time_for_animations);
+                 return;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/calc_size.rs b/stylo/servo/calc_size.rs
 --- a/stylo/servo/calc_size.rs
 +++ b/stylo/servo/calc_size.rs

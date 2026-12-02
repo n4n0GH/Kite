@@ -120,16 +120,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['SetSelectorText'],
  },
  
-@@ -262,6 +346,8 @@
+@@ -262,6 +346,9 @@
  'Document': {
      'additionalTraits': ["crate::interfaces::DocumentHelpers"],
      'cx': [
++        'GetAnimations',
 +        'CaretPositionFromPoint',
 +        'StartViewTransition',
          'AdoptNode',
          'Anchors',
          'Append',
-@@ -380,7 +466,7 @@
+@@ -380,7 +467,7 @@
      'cx': ['FromRect', 'FromQuad', 'GetBounds'],
  },
  'DOMRect': {
@@ -138,15 +139,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  'DOMRectReadOnly': {
      'cx': ['FromRect'],
-@@ -396,6 +482,7 @@
+@@ -396,6 +483,8 @@
  
  'Element': {
      'cx': [
++        'GetAnimations',
 +        'ComputedStyleMap',
          'After',
          'Animate',
          'Append',
-@@ -509,6 +596,10 @@
+@@ -509,6 +598,10 @@
      'cx': ['Add', 'Load', 'Ready', 'Clear', 'Size'],
  },
  
@@ -157,7 +159,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'FormData': {
      'cx': ['Append', 'Append_', 'Set', 'Set_'],
  },
-@@ -694,6 +785,7 @@
+@@ -694,6 +787,7 @@
  
  'HTMLElement': {
      'cx': [
@@ -165,7 +167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -730,7 +822,7 @@
+@@ -730,7 +824,7 @@
  },
  
  'HTMLImageElement': {
@@ -174,7 +176,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'HTMLInputElement': {
-@@ -897,7 +989,29 @@
+@@ -897,7 +991,29 @@
  },
  
  'KeyframeEffect': {
@@ -205,7 +207,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -915,7 +1029,7 @@
+@@ -915,7 +1031,7 @@
  },
  
  'MathMLElement': {
@@ -214,7 +216,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaDevices': {
-@@ -935,6 +1049,10 @@
+@@ -935,6 +1051,10 @@
      'cx': ['GetMetadata'],
  },
  
@@ -225,7 +227,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -989,7 +1107,40 @@
+@@ -989,7 +1109,40 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -266,7 +268,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1071,6 +1222,10 @@
+@@ -1071,6 +1224,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -277,7 +279,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1204,8 +1359,12 @@
+@@ -1204,8 +1361,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -291,7 +293,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1472,6 +1631,7 @@
+@@ -1472,6 +1633,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -504,6 +506,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +dictionary ContentVisibilityAutoStateChangeEventInit : EventInit {
 +  boolean skipped = false;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSAnimation.webidl b/servo-script-bindings/webidls/CSSAnimation.webidl
+--- a/servo-script-bindings/webidls/CSSAnimation.webidl
++++ b/servo-script-bindings/webidls/CSSAnimation.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://drafts.csswg.org/css-animations-2/#the-CSSAnimation-interface
++[Exposed=Window, Pref="dom_web_animations_enabled"]
++interface CSSAnimation : Animation {
++  readonly attribute CSSOMString animationName;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSContainerRule.webidl b/servo-script-bindings/webidls/CSSContainerRule.webidl
 --- a/servo-script-bindings/webidls/CSSContainerRule.webidl
@@ -1159,6 +1174,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    readonly attribute boolean is2D;
 +    [Throws] DOMMatrix toMatrix();
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSTransition.webidl b/servo-script-bindings/webidls/CSSTransition.webidl
+--- a/servo-script-bindings/webidls/CSSTransition.webidl
++++ b/servo-script-bindings/webidls/CSSTransition.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://drafts.csswg.org/css-transitions-2/#the-CSSTransition-interface
++[Exposed=Window, Pref="dom_web_animations_enabled"]
++interface CSSTransition : Animation {
++  readonly attribute CSSOMString transitionProperty;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSTranslate.webidl b/servo-script-bindings/webidls/CSSTranslate.webidl
 --- a/servo-script-bindings/webidls/CSSTranslate.webidl

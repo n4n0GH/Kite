@@ -238,6 +238,11 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - `if()` in values (`if1.html`): one of several values by conditions on the media
   (`media()`), on what is read (`supports()`) and on the element's custom properties
   (`style()`), in any property and in custom properties.
+- Animations and transitions of a style sheet as objects (`cssanim1.html`):
+  `element.getAnimations()` and `document.getAnimations()` list them as
+  `CSSAnimation` and `CSSTransition`, so that a script can wait for them
+  (`await Promise.all(el.getAnimations().map(a => a.finished))`), cancel them, put
+  them at their end, or pause and play an animation.
 - Filters of SVG (`svgfilter1.html` with `kwebt/svgfilter.py`): `filter: url(#id)`
   and `backdrop-filter: url(#id)` draw a box through a `<filter>` element of the
   document: blurs, offsets, floods, colour matrices, blends, composites, merges,
@@ -580,7 +585,7 @@ kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 wit
 |---|---|---|---|
 | [css3test.com](https://css3test.com) | Whether a property, value, selector or at-rule is *read*, for 1,262 features of 140 specifications of the W3C's CSS working group, drafts no browser has among them. Nothing about whether it is drawn right | 48 % (47 % before that day's work) | — |
 | The HTML standard's own interface test, `html/dom/idlharness` of the Web Platform Tests (the test suite kept with the WHATWG's and W3C's standards) | Whether every interface, property and method the HTML standard defines is there, of the right kind: 6,154 checks | 5,339 (87 %); before that day's work 5,056 (82 %) | Servo's nightly as published on wpt.fyi: 5,287 (86 %). Chrome 158: 5,885 (96 %) |
-| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 68 % (1,113 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
+| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 68 % (1,115 of 1,632 features) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633) |
 | [html5test.com](https://html5test.com) | 555 points for a list of features drawn up until 2016, standards of then and proposals that have since been dropped among them (HTML imports, `registerElement`, Web SQL, the application cache) | 395 | Not kept up: not a measure of today's standard |
 
 The whole of the Web Platform Tests was not run on kweb. What wpt.fyi publishes for
@@ -657,13 +662,14 @@ scrolling features, hyphenation, the snap events, `accent-color`, the shapes of 
 small properties, `reading-flow`, the highlight API, `resize`, local backgrounds,
 `object-view-box`, the one-way values of `touch-action`, `@function`, `field-sizing`,
 motion along shapes of SVG, `calc-size()`, `interpolate-size`, groups within groups
-in view transitions and filters of SVG on 2026-12-02 it passes 917; 23 are left that
-Chromium has. What was added
+in view transitions, filters of SVG and the objects of animations of the style on
+2026-12-02 it passes 919; 21 are left that Chromium has. What was added
 (`crates/kweb/servo-patches/README.md` has each with its files):
 
 | | What | Left out |
 |---|---|---|
-| Web Animations | `element.animate()` animates (it was there and did nothing), with `play()`, `pause()`, `reverse()`, `finish()`, `cancel()`, `currentTime`, `playbackRate`, `finished`, `onfinish`; `getAnimations()` | `commitStyles()`; an effect's own `easing`; `getAnimations()` does not list CSS animations |
+| Web Animations | `element.animate()` animates (it was there and did nothing), with `play()`, `pause()`, `reverse()`, `finish()`, `cancel()`, `currentTime`, `playbackRate`, `finished`, `onfinish`; `getAnimations()` | An effect's own `easing` |
+| Animations of the style as objects | `CSSAnimation` and `CSSTransition`: `getAnimations()` lists the animations and transitions that a style sheet runs, with `animationName` or `transitionProperty`, `playState`, `currentTime`, `startTime`, `effect.target` and its timing, `finished`, `finish` and `cancel` events, `cancel()` and `finish()`, and for an animation `pause()` and `play()` | The times are read and not set (`currentTime`, `startTime`, `playbackRate`, `reverse()`); a transition is not paused; `effect.getKeyframes()` is empty; those of pseudo-elements are not listed. A `CSSAnimation` that a script cancelled stays so until its name leaves the element's style |
 | Scroll snap | `scroll-snap-type`, `-align`, `-stop`, `scroll-margin`, `scroll-padding`: scrolls by scripts, the wheel and the keyboard come to rest at snap positions | Snapping again when content changes; vertical writing modes |
 | Smooth scrolling | `scroll-behavior: smooth` and `behavior: "smooth"`, switched by Kite's "Smooth scrolling" | Scroll promises |
 | Containment | `contain`, `content-visibility`, `contain-intrinsic-size`; query containers have their own formatting context | `content-visibility: auto` skips nothing (it may); overflow of a box with layout containment |
@@ -707,14 +713,12 @@ Chromium has. What was added
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
 | No effect here | The properties of print (`break-*`, `print-color-adjust`), `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
 
-The 23 that are left, by what they would take:
+The 21 that are left, by what they would take:
 
 - **Whole features, each a piece of work of its own:** view transitions between
   documents (2), subgrid (2).
 - **Need glyphs of coloured layers, which the renderer here draws in one colour:**
   `font-palette`, `palette-mix()`, `@font-palette-values` and its rule object (4).
-- **New in the style engine's own ground:** `CSSAnimation` and `CSSTransition` as
-  objects (2).
 - **Need the renderer:** `background-clip: text`.
 - **Need drawing or controls that are not there:** `initial-letter`, text
   that runs sideways, the trimming of East Asian punctuation

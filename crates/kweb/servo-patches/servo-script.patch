@@ -36,10 +36,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  iteration_start: Default::default(),
                  iteration_duration: IterationDurationOrAuto::Auto,
                  playback_direction: PlaybackDirection::Normal,
-@@ -90,6 +109,46 @@
+@@ -90,6 +109,58 @@
          &self.window
      }
  
++    /// (kweb) The timing of an animation of the style, which no script gave: for the
++    /// effect of a `CSSAnimation` or `CSSTransition`.
++    pub(crate) fn set_timing_directly(&self, timing: &Timing) {
++        let mut specified = self.specified_timing_properties.borrow_mut();
++        specified.start_delay = Finite::wrap(timing.delay);
++        specified.end_delay = Finite::wrap(timing.end_delay);
++        specified.iteration_duration = IterationDurationOrAuto::Duration(timing.duration);
++        specified.iteration_count = timing.iterations;
++        specified.playback_direction = timing.direction;
++        specified.fill_mode = timing.fill;
++    }
++
 +    /// (kweb) The timing an [`Animation`] plays this effect by, times in milliseconds.
 +    pub(crate) fn timing(&self) -> Timing {
 +        let specified = self.specified_timing_properties.borrow();
@@ -196,7 +208,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/animation.rs b/servo-script/dom/animations/animation.rs
 --- a/servo-script/dom/animations/animation.rs
 +++ b/servo-script/dom/animations/animation.rs
-@@ -2,40 +2,123 @@
+@@ -2,41 +2,315 @@
   * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
@@ -259,7 +271,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use crate::dom::event::Event;
  use crate::dom::eventtarget::EventTarget;
  use crate::dom::globalscope::GlobalScope;
-+use crate::dom::node::{Node, NodeDamage};
++use crate::dom::node::{Node, NodeDamage, NodeTraits};
 +use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
  use crate::dom::types::AnimationTimeline;
  use crate::dom::window::Window;
@@ -299,11 +311,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    persisted: Cell<bool>,
 +    ready: DomRefCell<TracedPromise>,
 +    finished: DomRefCell<TracedPromise>,
++    /// (kweb) For an animation of the style (a `CSSAnimation` or `CSSTransition`):
++    /// the element it is on, and which of its animations or transitions it is. Such
++    /// an animation is the style engine's own; this object looks at it and tells it
++    /// what scripts ask (see the methods below).
++    css_target: MutNullableDom<crate::dom::element::Element>,
++    #[no_trace]
++    #[ignore_malloc_size_of = "small"]
++    css: DomRefCell<Option<CssSource>>,
++    /// (kweb) A script cancelled the animation of the style that this is the object
++    /// of: it is idle from then on.
++    css_canceled_by_script: Cell<bool>,
++}
++
++/// (kweb) Which animation of an element's style an object stands for.
++#[derive(Clone, Debug, PartialEq)]
++pub(crate) enum CssSource {
++    /// An animation of `animation-name`, by its name.
++    Animation(Atom),
++    /// A transition, by its property as it is written.
++    Transition(String),
++}
++
++/// (kweb) What an animation of the style is doing, as the style engine has it.
++struct CssState {
++    play_state: AnimationPlayState,
++    /// Its time in milliseconds, from the beginning of its delay.
++    time: f64,
  }
  
  impl Animation {
 -    pub(crate) fn new_inherited() -> Self {
-+    fn new_inherited(ready: &RootedPromise, finished: &RootedPromise) -> Self {
++    pub(crate) fn new_inherited(ready: &RootedPromise, finished: &RootedPromise) -> Self {
 +        use std::sync::atomic::{AtomicU64, Ordering};
 +        static NEXT: AtomicU64 = AtomicU64::new(1);
          Self {
@@ -322,10 +361,175 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            persisted: Cell::new(false),
 +            ready: DomRefCell::new(ready.to_traced()),
 +            finished: DomRefCell::new(finished.to_traced()),
++            css_target: Default::default(),
++            css: Default::default(),
++            css_canceled_by_script: Cell::new(false),
++        }
++    }
++
++    /// (kweb) See the field.
++    pub(crate) fn is_css_canceled_by_script(&self) -> bool {
++        self.css_canceled_by_script.get()
++    }
++
++    /// (kweb) Makes this the object of an animation of the style, with an effect that
++    /// says what it is on and how long it takes.
++    pub(crate) fn become_css(
++        &self,
++        cx: &mut JSContext,
++        target: &crate::dom::element::Element,
++        source: CssSource,
++        timing: &crate::dom::animationeffect::Timing,
++    ) {
++        let window = self.global();
++        let window = window.as_window();
++        let effect = KeyframeEffect::new_for_css(cx, window, target, timing);
++        self.associated_effect.set(Some(effect.upcast()));
++        self.timeline
++            .set(Some(window.Document().Timeline().upcast()));
++        self.css_target.set(Some(target));
++        *self.css.borrow_mut() = Some(source);
++    }
++
++    /// (kweb) The element and the animation of its style that this is the object of.
++    pub(crate) fn css_source(&self) -> Option<(DomRoot<crate::dom::element::Element>, CssSource)> {
++        let source = self.css.borrow().clone()?;
++        Some((self.css_target.get()?, source))
++    }
++
++    /// (kweb) The style engine's animation or transition that this is the object of,
++    /// to look at or to change. `None` if it is no more.
++    fn with_css<R>(
++        &self,
++        animation: impl FnOnce(&mut style::animation::Animation, f64) -> R,
++        transition: impl FnOnce(&mut style::animation::Transition, f64) -> R,
++    ) -> Option<R> {
++        let (target, source) = self.css_source()?;
++        let document = target.owner_document();
++        let now = document.fresh_animation_timeline_value();
++        let sets = document.animation_manager().sets();
++        let mut sets = sets.sets.write();
++        let key = AnimationSetKey::new_for_non_pseudo(target.upcast::<Node>().to_opaque());
++        let set = sets.get_mut(&key)?;
++        match source {
++            CssSource::Animation(name) => set
++                .animations
++                .iter_mut()
++                .find(|other| {
++                    !other.from_script &&
++                        other.name == name &&
++                        other.state != AnimationState::Canceled
++                })
++                .map(|found| animation(found, now)),
++            CssSource::Transition(property) => set
++                .transitions
++                .iter_mut()
++                .rev()
++                .find(|other| {
++                    other.property_animation.property_id().name() == property &&
++                        other.state != AnimationState::Canceled
++                })
++                .map(|found| transition(found, now)),
++        }
++    }
++
++    /// (kweb) What the animation of the style that this is the object of is doing.
++    /// `None` if this is no such object, or the animation is no more or was cancelled.
++    fn css_state(&self) -> Option<CssState> {
++        self.css.borrow().as_ref()?;
++        if self.css_canceled_by_script.get() {
++            return None;
++        }
++        let state = self.css_state_in_the_style_engine();
++        // One that came to its end, and that the style engine has let go since (it
++        // keeps what is over only while it still shows), is over and at its end.
++        if state.is_none() && self.finish_told.get() {
++            return Some(CssState {
++                play_state: AnimationPlayState::Finished,
++                time: self.effect_end(),
++            });
          }
++        state
++    }
++
++    fn css_state_in_the_style_engine(&self) -> Option<CssState> {
++        self.with_css(
++            |animation, now| {
++                if animation.canceled_by_script {
++                    return None;
++                }
++                let play_state = match animation.state {
++                    AnimationState::Paused(_) => AnimationPlayState::Paused,
++                    AnimationState::Finished => AnimationPlayState::Finished,
++                    _ if animation.has_ended(now) => AnimationPlayState::Finished,
++                    _ => AnimationPlayState::Running,
++                };
++                Some(CssState {
++                    play_state,
++                    time: animation.time_for_script(now) * 1000.0,
++                })
++            },
++            |transition, now| {
++                let play_state = match transition.state {
++                    AnimationState::Finished => AnimationPlayState::Finished,
++                    _ if transition.has_ended(now) => AnimationPlayState::Finished,
++                    _ => AnimationPlayState::Running,
++                };
++                Some(CssState {
++                    play_state,
++                    time: transition.time_for_script(now) * 1000.0,
++                })
++            },
++        )
++        .flatten()
++    }
++
++    /// (kweb) The element of an animation of the style is styled anew, so that what
++    /// was changed of the animation shows.
++    fn css_changed(&self, cx: &mut JSContext) {
++        if let Some((target, _)) = self.css_source() {
++            let document = target.owner_document();
++            {
++                let sets = document.animation_manager().sets();
++                let mut sets = sets.sets.write();
++                let key =
++                    AnimationSetKey::new_for_non_pseudo(target.upcast::<Node>().to_opaque());
++                if let Some(set) = sets.get_mut(&key) {
++                    set.dirty = true;
++                }
++            }
++            target.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Style);
++        }
++    }
++
++    /// (kweb) The animation of the style that this is the object of has come to its
++    /// end: `finished` is settled and `finish` fired, once for each run.
++    pub(crate) fn css_finished(&self, cx: &mut JSContext) {
++        if self.finish_told.replace(true) {
++            return;
++        }
++        self.finished.borrow().resolve_native(cx, self);
++        self.fire(cx, atom!("finish"));
++    }
++
++    /// (kweb) The animation of the style that this is the object of was cancelled, by
++    /// the style or by a script.
++    pub(crate) fn css_canceled(&self, cx: &mut JSContext) {
++        {
++            let finished = self.finished.borrow().root(cx);
++            if finished.is_pending() {
++                finished.set_promise_is_handled(cx);
++                finished.reject_error(cx, Error::Abort(None));
++            }
++        }
++        let promise = Promise::new(cx, &self.global());
++        *self.finished.borrow_mut() = promise.to_traced();
++        self.finish_told.set(false);
++        self.fire(cx, atom!("cancel"));
      }
  
-@@ -44,13 +127,23 @@
+     fn new_with_proto(
+@@ -44,13 +318,23 @@
          global: &GlobalScope,
          proto: Option<HandleObject>,
      ) -> DomRoot<Self> {
@@ -350,7 +554,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#animation-set-the-timeline-of-an-animation>
      fn set_the_timeline(&self, timeline: Option<&AnimationTimeline>) {
          // FIXME: Implement this fully
-@@ -62,6 +155,349 @@
+@@ -62,6 +346,356 @@
          // FIXME: Implement this fully
          self.associated_effect.set(effect);
      }
@@ -452,6 +656,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +
 +    pub(crate) fn target(&self) -> Option<DomRoot<crate::dom::element::Element>> {
++        if let Some(target) = self.css_target.get() {
++            return Some(target);
++        }
 +        self.associated_effect
 +            .get()?
 +            .downcast::<KeyframeEffect>()?
@@ -569,11 +776,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    fn fire(&self, cx: &mut JSContext, name: Atom) {
 +        let window = self.global();
++        let time = match self.css.borrow().is_some() {
++            true => self.css_state().map(|state| state.time),
++            false => self.current_time(),
++        };
 +        let event = AnimationPlaybackEvent::new(
 +            cx,
 +            window.as_window(),
 +            name,
-+            self.current_time(),
++            time,
 +            Some(self.now()),
 +        );
 +        event.upcast::<Event>().fire(cx, self.upcast());
@@ -700,7 +911,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl AnimationMethods<crate::DomTypeHolder> for Animation {
-@@ -69,12 +505,12 @@
+@@ -69,12 +703,12 @@
      fn Constructor(
          cx: &mut JSContext,
          window: &Window,
@@ -715,7 +926,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Run the procedure to set the timeline of an animation on animation passing timeline
          // as the new timeline; or, if the timeline argument is missing, passing the default document
-@@ -94,16 +530,29 @@
+@@ -94,16 +728,33 @@
          animation
      }
  
@@ -737,6 +948,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animation-effect>
 -    fn SetEffect(&self, effect: Option<&AnimationEffect>) {
 +    fn SetEffect(&self, cx: &mut JSContext, effect: Option<&AnimationEffect>) {
++        // (kweb) An animation of the style keeps the effect that the style gives it.
++        if self.css.borrow().is_some() {
++            return;
++        }
          // > Setting this attribute updates the object’s associated effect using
          // > the procedure to set the associated effect of an animation.
          self.set_the_associated_effect(effect);
@@ -746,12 +961,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/web-animations-1/#dom-animation-animation-effect-timeline-timeline>
-@@ -112,9 +561,280 @@
+@@ -112,9 +763,388 @@
      }
  
      /// <https://drafts.csswg.org/web-animations-1/#dom-animation-animation-effect-timeline-timeline>
 -    fn SetTimeline(&self, timeline: Option<&AnimationTimeline>) {
 +    fn SetTimeline(&self, cx: &mut JSContext, timeline: Option<&AnimationTimeline>) {
++        if self.css.borrow().is_some() {
++            return;
++        }
          // > Setting this attribute updates the object’s timeline using the procedure
          // > to set the timeline of an animation.
          self.set_the_timeline(timeline);
@@ -764,11 +982,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-starttime>
 +    fn GetStartTime(&self) -> Option<Finite<f64>> {
++        // (kweb) Of an animation of the style: when its time was nothing, while it
++        // runs.
++        if self.css.borrow().is_some() {
++            let state = self.css_state()?;
++            return match state.play_state {
++                AnimationPlayState::Running => Finite::new(self.now() - state.time),
++                _ => None,
++            };
++        }
 +        self.start_time.get().and_then(Finite::new)
 +    }
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-starttime>
 +    fn SetStartTime(&self, cx: &mut JSContext, start_time: Option<Finite<f64>>) {
++        // (kweb) The times of an animation of the style are the style engine's.
++        if self.css.borrow().is_some() {
++            return;
++        }
 +        let time = self.current_time();
 +        self.start_time.set(start_time.map(|time| *time));
 +        match self.start_time.get() {
@@ -789,6 +1020,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (kweb) Milliseconds; for an animation that a scroll moves, how far the scroll
 +    /// is through its range as a percentage.
 +    fn GetCurrentTime(&self, cx: &mut JSContext) -> Option<DoubleOrCSSNumericValue> {
++        if self.css.borrow().is_some() {
++            return self
++                .css_state()
++                .and_then(|state| Finite::new(state.time))
++                .map(DoubleOrCSSNumericValue::Double);
++        }
 +        if self.scroll_timeline().is_some() {
 +            self.current_time()?;
 +            let (progress, _) = self.scroll_position(cx)?;
@@ -808,6 +1045,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        cx: &mut JSContext,
 +        time: Option<DoubleOrCSSNumericValue>,
 +    ) -> ErrorResult {
++        // (kweb) The time of an animation of the style is read, not set.
++        if self.css.borrow().is_some() {
++            return Err(Error::NotSupported(Some(
++                "The time of an animation of a style sheet cannot be set".into(),
++            )));
++        }
 +        let time = match time {
 +            Some(DoubleOrCSSNumericValue::Double(time)) => Some(*time),
 +            // (kweb) A time as an object: milliseconds or seconds are taken; a
@@ -851,11 +1094,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-playbackrate>
 +    fn SetPlaybackRate(&self, cx: &mut JSContext, rate: Finite<f64>) {
++        // (kweb) An animation of the style goes at the style engine's one pace.
++        if self.css.borrow().is_some() {
++            return;
++        }
 +        self.UpdatePlaybackRate(cx, rate);
 +    }
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-updateplaybackrate>
 +    fn UpdatePlaybackRate(&self, cx: &mut JSContext, rate: Finite<f64>) {
++        if self.css.borrow().is_some() {
++            return;
++        }
 +        let rate = *rate;
 +        // The animation stays where it is and goes on from there at the new rate.
 +        let time = self.current_time();
@@ -873,8 +1123,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-playstate>
 +    fn PlayState(&self) -> AnimationPlayState {
++        if self.css.borrow().is_some() {
++            return self
++                .css_state()
++                .map_or(AnimationPlayState::Idle, |state| state.play_state);
++        }
 +        self.play_state()
-     }
++    }
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-replacestate>
 +    fn ReplaceState(&self) -> AnimationReplaceState {
@@ -902,6 +1157,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-cancel>
 +    fn Cancel(&self, cx: &mut JSContext) {
++        // (kweb) An animation of the style: it shows nothing more, and does not begin
++        // again while its name stays in the style; a transition is given up, and its
++        // property is at its end at once. The element has its `animationcancel` or
++        // `transitioncancel`, and this object its `cancel`, when the style engine has
++        // seen to it (`AnimationManager::tell_css_objects`).
++        if self.css.borrow().is_some() {
++            if self.css_state_in_the_style_engine().is_none() ||
++                self.css_canceled_by_script.replace(true)
++            {
++                return;
++            }
++            // (A transition is made one that is over: with one that is given up, the
++            // style engine would begin another from where the property is now.)
++            self.with_css(
++                |animation, _| animation.cancel_by_script(),
++                |transition, _| transition.state = AnimationState::Finished,
++            );
++            if let Some((target, source)) = self.css_source() {
++                target
++                    .owner_document()
++                    .animation_manager()
++                    .note_css_canceled_by_script(target.upcast(), &source);
++            }
++            self.css_canceled(cx);
++            self.css_changed(cx);
++            return;
++        }
 +        if self.current_time().is_some() {
 +            // > Reject the current finished promise with a DOMException named "AbortError".
 +            // > Set the [[PromiseIsHandled]] internal slot of the current finished promise to true.
@@ -925,6 +1207,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-finish>
 +    fn Finish(&self, cx: &mut JSContext) -> ErrorResult {
++        // (kweb) An animation of the style is put at its end; the style engine finds
++        // it over with the next frame, and tells the element and this object.
++        if self.css.borrow().is_some() {
++            let done = self.with_css(
++                |animation, now| animation.finish_by_script(now),
++                |transition, now| {
++                    transition.finish_by_script(now);
++                    Ok(())
++                },
++            );
++            return match done {
++                Some(Ok(())) => {
++                    self.css_changed(cx);
++                    Ok(())
++                },
++                // (One that goes on for ever, or is no more.)
++                _ => Err(Error::InvalidState(None)),
++            };
++        }
 +        let rate = self.playback_rate.get();
 +        let end = self.effect_end();
 +        // > If the effective playback rate is zero, or if it is greater than zero and the
@@ -943,11 +1244,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-play>
 +    fn Play(&self, cx: &mut JSContext) {
++        // (kweb) An animation of the style goes on, or begins again if it was over. (A
++        // transition is not held and not begun again.)
++        if self.css.borrow().is_some() {
++            let was_over = self
++                .css_state()
++                .is_some_and(|state| state.play_state == AnimationPlayState::Finished);
++            self.with_css(|animation, now| animation.play_by_script(now), |_, _| ());
++            if was_over && matches!(self.css_source(), Some((_, CssSource::Animation(_)))) {
++                self.renew_finished(cx);
++            }
++            self.css_changed(cx);
++            return;
++        }
 +        self.play(cx);
 +    }
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-pause>
 +    fn Pause(&self, cx: &mut JSContext) {
++        if self.css.borrow().is_some() {
++            self.with_css(|animation, now| animation.pause_by_script(now), |_, _| ());
++            self.css_changed(cx);
++            return;
++        }
 +        if self.paused.get() {
 +            return;
 +        }
@@ -960,6 +1279,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-reverse>
 +    fn Reverse(&self, cx: &mut JSContext) {
++        // (kweb) Not for an animation of the style.
++        if self.css.borrow().is_some() {
++            return;
++        }
 +        let time = self.current_time();
 +        self.playback_rate.set(-self.playback_rate.get());
 +        if let (Some(time), None) = (time, self.hold_time.get()) {
@@ -971,7 +1294,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-persist>
 +    fn Persist(&self) {
 +        self.persisted.set(true);
-+    }
+     }
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-commitstyles>
 +    ///
@@ -1081,6 +1404,143 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        )))
      }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/cssanimation.rs b/servo-script/dom/animations/cssanimation.rs
+--- a/servo-script/dom/animations/cssanimation.rs
++++ b/servo-script/dom/animations/cssanimation.rs
+@@ -0,0 +1,67 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `CSSAnimation`: an animation that an element's `animation-name` runs, as
++//! scripts see it (`element.getAnimations()`).
++//! <https://drafts.csswg.org/css-animations-2/#the-CSSAnimation-interface>
++//!
++//! The animation is the style engine's. This object looks at it for what scripts
++//! read (`playState`, `currentTime`, `finished`), and tells the style engine what
++//! they ask for (`pause()`, `play()`, `cancel()`, `finish()`): see `Animation`'s
++//! methods. Not done: setting `currentTime`, `startTime` or `playbackRate`,
++//! `reverse()`, and the keyframes of its effect (`getKeyframes()` is empty).
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::inheritance::Castable;
++use script_bindings::reflector::reflect_dom_object;
++use script_bindings::root::DomRoot;
++use stylo_atoms::Atom;
++
++use crate::dom::animationeffect::Timing;
++use crate::dom::animations::animation::{Animation, CssSource};
++use crate::dom::bindings::codegen::Bindings::CSSAnimationBinding::CSSAnimationMethods;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::element::Element;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::promise::Promise;
++
++#[dom_struct]
++pub(crate) struct CSSAnimation {
++    animation: Animation,
++    #[no_trace]
++    name: Atom,
++}
++
++impl CSSAnimation {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        target: &Element,
++        name: Atom,
++        timing: &Timing,
++    ) -> DomRoot<Self> {
++        let ready = Promise::new(cx, global);
++        let finished = Promise::new(cx, global);
++        let object = reflect_dom_object(
++            cx,
++            Box::new(Self {
++                animation: Animation::new_inherited(&ready, &finished),
++                name: name.clone(),
++            }),
++            global,
++        );
++        let animation = object.upcast::<Animation>();
++        animation.become_css(cx, target, CssSource::Animation(name), timing);
++        ready.resolve_native(cx, animation);
++        object
++    }
++}
++
++impl CSSAnimationMethods<crate::DomTypeHolder> for CSSAnimation {
++    /// <https://drafts.csswg.org/css-animations-2/#dom-cssanimation-animationname>
++    fn AnimationName(&self) -> DOMString {
++        DOMString::from(&*self.name)
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/csstransition.rs b/servo-script/dom/animations/csstransition.rs
+--- a/servo-script/dom/animations/csstransition.rs
++++ b/servo-script/dom/animations/csstransition.rs
+@@ -0,0 +1,62 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `CSSTransition`: a transition of one of an element's properties, as
++//! scripts see it (`element.getAnimations()`).
++//! <https://drafts.csswg.org/css-transitions-2/#the-CSSTransition-interface>
++//!
++//! As `CSSAnimation`: the transition is the style engine's, and this object looks
++//! at it and can cancel it or put it at its end. It is not paused and not reversed.
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::inheritance::Castable;
++use script_bindings::reflector::reflect_dom_object;
++use script_bindings::root::DomRoot;
++
++use crate::dom::animationeffect::Timing;
++use crate::dom::animations::animation::{Animation, CssSource};
++use crate::dom::bindings::codegen::Bindings::CSSTransitionBinding::CSSTransitionMethods;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::element::Element;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::promise::Promise;
++
++#[dom_struct]
++pub(crate) struct CSSTransition {
++    animation: Animation,
++    property: String,
++}
++
++impl CSSTransition {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        target: &Element,
++        property: String,
++        timing: &Timing,
++    ) -> DomRoot<Self> {
++        let ready = Promise::new(cx, global);
++        let finished = Promise::new(cx, global);
++        let object = reflect_dom_object(
++            cx,
++            Box::new(Self {
++                animation: Animation::new_inherited(&ready, &finished),
++                property: property.clone(),
++            }),
++            global,
++        );
++        let animation = object.upcast::<Animation>();
++        animation.become_css(cx, target, CssSource::Transition(property), timing);
++        ready.resolve_native(cx, animation);
++        object
++    }
++}
++
++impl CSSTransitionMethods<crate::DomTypeHolder> for CSSTransition {
++    /// <https://drafts.csswg.org/css-transitions-2/#dom-csstransition-transitionproperty>
++    fn TransitionProperty(&self) -> DOMString {
++        DOMString::from(&*self.property)
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/keyframeeffect.rs b/servo-script/dom/animations/keyframeeffect.rs
 --- a/servo-script/dom/animations/keyframeeffect.rs
 +++ b/servo-script/dom/animations/keyframeeffect.rs
@@ -1143,7 +1603,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -102,7 +122,7 @@
+@@ -92,6 +112,21 @@
+     pub(crate) fn new(cx: &mut JSContext, window: &Window) -> DomRoot<Self> {
+         Self::new_with_proto(cx, window, None)
+     }
++
++    /// (kweb) The effect of an animation of the style (`CSSAnimation`,
++    /// `CSSTransition`): its target and its timing. Its keyframes are the style
++    /// engine's and are not listed here.
++    pub(crate) fn new_for_css(
++        cx: &mut JSContext,
++        window: &Window,
++        target: &Element,
++        timing: &crate::dom::animationeffect::Timing,
++    ) -> DomRoot<Self> {
++        let effect = Self::new(cx, window);
++        effect.target_element.set(Some(target));
++        effect.upcast::<AnimationEffect>().set_timing_directly(timing);
++        effect
++    }
+ }
+ 
+ impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
+@@ -102,7 +137,7 @@
          _: Option<HandleObject>,
          target: Option<&Element>,
          keyframes: *mut JSObject,
@@ -1152,7 +1634,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) -> DomRoot<KeyframeEffect> {
          // Step 1. Create a new KeyframeEffect object, effect.
          let effect = KeyframeEffect::new(cx, window);
-@@ -110,8 +130,14 @@
+@@ -110,8 +145,14 @@
          // Step 2. Set the target element of effect to target.
          effect.target_element.set(target);
  
@@ -1168,7 +1650,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // TODO: Step 4. Let timing input be the result corresponding to the first matching
          // condition below:
-@@ -127,6 +153,17 @@
+@@ -127,6 +168,17 @@
          //  KeyframeEffect interface is applied. If the setter requires an exception to be thrown for the value
          //  specified by options, this procedure must throw the same exception and abort all further steps.
  
@@ -1186,7 +1668,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 7. Initialize the set of keyframes by performing the procedure defined for setKeyframes()
          // passing keyframes as the input.
          effect.SetKeyframes(cx, keyframes);
-@@ -236,6 +273,36 @@
+@@ -236,6 +288,36 @@
          Ok(())
      }
  
@@ -1223,7 +1705,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-setkeyframes>
      fn SetKeyframes(&self, cx: &mut JSContext, keyframes: *mut JSObject) {
          // > This effect’s set of keyframes is replaced with the result of performing the procedure to
-@@ -249,6 +316,122 @@
+@@ -249,6 +331,122 @@
      }
  }
  
@@ -1346,7 +1828,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  /// <https://drafts.csswg.org/web-animations-1/#process-a-keyframes-argument>
  fn process_a_keyframes_argument(
      cx: &mut JSContext,
-@@ -293,14 +476,148 @@
+@@ -293,14 +491,148 @@
      match result {
          Ok(()) => Ok(keyframes),
          Err(ForOfIterationFailure::ValueIsNotIterable) => {
@@ -1500,12 +1982,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/mod.rs b/servo-script/dom/animations/mod.rs
 --- a/servo-script/dom/animations/mod.rs
 +++ b/servo-script/dom/animations/mod.rs
-@@ -4,6 +4,10 @@
+@@ -4,6 +4,12 @@
  
  pub(crate) mod animation;
  pub(crate) mod animationeffect;
 +pub(crate) mod animationplaybackevent;
  pub(crate) mod animationtimeline;
++pub(crate) mod cssanimation;
++pub(crate) mod csstransition;
  pub(crate) mod documenttimeline;
  pub(crate) mod keyframeeffect;
 +pub(crate) mod scroll_driven;
@@ -9349,11 +9833,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::bindings::codegen::Bindings::TransitionEventBinding::TransitionEventInit;
  use crate::dom::bindings::inheritance::Castable;
  use crate::dom::bindings::num::Finite;
-+use crate::dom::animations::animation::Animation as ScriptAnimation;
++use crate::dom::animations::animation::{Animation as ScriptAnimation, CssSource};
  use crate::dom::bindings::root::{Dom, DomRoot};
  use crate::dom::bindings::str::DOMString;
  use crate::dom::bindings::trace::NoTrace;
-@@ -83,6 +85,10 @@
+@@ -83,6 +85,21 @@
      /// The [`TimerId`] of the currently scheduled animated image update callback.
      #[no_trace]
      image_callback_timer_id: Cell<Option<TimerId>>,
@@ -9361,14 +9845,252 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (kweb) The animations scripts made (`element.animate()`) that are running, are
 +    /// yet to, or whose effect still shows: what `getAnimations()` answers with.
 +    script_animations: DomRefCell<Vec<Dom<ScriptAnimation>>>,
++
++    /// (kweb) The objects that scripts were given for animations and transitions of
++    /// the style (`CSSAnimation`, `CSSTransition`), for as long as the style engine
++    /// has those: each such animation has the one object.
++    css_objects: DomRefCell<Vec<Dom<ScriptAnimation>>>,
++
++    /// (kweb) The animations and transitions of the style that came to their end, or
++    /// were cancelled (the flag), since their objects were last told.
++    #[no_trace]
++    #[ignore_malloc_size_of = "small"]
++    css_ended: DomRefCell<Vec<(OpaqueNode, CssSource, bool)>>,
  }
  
  impl AnimationManager {
-@@ -96,9 +102,97 @@
+@@ -96,7 +113,322 @@
              pending_events: Default::default(),
              timeline_value_at_last_dirty: Cell::new(0.0),
              image_callback_timer_id: Default::default(),
 +            script_animations: Default::default(),
++            css_objects: Default::default(),
++            css_ended: Default::default(),
++        }
++    }
++
++    /// (kweb) <https://drafts.csswg.org/web-animations-1/#dom-animatable-getanimations>:
++    /// the animations and transitions of the style that are running, are yet to, or
++    /// whose effect still shows, as objects: the transitions first, then the
++    /// animations. (Of elements; those of pseudo-elements are not listed.)
++    pub(crate) fn css_animations(
++        &self,
++        cx: &mut js::context::JSContext,
++        window: &Window,
++    ) -> Vec<DomRoot<ScriptAnimation>> {
++        use style::properties::longhands::animation_direction::computed_value::single_value::T as Direction;
++        use style::properties::longhands::animation_fill_mode::computed_value::single_value::T as Fill;
++
++        use crate::dom::animationeffect::Timing;
++        use crate::dom::animations::cssanimation::CSSAnimation;
++        use crate::dom::animations::csstransition::CSSTransition;
++        use crate::dom::bindings::codegen::Bindings::AnimationEffectBinding::{
++            FillMode, PlaybackDirection,
++        };
++
++        // What the style engine has, and what of it counts.
++        let mut there: Vec<(OpaqueNode, CssSource)> = vec![];
++        let mut relevant: Vec<(OpaqueNode, CssSource, Timing)> = vec![];
++        {
++            let sets = self.sets.sets.read();
++            for (key, set) in sets.iter() {
++                if key.pseudo_element.is_some() {
++                    continue;
++                }
++                for transition in &set.transitions {
++                    if transition.state == AnimationState::Canceled {
++                        continue;
++                    }
++                    let source = CssSource::Transition(
++                        transition.property_animation.property_id().name().into(),
++                    );
++                    there.push((key.node, source.clone()));
++                    if matches!(
++                        transition.state,
++                        AnimationState::Pending | AnimationState::Running
++                    ) {
++                        relevant.push((
++                            key.node,
++                            source,
++                            Timing {
++                                delay: transition.delay * 1000.0,
++                                end_delay: 0.0,
++                                duration: transition.property_animation.duration * 1000.0,
++                                iterations: 1.0,
++                                direction: PlaybackDirection::Normal,
++                                fill: FillMode::Backwards,
++                            },
++                        ));
++                    }
++                }
++            }
++            for (key, set) in sets.iter() {
++                if key.pseudo_element.is_some() {
++                    continue;
++                }
++                for animation in &set.animations {
++                    if animation.from_script ||
++                        animation.canceled_by_script ||
++                        animation.state == AnimationState::Canceled
++                    {
++                        continue;
++                    }
++                    let source = CssSource::Animation(animation.name.clone());
++                    there.push((key.node, source.clone()));
++                    let fill = match animation.fill_mode {
++                        Fill::None => FillMode::None,
++                        Fill::Forwards => FillMode::Forwards,
++                        Fill::Backwards => FillMode::Backwards,
++                        Fill::Both => FillMode::Both,
++                    };
++                    let shows = match animation.state {
++                        AnimationState::Finished => {
++                            matches!(fill, FillMode::Forwards | FillMode::Both)
++                        },
++                        _ => true,
++                    };
++                    if !shows {
++                        continue;
++                    }
++                    relevant.push((
++                        key.node,
++                        source,
++                        Timing {
++                            delay: animation.delay * 1000.0,
++                            end_delay: 0.0,
++                            duration: animation.duration * 1000.0,
++                            iterations: match animation.iteration_state {
++                                KeyframesIterationState::Finite(_, max) => max,
++                                KeyframesIterationState::Infinite(_) => f64::INFINITY,
++                            },
++                            direction: match animation.direction {
++                                Direction::Normal => PlaybackDirection::Normal,
++                                Direction::Reverse => PlaybackDirection::Reverse,
++                                Direction::Alternate => PlaybackDirection::Alternate,
++                                Direction::AlternateReverse => PlaybackDirection::Alternate_reverse,
++                            },
++                            fill,
++                        },
++                    ));
++                }
++            }
++        }
++
++        let is_object_of = |object: &ScriptAnimation, node: OpaqueNode, source: &CssSource| {
++            object.css_source().is_some_and(|(target, other)| {
++                target.upcast::<Node>().to_opaque() == node && other == *source
++            })
++        };
++        // An object whose animation the style engine has no more is let go, once it
++        // has been told all that happened to it.
++        let mut kept = there;
++        kept.extend(
++            self.css_ended
++                .borrow()
++                .iter()
++                .map(|(node, source, _)| (*node, source.clone())),
++        );
++        self.css_objects.borrow_mut().retain(|object| {
++            kept.iter()
++                .any(|(node, source)| is_object_of(object, *node, source))
++        });
++
++        let mut objects = vec![];
++        for (node, source, timing) in relevant {
++            let existing = self
++                .css_objects
++                .borrow()
++                .iter()
++                .find(|object| is_object_of(object, node, &source))
++                .map(|object| DomRoot::from_ref(&**object));
++            if let Some(existing) = existing {
++                objects.push(existing);
++                continue;
++            }
++            let Some(element) = self
++                .rooted_animation_nodes
++                .borrow()
++                .get(&NoTrace(node))
++                .and_then(|node| {
++                    node.downcast::<crate::dom::element::Element>()
++                        .map(DomRoot::from_ref)
++                })
++            else {
++                continue;
++            };
++            let global = window.as_global_scope();
++            let object: DomRoot<ScriptAnimation> = match source {
++                CssSource::Animation(name) => {
++                    DomRoot::upcast(CSSAnimation::new(cx, global, &element, name, &timing))
++                },
++                CssSource::Transition(property) => {
++                    DomRoot::upcast(CSSTransition::new(cx, global, &element, property, &timing))
++                },
++            };
++            self.css_objects.borrow_mut().push(Dom::from_ref(&*object));
++            objects.push(object);
++        }
++        objects
++    }
++
++    /// (kweb) A script cancelled an animation or transition of the style (`cancel()`
++    /// of its object, which sees to itself): the element has its `animationcancel`
++    /// or `transitioncancel`.
++    pub(crate) fn note_css_canceled_by_script(&self, node: &Node, source: &CssSource) {
++        let pipeline_id = node.owner_doc().window().pipeline_id();
++        self.rooted_animation_nodes
++            .borrow_mut()
++            .entry(NoTrace(node.to_opaque()))
++            .or_insert_with(|| Dom::from_ref(node));
++        let (event_type, name) = match source {
++            CssSource::Animation(name) => {
++                (TransitionOrAnimationEventType::AnimationCancel, name.to_string())
++            },
++            CssSource::Transition(property) => {
++                (TransitionOrAnimationEventType::TransitionCancel, property.clone())
++            },
++        };
++        self.pending_events
++            .borrow_mut()
++            .push(TransitionOrAnimationEvent {
++                pipeline_id,
++                event_type,
++                node: node.to_opaque(),
++                pseudo_element: None,
++                property_or_animation_name: name,
++                elapsed_time: 0.0,
++            });
++        self.handle_animation_presence_or_pending_events_change(node.owner_doc().window());
++    }
++
++    /// (kweb) The objects of the animations of the style that ended or were
++    /// cancelled are told: `finished` is settled or refused, `finish` or `cancel`
++    /// fired.
++    fn tell_css_objects(&self, cx: &mut js::context::JSContext) {
++        let ended = std::mem::take(&mut *self.css_ended.borrow_mut());
++        for (node, source, canceled) in ended {
++            let object = self
++                .css_objects
++                .borrow()
++                .iter()
++                .find(|object| {
++                    object.css_source().is_some_and(|(target, other)| {
++                        target.upcast::<Node>().to_opaque() == node && other == source
++                    })
++                })
++                .map(|object| DomRoot::from_ref(&**object));
++            let Some(object) = object else {
++                continue;
++            };
++            // (One that a script cancelled has seen to itself.)
++            if object.is_css_canceled_by_script() {
++                continue;
++            }
++            if canceled {
++                object.css_canceled(cx);
++            } else {
++                object.css_finished(cx);
++            }
 +        }
 +    }
 +
@@ -9382,9 +10104,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                animations.remove(position);
 +            },
 +            _ => {},
-         }
-     }
- 
++        }
++    }
++
 +    /// (kweb) See [`Self::note_script_animation`].
 +    pub(crate) fn script_animations(&self) -> Vec<DomRoot<ScriptAnimation>> {
 +        self.script_animations
@@ -9419,7 +10141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    ));
 +                }
 +            }
-+        }
+         }
 +        found
 +    }
 +
@@ -9457,12 +10179,75 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            }
 +        }
 +        changed
-+    }
-+
-     pub(crate) fn animating_images(&self) -> Arc<RwLock<AnimatingImages>> {
-         self.animating_images.clone()
      }
-@@ -571,6 +665,10 @@
+ 
+     pub(crate) fn animating_images(&self) -> Arc<RwLock<AnimatingImages>> {
+@@ -407,6 +739,14 @@
+         for animation in set.animations.iter_mut() {
+             if animation.state == AnimationState::Running && animation.has_ended(now) {
+                 animation.state = AnimationState::Finished;
++                // (kweb) For its object, if a script has one.
++                if !animation.from_script && key.pseudo_element.is_none() {
++                    self.css_ended.borrow_mut().push((
++                        key.node,
++                        CssSource::Animation(animation.name.clone()),
++                        false,
++                    ));
++                }
+                 self.add_animation_event(
+                     key,
+                     animation,
+@@ -420,6 +760,15 @@
+         for transition in set.transitions.iter_mut() {
+             if transition.state == AnimationState::Running && transition.has_ended(now) {
+                 transition.state = AnimationState::Finished;
++                if key.pseudo_element.is_none() {
++                    self.css_ended.borrow_mut().push((
++                        key.node,
++                        CssSource::Transition(
++                            transition.property_animation.property_id().name().into(),
++                        ),
++                        false,
++                    ));
++                }
+                 self.add_transition_event(
+                     key,
+                     transition,
+@@ -443,6 +792,15 @@
+     ) {
+         for transition in &set.transitions {
+             if transition.state == AnimationState::Canceled {
++                if key.pseudo_element.is_none() {
++                    self.css_ended.borrow_mut().push((
++                        key.node,
++                        CssSource::Transition(
++                            transition.property_animation.property_id().name().into(),
++                        ),
++                        true,
++                    ));
++                }
+                 self.add_transition_event(
+                     key,
+                     transition,
+@@ -454,7 +812,16 @@
+         }
+ 
+         for animation in &set.animations {
+-            if animation.state == AnimationState::Canceled {
++            // (kweb: one that a script cancelled has had its event and its object
++            // told already, when the script did.)
++            if animation.state == AnimationState::Canceled && !animation.canceled_by_script {
++                if !animation.from_script && key.pseudo_element.is_none() {
++                    self.css_ended.borrow_mut().push((
++                        key.node,
++                        CssSource::Animation(animation.name.clone()),
++                        true,
++                    ));
++                }
+                 self.add_animation_event(
+                     key,
+                     animation,
+@@ -571,6 +938,10 @@
          now: f64,
          pipeline_id: PipelineId,
      ) {
@@ -9473,6 +10258,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let iteration_index = match animation.iteration_state {
              KeyframesIterationState::Finite(current, _) |
              KeyframesIterationState::Infinite(current) => current,
+@@ -620,6 +991,9 @@
+         //
+         // Take all of the events here, in case sending one of these events
+         // triggers adding new events by forcing a layout.
++        // (kweb) The objects that scripts have of animations of the style.
++        self.tell_css_objects(cx);
++
+         let events = std::mem::take(&mut *self.pending_events.safe_borrow_mut(cx.no_gc()));
+         if events.is_empty() {
+             return;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document_event_handler.rs b/servo-script/dom/document/document_event_handler.rs
 --- a/servo-script/dom/document/document_event_handler.rs
 +++ b/servo-script/dom/document/document_event_handler.rs
@@ -9757,15 +10552,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1886,7 +1972,110 @@
+@@ -1886,9 +1972,112 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
 +                snap_target_block: None,
 +                snap_target_inline: None,
-+            });
-+    }
-+
+             });
+     }
+ 
 +    /// (kweb) A box that snaps is about to be scrolled, from `position`. If this is
 +    /// the first scroll of it that is seen, the position is kept: what the box rests
 +    /// at there is what the snap events of the scroll are measured against.
@@ -9863,11 +10658,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                event,
 +                snap_target_block: noted(&block),
 +                snap_target_inline: noted(&inline),
-             });
++            });
 +        }
-     }
- 
++    }
++
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
+     pub(crate) fn node_from_nodes_and_strings(
+         &self,
 @@ -2832,7 +3021,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
@@ -10252,7 +11049,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7469,6 +7937,53 @@
+@@ -7469,6 +7937,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -10300,8 +11097,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// (kweb) <https://drafts.csswg.org/web-animations-1/#dom-documentorshadowroot-getanimations>:
 +    /// the animations scripts have made in this document.
-+    fn GetAnimations(&self) -> Vec<DomRoot<crate::dom::animations::animation::Animation>> {
-+        self.animation_manager.script_animations()
++    fn GetAnimations(
++        &self,
++        cx: &mut JSContext,
++    ) -> Vec<DomRoot<crate::dom::animations::animation::Animation>> {
++        // (kweb) With the animations and transitions of the style, which come first.
++        self.window().layout_reflow(cx, layout_api::QueryMsg::StyleQuery);
++        let mut animations = self.animation_manager.css_animations(cx, self.window());
++        animations.extend(self.animation_manager.script_animations());
++        animations
 +    }
  }
  
@@ -10604,7 +11408,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent)
              },
          };
-@@ -4802,14 +4930,46 @@
+@@ -4802,14 +4930,53 @@
              Some(Some(&timeline)),
          );
  
@@ -10631,16 +11435,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
 +
 +    /// (kweb) <https://drafts.csswg.org/web-animations-1/#dom-animatable-getanimations>:
-+    /// the animations scripts have made on this element (and on what is in it, with
-+    /// `subtree`). Those of style sheets are not among them.
++    /// the animations on this element (and on what is in it, with `subtree`): the
++    /// transitions and animations of its style (`CSSTransition`, `CSSAnimation`), and
++    /// then those that scripts have made.
 +    fn GetAnimations(
 +        &self,
++        cx: &mut JSContext,
 +        options: &crate::dom::bindings::codegen::Bindings::AnimatableBinding::GetAnimationsOptions,
 +    ) -> Vec<DomRoot<Animation>> {
 +        let node = self.upcast::<Node>();
-+        self.owner_document()
-+            .animation_manager()
-+            .script_animations()
++        // (The style is brought up to date first: an animation that a change of
++        // style has just begun is among them.)
++        let document = self.owner_document();
++        document.window().layout_reflow(cx, layout_api::QueryMsg::StyleQuery);
++        let manager = document.animation_manager();
++        let mut animations = manager.css_animations(cx, document.window());
++        animations.extend(manager.script_animations());
++        animations
 +            .into_iter()
 +            .filter(|animation| {
 +                animation.target().is_some_and(|target| {
@@ -10653,7 +11464,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +4998,18 @@
+@@ -4838,6 +5005,18 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -10672,7 +11483,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -5075,17 +5247,66 @@
+@@ -5075,17 +5254,66 @@
              s.children_changed(cx, mutation);
          }
  
@@ -10740,7 +11551,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5314,9 @@
+@@ -5093,6 +5321,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -10750,7 +11561,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +5432,11 @@
+@@ -5208,6 +5439,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -10762,7 +11573,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +5549,9 @@
+@@ -5320,6 +5556,9 @@
              return;
          }
  
