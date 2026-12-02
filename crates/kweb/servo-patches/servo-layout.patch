@@ -3373,6 +3373,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn inner_layout_data_mut(&self) -> Option<AtomicRefMut<'dom, InnerDOMLayoutData>> {
          self.layout_data().map(|data| {
              data.as_any()
+@@ -822,6 +859,11 @@
+         }) {
+             return false;
+         }
++        // (kweb) Nor at a scroll container with a group of scroll markers or scroll
++        // buttons: their boxes are beside its own, among its parent's.
++        if crate::scroll_markers::has_parts_beside(*self) {
++            return false;
++        }
+ 
+         let Some(inner_layout_data) = self.inner_layout_data() else {
+             return false;
+@@ -866,6 +908,11 @@
+         }) {
+             return false;
+         }
++        // (kweb) Nor at a scroll container with a group of scroll markers or scroll
++        // buttons: their boxes are beside its own, among its parent's.
++        if crate::scroll_markers::has_parts_beside(*self) {
++            return false;
++        }
+ 
+         let layout_box = {
+             let Some(mut inner_layout_data) = self.inner_layout_data_mut() else {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/dom_traversal.rs b/servo-layout/dom_traversal.rs
 --- a/servo-layout/dom_traversal.rs
 +++ b/servo-layout/dom_traversal.rs
@@ -3385,7 +3409,82 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use crate::quotes::quotes_for_lang;
  use crate::replaced::ReplacedContents;
  use crate::style_ext::{Display, DisplayGeneratingBox, DisplayInside, DisplayOutside};
-@@ -342,6 +342,30 @@
+@@ -161,6 +161,29 @@
+             let info = NodeAndStyleInfo::new(child, child.style(&context.style_context));
+             handler.handle_text(&info, child.text_content().into());
+         } else if child.is_element() {
++            // (kweb) Scroll markers: the group of markers and the buttons of a scroll
++            // container have their boxes beside the container's, not among its
++            // children's (`scroll_markers.rs`).
++            if style::servo::scroll_markers::in_use() {
++                if crate::scroll_markers::is_left_out_among_children(
++                    parent_element_info.node,
++                    child,
++                ) {
++                    continue;
++                }
++                let (before, after) = crate::scroll_markers::parts_beside(
++                    child,
++                    &child.style(&context.style_context),
++                );
++                for part in before {
++                    traverse_element(part, context, handler);
++                }
++                traverse_element(child, context, handler);
++                for part in after {
++                    traverse_element(part, context, handler);
++                }
++                continue;
++            }
+             traverse_element(child, context, handler);
+         }
+     }
+@@ -178,6 +201,18 @@
+     let style = element.style(&context.style_context);
+     let info = NodeAndStyleInfo::new(element, style);
+ 
++    // (kweb) A scroll marker or scroll button is there if it has content.
++    if style::servo::scroll_markers::in_use() &&
++        matches!(
++            crate::scroll_markers::part(element),
++            Some(PseudoElement::ScrollMarker | PseudoElement::ScrollButton(_))
++        ) &&
++        info.style.ineffective_content_property()
++    {
++        element.unset_all_boxes();
++        return;
++    }
++
+     match Display::from(info.style.get_box().display) {
+         Display::None => {},
+         Display::Contents => {
+@@ -283,6 +318,25 @@
+     }
+ 
+     pub(crate) fn for_element(node: ServoLayoutNode<'_>, context: &LayoutContext) -> Self {
++        // (kweb) What a scroll marker or a scroll button shows is its `content`, as it is
++        // for `::before`: they are elements, but those of pseudo-elements.
++        if style::servo::scroll_markers::in_use() {
++            match crate::scroll_markers::part(node) {
++                Some(PseudoElement::ScrollMarker) => {
++                    let info = NodeAndStyleInfo::new(node, node.style(&context.style_context));
++                    return Self::NonReplaced(NonReplacedContents::OfPseudoElement(
++                        generate_pseudo_element_content(&info, context),
++                    ));
++                },
++                Some(PseudoElement::ScrollButton(_)) => {
++                    let info = NodeAndStyleInfo::new(node, node.style(&context.style_context));
++                    return Self::Widget(NonReplacedContents::OfPseudoElement(
++                        generate_pseudo_element_content(&info, context),
++                    ));
++                },
++                _ => {},
++            }
++        }
+         let is_widget = matches!(
+             node.type_id(),
+             Some(LayoutNodeType::Element(
+@@ -342,6 +396,30 @@
      }
  }
  
@@ -3416,7 +3515,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  /// <https://www.w3.org/TR/CSS2/generate.html#propdef-content>
  pub(crate) fn generate_pseudo_element_content(
      pseudo_element_info: &NodeAndStyleInfo,
-@@ -349,9 +373,12 @@
+@@ -349,9 +427,12 @@
  ) -> Vec<PseudoElementContentItem> {
      match &pseudo_element_info.style.get_counters().content {
          Content::Items(items) => {
@@ -3429,7 +3528,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  .filter_map(|item| {
                      match item {
                          ContentItem::String(s) => {
-@@ -385,11 +412,25 @@
+@@ -385,11 +466,25 @@
                              };
                              maybe_quote.map(PseudoElementContentItem::Text)
                          },
@@ -8791,7 +8890,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Accessibility node bounds are relative to the viewport origin, so a renderer scroll
          // makes every one of them stale without any reflow occurring. Requesting an accessibility
          // update schedules a rendering update and prevents that update's reflow from being skipped,
-@@ -795,6 +906,169 @@
+@@ -795,6 +906,200 @@
          self.need_new_display_list.set(true);
      }
  
@@ -8872,6 +8971,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        *highlights = by_node;
 +        self.need_new_display_list.set(true);
 +        true
++    }
++
++    fn query_scroll_marker_parts(
++        &self,
++        root: TrustedNodeAddress,
++        animations: DocumentAnimationSet,
++        animation_timeline_value: f64,
++    ) -> Vec<layout_api::ScrollMarkerParts> {
++        if !style::servo::scroll_markers::in_use() {
++            return vec![];
++        }
++        with_layout_state(|| {
++            let node = unsafe { ServoLayoutNode::new(&root) };
++            let document = unsafe { node.dangerous_style_node() }.owner_doc();
++            let shared_locks = document.shared_style_locks();
++            let guards = StylesheetGuards {
++                author: &shared_locks.author.read(),
++                ua_or_user: &shared_locks.ua_or_user.read(),
++            };
++            let snapshot_map = SnapshotMap::new();
++            let shared_style_context = self.build_shared_style_context(
++                guards,
++                &snapshot_map,
++                animation_timeline_value,
++                &animations,
++                TraversalFlags::empty(),
++            );
++            let mut found = vec![];
++            crate::scroll_markers::find(&shared_style_context, node, None, &mut found);
++            found
++        })
 +    }
 +
 +    fn scroll_initial_targets(&self) -> Vec<OpaqueNode> {
@@ -8961,7 +9091,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// <https://drafts.css-houdini.org/css-properties-values-api-1/#the-registerproperty-function>
      fn stylist_mut(&mut self) -> &mut Stylist {
          &mut self.stylist
-@@ -896,6 +1170,7 @@
+@@ -896,6 +1201,7 @@
              time_profiler_chan: config.time_profiler_chan,
              embedder_chan: config.embedder_chan.clone(),
              registered_painters: RegisteredPaintersImpl(Default::default()),
@@ -8969,7 +9099,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              image_cache: config.image_cache,
              font_context: config.font_context,
              have_added_user_agent_stylesheets: false,
-@@ -904,6 +1179,14 @@
+@@ -904,6 +1210,14 @@
              device_has_changed: false,
              need_containing_block_calculation: Cell::new(false),
              need_new_display_list: Cell::new(false),
@@ -8984,7 +9114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              need_new_stacking_context_tree: Cell::new(false),
              box_tree: Default::default(),
              fragment_tree: Default::default(),
-@@ -913,6 +1196,13 @@
+@@ -913,6 +1227,13 @@
              resolved_images_cache: Default::default(),
              debug: opts::get().debug.clone(),
              previously_highlighted_dom_node: Cell::new(None),
@@ -8998,7 +9128,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              paint_timing_handler: Default::default(),
              pending_container_timing_records: Default::default(),
              user_stylesheets: config.user_stylesheets,
-@@ -937,7 +1227,8 @@
+@@ -937,7 +1258,8 @@
              stylist: &self.stylist,
              options: GLOBAL_STYLE_DATA.options.clone(),
              guards,
@@ -9008,7 +9138,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
-@@ -1146,11 +1437,46 @@
+@@ -1146,11 +1468,46 @@
                  accessibility_damage.as_mut(),
              );
  
@@ -9059,7 +9189,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          if self.handle_update_scroll_node_request(&reflow_request) {
              reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
-@@ -1187,6 +1513,8 @@
+@@ -1187,6 +1544,8 @@
              .unwrap_or_default();
  
          Some(ReflowResult {
@@ -9068,7 +9198,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              reflow_phases_run,
              pending_images,
              pending_rasterization_images,
-@@ -1203,6 +1531,48 @@
+@@ -1203,6 +1562,48 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -9117,7 +9247,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
-@@ -1245,6 +1615,33 @@
+@@ -1245,6 +1646,33 @@
              self.have_added_user_agent_stylesheets = true;
          }
  
@@ -9151,7 +9281,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if reflow_request.stylesheets_changed() {
              self.stylist
                  .force_stylesheet_origins_dirty(Origin::Author.into());
-@@ -1326,12 +1723,48 @@
+@@ -1326,12 +1754,48 @@
              .invalidation_set
              .process_style(dangerous_root_element, Some(&snapshot_map));
  
@@ -9200,7 +9330,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let layout_context = LayoutContext {
              style_context: self.build_shared_style_context(
                  guards,
-@@ -1351,6 +1784,12 @@
+@@ -1351,6 +1815,12 @@
              parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
              parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
              device_size: reflow_request.viewport_details.device_size.cast_unit(),
@@ -9213,7 +9343,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let restyle = reflow_request
-@@ -1387,7 +1826,8 @@
+@@ -1387,7 +1857,8 @@
          }
  
          let root_node = root_element.as_node();
@@ -9223,7 +9353,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              LayoutDamage::Relayout
          } else {
              LayoutDamage::empty()
-@@ -1415,6 +1855,27 @@
+@@ -1415,6 +1886,27 @@
              }
          };
  
@@ -9251,7 +9381,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if damage.contains(LayoutDamage::RebuildStackingContextTree) {
              self.need_new_stacking_context_tree.set(true);
          }
-@@ -1643,6 +2104,8 @@
+@@ -1643,6 +2135,8 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
@@ -9260,7 +9390,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
-@@ -1713,6 +2176,15 @@
+@@ -1713,6 +2207,15 @@
                  external_scroll_id,
              );
  
@@ -9276,7 +9406,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -1854,6 +2326,7 @@
+@@ -1854,6 +2357,7 @@
                  let user_agent_stylesheets = vec![
                      parse_ua_stylesheet(shared_lock, "user-agent.css", USER_AGENT_CSS),
                      parse_ua_stylesheet(shared_lock, "servo.css", SERVO_CSS),
@@ -9284,7 +9414,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      parse_ua_stylesheet(
                          shared_lock,
                          "presentational-hints.css",
-@@ -1951,7 +2424,7 @@
+@@ -1951,7 +2455,7 @@
          _vertical: bool,
          font: &Font,
          base_size: CSSPixelLength,
@@ -9293,7 +9423,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> FontMetrics {
          let font_context = &self.0;
          let font_group = self
-@@ -1991,17 +2464,40 @@
+@@ -1991,17 +2495,40 @@
              })
              .map(CSSPixelLength::from);
  
@@ -9336,6 +9466,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length {
          Length::new(match generic {
              GenericFontFamily::Monospace => pref!(fonts_default_monospace_size),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/layout_root.rs b/servo-layout/layout_root.rs
+--- a/servo-layout/layout_root.rs
++++ b/servo-layout/layout_root.rs
+@@ -44,6 +44,11 @@
+         if !node.is_absolutely_positioned() {
+             return Err(());
+         }
++        // (kweb) A scroll container with scroll markers or scroll buttons is not laid
++        // out alone: their boxes are beside its own.
++        if crate::scroll_markers::has_parts_beside(node) {
++            return Err(());
++        }
+ 
+         // Only accept previously known layout roots without fragmentation as compatible layout roots.
+         let is_layout_root = node
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/lib.rs b/servo-layout/lib.rs
 --- a/servo-layout/lib.rs
 +++ b/servo-layout/lib.rs
@@ -9351,7 +9496,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  mod display_list;
  mod dom;
  mod dom_traversal;
-@@ -25,6 +28,9 @@
+@@ -25,13 +28,18 @@
  mod construct_modern;
  mod layout_root;
  mod lists;
@@ -9361,7 +9506,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  mod positioned;
  mod query;
  mod quotes;
-@@ -32,6 +38,7 @@
+ mod replaced;
++mod scroll_markers;
  mod selection;
  mod sizing;
  mod style_ext;
@@ -14194,6 +14340,209 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        }
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/scroll_markers.rs b/servo-layout/scroll_markers.rs
+--- a/servo-layout/scroll_markers.rs
++++ b/servo-layout/scroll_markers.rs
+@@ -0,0 +1,199 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Scroll markers and scroll buttons
++//! (<https://drafts.csswg.org/css-overflow-5/#scroll-navigation>), the layout's part.
++//!
++//! The group of markers and the buttons of a scroll container are elements that the
++//! script engine makes, in a tree of the user agent's under the container
++//! (`servo-script`'s `dom/window/scroll_markers.rs`). Two things are done here:
++//!
++//!  - [`find`] looks through the styled page and says what the styles call for: which
++//!    scroll containers have a group, which elements in them a marker with content,
++//!    which buttons have content.
++//!  - The boxes of the group and the buttons are made beside the box of their scroll
++//!    container, not inside it, as the standard has it: before it, or after it for
++//!    `scroll-marker-group: after` ([`parts_beside`], used where the children of an
++//!    element are gone through, `dom_traversal.rs`). On the root element they are its
++//!    children. What a marker or button shows is its `content`.
++//!
++//! A scroll container with such parts beside it cannot have its boxes made anew alone
++//! or be laid out alone: the parts' boxes are its parent's ([`has_parts_beside`]).
++
++use layout_api::{LayoutElement, LayoutNode, ScrollMarkerParts};
++use script::layout_dom::ServoLayoutNode;
++use style::context::SharedStyleContext;
++use style::dom::TElement;
++use style::properties::ComputedValues;
++use style::selector_parser::{PseudoElement, ScrollButtonDirections};
++use style::servo::scroll_markers;
++use style::stylist::RuleInclusion;
++use style::values::computed::{Overflow, ScrollTargetGroup};
++
++/// The pseudo-element of scroll markers that this node stands for, if it does.
++pub(crate) fn part(node: ServoLayoutNode<'_>) -> Option<PseudoElement> {
++    node.implemented_pseudo_element()
++        .filter(PseudoElement::is_of_scroll_markers)
++}
++
++/// Whether this node's box is made beside its scroll container's: it is the group of
++/// markers or a button.
++fn is_made_beside(node: ServoLayoutNode<'_>) -> bool {
++    matches!(
++        part(node),
++        Some(PseudoElement::ScrollMarkerGroup | PseudoElement::ScrollButton(_))
++    )
++}
++
++/// Whether the box of this child of `parent` is not made among `parent`'s children:
++/// it is made beside `parent`'s box.
++pub(crate) fn is_left_out_among_children(
++    parent: ServoLayoutNode<'_>,
++    child: ServoLayoutNode<'_>,
++) -> bool {
++    is_made_beside(child) && !parent.as_element().is_some_and(|element| element.is_root())
++}
++
++/// The parts of this scroll container whose boxes are made before its box and after
++/// it.
++pub(crate) fn parts_beside<'dom>(
++    node: ServoLayoutNode<'dom>,
++    style: &ComputedValues,
++) -> (Vec<ServoLayoutNode<'dom>>, Vec<ServoLayoutNode<'dom>>) {
++    let (mut before, mut after) = (vec![], vec![]);
++    if !node.is_root_of_user_agent_widget() ||
++        node.as_element().is_none_or(|element| element.is_root())
++    {
++        return (before, after);
++    }
++    let group_is_after = style.get_box().scroll_marker_group.place() == Some(true);
++    let mut buttons = vec![];
++    for child in node.flat_tree_children() {
++        match part(child) {
++            Some(PseudoElement::ScrollMarkerGroup) if group_is_after => after.push(child),
++            Some(PseudoElement::ScrollMarkerGroup) => before.push(child),
++            Some(PseudoElement::ScrollButton(_)) => buttons.push(child),
++            _ => {},
++        }
++    }
++    before.append(&mut buttons);
++    (before, after)
++}
++
++/// Whether boxes of this node's parts are made beside its box.
++pub(crate) fn has_parts_beside(node: ServoLayoutNode<'_>) -> bool {
++    scroll_markers::in_use() &&
++        node.is_root_of_user_agent_widget() &&
++        !node.as_element().is_some_and(|element| element.is_root()) &&
++        node.flat_tree_children().any(is_made_beside)
++}
++
++/// Whether this pseudo-element of `element` has content: a style with a `content` that
++/// is not `none` (or `normal`, which is `none` for these).
++fn has_content<E: TElement>(
++    context: &SharedStyleContext,
++    element: E,
++    style: &ComputedValues,
++    pseudo: PseudoElement,
++) -> bool {
++    context
++        .stylist
++        .lazily_compute_pseudo_element_style(
++            &context.guards,
++            element,
++            &pseudo,
++            RuleInclusion::All,
++            style,
++            /* is_probe = */ true,
++            Some(&|of_rule: &PseudoElement| of_rule.selects(&pseudo)),
++        )
++        .is_some_and(|style| !style.ineffective_content_property())
++}
++
++/// Looks through the page from `node` down for what the styles say of scroll markers
++/// and scroll buttons. `nearest` is the entry in `found` of the nearest scroll
++/// container around `node`, if that one has a group of markers.
++#[expect(unsafe_code)]
++pub(crate) fn find<'dom>(
++    context: &SharedStyleContext,
++    node: ServoLayoutNode<'dom>,
++    nearest: Option<usize>,
++    found: &mut Vec<ScrollMarkerParts>,
++) {
++    let Some(element) = node.as_element() else {
++        return;
++    };
++    // (The parts themselves have no parts.)
++    if part(node).is_some() {
++        return;
++    }
++    let style_element = unsafe { element.dangerous_style_element() };
++    let Some(style) = style_element
++        .borrow_data()
++        .and_then(|data| data.styles.get_primary().cloned())
++    else {
++        return;
++    };
++    let style_box = style.get_box();
++    if style_box.display.is_none() {
++        return;
++    }
++
++    // Its own marker is in the group of the scroll container around it.
++    if let Some(nearest) = nearest &&
++        has_content(context, style_element, &style, PseudoElement::ScrollMarker)
++    {
++        found[nearest].markers.push(node.opaque());
++    }
++
++    let mut nearest = nearest;
++    let scrolls = element.is_root() ||
++        matches!(style_box.overflow_x, Overflow::Auto | Overflow::Scroll | Overflow::Hidden) ||
++        matches!(style_box.overflow_y, Overflow::Auto | Overflow::Scroll | Overflow::Hidden);
++    if scrolls {
++        let group = style_box.scroll_marker_group.place();
++        let mut buttons = 0;
++        if scroll_markers::buttons_in_use() {
++            for bit in 0..10 {
++                let direction = ScrollButtonDirections(1 << bit);
++                if has_content(
++                    context,
++                    style_element,
++                    &style,
++                    PseudoElement::ScrollButton(direction),
++                ) {
++                    buttons |= direction.0;
++                }
++            }
++        }
++        // What is in this container has its markers in this container's group, or
++        // none.
++        nearest = None;
++        if group.is_some() || buttons != 0 {
++            found.push(ScrollMarkerParts {
++                node: node.opaque(),
++                group,
++                markers: vec![],
++                buttons,
++                target_group: false,
++            });
++            if group.is_some() {
++                nearest = Some(found.len() - 1);
++            }
++        }
++    }
++    if style_box.scroll_target_group == ScrollTargetGroup::Auto {
++        found.push(ScrollMarkerParts {
++            node: node.opaque(),
++            group: None,
++            markers: vec![],
++            buttons: 0,
++            target_group: true,
++        });
++    }
++
++    for child in node.flat_tree_children() {
++        find(context, child, nearest, found);
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/sizing.rs b/servo-layout/sizing.rs
 --- a/servo-layout/sizing.rs
 +++ b/servo-layout/sizing.rs
@@ -15256,7 +15605,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  td[align="left"]    { text-align: left; }
-@@ -441,13 +501,13 @@
+@@ -430,6 +490,17 @@
+   display: block;
+ }
+ 
++/* (kweb) Scroll markers, <https://drafts.csswg.org/css-overflow-5/#scroll-marker-group-pseudo>:
++   the markers that come and go in a group do not change the size of anything outside
++   it. */
++::scroll-marker-group {
++  display: block;
++  contain: size !important;
++}
++::scroll-marker {
++  cursor: pointer;
++}
++
+ details::details-content {
+   /* TODO: This should be "display: block; content-visibility: hidden;",
+   but servo does not support content-visibility yet */
+@@ -441,13 +512,13 @@
  }
  
  /*
@@ -15276,7 +15643,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
  *|*::-servo-anonymous-box {
    unicode-bidi: inherit;
-@@ -564,3 +624,87 @@
+@@ -564,3 +635,87 @@
  *::selection {
    background: rgba(176, 214, 255, 1.0);
  }

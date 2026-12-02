@@ -91,7 +91,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub trait Layout {
      /// Get a reference to this Layout's Stylo `Device` used to handle media queries and
      /// resolve font metrics.
-@@ -369,6 +433,54 @@
+@@ -369,6 +433,63 @@
      /// Marks that this layout needs to produce a new display list for rendering updates.
      fn set_needs_new_display_list(&self);
  
@@ -108,6 +108,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// (kweb) The elements with `scroll-initial-target: nearest` in the boxes as they
 +    /// were last built, in the order of the tree.
 +    fn scroll_initial_targets(&self) -> Vec<OpaqueNode>;
++
++    /// (kweb) What the styles of the page under `root` say of scroll markers and scroll
++    /// buttons: nothing, without a look, as long as no style has asked for any.
++    fn query_scroll_marker_parts(
++        &self,
++        root: TrustedNodeAddress,
++        animations: DocumentAnimationSet,
++        animation_timeline_value: f64,
++    ) -> Vec<ScrollMarkerParts>;
 +
 +    /// (kweb) The colours that `::highlight(name)` gives the text in this element, if
 +    /// a rule of the page has that pseudo-element for it. See [`HighlightSegment`].
@@ -146,7 +155,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Returns the [`NodeRenderingType`] for this node and pseudo. This is used to determine
      /// if a node is being rendered, delegating its rendering, or not being rendered at all.
      fn node_rendering_type(
-@@ -391,6 +503,14 @@
+@@ -391,6 +512,14 @@
          exclude_transform_and_inline: bool,
      ) -> Option<Rect<Au, CSSPixel>>;
      fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec;
@@ -161,7 +170,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel>;
      fn query_current_css_zoom(&self, node: TrustedNodeAddress) -> f32;
      fn query_element_inner_outer_text(&self, node: TrustedNodeAddress) -> String;
-@@ -411,6 +531,16 @@
+@@ -411,6 +540,16 @@
          animation_timeline_value: f64,
      ) -> String;
  
@@ -178,7 +187,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_accesskit_node(&self, node: TrustedNodeAddress) -> Option<accesskit::Node>;
  
      fn query_resolved_font_style(
-@@ -584,7 +714,8 @@
+@@ -584,7 +723,8 @@
      Element(UntrustedNodeAddress, AxesOverflow),
  }
  
@@ -188,7 +197,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum QueryMsg {
      BoxArea,
      BoxAreas,
-@@ -614,7 +745,8 @@
+@@ -614,7 +754,8 @@
  /// Please do not add any other types of reflows. In general, all reflow should
  /// go through the *update the rendering* step of the HTML specification. Exceptions
  /// should have careful review.
@@ -198,7 +207,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum ReflowGoal {
      /// A reflow has been requesting by the *update the rendering* step of the HTML
      /// event loop. This nominally driven by the display's VSync.
-@@ -662,9 +794,143 @@
+@@ -662,9 +803,163 @@
      }
  }
  
@@ -326,6 +335,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    pub scroll_id: Option<ExternalScrollId>,
 +    /// Whether it says where it wants to be in a box that snaps (`scroll-snap-align`).
 +    pub snaps: bool,
++}
++
++/// (kweb) Scroll markers and scroll buttons
++/// (<https://drafts.csswg.org/css-overflow-5/#scroll-navigation>): what the styles of a
++/// page call for, for one element. See [`Layout::query_scroll_marker_parts`].
++pub struct ScrollMarkerParts {
++    /// The scroll container; or, with `target_group`, the element that has
++    /// `scroll-target-group: auto`.
++    pub node: OpaqueNode,
++    /// `scroll-marker-group`: whether the container has a group of markers, before it
++    /// (`false`) or after it (`true`).
++    pub group: Option<bool>,
++    /// The elements in the container that have a `::scroll-marker` with content, in
++    /// the order of the tree: those that this is the nearest scroll container of.
++    pub markers: Vec<OpaqueNode>,
++    /// Which `::scroll-button()` of the container has content, by the name it is
++    /// written with: the bits of `ScrollButtonDirections`.
++    pub buttons: u16,
++    /// The element has `scroll-target-group: auto`: the links in it are scroll markers.
++    pub target_group: bool,
 +}
 +
  /// Information derived from a layout pass that needs to be returned to the script thread.

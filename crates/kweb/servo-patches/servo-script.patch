@@ -10693,7 +10693,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 22: For each doc of docs, update the rendering or user interface of
          // doc and its node navigable to reflect the current state.
          let mut phases = ReflowPhasesRun::empty();
-@@ -3428,8 +3630,45 @@
+@@ -3428,8 +3630,61 @@
              );
          }
  
@@ -10713,6 +10713,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            )) &&
 +            self.window().update_scroll_states(cx)
 +        {
++            let (again, statistics_again) =
++                self.window().reflow(cx, ReflowGoal::UpdateTheRendering);
++            phases = phases.union(again);
++            statistics = statistics_again;
++        }
++
++        // (kweb) Scroll markers and scroll buttons: after a layout the elements that
++        // stand for them are made to fit the styles, and after a layout or a scroll
++        // their states are noted; if anything is another now, the page is laid out
++        // once more (`dom/window/scroll_markers.rs`).
++        if self.window().update_scroll_markers(
++            cx,
++            reflow_phases.intersects(
++                ReflowPhasesRun::RanLayout | ReflowPhasesRun::BuiltStackingContextTree,
++            ),
++        ) {
 +            let (again, statistics_again) =
 +                self.window().reflow(cx, ReflowGoal::UpdateTheRendering);
 +            phases = phases.union(again);
@@ -10741,7 +10757,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -4087,6 +4326,16 @@
+@@ -4087,6 +4342,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -10758,7 +10774,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4318,6 +4567,11 @@
+@@ -4318,6 +4583,11 @@
              tti_window: DomRefCell::new(InteractiveWindow::default()),
              throw_on_dynamic_markup_insertion_counter: Cell::new(0),
              page_showing: Cell::new(false),
@@ -10770,7 +10786,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              salvageable: Cell::new(true),
              active_parser_was_aborted: Cell::new(false),
              fired_unload: Cell::new(false),
-@@ -4357,6 +4611,7 @@
+@@ -4357,6 +4627,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -10778,7 +10794,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4621,8 @@
+@@ -4366,6 +4637,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -10787,7 +10803,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4807,6 +5064,25 @@
+@@ -4807,6 +5080,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -10813,7 +10829,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5101,9 @@
+@@ -4825,6 +5117,9 @@
              return;
          }
  
@@ -10823,7 +10839,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5431,14 @@
+@@ -5152,6 +5447,14 @@
              .current_time_in_seconds()
      }
  
@@ -10838,7 +10854,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5502,9 @@
+@@ -5215,6 +5518,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -10848,7 +10864,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +5780,149 @@
+@@ -5490,6 +5796,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -10998,7 +11014,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6478,9 @@
+@@ -6045,7 +6494,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -11009,7 +11025,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -7019,6 +7454,39 @@
+@@ -7019,6 +7470,39 @@
          )
      }
  
@@ -11049,7 +11065,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7469,6 +7937,60 @@
+@@ -7469,6 +7953,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -13980,6 +13996,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              local_name!("command") => self.set_type(
                  cx,
                  self.upcast::<Element>()
+@@ -462,6 +470,16 @@
+             return;
+         }
+ 
++        // (kweb) A scroll button of a scroll container (`::scroll-button()`) scrolls
++        // it by a page (`dom/window/scroll_markers.rs`).
++        if matches!(
++            self.upcast::<Node>().implemented_pseudo_element(),
++            Some(PseudoElement::ScrollButton(_))
++        ) {
++            self.owner_window().activate_scroll_button(cx, self.upcast());
++            return;
++        }
++
+         let button_type = self.button_type.get();
+         // Step 3. If element has a form owner:
+         if let Some(owner) = self.form_owner() {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmlinputelement.rs b/servo-script/dom/html/form_controls/htmlinputelement.rs
 --- a/servo-script/dom/html/form_controls/htmlinputelement.rs
 +++ b/servo-script/dom/html/form_controls/htmlinputelement.rs
@@ -14408,6 +14441,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::element::{AttributeMutation, Element, reflect_referrer_policy_attribute};
  use crate::dom::event::Event;
  use crate::dom::eventtarget::EventTarget;
+@@ -36,7 +37,7 @@
+ };
+ use crate::dom::html::links::relations::{LinkRelations, follow_hyperlink};
+ use crate::dom::mouseevent::MouseEvent;
+-use crate::dom::node::Node;
++use crate::dom::node::{Node, NodeTraits};
+ use crate::dom::node::virtualmethods::VirtualMethods;
+ 
+ #[dom_struct]
 @@ -119,11 +120,14 @@
          // > links must be created for the keywords of the rel attribute
          // > as defined for those keywords in the link types section.
@@ -14428,6 +14470,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              local_name!("rel") | local_name!("rev") => {
                  self.relations
                      .set(LinkRelations::for_element(self.upcast()));
+@@ -330,6 +334,15 @@
+     make_setter!(SetReferrerPolicy, "referrerpolicy");
+ }
+ 
++impl HTMLAnchorElement {
++    /// (kweb) Whether this is an element of the user agent's that stands for a scroll
++    /// marker.
++    fn is_scroll_marker(&self) -> bool {
++        self.upcast::<Node>().implemented_pseudo_element() ==
++            Some(style::selector_parser::PseudoElement::ScrollMarker)
++    }
++}
++
+ impl Activatable for HTMLAnchorElement {
+     fn as_element(&self) -> &Element {
+         self.upcast::<Element>()
+@@ -341,7 +354,7 @@
+         // hyperlink"
+         // https://html.spec.whatwg.org/multipage/#the-a-element
+         // "The activation behaviour of a elements *that create hyperlinks*"
+-        self.as_element().has_attribute(&local_name!("href"))
++        self.as_element().has_attribute(&local_name!("href")) || self.is_scroll_marker()
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#the-a-element:activation-behaviour>
+@@ -351,6 +364,12 @@
+         event: &Event,
+         target: &EventTarget,
+     ) {
++        // (kweb) A scroll marker (`::scroll-marker`) scrolls to the element it is for
++        // (`dom/window/scroll_markers.rs`).
++        if self.is_scroll_marker() {
++            self.owner_window().activate_scroll_marker(cx, self.upcast());
++            return;
++        }
+         let element = self.as_element();
+         let mouse_event = event.downcast::<MouseEvent>().unwrap();
+         let mut ismap_suffix = None;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/textual/htmlbrelement.rs b/servo-script/dom/html/textual/htmlbrelement.rs
 --- a/servo-script/dom/html/textual/htmlbrelement.rs
 +++ b/servo-script/dom/html/textual/htmlbrelement.rs
@@ -15661,10 +15741,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/layout_dom.rs b/servo-script/dom/node/layout_dom.rs
 --- a/servo-script/dom/node/layout_dom.rs
 +++ b/servo-script/dom/node/layout_dom.rs
-@@ -369,6 +369,18 @@
+@@ -369,6 +369,46 @@
          self.unsafe_get().is_in_ua_widget()
      }
  
++    /// (kweb) See `NodeRareData::pseudo_originating_element`.
++    #[expect(unsafe_code)]
++    pub(crate) fn pseudo_originating_element_for_layout(
++        self,
++    ) -> Option<LayoutDom<'dom, Element>> {
++        unsafe {
++            self.unsafe_get()
++                .get_rare_data()
++                .borrow_for_layout()
++                .as_ref()?
++                .pseudo_originating_element
++                .as_ref()
++                .map(|element| element.to_layout())
++        }
++    }
++
++    /// (kweb) See `NodeRareData::scroll_marker_state`.
++    #[expect(unsafe_code)]
++    pub(crate) fn scroll_marker_state_for_layout(&self) -> u8 {
++        unsafe {
++            self.unsafe_get()
++                .get_rare_data()
++                .borrow_for_layout()
++                .as_ref()
++                .map_or(0, |rare_data| rare_data.scroll_marker_state)
++        }
++    }
++
 +    /// (kweb)
 +    #[expect(unsafe_code)]
 +    pub(crate) fn view_transition_image(&self) -> Option<(webrender_api::ImageKey, f32, f32)> {
@@ -16048,7 +16156,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn implemented_pseudo_element(&self) -> Option<PseudoElement> {
          self.rare_data
              .borrow()
-@@ -3111,7 +3134,10 @@
+@@ -2259,6 +2282,38 @@
+             .and_then(|rare_data| rare_data.implemented_pseudo_element)
+     }
+ 
++    /// (kweb) Says which element this node, which stands for a pseudo-element, is a
++    /// pseudo-element of, where that is not the host of the tree it is in.
++    pub(crate) fn set_pseudo_originating_element(&self, element: &Element) {
++        self.ensure_rare_data().pseudo_originating_element = Some(Dom::from_ref(element));
++    }
++
++    /// (kweb)
++    pub(crate) fn pseudo_originating_element(&self) -> Option<DomRoot<Element>> {
++        self.rare_data
++            .borrow()
++            .as_ref()
++            .and_then(|rare_data| rare_data.pseudo_originating_element.as_ref())
++            .map(|element| DomRoot::from_ref(&**element))
++    }
++
++    /// (kweb) The state of a scroll marker (see `NodeRareData::scroll_marker_state`).
++    pub(crate) fn scroll_marker_state(&self) -> u8 {
++        self.rare_data
++            .borrow()
++            .as_ref()
++            .map_or(0, |rare_data| rare_data.scroll_marker_state)
++    }
++
++    /// (kweb) Sets the state of a scroll marker; says whether it is another now.
++    pub(crate) fn set_scroll_marker_state(&self, state: u8) -> bool {
++        if self.scroll_marker_state() == state {
++            return false;
++        }
++        self.ensure_rare_data().scroll_marker_state = state;
++        true
++    }
++
+     /// <https://w3c.github.io/editing/docs/execCommand/#editing-host-of>
+     pub(crate) fn editing_host_of(&self) -> Option<DomRoot<Node>> {
+         // > The editing host of node is null if node is neither editable nor an editing host;
+@@ -3111,7 +3166,10 @@
              document.live_range_pre_remove_steps(cx.no_gc(), node, parent, &mut lazy_index);
          }
  
@@ -16254,7 +16401,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/raredata.rs b/servo-script/dom/raredata.rs
 --- a/servo-script/dom/raredata.rs
 +++ b/servo-script/dom/raredata.rs
-@@ -53,6 +53,13 @@
+@@ -53,6 +53,24 @@
      /// An example of this is the element matching the `::placeholder` selector.
      #[no_trace]
      pub(crate) implemented_pseudo_element: Option<PseudoElement>,
@@ -16265,6 +16412,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    #[no_trace]
 +    #[ignore_malloc_size_of = "small"]
 +    pub(crate) view_transition_image: Option<(webrender_api::ImageKey, f32, f32)>,
++
++    /// (kweb) For a node that stands for a scroll marker (`::scroll-marker`): the
++    /// element the marker is for. The rules that style the marker are those of that
++    /// element, which is not the host of the tree the marker is in
++    /// (`dom/window/scroll_markers.rs`).
++    pub(crate) pseudo_originating_element: Option<Dom<Element>>,
++
++    /// (kweb) For a scroll marker, whether it is the one its group is scrolled to, or
++    /// before or after that one (`:target-current`, `:target-before`,
++    /// `:target-after`): bits 1, 2 and 4.
++    pub(crate) scroll_marker_state: u8,
  }
  
  #[derive(Default, JSTraceable, MallocSizeOf)]
@@ -19664,11 +19822,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/mod.rs b/servo-script/dom/window/mod.rs
 --- a/servo-script/dom/window/mod.rs
 +++ b/servo-script/dom/window/mod.rs
-@@ -8,8 +8,11 @@
+@@ -8,8 +8,12 @@
  mod layout_image;
  pub(crate) mod location;
  pub(crate) mod screen;
 +pub(crate) mod scroll_snap;
++pub(crate) mod scroll_markers;
 +mod scroll_state;
  pub(crate) mod scrolling_box;
  pub(crate) mod useractivation;
@@ -19725,6 +19884,989 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  current_scroll_position.y,
              ),
          )
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/scroll_markers.rs b/servo-script/dom/window/scroll_markers.rs
+--- a/servo-script/dom/window/scroll_markers.rs
++++ b/servo-script/dom/window/scroll_markers.rs
+@@ -0,0 +1,979 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Scroll markers and scroll buttons
++//! (<https://drafts.csswg.org/css-overflow-5/#scroll-navigation>): what a scroll
++//! container makes, by its style alone, for the user to scroll it with.
++//!
++//! ```css
++//! .carousel { overflow-x: auto; scroll-marker-group: after }
++//! .carousel::scroll-marker-group { display: flex; height: 20px }
++//! .carousel > li::scroll-marker { content: ""; width: 12px; height: 12px }
++//! .carousel > li::scroll-marker:target-current { background: blue }
++//! .carousel::scroll-button(right) { content: "→" }
++//! .carousel::scroll-button(right):disabled { opacity: 0.3 }
++//! ```
++//!
++//! The group, its markers and the buttons are pseudo-elements. Here they are elements
++//! of the user agent's, as the pseudo-elements of a view transition are
++//! (`dom/viewtransition.rs`): the scroll container gets a tree of the user agent's
++//! under it, with a slot for its own children, an element for the group with one
++//! link per marker in it, and a button per scroll button. Being elements they have
++//! what elements have: they take the pointer and the focus, a click or the Enter key
++//! activates them, a button is disabled by its attribute, and their styles are the
++//! rules written for the pseudo-elements, with `:hover` and the like. A marker's
++//! rules are those of the element the marker is for
++//! (`NodeRareData::pseudo_originating_element`). The layout makes the boxes of the
++//! group and the buttons beside the scroll container's box (`servo-layout`'s
++//! `scroll_markers.rs`).
++//!
++//! All of it follows the styles, which are known only once the page is styled. So
++//! when the page is drawn ([`Window::update_scroll_markers`], from
++//! `Document::update_the_rendering`), after a layout, the layout is asked what the
++//! styles call for, and the trees are made to fit; and after a layout or a scroll
++//! the marker that each group is scrolled to is found, which is `:target-current`,
++//! and the buttons that have nowhere to scroll to are disabled. If anything is
++//! another now, the page is laid out once more before it is drawn.
++//!
++//! `scroll-target-group: auto` makes the links to places in the page that are in an
++//! element scroll markers too: the one whose place the page is scrolled to is
++//! `:target-current`.
++//!
++//! What is left out: a scroll container that has a tree of its own already (a custom
++//! element's) gets no markers and no buttons; `tabs` is as `links`; counters in a
++//! marker's content count where the group is; `attr()` in a marker's content reads
++//! nothing; `::column`.
++
++use euclid::Vector2D;
++use html5ever::{LocalName, local_name, ns};
++use js::context::JSContext;
++use layout_api::ScrollContainerQueryFlags;
++use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
++use script_bindings::codegen::GenericBindings::WindowBinding::{ScrollBehavior, WindowMethods};
++use script_bindings::inheritance::Castable;
++use style::attr::AttrValue;
++use style::invalidation::element::restyle_hints::RestyleHint;
++use style::selector_parser::{PseudoElement, ScrollButtonDirections};
++use style::servo::scroll_markers;
++use webrender_api::ExternalScrollId;
++use webrender_api::units::LayoutPixel;
++
++use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
++use crate::dom::bindings::codegen::Bindings::ElementBinding::ScrollLogicalPosition;
++use crate::dom::bindings::codegen::Bindings::HTMLAnchorElementBinding::HTMLAnchorElementMethods;
++use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::{
++    ShadowRootMethods, ShadowRootMode, SlotAssignmentMode,
++};
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::document::Document;
++use crate::dom::element::{CustomElementCreationMode, Element, ElementCreator};
++use crate::dom::html::htmlslotelement::HTMLSlotElement;
++use crate::dom::html::textual::htmlanchorelement::HTMLAnchorElement;
++use crate::dom::iterators::ShadowIncluding;
++use crate::dom::node::{Node, NodeDamage, NodeTraits, from_untrusted_node_address};
++use crate::dom::shadowroot::shadowroot::{IsUserAgentWidget, ShadowRoot};
++use crate::dom::window::Window;
++use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollingBoxSource};
++
++/// The states of a scroll marker (`NodeRareData::scroll_marker_state`).
++const CURRENT: u8 = 1;
++const BEFORE: u8 = 2;
++const AFTER: u8 = 4;
++
++/// The four buttons a scroll container may have, by the edge of the container that
++/// they scroll towards, in the order they are made in.
++const BUTTONS: [ScrollButtonDirections; 4] = [
++    ScrollButtonDirections::BLOCK_START,
++    ScrollButtonDirections::INLINE_START,
++    ScrollButtonDirections::INLINE_END,
++    ScrollButtonDirections::BLOCK_END,
++];
++
++/// A scroll marker was activated: its group is scrolled to its target until the box is
++/// scrolled otherwise, whatever the positions say (the last markers' targets cannot
++/// be scrolled to the start of the box).
++#[derive(JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++pub(crate) struct ScrollMarkerPin {
++    #[no_trace]
++    scroll_id: ExternalScrollId,
++    target: Dom<Element>,
++}
++
++fn make_element(cx: &mut JSContext, document: &Document, name: LocalName) -> DomRoot<Element> {
++    Element::create(
++        cx,
++        html5ever::QualName::new(None, ns!(html), name),
++        None,
++        document,
++        ElementCreator::ScriptCreated,
++        CustomElementCreationMode::Asynchronous,
++        None,
++    )
++}
++
++/// The children of a tree's root that stand for the group and for the buttons.
++fn parts_in(shadow: &ShadowRoot) -> (Option<DomRoot<Element>>, [Option<DomRoot<Element>>; 4]) {
++    let mut group = None;
++    let mut buttons = [None, None, None, None];
++    for child in shadow.upcast::<Node>().children() {
++        let Some(element) = DomRoot::downcast::<Element>(child) else {
++            continue;
++        };
++        match element.upcast::<Node>().implemented_pseudo_element() {
++            Some(PseudoElement::ScrollMarkerGroup) => group = Some(element),
++            Some(PseudoElement::ScrollButton(directions)) => {
++                if let Some(index) = BUTTONS.iter().position(|edge| directions.intersects(*edge)) {
++                    buttons[index] = Some(element);
++                }
++            },
++            _ => {},
++        }
++    }
++    (group, buttons)
++}
++
++/// The markers in a group, each with the element it is for.
++fn markers_in(group: &Element) -> Vec<(DomRoot<Element>, DomRoot<Element>)> {
++    group
++        .upcast::<Node>()
++        .children()
++        .filter_map(DomRoot::downcast::<Element>)
++        .filter_map(|marker| {
++            let target = marker.upcast::<Node>().pseudo_originating_element()?;
++            Some((marker, target))
++        })
++        .collect()
++}
++
++/// How an element's text runs: whether its lines are horizontal, whether they begin on
++/// the left (at the top, if they are vertical), and whether its vertical lines are
++/// stacked from left to right.
++fn writing_of(element: &Element) -> (bool, bool, bool) {
++    match element.style_without_reflow() {
++        Some(style) => (
++            style.writing_mode.is_horizontal(),
++            style.writing_mode.is_bidi_ltr(),
++            style.writing_mode.is_vertical_lr(),
++        ),
++        None => (true, true, false),
++    }
++}
++
++impl Window {
++    /// Brings the scroll markers and scroll buttons of the page up to date: after a
++    /// layout (`laid_out`) the elements that stand for them, and after a layout or a
++    /// scroll their states. Returns whether anything is another now: the page is to be
++    /// laid out again then.
++    pub(crate) fn update_scroll_markers(&self, cx: &mut JSContext, laid_out: bool) -> bool {
++        if !scroll_markers::in_use() {
++            return false;
++        }
++        let scrolled = self.take_scroll_markers_stale();
++        let mut changed = false;
++        if laid_out {
++            changed |= self.make_scroll_marker_parts(cx);
++        }
++        if laid_out || scrolled {
++            changed |= self.note_scroll_marker_states(cx);
++        }
++        changed
++    }
++
++    /// The tree of the user agent's under a scroll container that its group and
++    /// buttons are in; it is made if there is none. `None` for an element that has a
++    /// tree of another kind.
++    fn scroll_marker_tree(&self, cx: &mut JSContext, host: &Element) -> Option<DomRoot<ShadowRoot>> {
++        let document = self.Document();
++        if host.is_root() {
++            // (The tree that a view transition's pseudo-elements are in.)
++            return document.view_transition_shadow(cx);
++        }
++        if let Some(shadow) = host.shadow_root() {
++            return Self::is_scroll_marker_tree(&shadow).then_some(shadow);
++        }
++        let shadow = host
++            .attach_shadow(
++                cx,
++                IsUserAgentWidget::Yes,
++                ShadowRootMode::Closed,
++                false,
++                false,
++                false,
++                SlotAssignmentMode::Named,
++            )
++            .ok()?;
++        shadow.upcast::<Node>().mark_in_ua_widget();
++        let slot = make_element(cx, &document, local_name!("slot"));
++        shadow
++            .upcast::<Node>()
++            .AppendChild(cx, slot.upcast::<Node>())
++            .ok()?;
++        Some(shadow)
++    }
++
++    /// Whether a tree under an element is one that [`Self::scroll_marker_tree`] made:
++    /// a slot, and nothing else but groups and buttons.
++    fn is_scroll_marker_tree(shadow: &ShadowRoot) -> bool {
++        if !shadow.is_user_agent_widget() {
++            return false;
++        }
++        let mut slots = 0;
++        for child in shadow.upcast::<Node>().children() {
++            if child.is::<HTMLSlotElement>() {
++                slots += 1;
++            } else if !child
++                .implemented_pseudo_element()
++                .is_some_and(|pseudo| pseudo.is_of_scroll_markers())
++            {
++                return false;
++            }
++        }
++        slots == 1
++    }
++
++    /// Makes the elements that stand for scroll marker groups, scroll markers and
++    /// scroll buttons what the styles call for. Returns whether any was made, moved or
++    /// taken away.
++    #[expect(unsafe_code)]
++    fn make_scroll_marker_parts(&self, cx: &mut JSContext) -> bool {
++        let document = self.Document();
++        let Some(root) = document.GetDocumentElement() else {
++            return false;
++        };
++        let found = self.layout().query_scroll_marker_parts(
++            root.upcast::<Node>().to_trusted_node_address(),
++            document.animation_manager().sets(),
++            document.current_animation_timeline_value(),
++        );
++
++        let element_of = |node: style::dom::OpaqueNode| {
++            DomRoot::downcast::<Element>(unsafe { from_untrusted_node_address(node.into()) })
++        };
++        let mut changed = false;
++        let mut hosts: Vec<DomRoot<Element>> = vec![];
++        let mut target_groups: Vec<DomRoot<Element>> = vec![];
++        for parts in &found {
++            let Some(element) = element_of(parts.node) else {
++                continue;
++            };
++            if parts.target_group {
++                target_groups.push(element);
++                continue;
++            }
++            let targets: Vec<DomRoot<Element>> =
++                parts.markers.iter().filter_map(|node| element_of(*node)).collect();
++            if self.make_parts_of(cx, &element, parts.group, &targets, parts.buttons, &mut changed)
++            {
++                hosts.push(element);
++            }
++        }
++
++        // A scroll container that had parts and is to have none.
++        let before: Vec<DomRoot<Element>> = self
++            .scroll_marker_hosts()
++            .borrow()
++            .iter()
++            .map(|host| DomRoot::from_ref(&**host))
++            .collect();
++        for host in before {
++            if hosts.iter().any(|kept| *kept == host) {
++                continue;
++            }
++            let shadow = if host.is_root() {
++                document.view_transition_shadow(cx)
++            } else {
++                host.shadow_root()
++                    .filter(|shadow| Self::is_scroll_marker_tree(shadow))
++            };
++            if let Some(shadow) = shadow {
++                let (group, buttons) = parts_in(&shadow);
++                for part in group.into_iter().chain(buttons.into_iter().flatten()) {
++                    part.upcast::<Node>().remove_self(cx);
++                    changed = true;
++                }
++            }
++        }
++        *self.scroll_marker_hosts().borrow_mut() =
++            hosts.iter().map(|host| Dom::from_ref(&**host)).collect();
++        *self.scroll_target_groups().borrow_mut() = target_groups
++            .iter()
++            .map(|group| Dom::from_ref(&**group))
++            .collect();
++        changed
++    }
++
++    /// The group and buttons of one scroll container. Returns whether it has any.
++    fn make_parts_of(
++        &self,
++        cx: &mut JSContext,
++        host: &Element,
++        group_wanted: Option<bool>,
++        targets: &[DomRoot<Element>],
++        buttons_wanted: u16,
++        changed: &mut bool,
++    ) -> bool {
++        let Some(shadow) = self.scroll_marker_tree(cx, host) else {
++            return false;
++        };
++        let document = self.Document();
++        let tree = shadow.upcast::<Node>();
++        let (group, buttons) = parts_in(&shadow);
++        let slot = tree.children().find(|child| child.is::<HTMLSlotElement>());
++
++        // The group: before the slot, or after everything.
++        match group_wanted {
++            None => {
++                if let Some(group) = group {
++                    group.upcast::<Node>().remove_self(cx);
++                    *changed = true;
++                }
++            },
++            Some(after) => {
++                let group = match group {
++                    Some(group) => group,
++                    None => {
++                        let group = make_element(cx, &document, local_name!("div"));
++                        let _ = tree.AppendChild(cx, group.upcast::<Node>());
++                        group
++                            .upcast::<Node>()
++                            .set_implemented_pseudo_element(PseudoElement::ScrollMarkerGroup);
++                        *changed = true;
++                        group
++                    },
++                };
++                let node = group.upcast::<Node>();
++                let is_after = node.GetNextSibling().is_none() &&
++                    slot.as_deref().is_none_or(|slot| slot != node);
++                let is_first = node.GetPreviousSibling().is_none();
++                if after && !is_after {
++                    let _ = tree.AppendChild(cx, node);
++                    *changed = true;
++                } else if !after && !is_first {
++                    let first = tree.GetFirstChild();
++                    let _ = tree.InsertBefore(cx, node, first.as_deref());
++                    *changed = true;
++                }
++
++                // Its markers: one for each target, in their order.
++                let markers = markers_in(&group);
++                let as_wanted = markers.len() == targets.len() &&
++                    markers.iter().zip(targets).all(|((_, of), target)| of == target);
++                if !as_wanted {
++                    for (marker, _) in markers {
++                        marker.upcast::<Node>().remove_self(cx);
++                    }
++                    for target in targets {
++                        let marker = make_element(cx, &document, local_name!("a"));
++                        let _ = node.AppendChild(cx, marker.upcast::<Node>());
++                        let marker_node = marker.upcast::<Node>();
++                        marker_node.set_implemented_pseudo_element(PseudoElement::ScrollMarker);
++                        marker_node.set_pseudo_originating_element(target);
++                        marker.set_attribute(
++                            cx,
++                            &local_name!("tabindex"),
++                            AttrValue::from_i32("0".to_owned(), 0),
++                        );
++                    }
++                    *changed = true;
++                }
++            },
++        }
++
++        // The buttons, before the slot, in their order.
++        let names = self.scroll_button_names(cx, host);
++        let mut any_button = false;
++        let mut made: Vec<Option<DomRoot<Element>>> = buttons.into_iter().collect();
++        for index in 0..4 {
++            let wanted = buttons_wanted & names[index].0 != 0;
++            match (wanted, made[index].clone()) {
++                (false, Some(button)) => {
++                    button.upcast::<Node>().remove_self(cx);
++                    made[index] = None;
++                    *changed = true;
++                },
++                (true, Some(button)) => {
++                    // (The names a button goes by change with the direction of the
++                    // text and with how far the box scrolls each way.)
++                    let node = button.upcast::<Node>();
++                    let implemented = PseudoElement::ScrollButton(names[index]);
++                    if node.implemented_pseudo_element() != Some(implemented) {
++                        node.set_implemented_pseudo_element(implemented);
++                        document
++                            .ensure_pending_restyle(&button)
++                            .hint
++                            .insert(RestyleHint::restyle_subtree());
++                        node.dirty(cx.no_gc(), NodeDamage::Other);
++                        *changed = true;
++                    }
++                    any_button = true;
++                },
++                (true, None) => {
++                    let button = make_element(cx, &document, local_name!("button"));
++                    button.set_attribute(
++                        cx,
++                        &local_name!("type"),
++                        AttrValue::String("button".to_owned()),
++                    );
++                    // Before the next button that is there, or else before the slot.
++                    let reference = made[index + 1..]
++                        .iter()
++                        .flatten()
++                        .next()
++                        .map(|next| DomRoot::from_ref(next.upcast::<Node>()))
++                        .or_else(|| slot.clone());
++                    let _ = tree.InsertBefore(cx, button.upcast::<Node>(), reference.as_deref());
++                    button
++                        .upcast::<Node>()
++                        .set_implemented_pseudo_element(PseudoElement::ScrollButton(names[index]));
++                    made[index] = Some(button);
++                    any_button = true;
++                    *changed = true;
++                },
++                (false, None) => {},
++            }
++        }
++        group_wanted.is_some() || any_button
++    }
++
++    /// The box that an element scrolls what is in it with: the viewport's for the root
++    /// element.
++    fn scroll_box_of(&self, host: &Element) -> (ExternalScrollId, Option<DomRoot<Element>>) {
++        if host.is_root() {
++            (self.pipeline_id().root_scroll_id(), None)
++        } else {
++            (self.scroll_id_of(host), Some(DomRoot::from_ref(host)))
++        }
++    }
++
++    /// The names that each of a scroll container's four buttons goes by, in the order
++    /// of [`BUTTONS`]: its edge, the side that edge is on (which depends on the
++    /// direction of the text), and `prev` or `next` if it is on the axis that the box
++    /// scrolls further along.
++    fn scroll_button_names(&self, cx: &mut JSContext, host: &Element) -> [ScrollButtonDirections; 4] {
++        use ScrollButtonDirections as D;
++        let (horizontal, left_to_right, vertical_lr) = writing_of(host);
++        let (inline_start, inline_end) = match (horizontal, left_to_right) {
++            (true, true) => (D::LEFT, D::RIGHT),
++            (true, false) => (D::RIGHT, D::LEFT),
++            (false, true) => (D::UP, D::DOWN),
++            (false, false) => (D::DOWN, D::UP),
++        };
++        let (block_start, block_end) = match (horizontal, vertical_lr) {
++            (true, _) => (D::UP, D::DOWN),
++            (false, true) => (D::LEFT, D::RIGHT),
++            (false, false) => (D::RIGHT, D::LEFT),
++        };
++        // `prev` and `next` are on the axis with more pages to scroll over; the block
++        // axis if they are alike.
++        let (scroll_id, element) = self.scroll_box_of(host);
++        let (least, most) = self.scroll_range(cx, scroll_id, element.as_deref());
++        let port = self.scrollport_of(cx, host);
++        let pages = |range: f32, size: f32| if size > 0.0 { range / size } else { 0.0 };
++        let (across, down) = (
++            pages(most.x - least.x, port.x),
++            pages(most.y - least.y, port.y),
++        );
++        let (inline_pages, block_pages) = if horizontal { (across, down) } else { (down, across) };
++        let on_block_axis = block_pages >= inline_pages;
++        let mut names = [
++            D(D::BLOCK_START.0 | block_start.0),
++            D(D::INLINE_START.0 | inline_start.0),
++            D(D::INLINE_END.0 | inline_end.0),
++            D(D::BLOCK_END.0 | block_end.0),
++        ];
++        if on_block_axis {
++            names[0].0 |= D::PREV.0;
++            names[3].0 |= D::NEXT.0;
++        } else {
++            names[1].0 |= D::PREV.0;
++            names[2].0 |= D::NEXT.0;
++        }
++        names
++    }
++
++    /// How large the part of a scroll container is that shows what it scrolls.
++    fn scrollport_of(&self, cx: &mut JSContext, host: &Element) -> Vector2D<f32, LayoutPixel> {
++        if host.is_root() {
++            let size = self.viewport_details().size;
++            Vector2D::new(size.width, size.height)
++        } else {
++            let size = host.client_rect(cx.no_gc()).size.to_f32();
++            Vector2D::new(size.width, size.height)
++        }
++    }
++
++    /// Which way a button of this edge scrolls, across and down: -1, 0 or 1.
++    fn scroll_button_way(&self, host: &Element, edge: usize) -> (f32, f32) {
++        let (horizontal, left_to_right, vertical_lr) = writing_of(host);
++        let inline_end = if left_to_right { 1.0 } else { -1.0 };
++        let block_end = if horizontal || vertical_lr { 1.0 } else { -1.0 };
++        let (along_inline, along_block) = match edge {
++            0 => (0.0, -block_end),
++            1 => (-inline_end, 0.0),
++            2 => (inline_end, 0.0),
++            _ => (0.0, block_end),
++        };
++        if horizontal {
++            (along_inline, along_block)
++        } else {
++            (along_block, along_inline)
++        }
++    }
++
++    /// Notes which marker of each group the box is scrolled to, and which buttons have
++    /// nowhere to scroll to. Returns whether any of it is another now.
++    fn note_scroll_marker_states(&self, cx: &mut JSContext) -> bool {
++        let document = self.Document();
++        let mut changed = false;
++        let mut note = |cx: &mut JSContext, element: &Element, state: u8| {
++            let node = element.upcast::<Node>();
++            if node.set_scroll_marker_state(state) {
++                document
++                    .ensure_pending_restyle(element)
++                    .hint
++                    .insert(RestyleHint::restyle_subtree());
++                node.dirty(cx.no_gc(), NodeDamage::Other);
++                changed = true;
++            }
++        };
++        let state_at = |index: usize, active: Option<usize>| match active {
++            Some(active) if index < active => BEFORE,
++            Some(active) if index == active => CURRENT,
++            Some(_) => AFTER,
++            None => 0,
++        };
++
++        // The groups and buttons of scroll containers.
++        let hosts: Vec<DomRoot<Element>> = self
++            .scroll_marker_hosts()
++            .borrow()
++            .iter()
++            .map(|host| DomRoot::from_ref(&**host))
++            .collect();
++        let mut disabled_changed = false;
++        for host in &hosts {
++            let shadow = if host.is_root() {
++                document.view_transition_shadow(cx)
++            } else {
++                host.shadow_root()
++            };
++            let Some(shadow) = shadow else {
++                continue;
++            };
++            let (group, buttons) = parts_in(&shadow);
++            let (scroll_id, element) = self.scroll_box_of(host);
++            if let Some(group) = group {
++                let markers = markers_in(&group);
++                let targets: Vec<DomRoot<Element>> =
++                    markers.iter().map(|(_, target)| target.clone()).collect();
++                let active = self.scroll_marker_scrolled_to(cx, scroll_id, element.as_deref(), &targets);
++                for (index, (marker, _)) in markers.iter().enumerate() {
++                    note(cx, marker, state_at(index, active));
++                }
++            }
++            if buttons.iter().any(Option::is_some) {
++                let (least, most) = self.scroll_range(cx, scroll_id, element.as_deref());
++                let now = self.scroll_offset_of(scroll_id);
++                for (edge, button) in buttons.iter().enumerate() {
++                    let Some(button) = button else {
++                        continue;
++                    };
++                    let (across, down) = self.scroll_button_way(host, edge);
++                    let can_scroll = (across < 0.0 && now.x > least.x + 0.5) ||
++                        (across > 0.0 && now.x < most.x - 0.5) ||
++                        (down < 0.0 && now.y > least.y + 0.5) ||
++                        (down > 0.0 && now.y < most.y - 0.5);
++                    let is_disabled = button.has_attribute(&local_name!("disabled"));
++                    if can_scroll == is_disabled {
++                        if can_scroll {
++                            button.remove_attribute(cx, &ns!(), &local_name!("disabled"));
++                        } else {
++                            button.set_attribute(
++                                cx,
++                                &local_name!("disabled"),
++                                AttrValue::String(String::new()),
++                            );
++                        }
++                        disabled_changed = true;
++                    }
++                }
++            }
++        }
++
++        // The links that are scroll markers by `scroll-target-group`.
++        let groups: Vec<DomRoot<Element>> = self
++            .scroll_target_groups()
++            .borrow()
++            .iter()
++            .map(|group| DomRoot::from_ref(&**group))
++            .collect();
++        let mut marked: Vec<DomRoot<Element>> = vec![];
++        for group in &groups {
++            let links = self.links_to_places_in(cx, group, &groups);
++            let Some((_, first_target)) = links.first() else {
++                continue;
++            };
++            // The box that scrolls the first place is taken for all of them.
++            let (scroll_id, element) =
++                match first_target.scrolling_box(ScrollContainerQueryFlags::empty()) {
++                    Some(scrolling_box) => match scrolling_box.target() {
++                        ScrollingBoxSource::Viewport(_) => {
++                            (self.pipeline_id().root_scroll_id(), None)
++                        },
++                        ScrollingBoxSource::Element(by) => {
++                            (self.scroll_id_of(by), Some(by.clone()))
++                        },
++                    },
++                    None => (self.pipeline_id().root_scroll_id(), None),
++                };
++            let targets: Vec<DomRoot<Element>> =
++                links.iter().map(|(_, target)| target.clone()).collect();
++            let active = self.scroll_marker_scrolled_to(cx, scroll_id, element.as_deref(), &targets);
++            // (Several links may lead to the same place: they are all at it.)
++            let active_target = active.map(|index| targets[index].clone());
++            let first_active = active_target
++                .as_ref()
++                .and_then(|target| targets.iter().position(|other| other == target));
++            let last_active = active_target
++                .as_ref()
++                .and_then(|target| targets.iter().rposition(|other| other == target));
++            for (index, (link, target)) in links.iter().enumerate() {
++                let state = match (&active_target, first_active, last_active) {
++                    (Some(active), _, _) if active == target => CURRENT,
++                    (Some(_), Some(first), _) if index < first => BEFORE,
++                    (Some(_), _, Some(last)) if index > last => AFTER,
++                    _ => 0,
++                };
++                note(cx, link, state);
++                marked.push(link.clone());
++            }
++        }
++        // A link that was a marker and is none now.
++        let before: Vec<DomRoot<Element>> = self
++            .scroll_target_marks()
++            .borrow()
++            .iter()
++            .map(|link| DomRoot::from_ref(&**link))
++            .collect();
++        for link in before {
++            if !marked.iter().any(|kept| *kept == link) {
++                note(cx, &link, 0);
++            }
++        }
++        *self.scroll_target_marks().borrow_mut() =
++            marked.iter().map(|link| Dom::from_ref(&**link)).collect();
++
++        changed || disabled_changed
++    }
++
++    /// The links in `group` that lead to an element of this page, each with that
++    /// element; not those in a group within it.
++    fn links_to_places_in(
++        &self,
++        cx: &mut JSContext,
++        group: &Element,
++        groups: &[DomRoot<Element>],
++    ) -> Vec<(DomRoot<Element>, DomRoot<Element>)> {
++        let document = self.Document();
++        let page = document.url();
++        let page = page.as_str().split('#').next().unwrap_or_default().to_owned();
++        let mut links = vec![];
++        for node in group
++            .upcast::<Node>()
++            .traverse_preorder(ShadowIncluding::No)
++            .skip(1)
++        {
++            let Some(anchor) = node.downcast::<HTMLAnchorElement>() else {
++                continue;
++            };
++            let link = anchor.upcast::<Element>();
++            // (The nearest group around the link is the one it is in.)
++            let nearest = link
++                .upcast::<Node>()
++                .ancestors()
++                .filter_map(DomRoot::downcast::<Element>)
++                .find(|ancestor| groups.iter().any(|other| other == ancestor));
++            if nearest.as_deref() != Some(group) {
++                continue;
++            }
++            if !link.has_attribute(&local_name!("href")) {
++                continue;
++            }
++            let href = anchor.Href(cx.no_gc());
++            let Some((address, fragment)) = href.0.split_once('#') else {
++                continue;
++            };
++            if address != page || fragment.is_empty() {
++                continue;
++            }
++            let Some(target) =
++                document.get_element_by_id(cx.no_gc(), &stylo_atoms::Atom::from(fragment))
++            else {
++                continue;
++            };
++            links.push((DomRoot::from_ref(link), target));
++        }
++        links
++    }
++
++    /// Which of these elements a box is scrolled to, where the box is going to be when
++    /// a scroll that is under way has come to its end. `element` is the element of the
++    /// box, none for the viewport.
++    ///
++    /// As the standard sketches it: each element has the place the box would be
++    /// scrolled to to have it at its start; those that the box cannot be scrolled far
++    /// enough for share the last stretch of the way; the element whose place was
++    /// reached last is the one, by the axis the text's blocks go along first.
++    fn scroll_marker_scrolled_to(
++        &self,
++        cx: &mut JSContext,
++        scroll_id: ExternalScrollId,
++        element: Option<&Element>,
++        targets: &[DomRoot<Element>],
++    ) -> Option<usize> {
++        if targets.is_empty() {
++            return None;
++        }
++        // A marker that was activated stays the one until the box is scrolled anew.
++        if let Some(pinned) = self
++            .scroll_marker_pins()
++            .borrow()
++            .iter()
++            .find(|pin| pin.scroll_id == scroll_id)
++            .and_then(|pin| targets.iter().position(|target| **target == *pin.target))
++        {
++            return Some(pinned);
++        }
++
++        let (origin, port, container) = match element {
++            Some(element) => {
++                let padding_box = element.upcast::<Node>().padding_box(cx)?;
++                (
++                    Vector2D::<f32, LayoutPixel>::new(
++                        padding_box.origin.x.to_f32_px(),
++                        padding_box.origin.y.to_f32_px(),
++                    ),
++                    self.scrollport_of(cx, element),
++                    Some(DomRoot::from_ref(element)),
++                )
++            },
++            None => {
++                let size = self.viewport_details().size;
++                (
++                    Vector2D::zero(),
++                    Vector2D::new(size.width, size.height),
++                    self.Document().GetDocumentElement(),
++                )
++            },
++        };
++        let now = self.scroll_offset_of(scroll_id);
++        let going_to = self.smooth_scroll_destination(scroll_id).unwrap_or(now);
++        let (least, most) = self.scroll_range(cx, scroll_id, element);
++        let horizontal = container
++            .as_ref()
++            .and_then(|container| container.style_without_reflow())
++            .is_none_or(|style| style.writing_mode.is_horizontal());
++
++        // Where the box is scrolled to to have each element at its start.
++        let places: Vec<Option<(f32, f32)>> = targets
++            .iter()
++            .map(|target| {
++                let border_box = target.upcast::<Node>().border_box(cx)?;
++                Some((
++                    border_box.origin.x.to_f32_px() - origin.x + now.x,
++                    border_box.origin.y.to_f32_px() - origin.y + now.y,
++                ))
++            })
++            .collect();
++
++        // One axis: of the elements `among`, those whose place was reached last.
++        let along = |among: Vec<usize>, across: bool| -> Vec<usize> {
++            let pick = |place: (f32, f32)| if across { place.0 } else { place.1 };
++            let (least, most, size, at) = if across {
++                (least.x, most.x, port.x, going_to.x)
++            } else {
++                (least.y, most.y, port.y, going_to.y)
++            };
++            let range = most - least;
++            if range <= 0.5 {
++                return among;
++            }
++            let wanted: Vec<(usize, f32)> = among
++                .iter()
++                .filter_map(|index| Some((*index, pick(places[*index]?))))
++                .collect();
++            if wanted.is_empty() {
++                return among;
++            }
++            // The last stretch is shared by the places that are within it or beyond
++            // the end.
++            let stretch = (size / 8.0).min(range / 2.0);
++            let from = most - stretch;
++            let furthest = wanted.iter().map(|(_, place)| *place).fold(from, f32::max);
++            let reachable = |place: f32| {
++                if place > from && furthest > from {
++                    from + (place - from) / (furthest - from) * stretch
++                } else {
++                    place.max(least)
++                }
++            };
++            let wanted: Vec<(usize, f32)> = wanted
++                .into_iter()
++                .map(|(index, place)| (index, reachable(place)))
++                .collect();
++            let reached = wanted
++                .iter()
++                .filter(|(_, place)| *place <= at + 1.0)
++                .map(|(_, place)| *place)
++                .fold(f32::NEG_INFINITY, f32::max);
++            let chosen = if reached.is_finite() {
++                reached
++            } else {
++                // Before the first of them: the first.
++                wanted.iter().map(|(_, place)| *place).fold(f32::INFINITY, f32::min)
++            };
++            wanted
++                .into_iter()
++                .filter(|(_, place)| (*place - chosen).abs() <= 1.0)
++                .map(|(index, _)| index)
++                .collect()
++        };
++        let all: Vec<usize> = (0..targets.len()).collect();
++        let by_block_axis = along(all, !horizontal);
++        let by_both = along(by_block_axis, horizontal);
++        by_both.first().copied()
++    }
++
++    /// A scroll marker was activated (a click, the Enter key): the box is scrolled to
++    /// have the marker's target at its start.
++    pub(crate) fn activate_scroll_marker(&self, cx: &mut JSContext, marker: &Element) {
++        let Some(target) = marker.upcast::<Node>().pseudo_originating_element() else {
++            return;
++        };
++        let host = marker
++            .upcast::<Node>()
++            .containing_shadow_root()
++            .map(|shadow| shadow.Host());
++        self.set_scroll_marker_is_scrolling(true);
++        target.scroll_into_view_with_options(
++            cx,
++            ScrollBehavior::Auto,
++            ScrollAxisState::new_always_scroll_position(ScrollLogicalPosition::Start),
++            ScrollAxisState::new_always_scroll_position(ScrollLogicalPosition::Start),
++            None,
++            None,
++        );
++        self.set_scroll_marker_is_scrolling(false);
++        if let Some(host) = host {
++            let (scroll_id, _) = self.scroll_box_of(&host);
++            let mut pins = self.scroll_marker_pins().borrow_mut();
++            pins.retain(|pin| pin.scroll_id != scroll_id);
++            pins.push(ScrollMarkerPin {
++                scroll_id,
++                target: Dom::from_ref(&*target),
++            });
++        }
++        self.set_scroll_markers_stale();
++    }
++
++    /// A scroll button was activated: its box is scrolled by a page towards the
++    /// button's edge. A page is 85 % of what the box shows.
++    pub(crate) fn activate_scroll_button(&self, cx: &mut JSContext, button: &Element) {
++        let Some(PseudoElement::ScrollButton(directions)) =
++            button.upcast::<Node>().implemented_pseudo_element()
++        else {
++            return;
++        };
++        let Some(host) = button
++            .upcast::<Node>()
++            .containing_shadow_root()
++            .map(|shadow| shadow.Host())
++        else {
++            return;
++        };
++        let Some(edge) = BUTTONS.iter().position(|edge| directions.intersects(*edge)) else {
++            return;
++        };
++        let (across, down) = self.scroll_button_way(&host, edge);
++        let port = self.scrollport_of(cx, &host);
++        let (scroll_id, element) = self.scroll_box_of(&host);
++        let now = self.scroll_offset_of(scroll_id);
++        let (least, most) = self.scroll_range(cx, scroll_id, element.as_deref());
++        let to = Vector2D::<f32, LayoutPixel>::new(
++            (now.x + across * port.x * 0.85).clamp(least.x, most.x),
++            (now.y + down * port.y * 0.85).clamp(least.y, most.y),
++        );
++        // (A scroll with a direction: a box that snaps goes on to the next place that
++        // way and not back to the nearest.)
++        self.with_scroll_direction(|| {
++            self.perform_a_scroll(cx, to.x, to.y, scroll_id, ScrollBehavior::Auto, element.as_deref());
++        });
++        self.set_scroll_markers_stale();
++    }
++
++    /// A box is scrolled, and not by one of its markers: no marker of it is held to be
++    /// the one it is scrolled to any more.
++    pub(crate) fn forget_scroll_marker_pin(&self, scroll_id: ExternalScrollId) {
++        if !scroll_markers::in_use() || self.scroll_marker_is_scrolling() {
++            return;
++        }
++        let mut pins = self.scroll_marker_pins().borrow_mut();
++        if !pins.is_empty() {
++            pins.retain(|pin| pin.scroll_id != scroll_id);
++        }
++    }
++
++    /// The element that stands for a pseudo-element of scroll markers of `element`:
++    /// its group or one of its buttons if it is a scroll container, its marker.
++    pub(crate) fn scroll_marker_part(
++        &self,
++        cx: &mut JSContext,
++        element: &Element,
++        pseudo: PseudoElement,
++    ) -> Option<DomRoot<Element>> {
++        let document = self.Document();
++        if pseudo == PseudoElement::ScrollMarker {
++            let hosts: Vec<DomRoot<Element>> = self
++                .scroll_marker_hosts()
++                .borrow()
++                .iter()
++                .map(|host| DomRoot::from_ref(&**host))
++                .collect();
++            for host in hosts {
++                let shadow = if host.is_root() {
++                    document.view_transition_shadow(cx)
++                } else {
++                    host.shadow_root()
++                };
++                let Some(group) = shadow.and_then(|shadow| parts_in(&shadow).0) else {
++                    continue;
++                };
++                if let Some((marker, _)) = markers_in(&group)
++                    .into_iter()
++                    .find(|(_, target)| **target == *element)
++                {
++                    return Some(marker);
++                }
++            }
++            return None;
++        }
++        let shadow = if element.is_root() {
++            document.view_transition_shadow(cx)
++        } else {
++            element.shadow_root()
++        }?;
++        let (group, buttons) = parts_in(&shadow);
++        match pseudo {
++            PseudoElement::ScrollMarkerGroup => group,
++            PseudoElement::ScrollButton(_) => buttons.into_iter().flatten().find(|button| {
++                button
++                    .upcast::<Node>()
++                    .implemented_pseudo_element()
++                    .is_some_and(|implemented| pseudo.selects(&implemented))
++            }),
++            _ => None,
++        }
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/scroll_snap.rs b/servo-script/dom/window/scroll_snap.rs
 --- a/servo-script/dom/window/scroll_snap.rs
 +++ b/servo-script/dom/window/scroll_snap.rs
@@ -20545,7 +21687,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[dom_struct]
  pub(crate) struct Window {
      globalscope: GlobalScope,
-@@ -413,6 +440,42 @@
+@@ -413,6 +440,54 @@
      #[no_trace]
      pending_image_callbacks: DomRefCell<FxHashMap<PendingImageId, Vec<PendingImageCallback>>>,
  
@@ -20585,10 +21727,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// were last noted: only then is a scroll a reason to draw the page.
 +    has_scroll_state_containers: Cell<bool>,
 +
++    /// (kweb) Scroll markers (`scroll_markers.rs`): the scroll containers that have a
++    /// group of markers or buttons; the elements with `scroll-target-group`; the links
++    /// that are markers by it; the markers that were activated; whether a box was
++    /// scrolled since the markers' states were last noted; and whether the scroll
++    /// that is being made is one by a marker.
++    scroll_marker_hosts: DomRefCell<Vec<Dom<Element>>>,
++    scroll_target_groups: DomRefCell<Vec<Dom<Element>>>,
++    scroll_target_marks: DomRefCell<Vec<Dom<Element>>>,
++    scroll_marker_pins: DomRefCell<Vec<crate::dom::window::scroll_markers::ScrollMarkerPin>>,
++    scroll_markers_stale: Cell<bool>,
++    scroll_marker_is_scrolling: Cell<bool>,
++
      /// All of the elements that have an outstanding image request that was
      /// initiated by layout during a reflow. They are stored in the [`ScriptThread`]
      /// to ensure that the element can be marked dirty when the image data becomes
-@@ -428,6 +491,10 @@
+@@ -428,6 +503,10 @@
          HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
      >,
  
@@ -20599,7 +21753,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -440,6 +507,14 @@
+@@ -440,6 +519,14 @@
      /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
      paint_worklet: MutNullableDom<Worklet>,
  
@@ -20614,7 +21768,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Flag to identify whether mutation observers are present(true)/absent(false)
      exists_mut_observer: Cell<bool>,
  
-@@ -453,6 +528,16 @@
+@@ -453,6 +540,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -20631,7 +21785,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -492,6 +577,9 @@
+@@ -492,6 +589,9 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -20641,7 +21795,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -863,6 +951,23 @@
+@@ -863,6 +963,23 @@
          &self.paint_api
      }
  
@@ -20665,7 +21819,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -1692,7 +1797,15 @@
+@@ -1692,7 +1809,15 @@
              return None;
          }
          // Step 7.
@@ -20682,7 +21836,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1897,6 +2010,12 @@
+@@ -1897,6 +2022,12 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -20695,7 +21849,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,6 +2152,26 @@
+@@ -2033,10 +2164,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -20722,7 +21876,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = pseudo.map(|mut s| {
              s.make_ascii_lowercase();
              s
-@@ -2044,6 +2183,14 @@
+         });
++        // (kweb) So is the group of scroll markers of a scroll container, a scroll
++        // button of it, and the scroll marker of an element.
++        if let Some(selector) = pseudo.as_ref() &&
++            selector.str().starts_with("::scroll-")
++        {
++            let selector = selector.str().to_string();
++            let named = match selector.as_str() {
++                "::scroll-marker" => Some(PseudoElement::ScrollMarker),
++                "::scroll-marker-group" => Some(PseudoElement::ScrollMarkerGroup),
++                _ => selector
++                    .strip_prefix("::scroll-button(")
++                    .and_then(|rest| rest.strip_suffix(')'))
++                    .and_then(|name| match name.trim() {
++                        "*" => Some(style::selector_parser::ScrollButtonDirections::ALL),
++                        name => style::selector_parser::ScrollButtonDirections::from_name(name),
++                    })
++                    .map(PseudoElement::ScrollButton),
++            };
++            let stands_for = named.and_then(|named| self.scroll_marker_part(cx, element, named));
++            let owner = match stands_for {
++                Some(stands_for) => CSSStyleOwner::Element(Dom::from_ref(&*stands_for)),
++                None => CSSStyleOwner::Null,
++            };
++            return CSSStyleDeclaration::new(
++                cx,
++                self,
++                owner,
++                None,
++                CSSModificationAccess::Readonly,
++            );
++        }
+         let pseudo = match pseudo {
+             Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
+                 Some(PseudoElement::Before)
+@@ -2044,6 +2226,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -20737,7 +21926,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2328,10 @@
+@@ -2181,7 +2371,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -20749,7 +21938,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2534,6 +2684,21 @@
+@@ -2534,6 +2727,21 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -20771,7 +21960,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +2796,314 @@
+@@ -2631,11 +2839,380 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -20786,6 +21975,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // (kweb) The box is scrolled by the page: it is not at its initial scroll
 +        // position any more. And for the snap events, where it is before the scroll.
 +        self.note_explicit_scroll(scroll_id);
++        // (And no scroll marker of it is held to be the one it is scrolled to.)
++        self.forget_scroll_marker_pin(scroll_id);
 +
 +        // (kweb) Scroll snap: the scroll goes to where the box snaps (`scroll_snap.rs`).
 +        let from = self
@@ -20902,12 +22093,76 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (kweb) A box was scrolled: the scroll states are to be noted anew when the page
 +    /// is drawn.
 +    pub(crate) fn set_scroll_states_stale(&self) {
++        self.set_scroll_markers_stale();
 +        if self.has_scroll_state_containers.get() {
 +            self.scroll_states_stale.set(true);
 +            self.Document().add_rendering_update_reason(
 +                crate::dom::document::RenderingUpdateReason::ScrollStateStale,
 +            );
 +        }
++    }
++
++    /// (kweb) Scroll markers: a box was scrolled, so which marker each group is
++    /// scrolled to is to be found anew when the page is drawn (`scroll_markers.rs`).
++    pub(crate) fn set_scroll_markers_stale(&self) {
++        if style::servo::scroll_markers::in_use() && !self.scroll_markers_stale.get() {
++            self.scroll_markers_stale.set(true);
++            self.Document().add_rendering_update_reason(
++                crate::dom::document::RenderingUpdateReason::ScrollStateStale,
++            );
++        }
++    }
++
++    /// (kweb) Whether a box was scrolled since this was last asked.
++    pub(crate) fn take_scroll_markers_stale(&self) -> bool {
++        self.scroll_markers_stale.replace(false)
++    }
++
++    /// (kweb) See the fields.
++    pub(crate) fn scroll_marker_hosts(&self) -> &DomRefCell<Vec<Dom<Element>>> {
++        &self.scroll_marker_hosts
++    }
++
++    pub(crate) fn scroll_target_groups(&self) -> &DomRefCell<Vec<Dom<Element>>> {
++        &self.scroll_target_groups
++    }
++
++    pub(crate) fn scroll_target_marks(&self) -> &DomRefCell<Vec<Dom<Element>>> {
++        &self.scroll_target_marks
++    }
++
++    pub(crate) fn scroll_marker_pins(
++        &self,
++    ) -> &DomRefCell<Vec<crate::dom::window::scroll_markers::ScrollMarkerPin>> {
++        &self.scroll_marker_pins
++    }
++
++    pub(crate) fn scroll_marker_is_scrolling(&self) -> bool {
++        self.scroll_marker_is_scrolling.get()
++    }
++
++    pub(crate) fn set_scroll_marker_is_scrolling(&self, is: bool) {
++        self.scroll_marker_is_scrolling.set(is);
++    }
++
++    /// (kweb) Where a smooth scroll of this box that is under way is going to.
++    pub(crate) fn smooth_scroll_destination(
++        &self,
++        scroll_id: ExternalScrollId,
++    ) -> Option<Vector2D<f32, LayoutPixel>> {
++        self.smooth_scrolls
++            .borrow()
++            .iter()
++            .find(|scroll| scroll.id == scroll_id)
++            .map(|scroll| scroll.to)
++    }
++
++    /// (kweb) Makes scrolls with a direction for as long as `scroll` runs: a box that
++    /// snaps goes on that way.
++    pub(crate) fn with_scroll_direction(&self, scroll: impl FnOnce()) {
++        let before = self.scroll_has_direction.replace(true);
++        scroll();
++        self.scroll_has_direction.set(before);
 +    }
 +
 +    /// (kweb) See the field.
@@ -21088,7 +22343,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3129,8 @@
+@@ -2661,6 +3238,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -21097,7 +22352,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2827,6 +3297,7 @@
+@@ -2827,6 +3406,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -21105,7 +22360,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2888,6 +3359,34 @@
+@@ -2888,6 +3468,34 @@
  
          document.update_animations_post_reflow();
  
@@ -21140,7 +22395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3566,25 @@
+@@ -3067,6 +3675,25 @@
          );
      }
  
@@ -21166,7 +22421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3162,6 +3680,41 @@
+@@ -3162,6 +3789,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -21208,7 +22463,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3991,9 +4544,14 @@
+@@ -3991,9 +4653,14 @@
  
          for node in pending_svg_element_for_serialization.into_iter() {
              let node = unsafe { from_untrusted_node_address(node) };
@@ -21226,7 +22481,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -4211,8 +4769,19 @@
+@@ -4211,8 +4878,25 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -21240,13 +22495,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            scroll_states_stale: Default::default(),
 +            wheel_listener_may_cancel: Default::default(),
 +            has_scroll_state_containers: Default::default(),
++            scroll_marker_hosts: Default::default(),
++            scroll_target_groups: Default::default(),
++            scroll_target_marks: Default::default(),
++            scroll_marker_pins: Default::default(),
++            scroll_markers_stale: Default::default(),
++            scroll_marker_is_scrolling: Default::default(),
              pending_layout_images: Default::default(),
              pending_images_for_rasterization: Default::default(),
 +            media_source_urls: Default::default(),
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,9 +4790,15 @@
+@@ -4221,9 +4905,15 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -21262,7 +22523,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              player_context,
              throttled: Cell::new(false),
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
-@@ -4235,6 +4810,7 @@
+@@ -4235,6 +4925,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -21861,13 +23122,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // TODO: Process top layer removals according to
              // https://drafts.csswg.org/css-position-4/#process-top-layer-removals.
          }
-@@ -2022,6 +2037,13 @@
+@@ -2022,6 +2037,14 @@
              return;
          };
  
 +        // (kweb) Scroll snap, before the layout learns the new position: where the box
 +        // was is where the scroll set out.
 +        window.note_explicit_scroll(scroll_states.scrolled_node);
++        window.forget_scroll_marker_pin(scroll_states.scrolled_node);
 +        window.user_scrolled(scroll_states.scrolled_node);
 +        // (kweb) And for `@container scroll-state(scrolled: …)`, which way it goes.
 +        let scrolled_from = window.scroll_offset_of_without_reflow(scroll_states.scrolled_node);
@@ -21875,7 +23137,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.profile_event(
              ScriptThreadEventCategory::SetScrollState,
              Some(pipeline_id),
-@@ -2032,6 +2054,15 @@
+@@ -2032,6 +2055,15 @@
              },
          );
  
@@ -21891,7 +23153,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          window
              .Document()
              .event_handler()
-@@ -3638,6 +3669,14 @@
+@@ -3638,6 +3670,14 @@
              Some(final_url.clone()),
          );
  
@@ -21906,7 +23168,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +3695,12 @@
+@@ -3656,6 +3696,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -21919,7 +23181,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -4616,18 +4661,53 @@
+@@ -4616,18 +4662,53 @@
              return;
          };
  
@@ -22145,7 +23407,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn parent_node_is_shadow_root(&self) -> bool {
          self.as_node().parent_node().is_some_and(|parent_node| {
              parent_node.node.type_id_for_layout() ==
-@@ -785,15 +825,59 @@
+@@ -701,6 +741,11 @@
+     fn pseudo_element_originating_element(&self) -> Option<Self> {
+         debug_assert!(self.is_pseudo_element());
+         debug_assert!(!self.matches_user_and_content_rules());
++        // (kweb) A scroll marker is a pseudo-element of the element it is for, which is
++        // not the host of the tree it is in.
++        if let Some(element) = self.as_node().node.pseudo_originating_element_for_layout() {
++            return Some(element.into());
++        }
+         self.containing_shadow_host()
+     }
+ 
+@@ -785,15 +830,59 @@
      fn match_non_ts_pseudo_class(
          &self,
          pseudo_class: &NonTSPseudoClass,
@@ -22209,15 +23483,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              NonTSPseudoClass::ServoNonZeroBorder => !matches!(
                  self.element
-@@ -807,6 +891,7 @@
+@@ -805,8 +894,21 @@
+                 .get_state_for_layout()
+                 .contains(NonTSPseudoClass::ReadWrite.state_flag()),
  
++            // (kweb) Scroll markers: the one its group is scrolled to, and those
++            // before and after it (`dom/window/scroll_markers.rs`).
++            NonTSPseudoClass::TargetCurrent => {
++                self.as_node().node.scroll_marker_state_for_layout() & 1 != 0
++            },
++            NonTSPseudoClass::TargetBefore => {
++                self.as_node().node.scroll_marker_state_for_layout() & 2 != 0
++            },
++            NonTSPseudoClass::TargetAfter => {
++                self.as_node().node.scroll_marker_state_for_layout() & 4 != 0
++            },
++
              NonTSPseudoClass::Active |
              NonTSPseudoClass::Autofill |
 +            NonTSPseudoClass::ActiveViewTransition |
              NonTSPseudoClass::Checked |
              NonTSPseudoClass::Default |
              NonTSPseudoClass::Defined |
-@@ -847,7 +932,10 @@
+@@ -847,7 +949,10 @@
          pseudo: &PseudoElement,
          _context: &mut MatchingContext<Self::Impl>,
      ) -> bool {
@@ -22229,7 +23517,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -929,6 +1017,18 @@
+@@ -929,6 +1034,18 @@
          {
              p.element.insert_selector_flags(flags);
          }
@@ -22251,7 +23539,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/layout_dom/servo_layout_node.rs b/servo-script/layout_dom/servo_layout_node.rs
 --- a/servo-script/layout_dom/servo_layout_node.rs
 +++ b/servo-script/layout_dom/servo_layout_node.rs
-@@ -299,6 +299,10 @@
+@@ -72,6 +72,17 @@
+         unsafe { LayoutDom::from_trusted_node_address(*address) }.into()
+     }
+ 
++    /// (kweb) The pseudo-element that this node stands for, if it is an element of the
++    /// user agent's that does.
++    pub fn implemented_pseudo_element(&self) -> Option<style::selector_parser::PseudoElement> {
++        self.node.implemented_pseudo_element()
++    }
++
++    /// (kweb) Whether this is an element with a tree of the user agent's under it.
++    pub fn is_root_of_user_agent_widget(&self) -> bool {
++        self.node.is_root_of_user_agent_widget()
++    }
++
+     /// Get the first child of this node.
+     ///
+     /// # Safety
+@@ -299,6 +310,10 @@
          self.node.media_data()
      }
  
