@@ -1155,7 +1155,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/cascade.rs b/stylo/properties/cascade.rs
 --- a/stylo/properties/cascade.rs
 +++ b/stylo/properties/cascade.rs
-@@ -992,6 +992,12 @@
+@@ -956,6 +956,30 @@
+                         .included_cascade_flags
+                         .insert(RuleCascadeFlags::APPEARANCE_BASE);
+                 }
++                // (kweb) <https://drafts.csswg.org/css-ui-4/#appearance-switching>:
++                // with `none` an element has its primitive appearance: what the
++                // user agent's sheet does to draw it as a control of the system
++                // (the rules of `@-servo-native-appearance`) does not count. With
++                // any other value it does, for the element and what is in it.
++                let native = !matches!(
++                    *context.builder.get_box().get_appearance(),
++                    computed::Appearance::None
++                );
++                if native {
++                    context
++                        .style()
++                        .add_flags(ComputedValueFlags::IS_IN_NATIVE_APPEARANCE_SUBTREE);
++                    context
++                        .included_cascade_flags
++                        .insert(RuleCascadeFlags::NATIVE_APPEARANCE);
++                } else {
++                    context
++                        .style()
++                        .remove_flags(ComputedValueFlags::IS_IN_NATIVE_APPEARANCE_SUBTREE);
++                    context
++                        .included_cascade_flags
++                        .remove(RuleCascadeFlags::NATIVE_APPEARANCE);
++                }
+             },
+             WritingMode | Direction | TextOrientation => {
+                 context.builder.writing_mode =
+@@ -992,6 +1016,12 @@
                  {
                      self.recompute_keyword_font_size_if_needed(context);
                  }
@@ -1168,7 +1199,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
                  #[cfg(feature = "gecko")]
                  self.constrain_font_size_if_needed(&mut context.builder);
              },
-@@ -1651,6 +1657,65 @@
+@@ -1330,6 +1360,7 @@
+             | ComputedValueFlags::DEPENDS_ON_SELF_FONT_METRICS
+             | ComputedValueFlags::DEPENDS_ON_INHERITED_FONT_METRICS
+             | ComputedValueFlags::IS_IN_APPEARANCE_BASE_SUBTREE
++            | ComputedValueFlags::IS_IN_NATIVE_APPEARANCE_SUBTREE
+             | ComputedValueFlags::USES_CONTAINER_UNITS
+             | ComputedValueFlags::USES_VIEWPORT_UNITS
+             | ComputedValueFlags::USES_FONT_OR_WM_RELATIVE_UNITS
+@@ -1651,6 +1682,65 @@
          font.mScriptUnconstrainedSize = NonNegative(new_unconstrained_size);
      }
  
@@ -1234,7 +1273,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
      /// Seeds `context.builder.substitution_functions` with the inherited custom properties and the
      /// registered initial values, before custom-property declarations are cascaded into it.
      fn init_custom_properties(&mut self, context: &mut computed::Context) {
-@@ -2295,6 +2360,20 @@
+@@ -2295,6 +2385,20 @@
          while let Some(refs) = refs_stack.pop() {
              *non_custom_references |= refs.flags;
              for next in &refs.refs {
@@ -1255,7 +1294,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
                  if next.substitution_kind == SubstitutionFunctionKind::Env {
                      // env() doesn't reference custom properties, so it never participates in
                      // cycles; its fallback is used only when the environment doesn't provide
-@@ -2352,7 +2431,11 @@
+@@ -2352,7 +2456,11 @@
                          context.map().get_var(registration, &next.name)
                      },
                      SubstitutionFunctionKind::Attr => context.map().get_attr(&next.name),
@@ -1268,6 +1307,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
                  };
                  // The primary is guaranteed-invalid if it's absent from the map, or still
                  // present but unresolved (i.e. part of a cycle currently being resolved).
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/computed_value_flags.rs b/stylo/properties/computed_value_flags.rs
+--- a/stylo/properties/computed_value_flags.rs
++++ b/stylo/properties/computed_value_flags.rs
+@@ -122,6 +122,10 @@
+         /// Whether this style is in an appearance: base subtree
+         const IS_IN_APPEARANCE_BASE_SUBTREE = 1 << 22;
+ 
++        /// (kweb) Whether this style is of, or in, something whose `appearance` is not
++        /// `none`: the rules of `@-servo-native-appearance` count for it.
++        const IS_IN_NATIVE_APPEARANCE_SUBTREE = 1 << 30;
++
+         /// Whether grid-auto-flow is author/user-specified.
+         const HAS_AUTHOR_OR_USER_SPECIFIED_GRID_AUTO_FLOW = 1 << 23;
+ 
+@@ -164,6 +168,7 @@
+             | Self::SELF_OR_ANCESTOR_HAS_CONTAIN_STYLE
+             | Self::SELF_OR_ANCESTOR_HAS_SIZE_CONTAINER_TYPE
+             | Self::IS_IN_APPEARANCE_BASE_SUBTREE
++            | Self::IS_IN_NATIVE_APPEARANCE_SUBTREE
+     }
+ 
+     /// Flags that may be propagated to descendants.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/counted_unknown_properties.py b/stylo/properties/counted_unknown_properties.py
 --- a/stylo/properties/counted_unknown_properties.py
 +++ b/stylo/properties/counted_unknown_properties.py
@@ -3055,6 +3116,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/que
          const STYLE = 1 << 7;
 +        /// (kweb) The feature asks for the scroll state of a container.
 +        const SCROLL_STATE = 1 << 8;
+     }
+ }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/rule_cache.rs b/stylo/rule_cache.rs
+--- a/stylo/rule_cache.rs
++++ b/stylo/rule_cache.rs
+@@ -89,6 +89,17 @@
+             return false;
+         }
+ 
++        // (kweb) Likewise for the rules of `@-servo-native-appearance`.
++        if cached_style
++            .flags
++            .intersects(ComputedValueFlags::IS_IN_NATIVE_APPEARANCE_SUBTREE)
++            != style
++                .flags()
++                .intersects(ComputedValueFlags::IS_IN_NATIVE_APPEARANCE_SUBTREE)
++        {
++            return false;
++        }
++
+         if let Some(fs) = self.font_size
+             && style.get_font().slow_clone_font_size().computed_size != fs
+         {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/rule_tree/mod.rs b/stylo/rule_tree/mod.rs
+--- a/stylo/rule_tree/mod.rs
++++ b/stylo/rule_tree/mod.rs
+@@ -33,6 +33,10 @@
+         const STARTING_STYLE = 1 << 0;
+         /// Whether the rule is inside an @appearance-base block.
+         const APPEARANCE_BASE = 1 << 1;
++        /// (kweb) Whether the rule is inside an `@-servo-native-appearance` block of
++        /// the user agent's sheet: what draws a form control as the system would. It
++        /// counts where `appearance` is not `none`.
++        const NATIVE_APPEARANCE = 1 << 2;
      }
  }
  
@@ -4870,6 +4966,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
 +        Some(self.cascade_style_and_visited_with_default_parents(inputs).0)
 +    }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/stylesheets/appearance_base_rule.rs b/stylo/stylesheets/appearance_base_rule.rs
+--- a/stylo/stylesheets/appearance_base_rule.rs
++++ b/stylo/stylesheets/appearance_base_rule.rs
+@@ -20,6 +20,9 @@
+ pub struct AppearanceBaseRule {
+     /// The nested rules inside this @appearance-base rule.
+     pub rules: Arc<Locked<CssRules>>,
++    /// (kweb) Whether this is an `@-servo-native-appearance` rule instead: its rules
++    /// count where `appearance` is not `none`.
++    pub native: bool,
+     /// The source position where this rule was found.
+     pub source_location: SourceLocation,
+ }
+@@ -35,7 +38,11 @@
+ 
+ impl ToCssWithGuard for AppearanceBaseRule {
+     fn to_css(&self, guard: &SharedRwLockReadGuard, dest: &mut CssStringWriter) -> fmt::Result {
+-        dest.write_str("@appearance-base")?;
++        dest.write_str(if self.native {
++            "@-servo-native-appearance"
++        } else {
++            "@appearance-base"
++        })?;
+         self.rules.read_with(guard).to_css_block(guard, dest)
+     }
+ }
+@@ -45,6 +52,7 @@
+         let rules = self.rules.read_with(guard);
+         AppearanceBaseRule {
+             rules: Arc::new(lock.wrap(rules.deep_clone_with_lock(lock, guard))),
++            native: self.native,
+             source_location: self.source_location,
+         }
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/stylesheets/container_rule.rs b/stylo/stylesheets/container_rule.rs
 --- a/stylo/stylesheets/container_rule.rs
 +++ b/stylo/stylesheets/container_rule.rs
@@ -5632,8 +5762,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/stylesheets/rule_parser.rs b/stylo/stylesheets/rule_parser.rs
 --- a/stylo/stylesheets/rule_parser.rs
 +++ b/stylo/stylesheets/rule_parser.rs
-@@ -270,6 +270,8 @@
+@@ -268,8 +268,12 @@
+     Scope,
+     StartingStyle,
      AppearanceBase,
++    /// (kweb) `@-servo-native-appearance`, in the user agent's sheets.
++    NativeAppearance,
      PositionTry,
      ViewTransition,
 +    /// (kweb) `@function`
@@ -5641,7 +5775,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
      Margin(MarginRuleType),
  }
  
-@@ -279,15 +281,20 @@
+@@ -279,15 +283,20 @@
              "font-face" => Self::FontFace,
              "font-feature-values" => Self::FontFeatureValues,
              "font-palette-values" if crate::pref!("layout.css.font-palette.enabled", gecko = true) => Self::FontPaletteValues,
@@ -5665,7 +5799,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
              "property" if crate::pref!("layout.css.properties-and-values.enabled") => Self::Property,
              "-moz-document" if cfg!(feature = "gecko") => Self::Document,
              "import" => Self::Import,
-@@ -300,7 +307,8 @@
+@@ -296,11 +305,13 @@
+             "scope" if crate::pref!("layout.css.at-scope.enabled") => Self::Scope,
+             "starting-style" if crate::pref!("layout.css.starting-style-at-rules.enabled") => Self::StartingStyle,
+             "appearance-base" if context.chrome_rules_enabled() => Self::AppearanceBase,
++            "-servo-native-appearance" if context.chrome_rules_enabled() => Self::NativeAppearance,
+             "position-try" if crate::pref!("layout.css.anchor-positioning.enabled", gecko = true) => Self::PositionTry,
              "view-transition" if crate::pref!("dom.viewTransitions.cross-document.enabled") => Self::ViewTransition,
              _ => {
                  // The margin at-rules supported within @page.
@@ -5675,7 +5814,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
                      && let Some(rule_type) = MarginRuleType::from_name(name) {
                          return Some(Self::Margin(rule_type));
                      }
-@@ -372,6 +380,13 @@
+@@ -366,12 +377,21 @@
+     StartingStyle,
+     /// A @appearance-base prelude (UA sheets only).
+     AppearanceBase,
++    /// (kweb) `@-servo-native-appearance` (UA sheets only).
++    NativeAppearance,
+     /// A @position-try prelude for Anchor Positioning.
+     PositionTry(DashedIdent),
+     /// A @custom-media prelude.
      CustomMedia(DashedIdent, CustomMediaCondition),
      /// A @view-transition prelude.
      ViewTransition,
@@ -5689,7 +5836,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
  }
  
  impl<'a, 'i> AtRuleParser<'i> for TopLevelRuleParser<'a, 'i> {
-@@ -680,6 +695,11 @@
+@@ -663,6 +683,7 @@
+                 // browser_parsable_css.js checks UA sheets properly.
+                 AtRulePrelude::AppearanceBase
+             },
++            AtRuleType::NativeAppearance => AtRulePrelude::NativeAppearance,
+             AtRuleType::PositionTry => {
+                 let name = DashedIdent::parse(&self.context, input)?;
+                 AtRulePrelude::PositionTry(name)
+@@ -680,6 +701,11 @@
                  AtRulePrelude::CustomMedia(name, condition)
              },
              AtRuleType::ViewTransition => AtRulePrelude::ViewTransition,
@@ -5701,7 +5856,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
              AtRuleType::Margin(rule_type) => AtRulePrelude::Margin(rule_type),
              AtRuleType::Import | AtRuleType::Namespace | AtRuleType::FontFeatureValuesBlock => {
                  // @import and @namespace are only valid and handled at the
-@@ -722,6 +742,7 @@
+@@ -710,6 +736,7 @@
+             | AtRulePrelude::CustomMedia(..)
+             | AtRulePrelude::Scope(..)
+             | AtRulePrelude::StartingStyle
++            | AtRulePrelude::NativeAppearance
+             | AtRulePrelude::AppearanceBase => true,
+ 
+             AtRulePrelude::Namespace(..)
+@@ -722,6 +749,7 @@
              | AtRulePrelude::Property(..)
              | AtRulePrelude::Import(..)
              | AtRulePrelude::PositionTry(..)
@@ -5709,7 +5872,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
              | AtRulePrelude::ViewTransition => !self.in_style_or_page_rule(),
              AtRulePrelude::Margin(..) => self.in_page_rule(),
          }
-@@ -1072,6 +1093,19 @@
+@@ -1049,9 +1077,11 @@
+                 rules: self.parse_nested_rules(input, CssRuleType::StartingStyle),
+                 source_location,
+             })),
+-            AtRulePrelude::AppearanceBase => {
++            ref prelude @ (AtRulePrelude::AppearanceBase | AtRulePrelude::NativeAppearance) => {
++                let native = matches!(prelude, AtRulePrelude::NativeAppearance);
+                 CssRule::AppearanceBase(Arc::new(AppearanceBaseRule {
+                     rules: self.parse_nested_rules(input, CssRuleType::AppearanceBase),
++                    native,
+                     source_location,
+                 }))
+             },
+@@ -1072,6 +1102,19 @@
                      source_location,
                  )))
              }),
@@ -5883,7 +6059,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
                  CssRule::ViewTransition(ref rule) => {
                      self.extra_data
                          .add_view_transition(rule, containing_rule_state.layer_id);
-@@ -4598,6 +4635,8 @@
+@@ -4346,10 +4383,12 @@
+                         .cascade_flags
+                         .insert(RuleCascadeFlags::STARTING_STYLE);
+                 },
+-                CssRule::AppearanceBase(..) => {
+-                    containing_rule_state
+-                        .cascade_flags
+-                        .insert(RuleCascadeFlags::APPEARANCE_BASE);
++                CssRule::AppearanceBase(ref rule) => {
++                    containing_rule_state.cascade_flags.insert(if rule.native {
++                        RuleCascadeFlags::NATIVE_APPEARANCE
++                    } else {
++                        RuleCascadeFlags::APPEARANCE_BASE
++                    });
+                 },
+                 CssRule::Scope(ref rule) if self.scope_conditions.len() <= u16::MAX.into() => {
+                     containing_rule_state.nested_declarations_context =
+@@ -4598,6 +4637,8 @@
                  | CssRule::AppearanceBase(..)
                  | CssRule::CustomMedia(..)
                  | CssRule::PositionTry(..)
@@ -5892,6 +6085,116 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
                  | CssRule::ViewTransition(..) => {
                      // Not affected by device changes. @custom-media is handled by the potential
                      // @media rules referencing it being handled.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/traversal.rs b/stylo/traversal.rs
+--- a/stylo/traversal.rs
++++ b/stylo/traversal.rs
+@@ -11,7 +11,10 @@
+ use crate::matching::MatchMethods;
+ use crate::selector_parser::PseudoElement;
+ use crate::sharing::StyleSharingTarget;
+-use crate::style_resolver::{PseudoElementResolution, StyleResolverForElement};
++use crate::computed_value_flags::ComputedValueFlags;
++use crate::style_resolver::{
++    PseudoElementResolution, ResolvedElementStyles, StyleResolverForElement,
++};
+ use crate::stylist::RuleInclusion;
+ use crate::traversal_flags::TraversalFlags;
+ use hashbrown::HashMap;
+@@ -478,6 +481,46 @@
+     }
+ }
+ 
++/// (kweb) Whether the element's style so far is of, or in, something whose
++/// `appearance` is not `none`.
++fn was_of_native_appearance(data: &ElementData) -> bool {
++    data.styles.get_primary().is_some_and(|style| {
++        style
++            .flags
++            .contains(ComputedValueFlags::IS_IN_NATIVE_APPEARANCE_SUBTREE)
++    })
++}
++
++fn is_of_native_appearance(styles: &ResolvedElementStyles) -> bool {
++    styles
++        .primary
++        .style()
++        .flags
++        .contains(ComputedValueFlags::IS_IN_NATIVE_APPEARANCE_SUBTREE)
++}
++
++/// (kweb) The rules of `@-servo-native-appearance` count for an element or do not by
++/// its `appearance`, which is none of the things that selectors go by. A restyle
++/// that keeps the rules that matched keeps the pseudo-elements that were there too:
++/// where that has changed, it is all worked out anew, as for a change that selectors
++/// see (a check box given its native look again has its tick again).
++fn match_anew<E>(element: E, context: &mut StyleContext<E>) -> ResolvedElementStyles
++where
++    E: TElement,
++{
++    context
++        .thread_local
++        .bloom_filter
++        .insert_parents_recovering(element, context.thread_local.current_dom_depth);
++    let mut resolver = StyleResolverForElement::new(
++        element,
++        context,
++        RuleInclusion::All,
++        PseudoElementResolution::IfApplicable,
++    );
++    resolver.resolve_style_with_default_parents()
++}
++
+ fn compute_style<E>(
+     context: &mut StyleContext<E>,
+     element: E,
+@@ -559,19 +602,28 @@
+             let mut cascade_inputs = ElementCascadeInputs::new_from_element_data(data);
+             important_rules_changed = element.replace_rules(flags, context, &mut cascade_inputs);
+ 
+-            let mut resolver = StyleResolverForElement::new(
+-                element,
+-                context,
+-                RuleInclusion::All,
+-                PseudoElementResolution::IfApplicable,
+-            );
++            let was_native = was_of_native_appearance(data);
++            let new_styles = {
++                let mut resolver = StyleResolverForElement::new(
++                    element,
++                    context,
++                    RuleInclusion::All,
++                    PseudoElementResolution::IfApplicable,
++                );
+ 
+-            resolver.cascade_styles_with_default_parents(cascade_inputs)
++                resolver.cascade_styles_with_default_parents(cascade_inputs)
++            };
++            if is_of_native_appearance(&new_styles) != was_native {
++                match_anew(element, context)
++            } else {
++                new_styles
++            }
+         },
+         CascadeOnly => {
+             // Skipping full matching, load cascade inputs from previous values.
+             let cascade_inputs = ElementCascadeInputs::new_from_element_data(data);
+ 
++            let was_native = was_of_native_appearance(data);
+             let new_styles = {
+                 let mut resolver = StyleResolverForElement::new(
+                     element,
+@@ -582,6 +634,11 @@
+ 
+                 resolver.cascade_styles_with_default_parents(cascade_inputs)
+             };
++            let new_styles = if is_of_native_appearance(&new_styles) != was_native {
++                match_anew(element, context)
++            } else {
++                new_styles
++            };
+ 
+             // Insert into the cache, but only if this style isn't reused from a
+             // sibling or cousin. Otherwise, recascading a bunch of identical
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/basic_shape.rs b/stylo/values/computed/basic_shape.rs
 --- a/stylo/values/computed/basic_shape.rs
 +++ b/stylo/values/computed/basic_shape.rs
@@ -6109,6 +6412,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  };
  pub use self::svg::{SVGLength, SVGOpacity, SVGPaint, SVGPaintKind};
  pub use self::svg::{SVGPaintOrder, SVGStrokeDashArray, SVGWidth, VectorEffect};
+@@ -352,6 +352,14 @@
+         {
+             included_cascade_flags.insert(RuleCascadeFlags::APPEARANCE_BASE);
+         }
++        // (kweb) What is in something of native appearance (the parts of a form
++        // control) has the rules of `@-servo-native-appearance` too.
++        if builder
++            .flags()
++            .intersects(ComputedValueFlags::IS_IN_NATIVE_APPEARANCE_SUBTREE)
++        {
++            included_cascade_flags.insert(RuleCascadeFlags::NATIVE_APPEARANCE);
++        }
+         Self {
+             builder,
+             cached_system_font: None,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/svg.rs b/stylo/values/computed/svg.rs
 --- a/stylo/values/computed/svg.rs
 +++ b/stylo/values/computed/svg.rs

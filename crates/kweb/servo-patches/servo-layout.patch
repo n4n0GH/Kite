@@ -12967,38 +12967,257 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  :root {
    color: CanvasText;
  }
-@@ -332,6 +335,30 @@
-   content: "✔";
+@@ -288,14 +291,33 @@
+ 
+   /* Allow for centering the bullet or check. */
+   position: relative;
+-}
+ 
+-input[type="checkbox"] {
+-  border: 1px solid grey;
++  /* (kweb) What every text field has is not theirs: with `appearance: none` there is
++     no border, nothing behind the box and no padding. (The rules below give them
++     back to the controls that are drawn as the system would.) */
++  border: none;
++  background-color: transparent;
++  padding: 0;
  }
  
+-input[type="checkbox"]:disabled {
+-  border-color: lightgrey;
++/* (kweb) `appearance`: what draws a check box or a radio button as the system would is
++   in `@-servo-native-appearance`, whose rules count where `appearance` is not `none`,
++   for the control and for its `::before` and `::after`. With `none` the control is an
++   empty box of its size, for the page to draw. */
++@-servo-native-appearance {
++  input[type="checkbox"],
++  input[type="radio"] {
++    background-color: Field;
++    padding: 1px 2px;
++  }
++
++  input[type="checkbox"] {
++    border: 1px solid grey;
++  }
++
++  input[type="checkbox"]:disabled {
++    border-color: lightgrey;
++  }
+ }
+ 
+ input[type="checkbox"] {
+@@ -304,97 +326,135 @@
+ 
+   width: 14px;
+   height: 14px;
+-  max-width: 14px;
+-  max-height: 14px;
+-  min-width: 14px;
+-  min-height: 14px;
+-
+-  border-radius: 2px;
+-
+-  /* This prevents the baseline from escaping and changing the baseline of the containing line. */
+-  overflow: hidden;
+ }
+ 
+-input[type="checkbox"]::before {
+-  content: "";
+-  font-size: 12px;
+-  position: absolute;
+-  top: 50%;
+-  left: 50%;
+-  transform: translate(-50%, -50%);
++@-servo-native-appearance {
++  input[type="checkbox"] {
++    max-width: 14px;
++    max-height: 14px;
++    min-width: 14px;
++    min-height: 14px;
++
++    border-radius: 2px;
++
++    /* This prevents the baseline from escaping and changing the baseline of the containing line. */
++    overflow: hidden;
++  }
++
++  input[type="checkbox"]::before {
++    content: "";
++    font-size: 12px;
++    position: absolute;
++    top: 50%;
++    left: 50%;
++    transform: translate(-50%, -50%);
++  }
++
++  input[type="checkbox"]:disabled::before {
++    color: grey;
++  }
++
++  input[type="checkbox"]:checked::before {
++    content: "✔";
++  }
+ }
+ 
+-input[type="checkbox"]:disabled::before {
+-  color: grey;
 +/* (kweb) A text area can be resized by its corner, as in other browsers. */
 +textarea {
 +  resize: both;
-+}
-+
+ }
+ 
+-input[type="checkbox"]:checked::before {
+-  content: "✔";
 +/* (kweb) `accent-color`: the parts that are of that colour when it names one. */
-+input[type="checkbox"]:checked:not(:disabled),
-+input[type="checkbox"]:indeterminate:not(:disabled),
-+input[type="radio"]:checked:not(:disabled)::after,
 +input[type="range"]:not(:disabled)::slider-fill,
 +input[type="range"]:not(:disabled)::slider-thumb,
 +progress::-moz-progress-bar {
 +  -servo-accent: fill;
-+}
-+
-+input[type="checkbox"]:checked:not(:disabled)::before,
-+input[type="checkbox"]:indeterminate:not(:disabled)::before {
-+  -servo-accent: contrast;
-+}
-+
-+input[type="radio"]:checked:not(:disabled)::before {
-+  -servo-accent: border;
-+}
-+
- input[type="checkbox"]:indeterminate::before {
-   content: "—";
  }
-@@ -441,13 +468,13 @@
+ 
+-input[type="checkbox"]:indeterminate::before {
+-  content: "—";
++@-servo-native-appearance {
++  input[type="checkbox"]:checked:not(:disabled),
++  input[type="checkbox"]:indeterminate:not(:disabled),
++  input[type="radio"]:checked:not(:disabled)::after {
++    -servo-accent: fill;
++  }
++
++  input[type="checkbox"]:checked:not(:disabled)::before,
++  input[type="checkbox"]:indeterminate:not(:disabled)::before {
++    -servo-accent: contrast;
++  }
++
++  input[type="radio"]:checked:not(:disabled)::before {
++    -servo-accent: border;
++  }
++
++  input[type="checkbox"]:indeterminate::before {
++    content: "—";
++  }
+ }
+ 
+ input[type="radio"] {
+   display: inline-block;
+-
+-  /* TODO: According to https://wpt.fyi/results/css/css-grid/stretch-grid-item-radio-input.html,
+-     radio buttons should be able to grow / shrink depending of the width/height of the input
+-     element. These values should probably be changed once `aspect-ratio` has been supported
+-     for non-replaced elements.
+-  */
+-  min-height: 14px;
+-  min-width: 14px;
+   height: 14px;
+   width: 14px;
+ }
+ 
+-/* This creates the ring of the radio input. TODO: It might be better to add a UA shadow tree instead of using pseudo elements. */
+-input[type="radio"]::before {
+-  content: "";
+-  background: transparent;
+-
+-  /* TODO: The ring should be able to grow & shrink according to min(width, height).
+-    However, this is currently not possible to be implemented as `aspect-ratio` hasn't
+-    been supported for non-replaced elements.
+-  */
+-  width: 10px;
+-  height: 10px;
+-
+-  /* Center the bullet in the containing block. */
+-  position: absolute;
+-  top: 50%;
+-  left: 50%;
+-  transform: translate(-50%, -50%);
+-  border: 2px solid grey;
+-  border-radius: 50%;
+-}
+-
+-/* This creates the bullet of the radio input. TODO: It might be better to add a UA shadow tree instead of using pseudo elements.*/
+-input[type="radio"]::after {
+-  content: "";
+-  background: transparent;
+-
+-  /* TODO:  The bullet should be able to grow & shrink according to min(width, height).
+-  However, this is currently not possible to be implemented as `aspect-ratio` hasn't been supported for non-replaced elements. */
+-  width: 8px;
+-  height: 8px;
+-
+-  /* Center the bullet in the containing block. */
+-  position: absolute;
+-  top: 50%;
+-  left: 50%;
+-  transform: translate(-50%, -50%);
+-  border-radius: 50%;
+-}
+-
+-input[type="radio"]:checked::after {
+-  background: black;
+-}
+-
+-input[type="radio"]:checked:disabled::after {
+-  background: grey;
++@-servo-native-appearance {
++  input[type="radio"] {
++    /* TODO: According to https://wpt.fyi/results/css/css-grid/stretch-grid-item-radio-input.html,
++       radio buttons should be able to grow / shrink depending of the width/height of the input
++       element. These values should probably be changed once `aspect-ratio` has been supported
++       for non-replaced elements.
++    */
++    min-height: 14px;
++    min-width: 14px;
++  }
++
++  /* This creates the ring of the radio input. TODO: It might be better to add a UA shadow tree instead of using pseudo elements. */
++  input[type="radio"]::before {
++    content: "";
++    background: transparent;
++
++    /* TODO: The ring should be able to grow & shrink according to min(width, height).
++      However, this is currently not possible to be implemented as `aspect-ratio` hasn't
++      been supported for non-replaced elements.
++    */
++    width: 10px;
++    height: 10px;
++
++    /* Center the bullet in the containing block. */
++    position: absolute;
++    top: 50%;
++    left: 50%;
++    transform: translate(-50%, -50%);
++    border: 2px solid grey;
++    border-radius: 50%;
++  }
++
++  /* This creates the bullet of the radio input. TODO: It might be better to add a UA shadow tree instead of using pseudo elements.*/
++  input[type="radio"]::after {
++    content: "";
++    background: transparent;
++
++    /* TODO:  The bullet should be able to grow & shrink according to min(width, height).
++    However, this is currently not possible to be implemented as `aspect-ratio` hasn't been supported for non-replaced elements. */
++    width: 8px;
++    height: 8px;
++
++    /* Center the bullet in the containing block. */
++    position: absolute;
++    top: 50%;
++    left: 50%;
++    transform: translate(-50%, -50%);
++    border-radius: 50%;
++  }
++
++  input[type="radio"]:checked::after {
++    background: black;
++  }
++
++  input[type="radio"]:checked:disabled::after {
++    background: grey;
++  }
+ }
+ 
+ td[align="left"]    { text-align: left; }
+@@ -441,13 +501,13 @@
  }
  
  /*
@@ -13018,7 +13237,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
  *|*::-servo-anonymous-box {
    unicode-bidi: inherit;
-@@ -564,3 +591,79 @@
+@@ -564,3 +624,79 @@
  *::selection {
    background: rgba(176, 214, 255, 1.0);
  }
