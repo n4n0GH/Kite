@@ -88,6 +88,100 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              scroll_tree: ScrollTree::default(),
              first_paint_metric: PaintMetricState::Waiting,
              first_contentful_paint_metric: PaintMetricState::Waiting,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/touch.rs b/servo-paint/touch.rs
+--- a/servo-paint/touch.rs
++++ b/servo-paint/touch.rs
+@@ -61,8 +61,16 @@
+     pub(crate) pending_touch_input_events: RefCell<FxHashMap<InputEventId, PendingTouchInputEvent>>,
+     /// Whether or not the [`FlingRefreshDriverObserver`] is currently observing frames for fling.
+     observing_frames_for_fling: Cell<bool>,
++    /// (kweb) When the finger last moved. The speed of a pan is kept from move to move,
++    /// with no time in it: a finger that came to rest before it was lifted would still
++    /// throw the page.
++    last_touch_move: Option<std::time::Instant>,
+ }
+ 
++/// (kweb) A finger that has not moved for this long before it is lifted has come to
++/// rest, and nothing is flung.
++const FLING_REST: std::time::Duration = std::time::Duration::from_millis(120);
++
+ /// Whether the default move action is allowed or not.
+ #[derive(Debug, Eq, PartialEq)]
+ pub enum TouchMoveAllowed {
+@@ -136,9 +144,28 @@
+ impl PanPolicyInput {
+     /// Decide the [`PanPolicy`] for a gesture with the given dominant axis.
+     /// See the policy table documented on [`PanPolicy`].
+-    fn to_pan_policy(self, dominant: PanAxis) -> PanPolicy {
++    fn to_pan_policy(self, dominant: PanAxis, delta: Vector2D<f32, DevicePixel>) -> PanPolicy {
+         match self.touch_action {
+             TouchAction::None => PanPolicy::NoScroll,
++            // (kweb) <https://w3c.github.io/pointerevents/#the-touch-action-css-property>:
++            // with `pan-left` and its like a touch pans only if it begins that way.
++            // What is shown goes with the finger: a scroll to the left (to what is
++            // left of what is shown) is a finger going to the right, and one up a
++            // finger going down.
++            TouchAction::Ways(ways) => {
++                use paint_api::display_list::{PAN_DOWN, PAN_LEFT, PAN_RIGHT, PAN_UP};
++                let way = match dominant {
++                    PanAxis::Horizontal if delta.x > 0.0 => PAN_LEFT,
++                    PanAxis::Horizontal => PAN_RIGHT,
++                    PanAxis::Vertical if delta.y > 0.0 => PAN_UP,
++                    PanAxis::Vertical => PAN_DOWN,
++                };
++                if ways & way != 0 {
++                    PanPolicy::Lock(dominant)
++                } else {
++                    PanPolicy::NoScroll
++                }
++            },
+             TouchAction::PanX | TouchAction::PanY => PanPolicy::Lock(dominant),
+             TouchAction::Auto => {
+                 if self.scrollable_x && self.scrollable_y {
+@@ -312,6 +339,7 @@
+             touch_sequence_map,
+             pending_touch_input_events: Default::default(),
+             observing_frames_for_fling: Default::default(),
++            last_touch_move: None,
+         }
+     }
+ 
+@@ -526,6 +554,7 @@
+         point: Point2D<f32, DevicePixel>,
+         scale: f32,
+     ) -> Option<ScrollZoomEvent> {
++        self.last_touch_move = Some(std::time::Instant::now());
+         // As `TouchHandler` is per `WebViewRenderer` which is per `WebView` we might get a Touch Sequence Move that
+         // started with a down on a different webview. As the touch_sequence id is only changed on touch_down this
+         // move event gets a touch id which is already cleaned up.
+@@ -587,7 +616,7 @@
+                     };
+                     let policy = touch_sequence
+                         .pan_policy_input
+-                        .map(|input| input.to_pan_policy(dominant))
++                        .map(|input| input.to_pan_policy(dominant, delta))
+                         .unwrap_or(PanPolicy::Undetermined);
+                     // `NoScroll` is suppressed below.
+                     let pan_delta = policy.pan_delta(delta);
+@@ -656,6 +685,9 @@
+         touch_id: TouchId,
+         point: Point2D<f32, DevicePixel>,
+     ) -> bool {
++        let rested = self
++            .last_touch_move
++            .is_none_or(|moved| moved.elapsed() >= FLING_REST);
+         let Some(touch_sequence) = self.try_get_current_touch_sequence_mut() else {
+             warn!("Current touch sequence not found");
+             return false;
+@@ -681,7 +713,7 @@
+             },
+             Panning { policy, velocity } => {
+                 // `touch-action: none` suppresses both scrolling and fling.
+-                if policy == PanPolicy::NoScroll {
++                if policy == PanPolicy::NoScroll || rested {
+                     touch_sequence.state = Finished;
+                 } else if velocity.length().abs() >= FLING_MIN_SCREEN_PX {
+                     let _span = profile_traits::info_span!(
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/tracing.rs b/servo-paint/tracing.rs
 --- a/servo-paint/tracing.rs
 +++ b/servo-paint/tracing.rs

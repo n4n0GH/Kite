@@ -442,6 +442,18 @@ pub unsafe extern "C" fn kweb_view_wheel(h: *mut KwebHandle, x: f32, y: f32, dx:
     (*h).view.wheel(x, y, dx, dy, false)
 }
 
+/// A finger on a touch screen. `phase`: 0 down, 1 moved, 2 up, 3 taken away.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_touch(h: *mut KwebHandle, id: c_int, phase: c_int, x: f32, y: f32) {
+    let phase = match phase {
+        0 => kweb::TouchPhase::Down,
+        1 => kweb::TouchPhase::Move,
+        2 => kweb::TouchPhase::Up,
+        _ => kweb::TouchPhase::Cancel,
+    };
+    (*h).view.touch(id, phase, x, y)
+}
+
 /// A key as Qt has it: its `key()`, `text()`, `nativeScanCode()` and `modifiers()`.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_key(h: *mut KwebHandle, down: c_int, qt_key: c_int, key_text: *const c_char, scan_code: u32, qt_modifiers: u32, repeat: c_int) {

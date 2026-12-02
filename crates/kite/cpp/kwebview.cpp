@@ -44,6 +44,7 @@ void kweb_view_mouse_move(KwebHandle *view, float x, float y);
 void kweb_view_mouse_left(KwebHandle *view);
 void kweb_view_mouse_button(KwebHandle *view, float x, float y, int button, int down);
 void kweb_view_wheel(KwebHandle *view, float x, float y, double dx, double dy);
+void kweb_view_touch(KwebHandle *view, int id, int phase, float x, float y);
 void kweb_view_key(KwebHandle *view, int down, int qtKey, const char *text, quint32 scanCode, quint32 qtModifiers, int repeat);
 }
 
@@ -151,6 +152,11 @@ KwebView::KwebView(QQuickItem *parent) : QQuickItem(parent)
     setFlag(ItemIsFocusScope, false);
     setAcceptedMouseButtons(Qt::AllButtons);
     setAcceptHoverEvents(true);
+    // Fingers on a touch screen go to the engine as they are: it pans and zooms the
+    // page with them as the page's `touch-action` lets it, tells the page of them
+    // (touch events), and makes a tap a click. (Not taken, Qt would hand them over as
+    // a mouse's, and a finger drawn over the page would select text.)
+    setAcceptTouchEvents(true);
     setActiveFocusOnTab(true);
     // A picture of another size than the item (while the engine catches up with a
     // resize) is shown as it is, from the top left, and cut at the item's edge.
@@ -487,6 +493,32 @@ void KwebView::hoverMoveEvent(QHoverEvent *event)
     if (!m_view) return;
     const QPointF p = event->position() * scale();
     kweb_view_mouse_move(m_view, float(p.x()), float(p.y()));
+}
+
+void KwebView::touchEvent(QTouchEvent *event)
+{
+    if (!m_view) {
+        event->ignore();
+        return;
+    }
+    const bool cancelled = event->type() == QEvent::TouchCancel;
+    for (const QEventPoint &point : event->points()) {
+        const QPointF p = point.position() * scale();
+        int phase;
+        if (cancelled) {
+            phase = 3;
+        } else {
+            switch (point.state()) {
+            case QEventPoint::Pressed: phase = 0; break;
+            case QEventPoint::Updated: phase = 1; break;
+            case QEventPoint::Released: phase = 2; break;
+            default: continue; // A finger that did not move.
+            }
+        }
+        if (phase == 0) forceActiveFocus(Qt::MouseFocusReason);
+        kweb_view_touch(m_view, point.id(), phase, float(p.x()), float(p.y()));
+    }
+    event->accept();
 }
 
 void KwebView::hoverLeaveEvent(QHoverEvent *)

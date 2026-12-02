@@ -267,6 +267,16 @@ pub(crate) enum Cmd {
     Shutdown(Sender<()>),
 }
 
+/// What a finger on a touch screen did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchPhase {
+    Down,
+    Move,
+    Up,
+    /// The system took the touch away (a gesture of its own, say).
+    Cancel,
+}
+
 pub(crate) enum ViewCmd {
     Load(String),
     Reload,
@@ -277,6 +287,7 @@ pub(crate) enum ViewCmd {
     MouseButton(f32, f32, Button, bool),
     MouseLeft,
     Wheel { x: f32, y: f32, dx: f64, dy: f64, lines: bool },
+    Touch { id: i32, phase: TouchPhase, x: f32, y: f32 },
     Key(KeyInput),
     Edit(Edit),
     Focus(bool),
@@ -516,6 +527,12 @@ impl View {
     /// moves the page down (shows what is above).
     pub fn wheel(&self, x: f32, y: f32, dx: f64, dy: f64, lines: bool) {
         self.send(ViewCmd::Wheel { x, y, dx, dy, lines })
+    }
+    /// A finger on a touch screen: `id` tells the fingers apart while they are down.
+    /// The engine pans and zooms the page with them as the page's `touch-action` lets
+    /// it, and a tap is a click.
+    pub fn touch(&self, id: i32, phase: TouchPhase, x: f32, y: f32) {
+        self.send(ViewCmd::Touch { id, phase, x, y })
     }
     pub fn key(&self, input: KeyInput) {
         self.send(ViewCmd::Key(input))

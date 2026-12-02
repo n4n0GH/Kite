@@ -5204,7 +5204,55 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  #[allow(missing_docs)]
  #[derive(
      Clone,
-@@ -2015,6 +2043,20 @@
+@@ -1336,11 +1364,17 @@
+     ToShmem,
+     ToTyped,
+ )]
+-#[css(bitflags(single = "none,auto,manipulation", mixed = "pan-x,pan-y,pinch-zoom"))]
++// (kweb: with the one-way values of Pointer Events 3, `pan-left` and its like: at most
++// one value for across and one for down.)
++#[css(bitflags(
++    single = "none,auto,manipulation",
++    mixed = "pan-x,pan-left,pan-right,pan-y,pan-up,pan-down,pinch-zoom",
++    validate_mixed = "Self::validate_mixed_flags",
++))]
+ #[repr(C)]
+-pub struct TouchAction(u8);
++pub struct TouchAction(u16);
+ bitflags! {
+-    impl TouchAction: u8 {
++    impl TouchAction: u16 {
+         /// `none` variant
+         const NONE = 1 << 0;
+         /// `auto` variant
+@@ -1353,10 +1387,26 @@
+         const MANIPULATION = 1 << 4;
+         /// `pinch-zoom` variant
+         const PINCH_ZOOM = 1 << 5;
++        /// (kweb) `pan-left`: a touch may begin a scroll to the left.
++        const PAN_LEFT = 1 << 6;
++        /// (kweb) `pan-right`
++        const PAN_RIGHT = 1 << 7;
++        /// (kweb) `pan-up`
++        const PAN_UP = 1 << 8;
++        /// (kweb) `pan-down`
++        const PAN_DOWN = 1 << 9;
+     }
+ }
+ 
+ impl TouchAction {
++    /// (kweb) `[ pan-x | pan-left | pan-right ] || [ pan-y | pan-up | pan-down ] ||
++    /// pinch-zoom`: one of each group at most.
++    fn validate_mixed_flags(&mut self) -> bool {
++        let across = *self & (Self::PAN_X | Self::PAN_LEFT | Self::PAN_RIGHT);
++        let down = *self & (Self::PAN_Y | Self::PAN_UP | Self::PAN_DOWN);
++        across.bits().count_ones() <= 1 && down.bits().count_ones() <= 1
++    }
++
+     #[inline]
+     /// Get default `touch-action` as `auto`
+     pub fn auto() -> TouchAction {
+@@ -2015,6 +2065,20 @@
      Avoid,
      Left,
      Right,
@@ -5225,7 +5273,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  }
  
  impl BreakBetween {
-@@ -2030,6 +2072,13 @@
+@@ -2030,6 +2094,13 @@
              BreakBetween::Auto | BreakBetween::Avoid | BreakBetween::Left | BreakBetween::Right => {
                  Ok(break_value)
              },
@@ -5239,7 +5287,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              BreakBetween::Page => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
          }
      }
-@@ -2048,6 +2097,13 @@
+@@ -2048,6 +2119,13 @@
              },
              BreakBetween::Page => dest.write_str("always"),
              BreakBetween::Always => Ok(()),
@@ -5253,7 +5301,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
          }
      }
  }
-@@ -2266,6 +2322,269 @@
+@@ -2266,6 +2344,269 @@
      Auto,
  }
  
@@ -5523,7 +5571,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  /// https://drafts.csswg.org/cssom-view/#propdef-scroll-behavior
  #[allow(missing_docs)]
  #[derive(
-@@ -2485,6 +2804,9 @@
+@@ -2485,6 +2826,9 @@
  #[repr(u8)]
  pub enum ImageOrientation {
      FromImage,

@@ -3021,7 +3021,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for child in &self.children {
              child.build_stacking_context_tree(
                  stacking_context_tree,
-@@ -1181,6 +1441,18 @@
+@@ -1167,6 +1427,16 @@
+                 x_sensitivity.remove(ScrollType::Touch);
+                 y_sensitivity.remove(ScrollType::Touch);
+             },
++            // (kweb) The one-way values: an axis with no way named is not the touch's.
++            TouchAction::Ways(ways) => {
++                use paint_api::display_list::{PAN_DOWN, PAN_LEFT, PAN_RIGHT, PAN_UP};
++                if ways & (PAN_LEFT | PAN_RIGHT) == 0 {
++                    x_sensitivity.remove(ScrollType::Touch);
++                }
++                if ways & (PAN_UP | PAN_DOWN) == 0 {
++                    y_sensitivity.remove(ScrollType::Touch);
++                }
++            },
+             TouchAction::Auto => {},
+         }
+         let sensitivity = AxesScrollSensitivity {
+@@ -1181,6 +1451,18 @@
              scroll_frame_rect,
              sensitivity,
              touch_action,
@@ -3040,7 +3057,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          Some(OverflowFrameData {
-@@ -1388,6 +1660,23 @@
+@@ -1388,6 +1670,23 @@
      ) -> Option<LayoutTransform> {
          let style = self.style();
          let list = &style.get_box().transform;
@@ -3064,7 +3081,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let length_rect = au_rect_to_length_rect(border_rect);
          // https://drafts.csswg.org/css-transforms-2/#individual-transforms
          let rotate = match style.get_rotate() {
-@@ -1416,10 +1705,6 @@
+@@ -1416,10 +1715,6 @@
          let transform_base = list
              .to_transform_3d_matrix(Some(&length_rect.to_untyped()))
              .ok()?;
@@ -3075,7 +3092,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let transform_origin = &style.get_box().transform_origin;
          let transform_origin_x = transform_origin
-@@ -1432,7 +1717,53 @@
+@@ -1432,7 +1727,53 @@
              .to_f32_px();
          let transform_origin_z = transform_origin.depth.px();
  

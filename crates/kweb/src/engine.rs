@@ -15,8 +15,8 @@ use servo::{
     MouseButton, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
     NavigationRequest, Opts, PixelFormat, PrefValue, Preferences, RenderingContext, Servo,
     ServoBuilder, SoftwareRenderingContext, StorageType, Theme, WebResourceLoad,
-    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent,
-    WheelMode,
+    TouchEvent, TouchEventType, TouchId, TouchPointerType, WebResourceResponse, WebView,
+    WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
@@ -372,6 +372,20 @@ fn view_command(webview: &WebView, context: &Rc<SoftwareRenderingContext>, share
             let mode = if lines { WheelMode::DeltaLine } else { WheelMode::DeltaPixel };
             let delta = WheelDelta { x: dx, y: dy, z: 0.0, mode };
             webview.notify_input_event(InputEvent::Wheel(WheelEvent::new(delta, at(x, y))));
+        },
+        ViewCmd::Touch { id, phase, x, y } => {
+            let kind = match phase {
+                crate::TouchPhase::Down => TouchEventType::Down,
+                crate::TouchPhase::Move => TouchEventType::Move,
+                crate::TouchPhase::Up => TouchEventType::Up,
+                crate::TouchPhase::Cancel => TouchEventType::Cancel,
+            };
+            webview.notify_input_event(InputEvent::Touch(TouchEvent::new(
+                kind,
+                TouchId(id),
+                at(x, y),
+                TouchPointerType::Touch,
+            )));
         },
         ViewCmd::Key(key) => {
             let state = if key.down { servo::KeyState::Down } else { servo::KeyState::Up };

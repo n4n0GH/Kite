@@ -1,7 +1,51 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint-api/display_list.rs b/servo-paint-api/display_list.rs
 --- a/servo-paint-api/display_list.rs
 +++ b/servo-paint-api/display_list.rs
-@@ -249,6 +249,12 @@
+@@ -85,8 +85,19 @@
+     /// `touch-action: none` (and `pinch-zoom` alone). No single-finger direct
+     /// manipulation: do not scroll.
+     None,
++    /// (kweb) With one of `pan-left`, `pan-right`, `pan-up`, `pan-down`: the ways a
++    /// touch may begin a scroll (`PAN_LEFT` and its like, below). Once it has begun,
++    /// the scroll may turn round.
++    Ways(u8),
+ }
+ 
++/// (kweb) A touch may begin a scroll to the left: towards what is left of what is
++/// shown, the finger going to the right.
++pub const PAN_LEFT: u8 = 1;
++pub const PAN_RIGHT: u8 = 2;
++pub const PAN_UP: u8 = 4;
++pub const PAN_DOWN: u8 = 8;
++
+ impl From<style::values::specified::TouchAction> for TouchAction {
+     fn from(stylo: style::values::specified::TouchAction) -> Self {
+         use style::values::specified::TouchAction as T;
+@@ -96,6 +107,23 @@
+         if stylo.contains(T::AUTO) || stylo.contains(T::MANIPULATION) {
+             return TouchAction::Auto;
+         }
++        // (kweb) The one-way values.
++        if stylo.intersects(T::PAN_LEFT | T::PAN_RIGHT | T::PAN_UP | T::PAN_DOWN) {
++            let mut ways = 0;
++            if stylo.intersects(T::PAN_X | T::PAN_LEFT) {
++                ways |= PAN_LEFT;
++            }
++            if stylo.intersects(T::PAN_X | T::PAN_RIGHT) {
++                ways |= PAN_RIGHT;
++            }
++            if stylo.intersects(T::PAN_Y | T::PAN_UP) {
++                ways |= PAN_UP;
++            }
++            if stylo.intersects(T::PAN_Y | T::PAN_DOWN) {
++                ways |= PAN_DOWN;
++            }
++            return TouchAction::Ways(ways);
++        }
+         match (stylo.contains(T::PAN_X), stylo.contains(T::PAN_Y)) {
+             (true, true) => TouchAction::Auto,
+             (true, false) => TouchAction::PanX,
+@@ -249,6 +277,12 @@
      /// Whether or not the scroll offset of this node has changed and it needs it's
      /// cached transformations invalidated.
      pub offset_changed: Cell<bool>,
@@ -14,7 +58,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  }
  
  impl ScrollableNodeInfo {
-@@ -544,6 +550,16 @@
+@@ -544,6 +578,16 @@
              if result.is_some() {
                  return result;
              }
@@ -31,7 +75,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              node.parent
          };
  
-@@ -1098,6 +1114,8 @@
+@@ -1098,6 +1142,8 @@
                  touch_action: TouchAction::Auto,
                  offset: LayoutVector2D::zero(),
                  offset_changed: Cell::new(false),
