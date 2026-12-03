@@ -808,6 +808,35 @@ Speedometer 3.1 (browserbench.org), measured on 2026-12-02 with kweb's `shot` at
 - How it was looked into: `target/kite-test/perf` (perf with a build that keeps frame
   pointers, `--target-dir target/profiling`), with the stacks folded by function.
 
+Measured again on 2026-12-03, with each test's time beside QtWebEngine's (Kite on the
+test display, where QtWebEngine scores 20.6): kweb in release went from 10.9 to 12.4.
+What was done, where the profile showed it:
+
+| Test | Before | After | QtWebEngine | What it was |
+|---|---|---|---|---|
+| React-Stockcharts-SVG | 577 ms | 139 ms | 102 ms | Every `getBoundingClientRect()` laid the page out, and that serialized the whole chart's `<svg>` to draw it: 66 % of the time. An `<svg>`'s picture is now made at the rendering update only; a reflow for a query uses the attributes for the box's size, which is all it needs. |
+| Charts-observable-plot | 181 ms | 112 ms | 52 ms | The copy of an `<svg>` given to the renderer had some 30 declarations written on every element. Now a child has only those that differ from its parent's (the renderer passes the rest down), or those its own markup sets; it is a fraction of the size, and so is the time to make it, to parse its style back, to encode it and for the renderer to read it. `kwebt/svginherit.py` checks inheritance in such a copy (`site/svginherit1.html`). |
+| TodoMVC-jQuery | 724 ms | 655 ms | 133 ms | Walking a tree took and gave up a root (the record that keeps an object alive for the garbage collector) for every ancestor at every step; now only the node that comes next. A text field built its inner tree also in the document that `innerHTML` parses into, which is never drawn. Every mutation looked its window up by the JavaScript object's global, now by the node's document. |
+
+A fragment (`innerHTML`, `outerHTML`, `insertAdjacentHTML`, `createContextualFragment`)
+is parsed with its root kept out of the document the parser works in, so nothing in it
+is connected while it is parsed: no style bookkeeping, connection steps or (for an
+input) validity and inner tree for a document that is never shown. `kwebt/fragment.py`
+checks 20 cases against QtWebEngine's results (`site/fragment1.html`). The time it saves
+is small, about 1 % of the jQuery test: the cost of fragment parsing is the parsing
+itself (making elements, about a quarter; inserting each into its parent, another
+quarter; attributes), not the separate document (making it and moving the nodes out
+were 5 %).
+
+Two other ideas were measured and not done. A text field's inner tree made only when
+layout first needs it: since the field no longer makes it in the parsing document, what
+it would save is about 4.5 % of the jQuery test, for a round trip from layout to script
+and one more layout when a field is first shown. A style query that does not lay
+out: in the Complex-DOM tests such a query's reflow is styling (58 %), building boxes
+(22 %) and laying out (15 %), and only the last could be left out (and would mostly be
+done at the next frame anyway): at most 1.5 % of the test. What makes those tests slow
+is styling a large page: each step restyles some hundreds of elements.
+
 ## CSS and HTML against the standards' tests
 
 kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 with
