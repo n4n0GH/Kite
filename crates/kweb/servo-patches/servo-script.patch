@@ -10493,7 +10493,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document_event_handler.rs b/servo-script/dom/document/document_event_handler.rs
 --- a/servo-script/dom/document/document_event_handler.rs
 +++ b/servo-script/dom/document/document_event_handler.rs
-@@ -79,7 +79,9 @@
+@@ -35,6 +35,7 @@
+ use script_bindings::codegen::GenericBindings::HTMLLabelElementBinding::HTMLLabelElementMethods;
+ use script_bindings::codegen::GenericBindings::ShadowRootBinding::ShadowRootMethods;
+ use script_bindings::codegen::GenericBindings::TouchBinding::TouchMethods;
++use script_bindings::codegen::GenericBindings::HistoryBinding::HistoryMethods;
+ use script_bindings::codegen::GenericBindings::WindowBinding::{ScrollBehavior, WindowMethods};
+ use script_bindings::inheritance::Castable;
+ use script_bindings::num::Finite;
+@@ -79,7 +80,9 @@
      CompositionEvent, Element, Event, EventTarget, GlobalScope, HTMLAnchorElement, HTMLAreaElement,
      HTMLElement, HTMLLabelElement, MouseEvent, Touch, TouchEvent, TouchList, WheelEvent, Window,
  };
@@ -10504,7 +10512,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::drag::drag_gesture::DragGesture;
  use crate::navigation::navigate;
  use crate::realms::enter_auto_realm;
-@@ -686,6 +688,20 @@
+@@ -589,19 +592,25 @@
+ 
+         let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
+ 
+-        let common_ancestor = match related_target.as_ref() {
+-            Some(related_target) => event_target
+-                .common_ancestor_in_flat_tree(cx.no_gc(), related_target)
+-                .unwrap_or_else(|| DomRoot::from_ref(event_target)),
+-            None => DomRoot::from_ref(event_target),
+-        };
++        // (kweb) Without a related target (the pointer comes into the page from outside
++        // it, or leaves it) every element from the target up is entered or left. Servo
++        // took the target itself for the common ancestor then, and fired no
++        // `mouseenter` at all: YouTube's previews, started by `mouseenter` on a
++        // thumbnail, did not start when the pointer came onto the thumbnail from
++        // outside the page.
++        let common_ancestor = related_target.as_ref().and_then(|related_target| {
++            event_target.common_ancestor_in_flat_tree(cx.no_gc(), related_target)
++        });
+ 
+         // We need to create a target chain in case the event target shares
+         // its boundaries with its ancestors.
+         let mut targets: Vec<_> = event_target
+             .inclusive_ancestors_in_flat_tree_unrooted(cx.no_gc())
+-            .take_while(|node| *node != *common_ancestor)
++            .take_while(|node| common_ancestor.as_ref().is_none_or(|common| ***node != **common))
+             .map(|node| node.as_rooted())
++            // (kweb) Elements only: with no related target the chain reaches the
++            // document, which is not entered or left (as in Firefox).
++            .filter(|node| node.is::<Element>())
+             .collect();
+ 
+         // The order for dispatching mouseenter/pointerenter events starts from the topmost
+@@ -686,6 +695,20 @@
              }
          }
  
@@ -10525,7 +10566,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let old_mouse_move_point = self
              .most_recent_mousemove_point
              .replace(Some(hit_test_result.point_in_frame));
-@@ -698,7 +714,11 @@
+@@ -698,7 +721,11 @@
          }
  
          // Update the cursor when the mouse moves, if it has changed.
@@ -10538,7 +10579,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let Some(new_target) = hit_test_result
              .node
-@@ -1023,6 +1043,20 @@
+@@ -1023,6 +1050,20 @@
          let node = element.upcast::<Node>();
          debug!("{:?} on {:?}", mouse_button_event.action, node.debug_str());
  
@@ -10559,7 +10600,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // <https://html.spec.whatwg.org/multipage/#selector-active>
          // > If the element is being actively pointed at the element is being activated.
          // Disabled elements can also be activated, so this must happen before the
-@@ -2321,6 +2355,20 @@
+@@ -1222,7 +1263,7 @@
+                 }
+ 
+                 // Step 7. dispatch event at target.
+-                mouse_event
++                let not_canceled = mouse_event
+                     .upcast::<Event>()
+                     .dispatch(cx, node.upcast(), false);
+ 
+@@ -1240,6 +1281,18 @@
+                     &hit_test_result,
+                     &element,
+                 );
++
++                // (kweb) The mouse's back and forward buttons go back and forward in the
++                // session history when they are let go, unless the page cancels that
++                // `mouseup`, as in Chromium and Firefox. Servo only fired `auxclick`.
++                if not_canceled {
++                    let history = self.window.History(cx);
++                    let _ = match mouse_button_event.button {
++                        MouseButton::Back => history.Back(),
++                        MouseButton::Forward => history.Forward(),
++                        _ => Ok(()),
++                    };
++                }
+             },
+         }
+     }
+@@ -2321,6 +2374,20 @@
              if scrolling_box.is_viewport() {
                  break;
              }
@@ -10580,7 +10649,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parent = scrolling_box.parent().unwrap_or_else(|| {
                  document.viewport_scrolling_box(ScrollContainerQueryFlags::Inclusive)
              });
-@@ -2396,7 +2444,10 @@
+@@ -2396,7 +2463,10 @@
          }
  
          let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta();
@@ -10602,7 +10671,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use crate::dom::bindings::domname::{
      self, is_valid_attribute_local_name, is_valid_element_local_name, namespace_from_domstring,
-@@ -384,6 +385,29 @@
+@@ -175,6 +176,7 @@
+ use crate::dom::html::htmlanchorelement::HTMLAnchorElement;
+ use crate::dom::html::htmlareaelement::HTMLAreaElement;
+ use crate::dom::html::htmlbaseelement::HTMLBaseElement;
++use crate::dom::html::htmlallcollection::HTMLAllCollection;
+ use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
+ use crate::dom::html::htmlelement::HTMLElement;
+ use crate::dom::html::htmlembedelement::HTMLEmbedElement;
+@@ -384,6 +386,29 @@
      /// The kind of event.
      #[no_trace]
      event: Atom,
@@ -10632,7 +10709,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl PendingScrollEvent {
-@@ -409,6 +433,17 @@
+@@ -409,6 +434,17 @@
          /// one more rendering update possibility after this happens, so that any potential screenshot
          /// reflects the up-to-date contents.
          const FontReadyPromiseFulfilled = 1 << 2;
@@ -10650,7 +10727,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  }
  
-@@ -582,6 +617,22 @@
+@@ -479,6 +515,8 @@
+     links: MutNullableDom<HTMLCollection>,
+     forms: MutNullableDom<HTMLCollection>,
+     scripts: MutNullableDom<HTMLCollection>,
++    /// `document.all` (kweb).
++    all: MutNullableDom<HTMLAllCollection>,
+     anchors: MutNullableDom<HTMLCollection>,
+     applets: MutNullableDom<HTMLCollection>,
+     /// Information about the `<iframes>` in this [`Document`].
+@@ -582,6 +620,22 @@
      throw_on_dynamic_markup_insertion_counter: Cell<u64>,
      /// <https://html.spec.whatwg.org/multipage/#page-showing>
      page_showing: Cell<bool>,
@@ -10673,7 +10759,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Whether the document is salvageable.
      salvageable: Cell<bool>,
      /// Whether the document was aborted with an active parser
-@@ -699,6 +750,8 @@
+@@ -699,6 +753,8 @@
      /// > Each Document has an associated list of pending scroll events, which stores
      /// > pairs of (EventTarget, DOMString), initially empty.
      pending_scroll_events: DomRefCell<Vec<PendingScrollEvent>>,
@@ -10682,7 +10768,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Other reasons that a rendering update might be required for this [`Document`].
      rendering_update_reasons: Cell<RenderingUpdateReason>,
      /// Whether or not this [`Document`] is waiting on canvas image updates. If it is
-@@ -737,6 +790,14 @@
+@@ -737,6 +793,14 @@
      /// All websockets created that are associated with this document.
      websockets: DOMTracker<WebSocket>,
  
@@ -10697,7 +10783,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#playing-the-media-resource>
      /// Active media elements that are kept alive while playing or eligible for autoplay.
      active_media_elements: DomRefCell<FxHashSet<Dom<HTMLMediaElement>>>,
-@@ -1789,15 +1850,25 @@
+@@ -1789,15 +1853,25 @@
              // let doc be the VisualViewport’s associated document and target be the
              // VisualViewport. Otherwise, box belongs to an element and let doc be the
              // element’s node document and target be the element.
@@ -10727,7 +10813,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 1.3: If (target, "scrollend") is already in doc’s pending scroll
              // events, abort these steps.
              let mut pending_scroll_events = document.pending_scroll_events.borrow_mut();
-@@ -1813,6 +1884,8 @@
+@@ -1813,6 +1887,8 @@
              pending_scroll_events.push(PendingScrollEvent {
                  target: target.as_traced(),
                  event: "scrollend".into(),
@@ -10736,7 +10822,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              });
          }
  
-@@ -1823,16 +1896,29 @@
+@@ -1823,16 +1899,29 @@
              // Step 2.1: If target is a Document, and type is "scroll" or "scrollend",
              // fire an event named type that bubbles at target.
              let event = pending_event.event.clone();
@@ -10774,15 +10860,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1886,9 +1972,112 @@
+@@ -1886,7 +1975,110 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
 +                snap_target_block: None,
 +                snap_target_inline: None,
-             });
-     }
- 
++            });
++    }
++
 +    /// (kweb) A box that snaps is about to be scrolled, from `position`. If this is
 +    /// the first scroll of it that is seen, the position is kept: what the box rests
 +    /// at there is what the snap events of the scroll are measured against.
@@ -10880,14 +10966,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                event,
 +                snap_target_block: noted(&block),
 +                snap_target_inline: noted(&inline),
-+            });
+             });
 +        }
-+    }
-+
+     }
+ 
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
-     pub(crate) fn node_from_nodes_and_strings(
-         &self,
-@@ -2832,7 +3021,11 @@
+@@ -2832,7 +3024,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -10899,7 +10983,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,6 +3583,15 @@
+@@ -3390,6 +3586,15 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -10915,7 +10999,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 22: For each doc of docs, update the rendering or user interface of
          // doc and its node navigable to reflect the current state.
          let mut phases = ReflowPhasesRun::empty();
-@@ -3428,8 +3630,61 @@
+@@ -3428,8 +3633,61 @@
              );
          }
  
@@ -10979,7 +11063,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -4087,6 +4342,16 @@
+@@ -4087,6 +4345,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -10996,7 +11080,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4318,6 +4583,11 @@
+@@ -4275,6 +4543,7 @@
+             links: Default::default(),
+             forms: Default::default(),
+             scripts: Default::default(),
++            all: Default::default(),
+             anchors: Default::default(),
+             applets: Default::default(),
+             iframes: IFrameCollection::new(),
+@@ -4318,6 +4587,11 @@
              tti_window: DomRefCell::new(InteractiveWindow::default()),
              throw_on_dynamic_markup_insertion_counter: Cell::new(0),
              page_showing: Cell::new(false),
@@ -11008,7 +11100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              salvageable: Cell::new(true),
              active_parser_was_aborted: Cell::new(false),
              fired_unload: Cell::new(false),
-@@ -4357,6 +4627,7 @@
+@@ -4357,6 +4631,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -11016,7 +11108,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4637,8 @@
+@@ -4366,6 +4641,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -11025,7 +11117,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4807,6 +5080,25 @@
+@@ -4807,6 +5084,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -11051,7 +11143,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5117,9 @@
+@@ -4825,6 +5121,9 @@
              return;
          }
  
@@ -11061,7 +11153,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5447,14 @@
+@@ -5152,6 +5451,14 @@
              .current_time_in_seconds()
      }
  
@@ -11076,7 +11168,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5518,9 @@
+@@ -5215,6 +5522,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -11086,7 +11178,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +5796,149 @@
+@@ -5490,6 +5800,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -11236,7 +11328,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6494,9 @@
+@@ -6045,7 +6498,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -11247,7 +11339,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -7019,6 +7470,39 @@
+@@ -6682,6 +7137,12 @@
+         })
+     }
+ 
++    /// <https://html.spec.whatwg.org/multipage/#dom-document-all>
++    fn All(&self, cx: &mut JSContext) -> DomRoot<HTMLAllCollection> {
++        self.all
++            .or_init(|| HTMLAllCollection::new(cx, &self.window, self.upcast()))
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
+     fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
+         self.anchors.or_init(|| {
+@@ -7019,6 +7480,39 @@
          )
      }
  
@@ -11287,7 +11392,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7469,6 +7953,60 @@
+@@ -7469,6 +7963,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -11535,38 +11640,115 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(inner_target_rect) => inner_target_rect.translate(
                  self.upcast::<Node>()
                      .content_box(cx)
-@@ -1380,9 +1472,11 @@
+@@ -1364,25 +1456,63 @@
+         //
+         // <https://html.spec.whatwg.org/multipage/#the-input-element-as-a-text-entry-widget>
+         // <https://html.spec.whatwg.org/multipage/#the-input-element-as-domain-specific-widgets>
++        //
++        // (kweb) `size` is a number of characters for the fields it applies to: text,
++        // search, URL, telephone, e-mail and password. A number field is as wide as its
++        // `min` and `max` need, or as a text field of 20 where it has neither (as in
++        // Chromium); the others have the width of a text field of 20 whatever their
++        // `size` says. Servo took `size` for all of them: `size="1"` made a number
++        // field one character wide.
+         let size = self
+             .downcast::<HTMLInputElement>()
+             .and_then(|input_element| {
+                 // FIXME(pcwalton): More use of atoms, please!
+-                match self.get_attr_val_for_layout(&ns!(), &local_name!("type")) {
++                let kind = self
++                    .get_attr_val_for_layout(&ns!(), &local_name!("type"))
++                    .map(str::to_ascii_lowercase);
++                match kind.as_deref() {
+                     Some("hidden") | Some("range") | Some("color") | Some("checkbox") |
+                     Some("radio") | Some("file") | Some("submit") | Some("image") |
+                     Some("reset") | Some("button") => None,
+-                    // Others
+-                    _ => match input_element.size_for_layout() {
++                    Some("number") => Some(
++                        match number_field_characters(
++                            self.get_attr_val_for_layout(&ns!(), &local_name!("min")),
++                            self.get_attr_val_for_layout(&ns!(), &local_name!("max")),
++                            self.get_attr_val_for_layout(&ns!(), &local_name!("step")),
++                        ) {
++                            Some(characters) => {
++                                specified::NoCalcLength::from_servo_number_field_width(characters)
++                            },
++                            None => specified::NoCalcLength::from_servo_character_width(20),
++                        },
++                    ),
++                    None | Some("text") | Some("search") | Some("url") | Some("tel") |
++                    Some("email") | Some("password") => match input_element.size_for_layout() {
+                         0 => None,
+-                        s => Some(s as i32),
++                        s => Some(specified::NoCalcLength::from_servo_character_width(s as i32)),
+                     },
++                    // An unknown type is a text field.
++                    Some(kind)
++                        if !matches!(
++                            kind,
++                            "date" | "time" | "datetime-local" | "month" | "week"
++                        ) =>
++                    {
++                        match input_element.size_for_layout() {
++                            0 => None,
++                            s => Some(specified::NoCalcLength::from_servo_character_width(
++                                s as i32,
++                            )),
++                        }
++                    },
++                    _ => Some(specified::NoCalcLength::from_servo_character_width(20)),
                  }
              });
  
+-        if let Some(size) = size {
+-            let value = specified::NoCalcLength::from_servo_character_width(size);
+-            push(PropertyDeclaration::Width(
 +        // (kweb: as the width that the field has of itself, not as `width`: see
 +        // `adjust_for_field_sizing` in the style crate.)
-         if let Some(size) = size {
-             let value = specified::NoCalcLength::from_servo_character_width(size);
--            push(PropertyDeclaration::Width(
++        if let Some(value) = size {
 +            push(PropertyDeclaration::ServoFieldWidth(
                  specified::Size::LengthPercentage(NonNegative(
                      specified::LengthPercentage::Length(value),
                  )),
-@@ -1529,7 +1623,7 @@
-                 //
+@@ -1523,13 +1653,10 @@
+         if let Some(cols) = cols {
+             let cols = cols as i32;
+             if cols > 0 {
+-                // TODO(mttr) ServoCharacterWidth uses the size math for <input type="text">, but
+-                // the math for <textarea> is a little different since we need to take
+-                // scrollbar size into consideration (but we don't have a scrollbar yet!)
+-                //
                  // https://html.spec.whatwg.org/multipage/#textarea-effective-width
-                 let value = specified::NoCalcLength::from_servo_character_width(cols);
+-                let value = specified::NoCalcLength::from_servo_character_width(cols);
 -                push(PropertyDeclaration::Width(
++                // (kweb: with room for a scroll bar, as in Chromium.)
++                let value = specified::NoCalcLength::from_servo_text_area_width(cols);
 +                push(PropertyDeclaration::ServoFieldWidth(
                      specified::Size::LengthPercentage(NonNegative(
                          specified::LengthPercentage::Length(value),
                      )),
-@@ -1547,7 +1641,7 @@
-                 //
+@@ -1543,11 +1670,15 @@
+         if let Some(rows) = rows {
+             let rows = rows as i32;
+             if rows > 0 {
+-                // TODO(mttr) This should take scrollbar size into consideration.
+-                //
                  // https://html.spec.whatwg.org/multipage/#textarea-effective-height
-                 let value = specified::NoCalcLength::from_em(rows as CSSFloat);
+-                let value = specified::NoCalcLength::from_em(rows as CSSFloat);
 -                push(PropertyDeclaration::Height(
++                // (kweb) Rows of the text area's own line height, as in other browsers:
++                // Servo had a row as high as the font size, a text area of six rows was
++                // about a line short.
++                let value = specified::NoCalcLength::new(
++                    specified::LengthUnit::Lh,
++                    rows as CSSFloat,
++                );
 +                push(PropertyDeclaration::ServoFieldHeight(
                      specified::Size::LengthPercentage(NonNegative(
                          specified::LengthPercentage::Length(value),
                      )),
-@@ -2942,6 +3036,10 @@
+@@ -2942,6 +3073,10 @@
      fn insert_selector_flags(&self, flags: ElementSelectorFlags) {
          self.selector_flags
              .fetch_or(flags.bits(), Ordering::Relaxed);
@@ -11577,7 +11759,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -3441,19 +3539,26 @@
+@@ -3441,19 +3576,26 @@
          let delta_top = options.top.unwrap_or(0.0f64);
          let left = self.ScrollLeft();
          let top = self.ScrollTop();
@@ -11604,7 +11786,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-scrolltop>
-@@ -4745,6 +4850,21 @@
+@@ -4745,6 +4887,21 @@
          part
      }
  
@@ -11626,7 +11808,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4780,11 +4900,19 @@
+@@ -4780,11 +4937,19 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -11646,7 +11828,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent)
              },
          };
-@@ -4802,14 +4930,53 @@
+@@ -4802,14 +4967,53 @@
              Some(Some(&timeline)),
          );
  
@@ -11702,7 +11884,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +5005,18 @@
+@@ -4838,6 +5042,18 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -11721,7 +11903,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -5075,17 +5254,66 @@
+@@ -5075,17 +5291,66 @@
              s.children_changed(cx, mutation);
          }
  
@@ -11789,7 +11971,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5321,9 @@
+@@ -5093,6 +5358,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -11799,7 +11981,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +5439,11 @@
+@@ -5208,6 +5476,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -11811,7 +11993,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +5556,9 @@
+@@ -5320,6 +5593,9 @@
              return;
          }
  
@@ -11821,6 +12003,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Add a pending restyle for this node which captures a snapshot of the state
          // before the change.
          {
+@@ -5648,3 +5924,25 @@
+         Some(NodeTraits::owner_window(self))
+     }
+ }
++
++/// (kweb) How many characters an `<input type=number>` needs for its `min` and `max`, and
++/// for as many decimals as its `step` has: `None` without both of them, or when they are
++/// no numbers. (Chromium's rule; the field is then as wide as that, and its spin buttons.)
++fn number_field_characters(min: Option<&str>, max: Option<&str>, step: Option<&str>) -> Option<i32> {
++    fn number(text: Option<&str>) -> Option<&str> {
++        let text = text?.trim();
++        text.parse::<f64>().ok().filter(|value| value.is_finite()).map(|_| text)
++    }
++    let (min, max) = (number(min)?, number(max)?);
++    let length = |text: &str| {
++        let text = text.trim_start_matches('+');
++        let whole = text.split(['.', 'e', 'E']).next().unwrap_or(text);
++        whole.chars().count() as i32
++    };
++    let decimals = number(step)
++        .filter(|step| !step.eq_ignore_ascii_case("any"))
++        .and_then(|step| step.split_once('.'))
++        .map(|(_, fraction)| fraction.trim_end_matches('0').chars().count() as i32)
++        .unwrap_or(0);
++    Some((length(min).max(length(max)) + if decimals > 0 { decimals + 1 } else { 0 }).max(1))
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/contentvisibilityautostatechangeevent.rs b/servo-script/dom/event/contentvisibilityautostatechangeevent.rs
 --- a/servo-script/dom/event/contentvisibilityautostatechangeevent.rs
 +++ b/servo-script/dom/event/contentvisibilityautostatechangeevent.rs
@@ -14273,6 +14481,159 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-legend-form>
      fn GetForm(&self) -> Option<DomRoot<HTMLFormElement>> {
          let parent = self.upcast::<Node>().GetParentElement()?;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmloptionelement.rs b/servo-script/dom/html/form_controls/htmloptionelement.rs
+--- a/servo-script/dom/html/form_controls/htmloptionelement.rs
++++ b/servo-script/dom/html/form_controls/htmloptionelement.rs
+@@ -618,6 +618,13 @@
+             super_type.children_changed(cx, mutation);
+         }
+ 
++        // (kweb) Of any option: the select is as wide as its widest label.
++        if !self.upcast::<Element>().has_attribute(&local_name!("label")) &&
++            let Some(owner_select) = self.cached_nearest_ancestor_select()
++        {
++            owner_select.option_label_changed(cx);
++        }
++
+         // Changing the descendants of a selected option can change it's displayed label
+         // if it does not have a label attribute
+         if !self
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmlselectelement.rs b/servo-script/dom/html/form_controls/htmlselectelement.rs
+--- a/servo-script/dom/html/form_controls/htmlselectelement.rs
++++ b/servo-script/dom/html/form_controls/htmlselectelement.rs
+@@ -2,6 +2,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use std::cell::Cell;
+ use std::default::Default;
+ use std::iter;
+ 
+@@ -129,6 +130,10 @@
+     labels_node_list: MutNullableDom<NodeList>,
+     validity_state: MutNullableDom<ValidityState>,
+     shadow_tree: DomRefCell<Option<ShadowTree>>,
++    /// (kweb) See `option_label_changed`.
++    all_options_update_queued: Cell<bool>,
++    /// (kweb) How many labels `ShadowTree::all_options` has.
++    all_options_count: Cell<usize>,
+ }
+ 
+ /// Holds handles to all elements in the UA shadow tree
+@@ -136,8 +141,16 @@
+ #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+ struct ShadowTree {
+     selected_option: Dom<Text>,
++    /// (kweb) The labels of all options, one to a line, laid out but not shown: the
++    /// select is as wide as the widest of them, as in other browsers, and not as the
++    /// one that is selected.
++    all_options: Dom<Text>,
+ }
+ 
++/// (kweb) See `ShadowTree::all_options`.
++/// (Before the text that is shown, so that the select's baseline is that text's.)
++const ALL_OPTIONS_STYLE: &str = "height: 0; overflow: clip; visibility: hidden; white-space: pre;";
++
+ impl UAShadowRoot<ShadowTree> for HTMLSelectElement {
+     fn store_for_shadow_tree(&self, cx: &mut JSContext, shadow_root: DomRoot<ShadowRoot>) {
+         let document = self.owner_document();
+@@ -156,6 +169,18 @@
+             .AppendChild(cx, text_container.upcast::<Node>())
+             .unwrap();
+ 
++        let all_options_container = self.create_element_in_ua_shadowroot(cx, local_name!("div"));
++        all_options_container.set_string_attribute(cx, &local_name!("style"), ALL_OPTIONS_STYLE.into());
++        text_container
++            .upcast::<Node>()
++            .AppendChild(cx, all_options_container.upcast::<Node>())
++            .unwrap();
++        let all_options = Text::new(cx, DOMString::new(), &document);
++        all_options_container
++            .upcast::<Node>()
++            .AppendChild(cx, all_options.upcast::<Node>())
++            .unwrap();
++
+         let text = Text::new(cx, DOMString::new(), &document);
+         text_container
+             .upcast::<Node>()
+@@ -178,6 +203,7 @@
+             .safe_borrow_mut(cx.no_gc())
+             .insert(ShadowTree {
+                 selected_option: text.as_traced(),
++                all_options: all_options.as_traced(),
+             });
+     }
+ 
+@@ -205,6 +231,8 @@
+             labels_node_list: Default::default(),
+             validity_state: Default::default(),
+             shadow_tree: Default::default(),
++            all_options_update_queued: Cell::new(false),
++            all_options_count: Cell::new(0),
+         }
+     }
+ 
+@@ -414,12 +442,60 @@
+             format!("{selected_options_count} selected")
+         };
+ 
++        self.update_all_options(cx);
++
+         shadow_tree
+             .selected_option
+             .upcast::<CharacterData>()
+             .SetData(cx, displayed_text.trim().into());
+     }
+ 
++    /// (kweb) See `ShadowTree::all_options`. (Of a very long list, the first thousand.)
++    fn update_all_options(&self, cx: &mut JSContext) {
++        self.all_options_update_queued.set(false);
++        let shadow_tree = self.shadow_tree(cx);
++        let mut count = 0;
++        let all_options = itertools::join(
++            self.list_of_options(cx.no_gc()).take(1000).map(|option| {
++                count += 1;
++                itertools::join(option.displayed_label().str().split_whitespace(), " ")
++            }),
++            "\n",
++        );
++        self.all_options_count.set(count);
++        if shadow_tree.all_options.upcast::<CharacterData>().Data().str() != all_options.as_str() {
++            shadow_tree
++                .all_options
++                .upcast::<CharacterData>()
++                .SetData(cx, all_options.into());
++        }
++    }
++
++    /// (kweb) An option's label changed: the list of all labels is made anew. At once
++    /// while the list is short (a script may measure the select right away, as in
++    /// other browsers); for a long one once, when the task that changes the labels is
++    /// through (a parser adds the text of options one by one, and the list would be
++    /// made anew for each).
++    pub(crate) fn option_label_changed(&self, cx: &mut JSContext) {
++        if self.all_options_count.get() < 300 {
++            self.update_all_options(cx);
++            return;
++        }
++        if self.all_options_update_queued.replace(true) {
++            return;
++        }
++        let this = Trusted::new(self);
++        self.owner_global()
++            .task_manager()
++            .dom_manipulation_task_source()
++            .queue(task!(select_all_options: move |cx| {
++                let this = this.root();
++                if this.all_options_update_queued.get() {
++                    this.update_all_options(cx);
++                }
++            }));
++    }
++
+     pub(crate) fn selected_option<'b>(
+         &self,
+         no_gc: &'b NoGC,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmltextareaelement.rs b/servo-script/dom/html/form_controls/htmltextareaelement.rs
 --- a/servo-script/dom/html/form_controls/htmltextareaelement.rs
 +++ b/servo-script/dom/html/form_controls/htmltextareaelement.rs
@@ -14319,6 +14680,121 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/number_input_type.rs b/servo-script/dom/html/form_controls/input_type/number_input_type.rs
+--- a/servo-script/dom/html/form_controls/input_type/number_input_type.rs
++++ b/servo-script/dom/html/form_controls/input_type/number_input_type.rs
+@@ -1,14 +1,27 @@
+ /* This Source Code Form is subject to the terms of the Mozilla Public
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++use app_units::Au;
++use embedder_traits::MouseButton;
+ use js::context::JSContext;
++use keyboard_types::{Key, NamedKey};
+ use script_bindings::cell::DomRefCell;
++use script_bindings::codegen::GenericBindings::HTMLInputElementBinding::HTMLInputElementMethods;
++use script_bindings::codegen::GenericBindings::KeyboardEventBinding::KeyboardEventMethods;
++use script_bindings::codegen::GenericBindings::PointerEventBinding::PointerEventMethods;
+ use script_bindings::domstring::parse_floating_point_number;
++use script_bindings::inheritance::Castable;
+ 
+ use crate::dom::bindings::str::DOMString;
++use crate::dom::element::Element;
++use crate::dom::event::Event;
++use crate::dom::event::keyboardevent::KeyboardEvent;
+ use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
+-use crate::dom::html::form_controls::input_type::SpecificInputType;
+ use crate::dom::html::form_controls::input_type::text_input_widget::TextInputWidget;
++use crate::dom::html::form_controls::input_type::{SpecificInputType, ValueChangeEvents};
++use crate::dom::node::Node;
++use crate::dom::pointerevent::PointerEvent;
++use crate::dom::types::MouseEvent;
+ 
+ #[derive(Default, JSTraceable, MallocSizeOf, PartialEq)]
+ #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+@@ -51,9 +64,79 @@
+     }
+ 
+     fn update_shadow_tree(&self, cx: &mut JSContext, input: &HTMLInputElement) {
+-        self.text_input_widget
+-            .borrow()
+-            .update_shadow_tree(cx, input)
++        let widget = self.text_input_widget.borrow();
++        widget.update_shadow_tree(cx, input);
++        // (kweb) Its spin buttons.
++        let _ = widget.ensure_spin_buttons(cx);
++    }
++
++    /// (kweb) The spin buttons and the arrow keys: a press on the upper button, or
++    /// ArrowUp, steps the value up (`stepUp()`), the lower one and ArrowDown down, with
++    /// `input` and `change` events, as in other browsers. Not in a field that is
++    /// disabled or read-only.
++    fn handle_event(
++        &self,
++        cx: &mut JSContext,
++        input: &HTMLInputElement,
++        event: &Event,
++    ) -> ValueChangeEvents {
++        if input.upcast::<Element>().disabled_state() || input.ReadOnly() {
++            return ValueChangeEvents::empty();
++        }
++        let up = match &*event.type_() {
++            "keydown" => {
++                let Some(keyboard_event) = event.downcast::<KeyboardEvent>() else {
++                    return ValueChangeEvents::empty();
++                };
++                if keyboard_event.CtrlKey() || keyboard_event.AltKey() || keyboard_event.MetaKey() {
++                    return ValueChangeEvents::empty();
++                }
++                match keyboard_event.key() {
++                    Key::Named(NamedKey::ArrowUp) => true,
++                    Key::Named(NamedKey::ArrowDown) => false,
++                    _ => return ValueChangeEvents::empty(),
++                }
++            },
++            "pointerdown" => {
++                let Some(pointer_event) = event.downcast::<PointerEvent>() else {
++                    return ValueChangeEvents::empty();
++                };
++                if !pointer_event.IsPrimary() ||
++                    pointer_event.upcast::<MouseEvent>().button() != MouseButton::Primary
++                {
++                    return ValueChangeEvents::empty();
++                }
++                let Some((up_button, down_button)) = self.text_input_widget.borrow().spin_buttons()
++                else {
++                    return ValueChangeEvents::empty();
++                };
++                let point = pointer_event
++                    .upcast::<MouseEvent>()
++                    .client_point()
++                    .map(Au::from_px);
++                let on = |button: &Element, cx: &mut JSContext| {
++                    button
++                        .upcast::<Node>()
++                        .border_box(cx)
++                        .is_some_and(|area| area.contains(point))
++                };
++                if on(&up_button, cx) {
++                    true
++                } else if on(&down_button, cx) {
++                    false
++                } else {
++                    return ValueChangeEvents::empty();
++                }
++            },
++            _ => return ValueChangeEvents::empty(),
++        };
++        event.mark_as_handled();
++        let before = input.Value();
++        let stepped = if up { input.StepUp(cx, 1) } else { input.StepDown(cx, 1) };
++        if stepped.is_err() || input.Value() == before {
++            return ValueChangeEvents::empty();
++        }
++        ValueChangeEvents::Input | ValueChangeEvents::Change
+     }
+ 
+     fn update_placeholder_contents(&self, cx: &mut JSContext, input: &HTMLInputElement) {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/radio_input_type.rs b/servo-script/dom/html/form_controls/input_type/radio_input_type.rs
 --- a/servo-script/dom/html/form_controls/input_type/radio_input_type.rs
 +++ b/servo-script/dom/html/form_controls/input_type/radio_input_type.rs
@@ -14343,6 +14819,99 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn attribute_mutated(
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/text_input_widget.rs b/servo-script/dom/html/form_controls/input_type/text_input_widget.rs
+--- a/servo-script/dom/html/form_controls/input_type/text_input_widget.rs
++++ b/servo-script/dom/html/form_controls/input_type/text_input_widget.rs
+@@ -71,8 +71,70 @@
+         }
+         updated
+     }
++
++    /// (kweb) The spin buttons of a number field, made the first time they are asked
++    /// for: up and down, at the inline end of the field, in its inner container.
++    pub(crate) fn ensure_spin_buttons(
++        &self,
++        cx: &mut JSContext,
++    ) -> Option<(DomRoot<Element>, DomRoot<Element>)> {
++        let shadow_tree = self.shadow_tree.borrow();
++        let shadow_tree = shadow_tree.as_ref()?;
++        if let (Some(up), Some(down)) = (shadow_tree.spin_up.get(), shadow_tree.spin_down.get()) {
++            return Some((up, down));
++        }
++        let document = shadow_tree.inner_container.owner_document();
++        let create = |cx: &mut JSContext, style: &str| {
++            let element = Element::create(
++                cx,
++                QualName::new(None, ns!(html), local_name!("div")),
++                None,
++                &document,
++                ElementCreator::ScriptCreated,
++                CustomElementCreationMode::Asynchronous,
++                None,
++            );
++            element.set_string_attribute(cx, &local_name!("style"), DOMString::from(style));
++            element
++        };
++        // The text beside them takes the rest of the width (and may be narrower than
++        // its text).
++        shadow_tree.text_container.set_string_attribute(
++            cx,
++            &local_name!("style"),
++            DOMString::from("min-width: 0; flex: 1 1 0;"),
++        );
++        let container = create(cx, SPIN_BUTTONS_STYLE);
++        let up = create(cx, &format!("{SPIN_BUTTON_STYLE} background-image: url('{SPIN_UP_ARROW}');"));
++        let down = create(cx, &format!("{SPIN_BUTTON_STYLE} background-image: url('{SPIN_DOWN_ARROW}');"));
++        let _ = container.upcast::<Node>().AppendChild(cx, up.upcast());
++        let _ = container.upcast::<Node>().AppendChild(cx, down.upcast());
++        let _ = shadow_tree
++            .inner_container
++            .upcast::<Node>()
++            .AppendChild(cx, container.upcast());
++        shadow_tree.spin_up.set(Some(&up));
++        shadow_tree.spin_down.set(Some(&down));
++        Some((up, down))
++    }
++
++    /// (kweb) The spin buttons of a number field, if it has them.
++    pub(crate) fn spin_buttons(&self) -> Option<(DomRoot<Element>, DomRoot<Element>)> {
++        let shadow_tree = self.shadow_tree.borrow();
++        let shadow_tree = shadow_tree.as_ref()?;
++        Some((shadow_tree.spin_up.get()?, shadow_tree.spin_down.get()?))
++    }
+ }
+ 
++/// (kweb) The spin buttons of a number field: as Chromium's, 15px wide at the inline end
++/// of the field, as high as its content, an arrow up above an arrow down.
++const SPIN_BUTTONS_STYLE: &str = "display: flex; flex-direction: column; flex: none; width: 15px; \
++                                  align-self: stretch; margin-inline-start: 2px; cursor: default;";
++const SPIN_BUTTON_STYLE: &str = "flex: 1 1 0; min-height: 0; background-repeat: no-repeat; \
++                                 background-position: center; background-size: 8px 5px; opacity: 0.75;";
++const SPIN_UP_ARROW: &str = "data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"5\" viewBox=\"0 0 8 5\"><path d=\"M0 5h8L4 0z\" fill=\"%23505050\"/></svg>";
++const SPIN_DOWN_ARROW: &str = "data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"5\" viewBox=\"0 0 8 5\"><path d=\"M0 0h8L4 5z\" fill=\"%23505050\"/></svg>";
++
+ #[derive(JSTraceable, MallocSizeOf, PartialEq)]
+ #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+ /// Contains reference to text control inner editor and placeholder container element in the UA
+@@ -98,6 +160,9 @@
+     inner_container: Dom<Element>,
+     text_container: Dom<Element>,
+     placeholder_container: MutNullableDom<Element>,
++    /// (kweb) A number field's spin buttons: `TextInputWidget::ensure_spin_buttons`.
++    spin_up: MutNullableDom<Element>,
++    spin_down: MutNullableDom<Element>,
+ }
+ 
+ impl TextInputWidgetShadowTree {
+@@ -130,6 +195,8 @@
+             inner_container: inner_container.as_traced(),
+             text_container: text_container.as_traced(),
+             placeholder_container: MutNullableDom::new(None),
++            spin_up: MutNullableDom::new(None),
++            spin_down: MutNullableDom::new(None),
+         }
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/grouping_content/htmldlistelement.rs b/servo-script/dom/html/grouping_content/htmldlistelement.rs
 --- a/servo-script/dom/html/grouping_content/htmldlistelement.rs
 +++ b/servo-script/dom/html/grouping_content/htmldlistelement.rs
@@ -14414,6 +14983,194 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    make_setter!(SetType, "type");
 +    make_bool_getter!(Compact, "compact");
 +    make_bool_setter!(SetCompact, "compact");
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/htmlallcollection.rs b/servo-script/dom/html/htmlallcollection.rs
+--- a/servo-script/dom/html/htmlallcollection.rs
++++ b/servo-script/dom/html/htmlallcollection.rs
+@@ -0,0 +1,184 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! `document.all` (kweb). Pages test `C === document.all` to tell a missing value
++//! from a present one (Polymer's binding sanitizer does), and without the object
++//! every undefined value counted as present.
++
++use dom_struct::dom_struct;
++use html5ever::{local_name, ns};
++use js::context::{JSContext, NoGC};
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::codegen::Bindings::HTMLAllCollectionBinding::HTMLAllCollectionMethods;
++use crate::dom::bindings::codegen::Bindings::HTMLCollectionBinding::HTMLCollectionMethods;
++use crate::dom::bindings::codegen::UnionTypes::HTMLCollectionOrElement;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::element::Element;
++use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
++use crate::dom::node::Node;
++use crate::dom::window::Window;
++
++#[dom_struct]
++pub(crate) struct HTMLAllCollection {
++    reflector_: Reflector,
++    /// Every element of the document, in tree order.
++    collection: Dom<HTMLCollection>,
++}
++
++/// <https://html.spec.whatwg.org/multipage/#all-named-elements>
++fn is_all_named(element: &Element) -> bool {
++    *element.namespace() == ns!(html) &&
++        matches!(
++            *element.local_name(),
++            local_name!("a") |
++                local_name!("button") |
++                local_name!("embed") |
++                local_name!("form") |
++                local_name!("frame") |
++                local_name!("frameset") |
++                local_name!("iframe") |
++                local_name!("img") |
++                local_name!("input") |
++                local_name!("map") |
++                local_name!("meta") |
++                local_name!("object") |
++                local_name!("select") |
++                local_name!("textarea")
++        )
++}
++
++/// Whether an element is one the name or id `name` finds.
++fn named(element: &Element, name: &Atom) -> bool {
++    element.get_id().is_some_and(|id| id == *name) ||
++        (is_all_named(element) && element.get_name().is_some_and(|n| n == *name))
++}
++
++/// The elements of the document that `name` finds.
++#[derive(JSTraceable, MallocSizeOf)]
++struct NamedFilter(#[no_trace] Atom);
++
++impl CollectionFilter for NamedFilter {
++    fn filter(&self, element: &Element, _root: &Node) -> bool {
++        named(element, &self.0)
++    }
++}
++
++impl HTMLAllCollection {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        document: &Node,
++    ) -> DomRoot<HTMLAllCollection> {
++        let collection = HTMLCollection::new_with_filter_fn(cx, window, document, |_, _| true);
++        reflect_dom_object(
++            cx,
++            Box::new(HTMLAllCollection {
++                reflector_: Reflector::new(),
++                collection: Dom::from_ref(&*collection),
++            }),
++            window,
++        )
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#concept-get-all-named>
++    fn all_named(&self, cx: &mut JSContext, name: DOMString) -> Option<HTMLCollectionOrElement> {
++        // Step 1.
++        if name.is_empty() {
++            return None;
++        }
++        let name = Atom::from(name);
++        {
++            let mut found = self
++                .collection
++                .elements_iter(cx.no_gc())
++                .filter(|element| named(element, &name));
++            let first = found.next()?.as_rooted();
++            // Step 3: a single element is returned itself.
++            if found.next().is_none() {
++                return Some(HTMLCollectionOrElement::Element(first));
++            }
++        }
++        // Step 4: several are returned as a collection.
++        let global = self.global();
++        let root = self.collection.root_node();
++        Some(HTMLCollectionOrElement::HTMLCollection(HTMLCollection::new(
++            cx,
++            global.as_window(),
++            &root,
++            Box::new(NamedFilter(name)),
++        )))
++    }
++}
++
++impl HTMLAllCollectionMethods<crate::DomTypeHolder> for HTMLAllCollection {
++    /// <https://html.spec.whatwg.org/multipage/#dom-htmlallcollection-length>
++    fn Length(&self, cx: &JSContext) -> u32 {
++        self.collection.Length(cx)
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-htmlallcollection-item>
++    fn IndexedGetter(&self, cx: &JSContext, index: u32) -> Option<DomRoot<Element>> {
++        self.collection.Item(cx, index)
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-htmlallcollection-nameditem>
++    fn NamedItem(&self, cx: &mut JSContext, name: DOMString) -> Option<HTMLCollectionOrElement> {
++        self.all_named(cx, name)
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-htmlallcollection-nameditem>
++    fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<HTMLCollectionOrElement> {
++        self.all_named(cx, name)
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-htmlallcollection-item>
++    fn Item(
++        &self,
++        cx: &mut JSContext,
++        name_or_index: Option<DOMString>,
++    ) -> Option<HTMLCollectionOrElement> {
++        // Step 1.
++        let name_or_index = name_or_index?;
++        // Step 2: an array index picks by position.
++        let text = name_or_index.to_string();
++        if let Ok(index) = text.parse::<u32>() &&
++            index != u32::MAX &&
++            index.to_string() == text
++        {
++            return self
++                .collection
++                .Item(cx, index)
++                .map(HTMLCollectionOrElement::Element);
++        }
++        // Step 3.
++        self.all_named(cx, name_or_index)
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#htmlallcollection>: the ids of all
++    /// elements and the names of the "all-named" ones, in tree order.
++    fn SupportedPropertyNames(&self, no_gc: &NoGC) -> Vec<DOMString> {
++        let mut result: Vec<DOMString> = vec![];
++        for element in self.collection.elements_iter(no_gc) {
++            if let Some(id) = element.get_id() {
++                let id = DOMString::from(&*id);
++                if !result.contains(&id) {
++                    result.push(id);
++                }
++            }
++            if is_all_named(&element) &&
++                let Some(name) = element.get_name()
++            {
++                let name = DOMString::from(&*name);
++                if !result.contains(&name) {
++                    result.push(name);
++                }
++            }
++        }
++        result
++    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/htmlelement.rs b/servo-script/dom/html/htmlelement.rs
 --- a/servo-script/dom/html/htmlelement.rs
@@ -14589,6 +15346,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/mod.rs b/servo-script/dom/html/mod.rs
+--- a/servo-script/dom/html/mod.rs
++++ b/servo-script/dom/html/mod.rs
+@@ -23,6 +23,7 @@
+ pub(crate) use self::tabular_data::*;
+ pub(crate) mod textual;
+ pub(crate) use self::textual::*;
++pub(crate) mod htmlallcollection; // (kweb: document.all)
+ pub(crate) mod htmlcollection;
+ pub(crate) mod htmlelement;
+ pub(crate) mod htmlslotelement;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/tabular_data/htmltablecaptionelement.rs b/servo-script/dom/html/tabular_data/htmltablecaptionelement.rs
 --- a/servo-script/dom/html/tabular_data/htmltablecaptionelement.rs
 +++ b/servo-script/dom/html/tabular_data/htmltablecaptionelement.rs

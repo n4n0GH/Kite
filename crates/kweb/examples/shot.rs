@@ -29,6 +29,8 @@ fn main() {
     // (KWEB_ACID3_RULES=1: with the older rules Acid3 tests, see `Config::acid3_rules`.)
     let engine = kweb::Engine::start(kweb::Config {
         acid3_rules: std::env::var_os("KWEB_ACID3_RULES").is_some(),
+        // (KWEB_UA: another user agent.)
+        user_agent: std::env::var("KWEB_UA").ok(),
         ..Default::default()
     });
     // (KWEB_SCRIPTS: user scripts, as `world:when:frames:file` joined by `;`, `when` one
@@ -67,12 +69,49 @@ fn main() {
         let _ = tx.send(());
     })));
 
+    // (KWEB_INPUT: the pointer, at times after the start, in milliseconds, in the
+    // view's pixels: "9000 move 300,540; 9500 click 300,540; 9800 wheel 640,400,0,300";
+    // "back x,y" and "forward x,y" press the mouse's side buttons.)
+    let mut input: Vec<(u128, String, Vec<f32>)> = std::env::var("KWEB_INPUT")
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|step| {
+            let mut parts = step.split_whitespace();
+            let at = parts.next()?.parse().ok()?;
+            let what = parts.next()?.to_owned();
+            let numbers = parts.next().unwrap_or("").split(',').filter_map(|n| n.parse().ok()).collect();
+            Some((at, what, numbers))
+        })
+        .collect();
+    input.sort_by_key(|(at, _, _)| *at);
+    input.reverse();
+
     let started = Instant::now();
     let mut finished: Option<Instant> = None;
     let mut last = None;
     let mut frames = 0;
     loop {
-        let _ = rx.recv_timeout(Duration::from_millis(100));
+        let _ = rx.recv_timeout(Duration::from_millis(50));
+        while input.last().is_some_and(|(at, _, _)| *at <= started.elapsed().as_millis()) {
+            let (at, what, n) = input.pop().unwrap();
+            let point = (n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0));
+            match what.as_str() {
+                "move" => view.mouse_move(point.0, point.1),
+                "click" | "back" | "forward" => {
+                    let button = match what.as_str() {
+                        "back" => kweb::Button::Back,
+                        "forward" => kweb::Button::Forward,
+                        _ => kweb::Button::Left,
+                    };
+                    view.mouse_move(point.0, point.1);
+                    view.mouse_button(point.0, point.1, button, true);
+                    view.mouse_button(point.0, point.1, button, false);
+                },
+                "wheel" => view.wheel(point.0, point.1, n.get(2).copied().unwrap_or(0.0) as f64, n.get(3).copied().unwrap_or(0.0) as f64, false),
+                _ => {},
+            }
+            println!("{at:>6} ms  input    {what} {n:?}");
+        }
         for event in view.take_events() {
             let at = started.elapsed().as_millis();
             match event {

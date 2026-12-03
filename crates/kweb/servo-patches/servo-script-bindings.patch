@@ -120,7 +120,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['SetSelectorText'],
  },
  
-@@ -262,6 +346,9 @@
+@@ -262,7 +346,11 @@
  'Document': {
      'additionalTraits': ["crate::interfaces::DocumentHelpers"],
      'cx': [
@@ -128,9 +128,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        'CaretPositionFromPoint',
 +        'StartViewTransition',
          'AdoptNode',
++        'All',
          'Anchors',
          'Append',
-@@ -380,7 +467,7 @@
+         'Applets',
+@@ -380,7 +468,7 @@
      'cx': ['FromRect', 'FromQuad', 'GetBounds'],
  },
  'DOMRect': {
@@ -139,7 +141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  'DOMRectReadOnly': {
      'cx': ['FromRect'],
-@@ -396,6 +483,8 @@
+@@ -396,6 +484,8 @@
  
  'Element': {
      'cx': [
@@ -148,7 +150,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'After',
          'Animate',
          'Append',
-@@ -509,6 +598,10 @@
+@@ -509,6 +599,10 @@
      'cx': ['Add', 'Load', 'Ready', 'Clear', 'Size'],
  },
  
@@ -159,7 +161,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'FormData': {
      'cx': ['Append', 'Append_', 'Set', 'Set_'],
  },
-@@ -694,6 +787,7 @@
+@@ -666,6 +760,11 @@
+     'weakReferenceable': True,
+ },
+ 
++'HTMLAllCollection': {
++    'cx_no_gc': ['Length', 'IndexedGetter'],
++    'cx': ['NamedGetter', 'NamedItem', 'Item'],
++},
++
+ 'HTMLButtonElement': {
+     'cx': ['CheckValidity', 'ReportValidity', 'SetCustomValidity', 'Validity', 'ValidationMessage', 'Labels'],
+     'no_gc': ['WillValidate'],
+@@ -694,6 +793,7 @@
  
  'HTMLElement': {
      'cx': [
@@ -167,7 +181,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -730,7 +824,7 @@
+@@ -730,7 +830,7 @@
  },
  
  'HTMLImageElement': {
@@ -176,7 +190,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'HTMLInputElement': {
-@@ -897,7 +991,29 @@
+@@ -897,7 +997,29 @@
  },
  
  'KeyframeEffect': {
@@ -207,7 +221,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -915,7 +1031,7 @@
+@@ -915,7 +1037,7 @@
  },
  
  'MathMLElement': {
@@ -216,7 +230,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaDevices': {
-@@ -935,6 +1051,10 @@
+@@ -935,6 +1057,10 @@
      'cx': ['GetMetadata'],
  },
  
@@ -227,7 +241,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -989,7 +1109,40 @@
+@@ -989,7 +1115,40 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -268,7 +282,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1071,6 +1224,10 @@
+@@ -1071,6 +1230,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -279,7 +293,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1204,8 +1361,12 @@
+@@ -1204,8 +1367,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -293,7 +307,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1472,6 +1633,7 @@
+@@ -1472,6 +1639,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -301,6 +315,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/conversions.rs b/servo-script-bindings/conversions.rs
+--- a/servo-script-bindings/conversions.rs
++++ b/servo-script-bindings/conversions.rs
+@@ -536,7 +536,9 @@
+     };
+ 
+     unsafe {
+-        // TODO: HTMLAllCollection
++        if root_from_object::<D::HTMLAllCollection>(cx, object).is_ok() {
++            return true;
++        }
+         if root_from_object::<D::DOMTokenList>(cx, object).is_ok() {
+             return true;
+         }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/interface.rs b/servo-script-bindings/interface.rs
 --- a/servo-script-bindings/interface.rs
 +++ b/servo-script-bindings/interface.rs
@@ -1351,7 +1379,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Document.webidl b/servo-script-bindings/webidls/Document.webidl
 --- a/servo-script-bindings/webidls/Document.webidl
 +++ b/servo-script-bindings/webidls/Document.webidl
-@@ -212,13 +212,14 @@
+@@ -194,7 +194,8 @@
+   undefined releaseEvents();
+ 
+   // Tracking issue for document.all: https://github.com/servo/servo/issues/7396
+-  // readonly attribute HTMLAllCollection all;
++  // (kweb: added; see HTMLAllCollection.webidl)
++  [SameObject] readonly attribute HTMLAllCollection all;
+ };
+ 
+ // https://fullscreen.spec.whatwg.org/#api
+@@ -212,13 +213,14 @@
  
  // https://drafts.csswg.org/cssom-view/#extensions-to-the-document-interface
  partial interface Document {
@@ -1370,7 +1408,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  // https://w3c.github.io/selection-api/#dom-document
  partial interface Document {
-@@ -228,6 +229,9 @@
+@@ -228,6 +230,9 @@
  // https://drafts.csswg.org/web-animations-1/#extensions-to-the-document-interface
  partial interface Document {
      readonly attribute DocumentTimeline timeline;
@@ -1506,6 +1544,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +partial namespace CSS {
 +  readonly attribute HighlightRegistry highlights;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLAllCollection.webidl b/servo-script-bindings/webidls/HTMLAllCollection.webidl
+--- a/servo-script-bindings/webidls/HTMLAllCollection.webidl
++++ b/servo-script-bindings/webidls/HTMLAllCollection.webidl
+@@ -0,0 +1,15 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://html.spec.whatwg.org/multipage/#htmlallcollection
++// (kweb: its objects are falsy and `typeof` calls them "undefined", the spec's
++// [[IsHTMLDDA]]: wrap.rs gives them a proxy class that emulates undefined. The
++// custom [[Call]] is left out.)
++[Exposed=Window, LegacyUnenumerableNamedProperties]
++interface HTMLAllCollection {
++  readonly attribute unsigned long length;
++  getter Element? (unsigned long index);
++  getter (HTMLCollection or Element)? namedItem(DOMString name);
++  (HTMLCollection or Element)? item(optional DOMString nameOrIndex);
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLAreaElement.webidl b/servo-script-bindings/webidls/HTMLAreaElement.webidl
 --- a/servo-script-bindings/webidls/HTMLAreaElement.webidl
@@ -2579,3 +2636,63 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
    // browsing context
    undefined moveTo(long x, long y);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/wrap.rs b/servo-script-bindings/wrap.rs
+--- a/servo-script-bindings/wrap.rs
++++ b/servo-script-bindings/wrap.rs
+@@ -8,7 +8,11 @@
+ use js::context::JSContext;
+ use js::gc::{HandleObject, MutableHandleObject};
+ use js::glue::SetProxyReservedSlot;
+-use js::jsapi::{JS_SetReservedSlot, JSAutoRealm, JSClass, JSObject};
++use js::jsapi::{
++    JS_SetReservedSlot, JSAutoRealm, JSCLASS_DELAY_METADATA_BUILDER, JSCLASS_EMULATES_UNDEFINED,
++    JSCLASS_IS_PROXY, JSCLASS_RESERVED_SLOTS_MASK, JSCLASS_RESERVED_SLOTS_SHIFT, JSClass,
++    JSClass_NON_NATIVE, JSObject, ProxyClassExtension, ProxyClassOps, ProxyObjectOps,
++};
+ use js::jsval::{PrivateValue, UndefinedValue};
+ use js::rust::wrappers2::{
+     JS_InitializePropertiesFromCompatibleNativeObject, JS_WrapObject, NewProxyObject,
+@@ -62,6 +66,23 @@
+     }
+ }
+ 
++/// (kweb) The class of `document.all`'s proxy: SpiderMonkey's default proxy class,
++/// with its two reserved slots, that also emulates undefined. So the object is falsy,
++/// `typeof` calls it "undefined" and it equals undefined loosely but not strictly, the
++/// spec's [[IsHTMLDDA]] (<https://tc39.es/ecma262/#sec-IsHTMLDDA-internal-slot>).
++static EMULATES_UNDEFINED_PROXY_CLASS: JSClass = JSClass {
++    name: c"HTMLAllCollection".as_ptr(),
++    flags: JSClass_NON_NATIVE |
++        JSCLASS_IS_PROXY |
++        JSCLASS_DELAY_METADATA_BUILDER |
++        JSCLASS_EMULATES_UNDEFINED |
++        ((2 & JSCLASS_RESERVED_SLOTS_MASK) << JSCLASS_RESERVED_SLOTS_SHIFT),
++    cOps: unsafe { &ProxyClassOps },
++    spec: ptr::null(),
++    ext: unsafe { &ProxyClassExtension },
++    oOps: unsafe { &ProxyObjectOps },
++};
++
+ // `wrap` is instantiated many times, so we move most of the code into this non-generic helper.
+ unsafe fn wrap_object(
+     cx: &mut JSContext,
+@@ -93,12 +114,18 @@
+                     true,
+                 ));
+             } else {
++                let class: *const JSClass =
++                    if config.prototype_id == PrototypeList::ID::HTMLAllCollection {
++                        &EMULATES_UNDEFINED_PROXY_CLASS
++                    } else {
++                        ptr::null()
++                    };
+                 rval.set(NewProxyObject(
+                     cx,
+                     handler,
+                     Handle::undefined(),
+                     canonical_proto.get(),
+-                    ptr::null(),
++                    class,
+                     false,
+                 ));
+             };

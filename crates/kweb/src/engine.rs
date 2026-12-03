@@ -632,6 +632,20 @@ impl WebViewDelegate for Delegate {
     }
 
     fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {
+        // (For tests: KWEB_REPLACE="part of an address=file;…" answers a request whose
+        // address has that part with the file, a script with logging added, say.)
+        if let Some(file) = replacement_for(load.request().url.as_str()) {
+            if let Ok(body) = std::fs::read(&file) {
+                let url = load.request().url.clone().into_url();
+                let mut response = WebResourceResponse::new(url);
+                let kind = if file.ends_with(".js") { "text/javascript" } else { "text/html" };
+                response.headers.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static(kind));
+                let mut intercepted = load.intercept(response);
+                intercepted.send_body_data(body);
+                intercepted.finish();
+                return;
+            }
+        }
         let request = load.request();
         let referrer = request.referrer_url.as_ref().map(|u| u.as_str().to_owned());
         let block = self.core.config.request_filter.as_ref().is_some_and(|filter| {
@@ -810,6 +824,24 @@ fn cursor_name(cursor: Cursor) -> &'static str {
         Cursor::ZoomIn => "zoom-in",
         Cursor::ZoomOut => "zoom-out",
     }
+}
+
+/// The file KWEB_REPLACE names for an address (see `load_web_resource`).
+fn replacement_for(url: &str) -> Option<String> {
+    use std::sync::OnceLock;
+    static REPLACE: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    REPLACE
+        .get_or_init(|| {
+            std::env::var("KWEB_REPLACE")
+                .unwrap_or_default()
+                .split(';')
+                .filter_map(|pair| pair.rsplit_once('=').map(|(part, file)| (part.to_owned(), file.to_owned())))
+                .filter(|(part, _)| !part.is_empty())
+                .collect()
+        })
+        .iter()
+        .find(|(part, _)| url.contains(part.as_str()))
+        .map(|(_, file)| file.clone())
 }
 
 /// A scheme of the browser's own ([`Config::schemes`]) as Servo's network code asks it.

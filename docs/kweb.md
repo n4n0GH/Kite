@@ -437,6 +437,41 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   fontconfig: "﹪" (U+FE6A, in the CJK fonts) was an empty box.
   `kwebt/svgink.py` checks all of this, with `site/svgink1.html` and
   `site/round3.html`.
+- Form controls are sized and set as in Chromium (looked at on krautchan.org/b, whose
+  posting form looked unlike QtWebEngine's):
+  - Their text is Arial (fontconfig's stand-in for it) at 13.33px, whatever the
+    page's font size; a text area's is monospace. Servo had 0.8333em of the parent's
+    (11px on a page set in 10pt) and sans-serif everywhere.
+  - A text field of `size` characters is as wide as Chromium makes it, by the
+    font's own average character width and bounding box; a text area of `cols` has
+    room for a scroll bar and `rows` lines of its own line height. Servo took half
+    the font size for a character: fields were two thirds as wide.
+  - `size` is only for text, search, URL, telephone, e-mail and password fields. A
+    number field is as wide as its `min` and `max` need (with room for spin
+    buttons), else as a field of 20; Servo made `<input type=number size=1>` one
+    character wide.
+  - A field's width is that of its content also with `box-sizing: border-box` (a
+    search field's).
+  - A text field's baseline is that of its text and a check box's is the bottom of
+    its border box: a field sat on the line with its bottom edge (a button beside it
+    was 5px lower) and a line with a check box was 3px too high, because the UA
+    style sheet's `overflow: hidden` made them scroll containers.
+  - A `<select>` is as wide as its widest option, not as the chosen one.
+  - Buttons have Chromium's padding (1px 6px) and colours (`ButtonFace` #efefef,
+    `ButtonBorder` #767676); check boxes and radio buttons are 13px with Chromium's
+    margins.
+  - A number field has spin buttons: an arrow up and an arrow down at its end, 15px
+    wide as Chromium's. A press on one, or ArrowUp and ArrowDown in the field, steps
+    the value as `stepUp()` and `stepDown()` do (by `step`, within `min` and `max`;
+    an empty field starts from 0), with `input` and `change` events; not in a field
+    that is disabled or read-only. They are always shown, as in Firefox (Chromium
+    shows them while the pointer is over the field), and do not repeat while held.
+    `kwebt/spin.py` clicks them on `site/spin1.html`.
+  What is left: Chromium lays text fields and buttons out with 2px borders that it
+  paints as 1px; kweb's are 1px, so an unstyled field is 2px smaller each way. A
+  `<select size=3>` is still a drop-down, not a list. `kwebt/fields.py` checks this
+  against QtWebEngine's numbers (`site/fields1.html`, `fields3.html`,
+  `fields4.html`).
 - Three faults of Servo's that Reddit showed, put right. A line that is cut with
   an ellipsis (`text-overflow: ellipsis`) took the white space at its end for content
   that was too long: a box that just fitted, with a space or the markup's line break
@@ -467,6 +502,41 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   change. And a check box or radio button is no longer given an inner tree with an
   empty text in it (`inputtree1.html`). Both were found with Speedometer 3.1's jQuery
   test, which takes half the time with them: see "Speed" below.
+- The mouse's back and forward buttons go back and forward in the tab's history when
+  they are let go, unless the page cancels that `mouseup` (as in Chromium and
+  Firefox). Servo only told the page of them. `kwebt/mouseback.py kweb|qt` presses
+  them in a tab (`site/mouseback1.html`).
+- YouTube's previews play when the pointer rests on a video, and its search results
+  are shown. Three faults stood in the way:
+  - There was no `document.all`. Browsers have it as an object that is falsy, that
+    `typeof` calls "undefined" and that equals `undefined` with `==` but not with
+    `===`. YouTube's binding sanitizer (polymer-resin) passes a value through
+    untouched with `if (v || v === document.all)` false, and with `document.all`
+    missing that test held for every undefined value. So a binding such as
+    `hidden="[[data.hideContents]]"` got the sanitizer's stand-in, a true value,
+    and the search results, the side menu's icons and the preview's player were
+    hidden. kweb has `HTMLAllCollection` now (lookups by index, id and name as the
+    HTML standard has them; calling it as a function is not there), given a proxy
+    class that SpiderMonkey makes behave as `undefined`. `kwebt/docall.py`
+    (`site/docall1.html`).
+  - `aspect-ratio` worked on replaced elements only, and on grid items. A box of a
+    preview is `position: absolute; height: calc(100% + 2px); width: auto;
+    aspect-ratio: 16 / 9`: it was 0 wide, and the video, sized from it, was put
+    above the black box that clips it, so the preview was black with the player's
+    red progress bar. Now an `auto` size comes from the other one through the ratio
+    in every kind of layout: in flow, floats and inline blocks, flex items, boxes
+    positioned absolutely, and in the width that a shrink-to-fit parent works out
+    from its children. As in Chromium: the width comes from a definite height
+    (given, stretched between `top` and `bottom`, or stretched as a flex item),
+    else the height from the width; a box still grows to hold its content unless it
+    scrolls or has a minimum of its own; stretching in a flex line wins over the
+    ratio. `kwebt/aspect.py` checks 40 cases against QtWebEngine's numbers
+    (`site/aspect1.html`).
+  - `mouseenter` came to no element when the pointer entered the page from outside
+    it (no related target): YouTube listens for it on each video.
+  Signed out, YouTube shows a moving thumbnail in place of the preview on a channel's
+  videos; its server leaves those out for kweb's user agent string, which has no
+  "Gecko/20100101" in it as Firefox's has (the user agent is not changed).
 
 - The content blocker refuses requests, by the user's own rules as by the lists
   (`kwebt/block.py`: the same requests are left out as in a QtWebEngine tab).

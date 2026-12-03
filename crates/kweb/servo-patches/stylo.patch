@@ -647,6 +647,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/cus
  /// Replace `var()`, `env()`, and `attr()` functions. Return `Err(..)` for invalid at computed time.
  fn substitute_internal<'a>(
      variable_value: &'a VariableValue,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/device/gecko.rs b/stylo/device/gecko.rs
+--- a/stylo/device/gecko.rs
++++ b/stylo/device/gecko.rs
+@@ -166,6 +166,8 @@
+                 None
+             },
+             ascent: gecko_metrics.mAscent,
++            average_advance: None,
++            bounding_width: None,
+             script_percent_scale_down: if gecko_metrics.mScriptPercentScaleDown > 0. {
+                 Some(gecko_metrics.mScriptPercentScaleDown)
+             } else {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/device/servo.rs b/stylo/device/servo.rs
 --- a/stylo/device/servo.rs
 +++ b/stylo/device/servo.rs
@@ -681,6 +693,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dev
              LineHeight::Number(number) => font.font_size.computed_size() * number.0,
              LineHeight::Length(length) => length.0,
          })
+@@ -448,14 +461,16 @@
+                 | SystemColor::Inactiveborder
+                 | SystemColor::Threeddarkshadow
+                 | SystemColor::Threedshadow
+-                | SystemColor::Windowframe => srgb(169, 169, 169),
++                // (kweb: Chromium's, where Servo had 169 and 220: buttons were darker
++                // than in other browsers.)
++                | SystemColor::Windowframe => srgb(118, 118, 118),
+                 SystemColor::Buttonface
+                 // Deprecated system colors (CSS Color 4) mapped to Buttonface.
+                 | SystemColor::Buttonhighlight
+                 | SystemColor::Buttonshadow
+                 | SystemColor::Threedface
+                 | SystemColor::Threedhighlight
+-                | SystemColor::Threedlightshadow => srgb(220, 220, 220),
++                | SystemColor::Threedlightshadow => srgb(239, 239, 239),
+                 SystemColor::Buttontext => srgb(0, 0, 0),
+                 SystemColor::Canvas
+                 // Deprecated system colors (CSS Color 4) mapped to Canvas.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dom.rs b/stylo/dom.rs
 --- a/stylo/dom.rs
 +++ b/stylo/dom.rs
@@ -699,6 +730,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dom
      /// Returns true if the element has all of specified selector flags.
      fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool;
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/font_metrics.rs b/stylo/font_metrics.rs
+--- a/stylo/font_metrics.rs
++++ b/stylo/font_metrics.rs
+@@ -22,6 +22,12 @@
+     pub ic_width: Option<Length>,
+     /// The ascent of the font (a value is always available for this).
+     pub ascent: Length,
++    /// (kweb) The average width of a character (the `OS/2` table's
++    /// `xAvgCharWidth`, or the width of "0"): for the width a text field or a text
++    /// area has of itself.
++    pub average_advance: Option<Length>,
++    /// (kweb) How wide the font's bounding box is, for the same.
++    pub bounding_width: Option<Length>,
+     /// Script scale down factor for math-depth 1.
+     /// https://w3c.github.io/mathml-core/#dfn-scriptpercentscaledown
+     pub script_percent_scale_down: Option<f32>,
+@@ -38,6 +44,8 @@
+             cap_height: None,
+             ic_width: None,
+             ascent: Length::new(0.0),
++            average_advance: None,
++            bounding_width: None,
+             script_percent_scale_down: None,
+             script_script_percent_scale_down: None,
+         }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/if_function.rs b/stylo/if_function.rs
 --- a/stylo/if_function.rs
 +++ b/stylo/if_function.rs
@@ -5668,7 +5724,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sha
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/style_adjuster.rs b/stylo/style_adjuster.rs
 --- a/stylo/style_adjuster.rs
 +++ b/stylo/style_adjuster.rs
-@@ -532,6 +532,159 @@
+@@ -532,6 +532,196 @@
          }
      }
  
@@ -5747,11 +5803,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
 +        }
 +        let needs_width = !field_width.is_auto() && position.width.is_auto();
 +        let needs_height = !field_height.is_auto() && position.height.is_auto();
++        // The width and height asked for are those of the content: with
++        // `box-sizing: border-box` (a search field's, by the UA style sheet) the
++        // padding and the borders go on top, as in other browsers.
++        let border_box = position.box_sizing == crate::values::computed::BoxSizing::BorderBox;
++        let (extra_width, extra_height) = if border_box {
++            let border = self.style.get_border();
++            let padding = self.style.get_padding();
++            let length = |value: &crate::values::computed::NonNegativeLengthPercentage| {
++                value.0.to_length().map(|length| length.px()).unwrap_or(0.0)
++            };
++            (
++                border.border_left_width.0.to_f32_px() +
++                    border.border_right_width.0.to_f32_px() +
++                    length(&padding.padding_left) +
++                    length(&padding.padding_right),
++                border.border_top_width.0.to_f32_px() +
++                    border.border_bottom_width.0.to_f32_px() +
++                    length(&padding.padding_top) +
++                    length(&padding.padding_bottom),
++            )
++        } else {
++            (0.0, 0.0)
++        };
++        let grown = |size: crate::values::computed::Size, by: f32| {
++            use crate::values::generics::length::GenericSize;
++            match size {
++                GenericSize::LengthPercentage(value) if by > 0.0 => match value.0.to_length() {
++                    Some(length) => GenericSize::LengthPercentage(crate::values::generics::NonNegative(
++                        crate::values::computed::LengthPercentage::new_length(
++                            crate::values::computed::Length::new(length.px() + by),
++                        ),
++                    )),
++                    None => GenericSize::LengthPercentage(value),
++                },
++                other => other,
++            }
++        };
 +        if needs_width {
-+            self.style.mutate_position().set_width(field_width);
++            self.style.mutate_position().set_width(grown(field_width, extra_width));
 +        }
 +        if needs_height {
-+            self.style.mutate_position().set_height(field_height);
++            self.style.mutate_position().set_height(grown(field_height, extra_height));
 +        }
 +    }
 +
@@ -5828,7 +5921,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
      /// <textarea>'s editor root needs to inherit the overflow value from its
      /// parent, but we need to make sure it's still scrollable.
      #[cfg(feature = "gecko")]
-@@ -1045,6 +1198,10 @@
+@@ -1045,6 +1235,10 @@
  
          self.adjust_for_visited(element);
          self.adjust_for_prohibited_display_contents(element);
@@ -5839,7 +5932,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
          #[cfg(feature = "gecko")]
          {
              self.adjust_for_fieldset_content();
-@@ -1072,6 +1229,15 @@
+@@ -1072,6 +1266,15 @@
          if !try_tactic.is_empty() {
              self.adjust_for_try_tactic(try_tactic);
          }
@@ -9027,7 +9120,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/length.rs b/stylo/values/specified/length.rs
 --- a/stylo/values/specified/length.rs
 +++ b/stylo/values/specified/length.rs
-@@ -188,12 +188,12 @@
+@@ -121,7 +121,13 @@
+     Cqmin,
+     Cqmax,
+     /// HTML5 "character width", as defined in HTML5 § 14.5.4. Internal-only.
++    /// (kweb: the width a text field has of itself for its `size`.)
+     ServoCharacterWidth,
++    /// (kweb) The width a `<textarea>` has of itself for its `cols`. Internal-only.
++    ServoTextAreaWidth,
++    /// (kweb) The width an `<input type=number>` has of itself for as many characters
++    /// as its `min` and `max` need, with room for its spin buttons. Internal-only.
++    ServoNumberFieldWidth,
+ }
+ 
+ impl LengthUnit {
+@@ -188,12 +194,12 @@
              "dvi" if !in_page_rule => Self::Dvi,
              // Container query lengths. Inherit the limitation from viewport units since
              // we may fall back to them.
@@ -9046,7 +9153,142 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              _ => return Err(()),
          })
      }
-@@ -1763,6 +1763,132 @@
+@@ -251,7 +257,7 @@
+             Self::Cqb => "cqb",
+             Self::Cqmin => "cqmin",
+             Self::Cqmax => "cqmax",
+-            Self::ServoCharacterWidth => "",
++            Self::ServoCharacterWidth | Self::ServoTextAreaWidth | Self::ServoNumberFieldWidth => "",
+         }
+     }
+ 
+@@ -325,6 +331,15 @@
+         )
+     }
+ 
++    /// (kweb) Whether this is one of the internal units of the width a form control
++    /// has of itself.
++    pub fn is_servo_field_width(self) -> bool {
++        matches!(
++            self,
++            Self::ServoCharacterWidth | Self::ServoTextAreaWidth | Self::ServoNumberFieldWidth
++        )
++    }
++
+     /// Returns the sort key for this unit. Must not be called for the internal
+     /// `ServoCharacterWidth` unit.
+     fn sort_key(self) -> crate::values::generics::calc::SortKey {
+@@ -375,7 +390,9 @@
+             Self::Cqb => SortKey::Cqb,
+             Self::Cqmin => SortKey::Cqmin,
+             Self::Cqmax => SortKey::Cqmax,
+-            Self::ServoCharacterWidth => unreachable!(),
++            Self::ServoCharacterWidth | Self::ServoTextAreaWidth | Self::ServoNumberFieldWidth => {
++                unreachable!()
++            },
+         }
+     }
+ }
+@@ -553,7 +570,7 @@
+     /// Generally, font-dependent/relative units don't get text-only-zoomed,
+     /// because the font they're relative to should be zoomed already.
+     pub fn should_zoom_text(&self) -> bool {
+-        !self.unit.is_font_relative() && self.unit != LengthUnit::ServoCharacterWidth
++        !self.unit.is_font_relative() && !self.unit.is_servo_field_width()
+     }
+ 
+     /// Returns the SortKey for this length. Must not be called on the internal
+@@ -669,6 +686,16 @@
+         Self::new(LengthUnit::Em, value)
+     }
+ 
++    /// (kweb) The internal width of a `<textarea>` with `cols` columns.
++    pub fn from_servo_text_area_width(cols: i32) -> Self {
++        Self::new(LengthUnit::ServoTextAreaWidth, cols as CSSFloat)
++    }
++
++    /// (kweb) The internal width of an `<input type=number>` that needs `characters`.
++    pub fn from_servo_number_field_width(characters: i32) -> Self {
++        Self::new(LengthUnit::ServoNumberFieldWidth, characters as CSSFloat)
++    }
++
+     /// Construct an internal ServoCharacterWidth length from an i32 column count.
+     #[inline]
+     pub fn from_servo_character_width(value: i32) -> Self {
+@@ -984,18 +1011,53 @@
+         CSSPixelLength::new((container_length.to_f64_px() * factor as f64 / 100.0) as f32).finite()
+     }
+ 
+-    /// Computes a ServoCharacterWidth length against a reference font size.
++    /// Computes the width a form control has of itself (the internal units
++    /// `ServoCharacterWidth`, `ServoTextAreaWidth`, `ServoNumberFieldWidth`).
++    ///
++    /// (kweb) As Chromium does it, by the metrics of the control's first font: a
++    /// character is the font's average width (`xAvgCharWidth`) rounded to a pixel. A
++    /// text field of `size` characters is that many and, on top, how much wider the
++    /// font's bounding box is than a character (so that one wide character fits); a
++    /// number field likewise, for the characters its `min` and `max` need, and room
++    /// for its spin buttons; a text area is `cols` characters and room for a
++    /// scroll bar. Servo took half the font size for a character and the font size
++    /// for the widest: text fields were narrower than in other browsers (two thirds
++    /// as wide for a sans-serif font), and a text area did not count its scroll bar.
++    /// Without the font's metrics, that is what it is still.
+     fn servo_character_width_to_computed_value(
+         &self,
++        context: &Context,
+         reference_font_size: computed::Length,
+     ) -> computed::Length {
+-        debug_assert_eq!(self.unit, LengthUnit::ServoCharacterWidth);
+-        let cols = self.value as i32 as CSSFloat;
+-        // This applies the *converting a character width to pixels* algorithm
+-        // as specified in HTML5 § 14.5.4.
+-        let average_advance = reference_font_size * 0.5;
+-        let max_advance = reference_font_size;
+-        (average_advance * (cols - 1.0) + max_advance).finite()
++        debug_assert!(self.unit.is_servo_field_width());
++        // Chromium's, on Linux: the room for a text area's scroll bar and for a
++        // number field's spin buttons.
++        const SCROLL_BAR: CSSFloat = 15.0;
++        const SPIN_BUTTONS: CSSFloat = 15.0;
++        let characters = self.value as i32 as CSSFloat;
++        let metrics = context.query_font_metrics(
++            FontBaseSize::CurrentStyle,
++            FontMetricsOrientation::Horizontal,
++            QueryFontMetricsFlags::empty(),
++        );
++        let (average, widest) = match (metrics.average_advance, metrics.bounding_width) {
++            (Some(average), widest) if average.px() > 0.0 => {
++                let average = average.px().round().max(1.0);
++                let widest = widest.map(|widest| widest.px().round()).unwrap_or(average);
++                (average, widest)
++            },
++            // This applies the *converting a character width to pixels* algorithm
++            // as specified in HTML5 § 14.5.4.
++            _ => (reference_font_size.px() * 0.5, reference_font_size.px()),
++        };
++        let width = match self.unit {
++            LengthUnit::ServoTextAreaWidth => characters * average + SCROLL_BAR,
++            LengthUnit::ServoNumberFieldWidth => {
++                characters * average + (widest - average).max(0.0) + SPIN_BUTTONS
++            },
++            _ => characters * average + (widest - average).max(0.0),
++        };
++        computed::Length::new(width).finite()
+     }
+ 
+     /// Computes a length with a given font-relative base size.
+@@ -1020,8 +1082,9 @@
+         if unit.is_container_relative() {
+             return self.container_relative_to_computed_value(context);
+         }
+-        debug_assert_eq!(unit, LengthUnit::ServoCharacterWidth);
++        debug_assert!(unit.is_servo_field_width());
+         self.servo_character_width_to_computed_value(
++            context,
+             context
+                 .style()
+                 .get_font()
+@@ -1763,6 +1826,132 @@
      }
  }
  
@@ -9179,7 +9421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  macro_rules! parse_size_non_length {
      ($size:ident, $input:expr, $allow_webkit_fill_available:expr,
       $auto_or_none:expr => $auto_or_none_ident:ident) => {{
-@@ -1847,6 +1973,10 @@
+@@ -1847,6 +2036,10 @@
          context: &ParserContext,
          input: &mut Parser,
      ) -> Result<Self, ParseError> {
@@ -9190,7 +9432,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
          Self::parse_quirky_internal(
              context,
              input,
-@@ -1870,6 +2000,10 @@
+@@ -1870,6 +2063,10 @@
          parse_size_non_length!(Size, input, allow_webkit_fill_available,
                                 "auto" => Auto);
          parse_fit_content_function!(Size, input, context, allow_quirks);
@@ -9201,7 +9443,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  
          let allow_anchor = allow_anchor_functions == ParseAnchorFunctions::Yes
              && crate::pref!("layout.css.anchor-positioning.enabled", gecko = true);
-@@ -1960,6 +2094,13 @@
+@@ -1960,6 +2157,13 @@
          parse_size_non_length!(MaxSize, input, allow_webkit_fill_available,
                                 "none" => None);
          parse_fit_content_function!(MaxSize, input, context, allow_quirks);

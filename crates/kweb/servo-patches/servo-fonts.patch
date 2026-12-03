@@ -301,7 +301,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  pub(crate) const ZERO: Tag = Tag::new(b"zero");
  
  pub const LAST_RESORT_GLYPH_ADVANCE: FractionalPixel = 10.0;
-@@ -313,6 +323,49 @@
+@@ -231,6 +241,9 @@
+     pub descent: Au,
+     pub max_advance: Au,
+     pub average_advance: Au,
++    /// (kweb) How wide the font's bounding box is: the `head` table's `xMax - xMin`,
++    /// zero where it is not known. Chromium sizes text fields with it.
++    pub bounding_width: Au,
+     pub line_gap: Au,
+     pub zero_horizontal_advance: Option<Au>,
+     pub ic_horizontal_advance: Option<Au>,
+@@ -313,6 +326,49 @@
      /// This is the name as it is declared in the `name` table, *not* the name provided by the system
      /// font service.
      family_name: OnceLock<Result<Atom, NoUsableFamilyName>>,
@@ -351,7 +361,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  /// An error indicating that the `name` table contained no usable family names.
-@@ -369,6 +422,23 @@
+@@ -369,6 +425,23 @@
          )?;
          let variation_axes = VariationAxes::from_platform_font(&handle);
  
@@ -375,7 +385,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          // Compute and apply the OpenType variations
          let handle = if servo_config::pref!(layout_css_font_variations_enabled) &&
              variation_axes.contains(VariationAxes::IS_VARIABLE)
-@@ -394,6 +464,10 @@
+@@ -394,6 +467,10 @@
              has_color_bitmap_or_colr_table: OnceLock::new(),
              can_do_fast_shaping: OnceLock::new(),
              family_name: Default::default(),
@@ -386,7 +396,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          })
      }
  
-@@ -407,7 +481,107 @@
+@@ -407,7 +484,107 @@
      }
  
      pub(crate) fn webrender_font_instance_flags(&self) -> FontInstanceFlags {
@@ -495,7 +505,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  
      pub(crate) fn webrender_font_instance_platform_options(&self) -> FontInstancePlatformOptions {
-@@ -462,6 +636,16 @@
+@@ -462,6 +639,16 @@
          const RTL_FLAG = 1 << 4;
          /// Set if word-break is set to keep-all.
          const KEEP_ALL_FLAG = 1 << 5;
@@ -512,7 +522,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  }
  
-@@ -522,9 +706,16 @@
+@@ -522,9 +709,16 @@
  impl Font {
      #[servo_tracing::instrument(name = "Font::shape_text", skip_all)]
      pub fn shape_text(&self, text: &str, options: &ShapingOptions) -> Arc<ShapedText> {
@@ -532,7 +542,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          let lookup_key = ShapeCacheEntry {
              text: text.to_owned(),
              letter_spacing: options.letter_spacing,
-@@ -629,18 +820,15 @@
+@@ -629,18 +823,15 @@
                  return *glyph;
              }
          }
@@ -559,7 +569,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
          let mut cache = self.cached_shape_data.write();
          cache.glyph_indices.insert(codepoint, glyph_index);
-@@ -802,6 +990,10 @@
+@@ -802,6 +993,10 @@
      /// It's unclear if this is the right thing to do. Perhaps fallbacks should
      /// always be stored here as it's quite likely that they will be used again.
      fallbacks: RwLock<HashMap<FallbackKey, FontRef>>,
@@ -570,7 +580,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  impl FontGroup {
-@@ -817,6 +1009,7 @@
+@@ -817,6 +1012,7 @@
              descriptor,
              families,
              fallbacks: Default::default(),
@@ -578,7 +588,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          }
      }
  
-@@ -839,12 +1032,18 @@
+@@ -839,12 +1035,18 @@
              _ => codepoint,
          };
  
@@ -601,7 +611,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  return font.synthesized_small_caps.clone();
              }
              Some(font)
-@@ -889,11 +1088,11 @@
+@@ -889,11 +1091,11 @@
              &char_in_template,
              &font_has_glyph_and_presentation,
          ) {
@@ -1720,7 +1730,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          let advance = unsafe { (*slot).metrics.horiAdvance };
          Some(fixed_26_dot_6_to_float(advance) * self.unscalable_font_metrics_scale())
      }
-@@ -386,7 +398,9 @@
+@@ -225,6 +237,8 @@
+         let freetype_metrics: &FT_Size_Metrics = &(freetype_size).metrics;
+ 
+         let mut max_advance;
++        // (kweb) See `FontMetrics::bounding_width`.
++        let mut bounding_width = 0.0;
+         let mut max_ascent;
+         let mut max_descent;
+         let mut line_height;
+@@ -241,6 +255,8 @@
+             y_scale = freetype_metrics.y_scale as f64 / 65536.0 / 64.0;
+ 
+             max_advance = (face.as_ref().max_advance_width as f64) * y_scale;
++            let bbox = face.as_ref().bbox;
++            bounding_width = ((bbox.xMax - bbox.xMin) as f64 * y_scale).max(0.0);
+             max_ascent = (face.as_ref().ascender as f64) * y_scale;
+             max_descent = -(face.as_ref().descender as f64) * y_scale;
+             line_height = (face.as_ref().height as f64) * y_scale;
+@@ -269,6 +285,7 @@
+                     line_height *= adjust_scale;
+                 }
+                 y_scale = em_height / head.units_per_em() as f64;
++                bounding_width = ((head.x_max() as f64 - head.x_min() as f64) * y_scale).max(0.0);
+             }
+         }
+ 
+@@ -345,6 +362,7 @@
+             descent: Au::from_f64_px(max_descent),
+             max_advance: Au::from_f64_px(max_advance),
+             average_advance: Au::from_f64_px(average_advance),
++            bounding_width: Au::from_f64_px(bounding_width),
+             line_gap: Au::from_f64_px(line_height),
+             zero_horizontal_advance,
+             ic_horizontal_advance,
+@@ -386,7 +404,9 @@
          // On other platforms, we only pass this when we know that we are loading a font with
          // color characters, but not passing this flag simply *prevents* WebRender from
          // loading bitmaps. There's no harm to always passing it.
@@ -1742,6 +1786,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
      .into()
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/platform/macos/font.rs b/servo-fonts/platform/macos/font.rs
+--- a/servo-fonts/platform/macos/font.rs
++++ b/servo-fonts/platform/macos/font.rs
+@@ -406,6 +406,8 @@
+             descent: Au::from_f64_px(descent),
+             max_advance,
+             average_advance,
++            // (kweb) Not known here: see `FontMetrics::bounding_width`.
++            bounding_width: Au::zero(),
+             line_gap: Au::from_f64_px(line_gap),
+             zero_horizontal_advance,
+             ic_horizontal_advance,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/platform/windows/font_list.rs b/servo-fonts/platform/windows/font_list.rs
 --- a/servo-fonts/platform/windows/font_list.rs
 +++ b/servo-fonts/platform/windows/font_list.rs
@@ -1753,6 +1809,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
      .into()
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/platform/windows/font.rs b/servo-fonts/platform/windows/font.rs
+--- a/servo-fonts/platform/windows/font.rs
++++ b/servo-fonts/platform/windows/font.rs
+@@ -313,6 +313,8 @@
+             descent: au_from_du_s(dm.descent as i32),
+             max_advance,
+             average_advance,
++            // (kweb) Not known here: see `FontMetrics::bounding_width`.
++            bounding_width: Au::zero(),
+             line_gap: au_from_du_s(line_height),
+             zero_horizontal_advance,
+             ic_horizontal_advance,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/shapers/mod.rs b/servo-fonts/shapers/mod.rs
 --- a/servo-fonts/shapers/mod.rs
 +++ b/servo-fonts/shapers/mod.rs
