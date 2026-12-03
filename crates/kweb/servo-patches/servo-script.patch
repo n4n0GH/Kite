@@ -26149,6 +26149,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
+@@ -3130,8 +3814,8 @@
+         area: BoxAreaType,
+         exclude_transform_and_inline: bool,
+     ) -> Option<Rect<Au, CSSPixel>> {
++        // (kweb) Layout builds the stacking context tree if the query needs it.
+         let layout = self.layout.borrow();
+-        layout.ensure_stacking_context_tree(self.viewport_details.get());
+         layout.query_box_area(
+             node.to_trusted_node_address(),
+             area,
 @@ -3162,6 +3846,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }

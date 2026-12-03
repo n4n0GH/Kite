@@ -9580,15 +9580,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use script::layout_dom::{
      ServoDangerousStyleDocument, ServoDangerousStyleElement, ServoLayoutElement, ServoLayoutNode,
  };
-@@ -91,6 +91,7 @@
+@@ -91,7 +91,9 @@
  use crate::dom::NodeExt;
  use crate::query::{
      BoxAreaInclusion, find_character_offset_in_fragment_descendants, get_the_text_steps,
+-    process_box_area_request, process_box_areas_request, process_client_rect_request,
 +    process_text_rects_request,
-     process_box_area_request, process_box_areas_request, process_client_rect_request,
++    process_box_area_request, process_box_area_request_with_offset, process_box_areas_request,
++    process_box_areas_request_with_offset, process_client_rect_request,
      process_containing_block_descendant_query, process_containing_block_query,
      process_current_css_zoom_query, process_effective_overflow_query,
-@@ -119,6 +120,9 @@
+     process_node_scroll_area_request, process_offset_parent_query, process_padding_request,
+@@ -119,6 +121,9 @@
  /// A CSS file to style the Servo browser.
  static SERVO_CSS: &[u8] = include_bytes!("./stylesheets/servo.css");
  
@@ -9598,7 +9601,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  /// A CSS file to style the presentational hints.
  static PRESENTATIONAL_HINTS_CSS: &[u8] = include_bytes!("./stylesheets/presentational-hints.css");
  
-@@ -182,6 +186,22 @@
+@@ -182,11 +187,30 @@
      /// layout trees remain the same.
      need_new_display_list: Cell<bool>,
  
@@ -9621,7 +9624,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether or not cumulative containing blocks offsets have been set into the
      /// [`FragmentTree`]. This typically happens during [`StackingContextTree`]
      /// construction, but if a layout query needs these value beforehand, they are
-@@ -211,6 +231,10 @@
+     /// eagerly calculated.
+     need_containing_block_calculation: Cell<bool>,
++    /// (kweb) The viewport of the last reflow, for a stacking context tree that a query
++    /// builds (see `stacking_context_tree_for_query`).
++    viewport_details_for_queries: Cell<ViewportDetails>,
+ 
+     /// Whether or not the existing stacking context tree is dirty and needs to be
+     /// rebuilt. This happens after a relayout or overflow update. The reason that we
+@@ -211,6 +235,10 @@
      /// The executors for paint worklets.
      registered_painters: RegisteredPaintersImpl,
  
@@ -9632,7 +9643,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Cross-process access to the `Paint` API.
      paint_api: CrossProcessPaintApi,
  
-@@ -223,6 +247,24 @@
+@@ -223,6 +251,24 @@
      /// If this changed, then we need to create a new display list.
      previously_highlighted_dom_node: Cell<Option<OpaqueNode>>,
  
@@ -9657,7 +9668,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Handler for all Paint Timings
      paint_timing_handler: RefCell<Option<PaintTimingHandler>>,
  
-@@ -263,6 +305,8 @@
+@@ -263,6 +309,8 @@
  
  impl Drop for LayoutThread {
      fn drop(&mut self) {
@@ -9666,39 +9677,148 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let (keys, instance_keys) = self
              .font_context
              .collect_unused_webrender_resources(true /* all */);
-@@ -442,6 +486,31 @@
+@@ -427,44 +475,94 @@
+             }
+ 
+             let node = unsafe { ServoLayoutNode::new(&node) };
+-            let stacking_context_tree = self.stacking_context_tree.borrow();
+-            let stacking_context_tree = stacking_context_tree.as_ref()?;
+             let inclusion = if exclude_transform_and_inline {
+                 BoxAreaInclusion::empty()
+             } else {
+                 BoxAreaInclusion::Transforms | BoxAreaInclusion::Inlines
+             };
+ 
+-            process_box_area_request(self, stacking_context_tree, node, area, inclusion)
++            let direct = self.offset_to_viewport_without_tree(node).map(|offset| {
++                process_box_area_request_with_offset(self, node, area, inclusion, offset)
++            });
++            if let Some(direct) = direct &&
++                !self.check_queries()
++            {
++                return direct;
++            }
++
++            let stacking_context_tree = self.stacking_context_tree_for_query();
++            let stacking_context_tree = stacking_context_tree.as_ref()?;
++            let result =
++                process_box_area_request(self, stacking_context_tree, node, area, inclusion);
++            if let Some(direct) = direct &&
++                direct != result
++            {
++                eprintln!("KWEB_CHECK_QUERIES: box area differs: direct {direct:?} tree {result:?}");
++            }
++            result
+         })
+     }
+ 
      /// Get a `Vec` of bounding boxes of this node's `Fragment`s specific area in the coordinate space of
      /// the Document. This is used to implement `getClientRects()`.
      ///
+-    /// See <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>.
 +    /// (kweb) See <https://drafts.csswg.org/cssom-view/#dom-range-getclientrects>.
-+    #[servo_tracing::instrument(skip_all)]
+     #[servo_tracing::instrument(skip_all)]
+-    fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec {
 +    fn query_text_rects(
 +        &self,
 +        node: TrustedNodeAddress,
 +        range: std::ops::Range<Utf32CodeUnits>,
 +    ) -> CSSPixelRectVec {
+         with_layout_state(|| {
+-            // If we have not built a fragment tree yet, there is no way we have layout information for
+-            // this query, which can be run without forcing a layout (for IntersectionObserver).
+             if self.fragment_tree.borrow().is_none() {
+                 return None;
+             }
+ 
+             let node = unsafe { ServoLayoutNode::new(&node) };
+-            let stacking_context_tree = self.stacking_context_tree.borrow();
++            let stacking_context_tree = self.stacking_context_tree_for_query();
+             let stacking_context_tree = stacking_context_tree.as_ref()?;
+-            Some(process_box_areas_request(
++            Some(process_text_rects_request(
+                 self,
+                 stacking_context_tree,
+                 node,
+-                area,
++                range,
+             ))
+         })
+         .unwrap_or_default()
+     }
+ 
++    /// See <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>.
++    #[servo_tracing::instrument(skip_all)]
++    fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec {
 +        with_layout_state(|| {
++            // If we have not built a fragment tree yet, there is no way we have layout information for
++            // this query, which can be run without forcing a layout (for IntersectionObserver).
 +            if self.fragment_tree.borrow().is_none() {
 +                return None;
 +            }
 +
 +            let node = unsafe { ServoLayoutNode::new(&node) };
-+            let stacking_context_tree = self.stacking_context_tree.borrow();
++            let direct = self
++                .offset_to_viewport_without_tree(node)
++                .map(|offset| process_box_areas_request_with_offset(self, node, area, offset));
++            if let Some(direct) = direct.clone() &&
++                !self.check_queries()
++            {
++                return Some(direct);
++            }
++            let stacking_context_tree = self.stacking_context_tree_for_query();
 +            let stacking_context_tree = stacking_context_tree.as_ref()?;
-+            Some(process_text_rects_request(
-+                self,
-+                stacking_context_tree,
-+                node,
-+                range,
-+            ))
++            let result = process_box_areas_request(self, stacking_context_tree, node, area);
++            if let Some(direct) = direct &&
++                direct != result
++            {
++                eprintln!("KWEB_CHECK_QUERIES: box areas differ: direct {direct:?} tree {result:?}");
++            }
++            Some(result)
 +        })
 +        .unwrap_or_default()
 +    }
 +
-     /// See <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>.
      #[servo_tracing::instrument(skip_all)]
-     fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec {
-@@ -563,6 +632,38 @@
+     fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel> {
+         with_layout_state(|| {
+@@ -492,9 +590,33 @@
+     fn query_offset_parent(&self, node: TrustedNodeAddress) -> OffsetParentResponse {
+         with_layout_state(|| {
+             let node = unsafe { ServoLayoutNode::new(&node) };
+-            let stacking_context_tree = self.stacking_context_tree.borrow();
++            // (kweb) The tree only gives the offsets of sticky boxes here.
++            let direct = (self.fragment_tree.borrow().is_some() &&
++                self.stacking_context_tree_is_stale() &&
++                !crate::query::ancestors_for_query(node, None).sticky)
++                .then(|| process_offset_parent_query(self, None, node));
++            if let Some(direct) = direct.clone() &&
++                !self.check_queries()
++            {
++                return direct;
++            }
++            let stacking_context_tree = self.stacking_context_tree_for_query();
+             let stacking_context_tree = stacking_context_tree.as_ref()?;
+-            process_offset_parent_query(self, &stacking_context_tree.paint_info.scroll_tree, node)
++            let result = process_offset_parent_query(
++                self,
++                Some(&stacking_context_tree.paint_info.scroll_tree),
++                node,
++            );
++            if let Some(direct) = direct &&
++                direct.as_ref().map(|d| d.rect) != result.as_ref().map(|r| r.rect)
++            {
++                eprintln!(
++                    "KWEB_CHECK_QUERIES: offset parent differs: direct {:?} tree {:?}",
++                    direct.as_ref().map(|d| d.rect),
++                    result.as_ref().map(|r| r.rect)
++                );
++            }
++            result
+         })
+         .unwrap_or_default()
+     }
+@@ -563,6 +685,38 @@
          })
      }
  
@@ -9737,7 +9857,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[servo_tracing::instrument(skip_all)]
      fn query_resolved_font_style(
          &self,
-@@ -765,6 +866,16 @@
+@@ -765,6 +919,16 @@
              .scroll_tree
              .set_all_scroll_offsets(scroll_states);
  
@@ -9754,7 +9874,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Accessibility node bounds are relative to the viewport origin, so a renderer scroll
          // makes every one of them stale without any reflow occurring. Requesting an accessibility
          // update schedules a rendering update and prevents that update's reflow from being skipped,
-@@ -795,6 +906,200 @@
+@@ -795,6 +959,200 @@
          self.need_new_display_list.set(true);
      }
  
@@ -9955,7 +10075,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// <https://drafts.css-houdini.org/css-properties-values-api-1/#the-registerproperty-function>
      fn stylist_mut(&mut self) -> &mut Stylist {
          &mut self.stylist
-@@ -896,6 +1201,7 @@
+@@ -896,6 +1254,7 @@
              time_profiler_chan: config.time_profiler_chan,
              embedder_chan: config.embedder_chan.clone(),
              registered_painters: RegisteredPaintersImpl(Default::default()),
@@ -9963,9 +10083,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              image_cache: config.image_cache,
              font_context: config.font_context,
              have_added_user_agent_stylesheets: false,
-@@ -904,6 +1210,14 @@
+@@ -903,7 +1262,16 @@
+             last_display_list_was_empty: Cell::new(true),
              device_has_changed: false,
              need_containing_block_calculation: Cell::new(false),
++            viewport_details_for_queries: Cell::new(config.viewport_details),
              need_new_display_list: Cell::new(false),
 +            view_transition: Default::default(),
 +            anchors_in_use: Default::default(),
@@ -9978,7 +10100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              need_new_stacking_context_tree: Cell::new(false),
              box_tree: Default::default(),
              fragment_tree: Default::default(),
-@@ -913,6 +1227,13 @@
+@@ -913,6 +1281,13 @@
              resolved_images_cache: Default::default(),
              debug: opts::get().debug.clone(),
              previously_highlighted_dom_node: Cell::new(None),
@@ -9992,7 +10114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              paint_timing_handler: Default::default(),
              pending_container_timing_records: Default::default(),
              user_stylesheets: config.user_stylesheets,
-@@ -937,7 +1258,8 @@
+@@ -937,7 +1312,8 @@
              stylist: &self.stylist,
              options: GLOBAL_STYLE_DATA.options.clone(),
              guards,
@@ -10002,7 +10124,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
-@@ -1125,6 +1447,7 @@
+@@ -1098,6 +1474,8 @@
+     )]
+     fn handle_reflow(&mut self, mut reflow_request: ReflowRequest) -> Option<ReflowResult> {
+         self.maybe_print_reflow_event(&reflow_request);
++        self.viewport_details_for_queries
++            .set(reflow_request.viewport_details);
+ 
+         if self.can_skip_reflow_request_entirely(&reflow_request) {
+             // We can skip layout, but we might need to update a scroll node.
+@@ -1125,6 +1503,7 @@
              pending_images: Mutex::default(),
              pending_rasterization_images: Mutex::default(),
              pending_svg_elements_for_serialization: Mutex::default(),
@@ -10010,7 +10141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animating_images: reflow_request.animating_images.clone(),
              animation_timeline_value: reflow_request.animation_timeline_value,
          });
-@@ -1146,11 +1469,46 @@
+@@ -1146,11 +1525,52 @@
                  accessibility_damage.as_mut(),
              );
  
@@ -10023,9 +10154,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                .pending_svg_elements_for_serialization
 +                .lock()
 +                .push(svg.into());
-         }
--        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
--            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
++        }
 +
 +        // (kweb) Container queries: if this layout found containers of another size
 +        // than the styles were worked out with, script styles and lays out again right
@@ -10045,11 +10174,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        // shape that is another now moves its boxes anew.
 +        if crate::motion_path::find_shapes_for_urls(root_element.as_node(), self.url.as_url()) {
 +            self.need_new_stacking_context_tree.set(true);
-+        }
+         }
+-        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
+-            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
 +        // And `filter: url()`: the `<filter>` elements that boxes are drawn through.
 +        if crate::svg_filter::find_filters_for_urls(root_element.as_node(), self.url.as_url()) {
 +            self.need_new_stacking_context_tree.set(true);
 +            self.need_new_display_list.set(true);
++        }
++        // (kweb) The cumulative rects the queries read are set by the stacking context
++        // tree, and when that is not built (box-area queries no longer build it) by
++        // `ensure_containing_block_calculation`.
++        if self.need_new_stacking_context_tree.get() {
++            self.need_containing_block_calculation.set(true);
 +        }
 +        if container_sizes_changed.is_empty() && counters_changed.is_empty() {
 +            if self.build_stacking_context_tree_for_reflow(&reflow_request) {
@@ -10061,7 +10198,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          if self.handle_update_scroll_node_request(&reflow_request) {
              reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
-@@ -1178,6 +1536,7 @@
+@@ -1178,6 +1598,7 @@
              std::mem::take(&mut *image_resolver.pending_rasterization_images.lock());
          let pending_svg_elements_for_serialization =
              std::mem::take(&mut *image_resolver.pending_svg_elements_for_serialization.lock());
@@ -10069,7 +10206,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let lcp_candidate = self
              .paint_timing_handler
-@@ -1187,10 +1546,13 @@
+@@ -1187,10 +1608,13 @@
              .unwrap_or_default();
  
          Some(ReflowResult {
@@ -10083,7 +10220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              iframe_sizes: Some(iframe_sizes),
              reflow_statistics,
              changed_web_fonts,
-@@ -1203,6 +1565,48 @@
+@@ -1203,6 +1627,48 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -10132,7 +10269,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
-@@ -1245,6 +1649,33 @@
+@@ -1245,6 +1711,33 @@
              self.have_added_user_agent_stylesheets = true;
          }
  
@@ -10166,7 +10303,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if reflow_request.stylesheets_changed() {
              self.stylist
                  .force_stylesheet_origins_dirty(Origin::Author.into());
-@@ -1326,12 +1757,48 @@
+@@ -1326,12 +1819,48 @@
              .invalidation_set
              .process_style(dangerous_root_element, Some(&snapshot_map));
  
@@ -10215,7 +10352,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let layout_context = LayoutContext {
              style_context: self.build_shared_style_context(
                  guards,
-@@ -1351,6 +1818,12 @@
+@@ -1351,6 +1880,12 @@
              parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
              parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
              device_size: reflow_request.viewport_details.device_size.cast_unit(),
@@ -10228,7 +10365,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let restyle = reflow_request
-@@ -1387,7 +1860,8 @@
+@@ -1387,7 +1922,8 @@
          }
  
          let root_node = root_element.as_node();
@@ -10238,7 +10375,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              LayoutDamage::Relayout
          } else {
              LayoutDamage::empty()
-@@ -1415,6 +1889,27 @@
+@@ -1415,6 +1951,27 @@
              }
          };
  
@@ -10266,7 +10403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if damage.contains(LayoutDamage::RebuildStackingContextTree) {
              self.need_new_stacking_context_tree.set(true);
          }
-@@ -1643,6 +2138,9 @@
+@@ -1643,6 +2200,9 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
@@ -10276,7 +10413,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
-@@ -1713,6 +2211,15 @@
+@@ -1713,6 +2273,15 @@
                  external_scroll_id,
              );
  
@@ -10292,7 +10429,88 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -1854,6 +2361,7 @@
+@@ -1788,6 +2357,80 @@
+         })
+     }
+ 
++    /// (kweb) Whether the stacking context tree is missing or older than the fragments.
++    fn stacking_context_tree_is_stale(&self) -> bool {
++        self.need_new_stacking_context_tree.get() || self.stacking_context_tree.borrow().is_none()
++    }
++
++    /// (kweb) The stacking context tree for a query that needs it: the reflows of
++    /// box-area and `offsetParent` queries do not build it (see
++    /// `offset_to_viewport_without_tree`).
++    fn stacking_context_tree_for_query(&self) -> std::cell::Ref<'_, Option<StackingContextTree>> {
++        if self.stacking_context_tree_is_stale() {
++            self.build_stacking_context_tree(self.viewport_details_for_queries.get());
++        }
++        self.stacking_context_tree.borrow()
++    }
++
++    /// (kweb) Test hook: `KWEB_CHECK_QUERIES=1` answers the box-area and `offsetParent`
++    /// queries with the stacking context tree as well and reports where the two differ.
++    fn check_queries(&self) -> bool {
++        static CHECK: std::sync::LazyLock<bool> =
++            std::sync::LazyLock::new(|| std::env::var_os("KWEB_CHECK_QUERIES").is_some());
++        *CHECK
++    }
++
++    /// (kweb) How far the boxes around `node` are moved from their cumulative rects in
++    /// the viewport, when that can be known without building the stacking context tree:
++    /// only by the viewport's scrolling (`query::ancestors_for_query` says when). The
++    /// viewport's offset is the one of the tree before, as long as the new page is still
++    /// long and wide enough for it (or the new tree would clamp it).
++    fn offset_to_viewport_without_tree(
++        &self,
++        node: ServoLayoutNode<'_>,
++    ) -> Option<crate::geom::PhysicalVec<Au>> {
++        if !self.stacking_context_tree_is_stale() && !self.check_queries() {
++            return None;
++        }
++        if self.anchors_in_use.load(std::sync::atomic::Ordering::Relaxed) {
++            return None;
++        }
++        let old_tree = self.stacking_context_tree.borrow();
++        let ancestors = crate::query::ancestors_for_query(node, old_tree.as_ref());
++        if ancestors.needs_tree || ancestors.sticky {
++            return None;
++        }
++        let offset = old_tree
++            .as_ref()
++            .and_then(|tree| {
++                tree.paint_info
++                    .scroll_tree
++                    .scroll_offset(self.id.root_scroll_id())
++            })
++            .unwrap_or_default();
++        if offset == Default::default() {
++            return Some(Default::default());
++        }
++        if ancestors.fixed {
++            return None;
++        }
++        let fragment_tree = self.fragment_tree.borrow();
++        let fragment_tree = fragment_tree.as_ref()?;
++        let scroll_area = fragment_tree
++            .scrollable_overflow()
++            .union(&fragment_tree.initial_containing_block);
++        let viewport = self.viewport_details_for_queries.get().layout_size();
++        let room_x = scroll_area.size.width.to_f32_px() - viewport.width;
++        let room_y = scroll_area.size.height.to_f32_px() - viewport.height;
++        if offset.x < 0.0 || offset.y < 0.0 || offset.x > room_x || offset.y > room_y {
++            return None;
++        }
++        Some(crate::geom::PhysicalVec::new(
++            -Au::from_f32_px(offset.x),
++            -Au::from_f32_px(offset.y),
++        ))
++    }
++
+     pub(crate) fn ensure_containing_block_calculation(&self) {
+         if !self.need_containing_block_calculation.get() {
+             return;
+@@ -1854,6 +2497,7 @@
                  let user_agent_stylesheets = vec![
                      parse_ua_stylesheet(shared_lock, "user-agent.css", USER_AGENT_CSS),
                      parse_ua_stylesheet(shared_lock, "servo.css", SERVO_CSS),
@@ -10300,7 +10518,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      parse_ua_stylesheet(
                          shared_lock,
                          "presentational-hints.css",
-@@ -1951,7 +2459,7 @@
+@@ -1951,7 +2595,7 @@
          _vertical: bool,
          font: &Font,
          base_size: CSSPixelLength,
@@ -10309,7 +10527,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> FontMetrics {
          let font_context = &self.0;
          let font_group = self
-@@ -1991,17 +2499,46 @@
+@@ -1991,17 +2635,46 @@
              })
              .map(CSSPixelLength::from);
  
@@ -10358,6 +10576,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length {
          Length::new(match generic {
              GenericFontFamily::Monospace => pref!(fonts_default_monospace_size),
+@@ -2117,12 +2790,14 @@
+                 QueryMsg::NodesFromPointQuery => {
+                     Self::StackingContextTreeConstruction | Self::DisplayListConstruction
+                 },
++                // (kweb) These build the stacking context tree themselves when they need
++                // it (`LayoutThread::stacking_context_tree_for_query`).
++                QueryMsg::BoxArea | QueryMsg::BoxAreas | QueryMsg::OffsetParentQuery => {
++                    Self::empty()
++                },
+                 QueryMsg::AccessKitNodeQuery |
+-                QueryMsg::BoxArea |
+-                QueryMsg::BoxAreas |
+                 QueryMsg::ElementsFromPoint |
+                 QueryMsg::FlushForUpdateTheRenderingQuery |
+-                QueryMsg::OffsetParentQuery |
+                 QueryMsg::ScrollingAreaOrOffsetQuery |
+                 QueryMsg::TextIndexOrSegmentQuery => Self::StackingContextTreeConstruction,
+                 QueryMsg::ClientRectQuery |
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/layout_root.rs b/servo-layout/layout_root.rs
 --- a/servo-layout/layout_root.rs
 +++ b/servo-layout/layout_root.rs
@@ -14644,7 +14880,71 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  };
  use crate::geom::{AuOrAuto, LengthPercentageOrAuto, PhysicalRect, PhysicalSides};
  use crate::layout_impl::LayoutThread;
-@@ -156,6 +156,164 @@
+@@ -131,6 +131,63 @@
+     })?
+ }
+ 
++/// (kweb) `process_box_area_request` without the stacking context tree, for a node that
++/// `LayoutThread::offset_to_viewport_without_tree` found is only moved by `offset`.
++pub(crate) fn process_box_area_request_with_offset(
++    layout_thread: &LayoutThread,
++    node: ServoLayoutNode<'_>,
++    area: BoxAreaType,
++    inclusion: BoxAreaInclusion,
++    offset: crate::geom::PhysicalVec<Au>,
++) -> Option<Rect<Au, CSSPixel>> {
++    node.with_fragments(|fragments| {
++        let mut rects = fragments
++            .iter()
++            .filter(|fragment| {
++                inclusion.contains(BoxAreaInclusion::Inlines) ||
++                    fragment
++                        .retrieve_box_fragment()
++                        .is_none_or(|fragment| !fragment.with_style().is_inline_box())
++            })
++            .filter_map(|node| node.cumulative_box_area_rect(area, layout_thread.into()))
++            .peekable();
++
++        rects.peek()?;
++        let rect_union = rects.fold(Rect::zero(), |unioned_rect, rect| rect.union(&unioned_rect));
++        if !inclusion.contains(BoxAreaInclusion::Transforms) {
++            return Some(rect_union);
++        }
++        // As `root_transform_for_fragments`: no box, no place.
++        fragments.first().and_then(Fragment::retrieve_box_fragment)?;
++        Some(rect_union.translate(offset.cast_unit()))
++    })?
++}
++
++/// (kweb) `process_box_areas_request` without the stacking context tree (see above).
++pub(crate) fn process_box_areas_request_with_offset(
++    layout_thread: &LayoutThread,
++    node: ServoLayoutNode<'_>,
++    area: BoxAreaType,
++    offset: crate::geom::PhysicalVec<Au>,
++) -> CSSPixelRectVec {
++    let fragments = node.fragments_for_pseudo(None);
++    let has_box = fragments
++        .first()
++        .and_then(Fragment::retrieve_box_fragment)
++        .is_some();
++    fragments
++        .into_iter()
++        .filter_map(|fragment| fragment.cumulative_box_area_rect(area, layout_thread.into()))
++        .map(|rect| {
++            if has_box {
++                rect.translate(offset).cast_unit()
++            } else {
++                Rect::new(rect.origin, Size2D::zero()).cast_unit()
++            }
++        })
++        .collect()
++}
++
+ pub(crate) fn process_box_areas_request(
+     layout_thread: &LayoutThread,
+     stacking_context_tree: &StackingContextTree,
+@@ -156,6 +213,164 @@
          .collect()
  }
  
@@ -14809,7 +15109,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub fn process_client_rect_request(node: ServoLayoutNode<'_>) -> Rect<i32, CSSPixel> {
      node.fragments_for_pseudo(None)
          .first()
-@@ -507,6 +665,37 @@
+@@ -507,6 +722,37 @@
      }
  }
  
@@ -14847,6 +15147,135 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  #[expect(unsafe_code)]
  pub fn process_resolved_style_request_for_unstyled_node(
      context: &SharedStyleContext,
+@@ -661,7 +907,7 @@
+ #[inline]
+ pub fn process_offset_parent_query(
+     layout_thread: &LayoutThread,
+-    scroll_tree: &ScrollTree,
++    scroll_tree: Option<&ScrollTree>,
+     node: ServoLayoutNode<'_>,
+ ) -> Option<OffsetParentResponse> {
+     // Only consider the first fragment of the node found as per a
+@@ -683,10 +929,15 @@
+     let fragment = node.fragments_for_pseudo(None).first().cloned()?;
+     let mut border_box =
+         fragment.cumulative_box_area_rect(BoxAreaType::Border, layout_thread.into())?;
+-    let cumulative_sticky_offsets = fragment
+-        .retrieve_box_fragment()
+-        .and_then(|box_fragment| box_fragment.spatial_tree_node())
+-        .map(|node_id| {
++    // (kweb) Without the tree (no sticky box around), there are none.
++    let cumulative_sticky_offsets = scroll_tree
++        .and_then(|scroll_tree| {
++            Some((
++                scroll_tree,
++                fragment.retrieve_box_fragment()?.spatial_tree_node()?,
++            ))
++        })
++        .map(|(scroll_tree, node_id)| {
+             scroll_tree
+                 .cumulative_sticky_offsets(node_id)
+                 .map(Au::from_f32_px)
+@@ -748,8 +999,8 @@
+     }
+     .translate(
+         cumulative_sticky_offsets
+-            .and_then(|_| parent_fragment.spatial_tree_node())
+-            .map(|node_id| {
++            .and_then(|_| Some((scroll_tree?, parent_fragment.spatial_tree_node()?)))
++            .map(|(scroll_tree, node_id)| {
+                 scroll_tree
+                     .cumulative_sticky_offsets(node_id)
+                     .map(Au::from_f32_px)
+@@ -1671,3 +1922,88 @@
+         AuOrAuto::LengthPercentage(sides.left),
+     )
+ }
++
++/// (kweb) What a box-area or `offsetParent` query needs to know of the boxes around a
++/// node when the stacking context tree is out of date: a script that changes the page
++/// and then asks where something is made every layout build that whole tree (the
++/// display list's side of layout) only for the transforms and scroll offsets of the
++/// spaces the boxes are in. When no inclusive ancestor of the node is transformed,
++/// sticky, clipped by a polygon (whose spaces turn), collapsed, or skipping its contents,
++/// and no ancestor scroll container is scrolled, a box is where its cumulative rect
++/// says, moved only by the scrolling of the viewport.
++pub(crate) struct AncestorsForQuery {
++    /// Something above that only the stacking context tree knows how to place.
++    pub needs_tree: bool,
++    /// A `position: sticky` box (the only thing `offsetParent` needs the tree for).
++    pub sticky: bool,
++    /// A `position: fixed` box, which the viewport's scrolling does not move.
++    pub fixed: bool,
++}
++
++pub(crate) fn ancestors_for_query(
++    node: ServoLayoutNode<'_>,
++    old_tree: Option<&StackingContextTree>,
++) -> AncestorsForQuery {
++    let mut result = AncestorsForQuery {
++        needs_tree: false,
++        sticky: false,
++        fixed: false,
++    };
++    let mut current = Some(node);
++    let mut is_self = true;
++    while let Some(ancestor) = current {
++        let _ = ancestor.with_fragments(|fragments| {
++            let Some(box_fragment) = fragments.iter().find_map(Fragment::retrieve_box_fragment)
++            else {
++                return;
++            };
++            let flags = box_fragment.base.flags;
++            let style = box_fragment.style();
++            match style.get_box().position {
++                Position::Sticky => result.sticky = true,
++                Position::Fixed => result.fixed = true,
++                _ => {},
++            }
++            if flags.contains(FragmentFlags::IS_COLLAPSED) ||
++                style.has_transform_or_perspective_style() ||
++                !matches!(
++                    style.get_svg().clip_path,
++                    style::values::generics::basic_shape::GenericClipPath::None
++                )
++            {
++                result.needs_tree = true;
++            }
++            if is_self {
++                return;
++            }
++            if style.skips_its_contents() {
++                result.needs_tree = true;
++            }
++            if style.establishes_scroll_container(flags) &&
++                let Some(old_tree) = old_tree &&
++                let Some(tag) = box_fragment.base.tag
++            {
++                let id = webrender_api::ExternalScrollId(
++                    tag.to_display_list_fragment_id(),
++                    old_tree.paint_info.pipeline_id,
++                );
++                if old_tree
++                    .paint_info
++                    .scroll_tree
++                    .scroll_offset(id)
++                    .is_some_and(|offset| offset != Default::default())
++                {
++                    result.needs_tree = true;
++                }
++            }
++        });
++        if result.needs_tree {
++            break;
++        }
++        is_self = false;
++        #[expect(unsafe_code)]
++        let parent = unsafe { ancestor.dangerous_flat_tree_parent_considering_pseudos() };
++        current = parent;
++    }
++    result
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/replaced.rs b/servo-layout/replaced.rs
 --- a/servo-layout/replaced.rs
 +++ b/servo-layout/replaced.rs

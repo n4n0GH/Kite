@@ -851,6 +851,22 @@ Then all twenty tests were profiled. What came of it:
   everything from the nearest independent formatting context at each edit, shaping
   all its text again.
 
+Then the layout queries. `getBoundingClientRect()`, `getClientRects()` and
+`offsetParent` no longer make their layout build the stacking context tree (the display
+list's side of layout, which knows the transforms and scroll offsets of the spaces boxes
+are in). When nothing around the element is transformed, sticky, clipped by a polygon,
+collapsed or skipping its contents, and no scroll container around it is scrolled, the
+box is where its place in the fragment tree says, moved only by the scrolling of the
+viewport; otherwise the query builds the tree. In full runs, old against new: the news
+site tests about 11 % faster, Perf-Dashboard a little; the total score within its noise.
+`KWEB_CHECK_QUERIES=1` answers every such query both ways and prints where they differ;
+`kwebt/queryrects.py` (`site/queryrects1.html`) runs that over the hard cases.
+
+`focus()` and the focus fixup of each rendering update ask for an element's style, which
+lays the page out. Measured: the fixup's share is the frame's layout, done there instead
+of a moment later; a `focus()` that only restyled would save at most about 5 % of the
+tests that focus often, and needs layout to keep its damage across reflows. Not done.
+
 Two other ideas were measured and not done. A text field's inner tree made only when
 layout first needs it: since the field no longer makes it in the parsing document, what
 it would save is about 4.5 % of the jQuery test, for a round trip from layout to script
