@@ -502,6 +502,24 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   change. And a check box or radio button is no longer given an inner tree with an
   empty text in it (`inputtree1.html`). Both were found with Speedometer 3.1's jQuery
   test, which takes half the time with them: see "Speed" below.
+- The Navigation API (`window.navigation`): `entries()`, `currentEntry`,
+  `canGoBack`/`canGoForward`, `navigate()`, `reload()`, `back()`, `forward()`,
+  `traverseTo()`, `updateCurrentEntry()`, `transition`; the `navigate` event with
+  `intercept()` and `scroll()`, and `navigatesuccess`, `navigateerror`,
+  `currententrychange` and an entry's `dispose`. `navigate` is fired for links,
+  forms, `location`, `pushState()`/`replaceState()`, fragment navigations and
+  traversals within the document; a listener that intercepts one carries it out in
+  the document (the URL and history change as with `pushState()`), and its handlers'
+  promises settle `finished`. Single-page sites route with it where it is there: Reddit
+  went back to the previous address without showing the page, because without it
+  Reddit loads a polyfill, and a race in its loader applies that twice, which makes
+  the polyfill ignore every `popstate`. As other browsers do it in what the page can
+  see: `kwebt/navapi.py` runs `site/navapi1.html`, 29 checks that QtWebEngine passes
+  with the same order of events. What differs: the entries are those of the document
+  (the one it was loaded into and those it made), not earlier same-origin documents of
+  the tab; `navigation.activation` is not there; `focusReset` and `scroll` options
+  are taken as their defaults (a push or replace scrolls to the top or to the fragment
+  when its handlers are done; a traversal does not restore the scroll position).
 - The mouse's back and forward buttons go back and forward in the tab's history when
   they are let go, unless the page cancels that `mouseup` (as in Chromium and
   Firefox). Servo only told the page of them. `kwebt/mouseback.py kweb|qt` presses

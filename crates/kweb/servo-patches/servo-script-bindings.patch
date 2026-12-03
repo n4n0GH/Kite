@@ -161,10 +161,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'FormData': {
      'cx': ['Append', 'Append_', 'Set', 'Set_'],
  },
-@@ -666,6 +760,11 @@
+@@ -666,6 +760,31 @@
      'weakReferenceable': True,
  },
  
++'Navigation': {
++    'cx': ['Entries', 'UpdateCurrentEntry', 'Navigate', 'Reload', 'TraverseTo', 'Back', 'Forward'],
++},
++
++'NavigationHistoryEntry': {
++    'cx': ['GetState'],
++},
++
++'NavigationDestination': {
++    'cx': ['GetState'],
++},
++
++'NavigationTransition': {
++    'cx_no_gc': ['Finished'],
++},
++
++'NavigateEvent': {
++    'cx': ['Intercept', 'Scroll'],
++},
++
 +'HTMLAllCollection': {
 +    'cx_no_gc': ['Length', 'IndexedGetter'],
 +    'cx': ['NamedGetter', 'NamedItem', 'Item'],
@@ -173,7 +193,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'HTMLButtonElement': {
      'cx': ['CheckValidity', 'ReportValidity', 'SetCustomValidity', 'Validity', 'ValidationMessage', 'Labels'],
      'no_gc': ['WillValidate'],
-@@ -694,6 +793,7 @@
+@@ -694,6 +813,7 @@
  
  'HTMLElement': {
      'cx': [
@@ -181,7 +201,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -730,7 +830,7 @@
+@@ -730,7 +850,7 @@
  },
  
  'HTMLImageElement': {
@@ -190,7 +210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'HTMLInputElement': {
-@@ -897,7 +997,29 @@
+@@ -897,7 +1017,29 @@
  },
  
  'KeyframeEffect': {
@@ -221,7 +241,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -915,7 +1037,7 @@
+@@ -915,7 +1057,7 @@
  },
  
  'MathMLElement': {
@@ -230,7 +250,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaDevices': {
-@@ -935,6 +1057,10 @@
+@@ -935,6 +1077,10 @@
      'cx': ['GetMetadata'],
  },
  
@@ -241,7 +261,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -989,7 +1115,40 @@
+@@ -989,7 +1135,40 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -282,7 +302,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1071,6 +1230,10 @@
+@@ -1071,6 +1250,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -293,7 +313,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1204,8 +1367,12 @@
+@@ -1204,8 +1387,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -307,7 +327,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1472,6 +1639,7 @@
+@@ -1458,6 +1645,7 @@
+     'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
+     'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
+     'cx': [
++        'Navigation',
+         'ClientInformation',
+         'Caches',
+         'Close',
+@@ -1472,6 +1660,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -2194,6 +2222,178 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Throws] undefined setLiveSeekableRange(double start, double end);
 +  [Throws] undefined clearLiveSeekableRange();
 +  static boolean isTypeSupported(DOMString type);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Navigation.webidl b/servo-script-bindings/webidls/Navigation.webidl
+--- a/servo-script-bindings/webidls/Navigation.webidl
++++ b/servo-script-bindings/webidls/Navigation.webidl
+@@ -0,0 +1,168 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://html.spec.whatwg.org/multipage/#navigation-api
++// (kweb) The Navigation API. Its entries are those of the document's own session
++// history (the entry it was loaded into and those that pushState(), fragment
++// navigations and intercepted navigations made); `activation` is not there.
++
++partial interface Window {
++  [Replaceable] readonly attribute Navigation navigation;
++};
++
++[Exposed=Window]
++interface Navigation : EventTarget {
++  sequence<NavigationHistoryEntry> entries();
++  readonly attribute NavigationHistoryEntry? currentEntry;
++  [Throws] undefined updateCurrentEntry(NavigationUpdateCurrentEntryOptions options);
++  readonly attribute NavigationTransition? transition;
++
++  readonly attribute boolean canGoBack;
++  readonly attribute boolean canGoForward;
++
++  NavigationResult navigate(USVString url, optional NavigationNavigateOptions options = {});
++  NavigationResult reload(optional NavigationReloadOptions options = {});
++
++  NavigationResult traverseTo(DOMString key, optional NavigationOptions options = {});
++  NavigationResult back(optional NavigationOptions options = {});
++  NavigationResult forward(optional NavigationOptions options = {});
++
++  attribute EventHandler onnavigate;
++  attribute EventHandler onnavigatesuccess;
++  attribute EventHandler onnavigateerror;
++  attribute EventHandler oncurrententrychange;
++};
++
++dictionary NavigationUpdateCurrentEntryOptions {
++  required any state;
++};
++
++dictionary NavigationOptions {
++  any info;
++};
++
++dictionary NavigationNavigateOptions : NavigationOptions {
++  any state;
++  NavigationHistoryBehavior history = "auto";
++};
++
++dictionary NavigationReloadOptions : NavigationOptions {
++  any state;
++};
++
++dictionary NavigationResult {
++  Promise<NavigationHistoryEntry> committed;
++  Promise<NavigationHistoryEntry> finished;
++};
++
++enum NavigationHistoryBehavior {
++  "auto",
++  "push",
++  "replace"
++};
++
++enum NavigationType {
++  "push",
++  "replace",
++  "reload",
++  "traverse"
++};
++
++[Exposed=Window]
++interface NavigationHistoryEntry : EventTarget {
++  readonly attribute USVString? url;
++  readonly attribute DOMString key;
++  readonly attribute DOMString id;
++  readonly attribute long long index;
++  readonly attribute boolean sameDocument;
++
++  any getState();
++
++  attribute EventHandler ondispose;
++};
++
++[Exposed=Window]
++interface NavigationTransition {
++  readonly attribute NavigationType navigationType;
++  readonly attribute NavigationHistoryEntry from;
++  readonly attribute Promise<undefined> finished;
++};
++
++[Exposed=Window]
++interface NavigateEvent : Event {
++  [Throws] constructor(DOMString type, NavigateEventInit eventInitDict);
++
++  readonly attribute NavigationType navigationType;
++  readonly attribute NavigationDestination destination;
++  readonly attribute boolean canIntercept;
++  readonly attribute boolean userInitiated;
++  readonly attribute boolean hashChange;
++  readonly attribute AbortSignal signal;
++  readonly attribute FormData? formData;
++  readonly attribute DOMString? downloadRequest;
++  readonly attribute any info;
++  readonly attribute boolean hasUAVisualTransition;
++  readonly attribute Element? sourceElement;
++
++  [Throws] undefined intercept(optional NavigationInterceptOptions options = {});
++  [Throws] undefined scroll();
++};
++
++dictionary NavigateEventInit : EventInit {
++  NavigationType navigationType = "push";
++  required NavigationDestination destination;
++  boolean canIntercept = false;
++  boolean userInitiated = false;
++  boolean hashChange = false;
++  required AbortSignal signal;
++  FormData? formData = null;
++  DOMString? downloadRequest = null;
++  any info;
++  boolean hasUAVisualTransition = false;
++  Element? sourceElement = null;
++};
++
++dictionary NavigationInterceptOptions {
++  NavigationInterceptHandler handler;
++  NavigationFocusReset focusReset;
++  NavigationScrollBehavior scroll;
++};
++
++enum NavigationFocusReset {
++  "after-transition",
++  "manual"
++};
++
++enum NavigationScrollBehavior {
++  "after-transition",
++  "manual"
++};
++
++callback NavigationInterceptHandler = Promise<undefined> ();
++
++[Exposed=Window]
++interface NavigationDestination {
++  readonly attribute USVString url;
++  readonly attribute DOMString key;
++  readonly attribute DOMString id;
++  readonly attribute long long index;
++  readonly attribute boolean sameDocument;
++
++  any getState();
++};
++
++[Exposed=Window]
++interface NavigationCurrentEntryChangeEvent : Event {
++  [Throws] constructor(DOMString type, NavigationCurrentEntryChangeEventInit eventInitDict);
++
++  readonly attribute NavigationType? navigationType;
++  readonly attribute NavigationHistoryEntry from;
++};
++
++dictionary NavigationCurrentEntryChangeEventInit : EventInit {
++  // (kweb: `NavigationType? navigationType = null` in the standard; Servo's bindings
++  // take no nullable enumerations in dictionaries, and left out is the same.)
++  NavigationType navigationType;
++  required NavigationHistoryEntry from;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PageRevealEvent.webidl b/servo-script-bindings/webidls/PageRevealEvent.webidl
 --- a/servo-script-bindings/webidls/PageRevealEvent.webidl

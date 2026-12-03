@@ -10783,7 +10783,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#playing-the-media-resource>
      /// Active media elements that are kept alive while playing or eligible for autoplay.
      active_media_elements: DomRefCell<FxHashSet<Dom<HTMLMediaElement>>>,
-@@ -1789,15 +1853,25 @@
+@@ -791,6 +855,8 @@
+ 
+     /// <https://html.spec.whatwg.org/multipage/#doc-history>
+     history: MutNullableDom<History>,
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#window-navigation-api>
++    navigation: MutNullableDom<crate::dom::navigation::Navigation>,
+ 
+     /// Theme specific for this document, set by a meta element
+     #[no_trace]
+@@ -836,6 +902,19 @@
+         self.history.or_init(|| History::new(cx, &self.window))
+     }
+ 
++    /// (kweb) The document's Navigation API object, made when first needed.
++    pub(crate) fn navigation(
++        &self,
++        cx: &mut JSContext,
++    ) -> DomRoot<crate::dom::navigation::Navigation> {
++        if let Some(navigation) = self.navigation.get() {
++            return navigation;
++        }
++        let navigation = crate::dom::navigation::Navigation::new(cx, &self.window);
++        self.navigation.set(Some(&navigation));
++        navigation
++    }
++
+     pub(crate) fn image_cache(&self) -> StdArc<dyn ImageCache> {
+         self.image_cache.clone()
+     }
+@@ -1789,15 +1868,25 @@
              // let doc be the VisualViewport’s associated document and target be the
              // VisualViewport. Otherwise, box belongs to an element and let doc be the
              // element’s node document and target be the element.
@@ -10813,7 +10842,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 1.3: If (target, "scrollend") is already in doc’s pending scroll
              // events, abort these steps.
              let mut pending_scroll_events = document.pending_scroll_events.borrow_mut();
-@@ -1813,6 +1887,8 @@
+@@ -1813,6 +1902,8 @@
              pending_scroll_events.push(PendingScrollEvent {
                  target: target.as_traced(),
                  event: "scrollend".into(),
@@ -10822,7 +10851,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              });
          }
  
-@@ -1823,16 +1899,29 @@
+@@ -1823,16 +1914,29 @@
              // Step 2.1: If target is a Document, and type is "scroll" or "scrollend",
              // fire an event named type that bubbles at target.
              let event = pending_event.event.clone();
@@ -10860,7 +10889,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1886,7 +1975,110 @@
+@@ -1886,7 +1990,110 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
@@ -10971,7 +11000,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
-@@ -2832,7 +3024,11 @@
+@@ -2832,7 +3039,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -10983,7 +11012,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,6 +3586,15 @@
+@@ -3390,6 +3601,15 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -10999,7 +11028,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 22: For each doc of docs, update the rendering or user interface of
          // doc and its node navigable to reflect the current state.
          let mut phases = ReflowPhasesRun::empty();
-@@ -3428,8 +3633,61 @@
+@@ -3428,8 +3648,61 @@
              );
          }
  
@@ -11063,7 +11092,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -4087,6 +4345,16 @@
+@@ -4087,6 +4360,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -11080,7 +11109,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4275,6 +4543,7 @@
+@@ -4275,6 +4558,7 @@
              links: Default::default(),
              forms: Default::default(),
              scripts: Default::default(),
@@ -11088,7 +11117,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              anchors: Default::default(),
              applets: Default::default(),
              iframes: IFrameCollection::new(),
-@@ -4318,6 +4587,11 @@
+@@ -4318,6 +4602,11 @@
              tti_window: DomRefCell::new(InteractiveWindow::default()),
              throw_on_dynamic_markup_insertion_counter: Cell::new(0),
              page_showing: Cell::new(false),
@@ -11100,7 +11129,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              salvageable: Cell::new(true),
              active_parser_was_aborted: Cell::new(false),
              fired_unload: Cell::new(false),
-@@ -4357,6 +4631,7 @@
+@@ -4357,6 +4646,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -11108,7 +11137,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4641,8 @@
+@@ -4366,6 +4656,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -11117,7 +11146,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4807,6 +5084,25 @@
+@@ -4386,6 +4678,7 @@
+             )),
+             image_cache,
+             history: Default::default(),
++            navigation: Default::default(),
+             theme: Default::default(),
+             theme_override: Default::default(),
+             default_language: Default::default(),
+@@ -4807,6 +5100,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -11143,7 +11180,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5121,9 @@
+@@ -4825,6 +5137,9 @@
              return;
          }
  
@@ -11153,7 +11190,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5451,14 @@
+@@ -5152,6 +5467,14 @@
              .current_time_in_seconds()
      }
  
@@ -11168,7 +11205,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5522,9 @@
+@@ -5215,6 +5538,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -11178,7 +11215,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +5800,149 @@
+@@ -5490,6 +5816,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -11328,7 +11365,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6498,9 @@
+@@ -6045,7 +6514,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -11339,7 +11376,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -6682,6 +7137,12 @@
+@@ -6682,6 +7153,12 @@
          })
      }
  
@@ -11352,7 +11389,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -7019,6 +7480,39 @@
+@@ -7019,6 +7496,39 @@
          )
      }
  
@@ -11392,7 +11429,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7469,6 +7963,60 @@
+@@ -7469,6 +7979,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -16605,7 +16642,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/mod.rs b/servo-script/dom/mod.rs
 --- a/servo-script/dom/mod.rs
 +++ b/servo-script/dom/mod.rs
-@@ -309,6 +309,9 @@
+@@ -289,6 +289,8 @@
+ pub(crate) use self::mimetype::*;
+ pub(crate) mod mutationobserver;
+ pub(crate) use self::mutationobserver::*;
++pub(crate) mod navigationapi; // (kweb)
++pub(crate) use self::navigationapi::*;
+ pub(crate) mod navigator;
+ pub(crate) use self::navigator::*;
+ pub(crate) mod node;
+@@ -309,6 +311,9 @@
  pub(crate) use self::resizeobserver::*;
  pub(crate) mod security;
  pub(crate) use self::security::*;
@@ -16615,7 +16661,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod selection;
  pub(crate) mod selection_range;
  pub(crate) mod serviceworker;
-@@ -335,6 +338,7 @@
+@@ -335,6 +340,7 @@
  pub(crate) mod url;
  pub(crate) use self::url::*;
  pub(crate) mod userscripts;
@@ -16623,7 +16669,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod values;
  pub(crate) mod visualviewport;
  pub(crate) mod wakelock;
-@@ -361,6 +365,8 @@
+@@ -361,6 +367,8 @@
  pub(crate) use self::webrtc::*;
  pub(crate) mod webvtt;
  pub(crate) use self::webvtt::*;
@@ -16632,6 +16678,1695 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod window;
  pub(crate) use self::window::*;
  pub(crate) mod workers;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigationapi/mod.rs b/servo-script/dom/navigationapi/mod.rs
+--- a/servo-script/dom/navigationapi/mod.rs
++++ b/servo-script/dom/navigationapi/mod.rs
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The Navigation API: <https://html.spec.whatwg.org/multipage/#navigation-api>
++
++pub(crate) mod navigateevent;
++pub(crate) mod navigation;
++pub(crate) mod navigationcurrententrychangeevent;
++pub(crate) mod navigationdestination;
++pub(crate) mod navigationhistoryentry;
++pub(crate) mod navigationtransition;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigationapi/navigateevent.rs b/servo-script/dom/navigationapi/navigateevent.rs
+--- a/servo-script/dom/navigationapi/navigateevent.rs
++++ b/servo-script/dom/navigationapi/navigateevent.rs
+@@ -0,0 +1,318 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::cell::Cell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::jsapi::Heap;
++use js::jsval::JSVal;
++use js::rust::{HandleObject, HandleValue, MutableHandleValue};
++use script_bindings::reflector::reflect_dom_object_with_proto;
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::callback::TracedCallback;
++use script_bindings::cell::DomRefCell;
++use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
++use crate::dom::bindings::codegen::Bindings::NavigationBinding::{
++    NavigateEventInit, NavigateEventMethods, NavigationInterceptHandler,
++    NavigationInterceptOptions, NavigationType,
++};
++use crate::dom::bindings::codegen::Bindings::WindowBinding::{ScrollBehavior, WindowMethods};
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::{AsHandleValue, Dom, DomRoot};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::abortsignal::AbortSignal;
++use crate::dom::element::Element;
++use crate::dom::event::Event;
++use crate::dom::formdata::FormData;
++use crate::dom::navigationdestination::NavigationDestination;
++use crate::dom::window::Window;
++
++/// <https://html.spec.whatwg.org/multipage/#concept-navigateevent-interception-state>
++#[derive(Clone, Copy, Debug, JSTraceable, MallocSizeOf, PartialEq)]
++pub(crate) enum Interception {
++    None,
++    Intercepted,
++    Committed,
++    Scrolled,
++    Finished,
++}
++
++/// <https://html.spec.whatwg.org/multipage/#navigateevent>
++#[dom_struct]
++pub(crate) struct NavigateEvent {
++    event: Event,
++    navigation_type: NavigationType,
++    destination: Dom<NavigationDestination>,
++    can_intercept: bool,
++    user_initiated: bool,
++    hash_change: bool,
++    signal: Dom<AbortSignal>,
++    form_data: Option<Dom<FormData>>,
++    download_request: Option<DOMString>,
++    #[ignore_malloc_size_of = "mozjs"]
++    info: Heap<JSVal>,
++    has_ua_visual_transition: bool,
++    source_element: Option<Dom<Element>>,
++    interception: Cell<Interception>,
++    #[ignore_malloc_size_of = "callbacks"]
++    handlers: DomRefCell<Vec<TracedCallback<NavigationInterceptHandler>>>,
++    /// (kweb) How many of the promises the handlers returned have not settled.
++    pending_handlers: Cell<usize>,
++    /// (kweb) Whether the outcome (success or error) has been reported.
++    settled: Cell<bool>,
++}
++
++impl NavigateEvent {
++    #[expect(clippy::too_many_arguments)]
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        type_: Atom,
++        bubbles: bool,
++        cancelable: bool,
++        navigation_type: NavigationType,
++        destination: &NavigationDestination,
++        can_intercept: bool,
++        user_initiated: bool,
++        hash_change: bool,
++        signal: &AbortSignal,
++        form_data: Option<&FormData>,
++        download_request: Option<DOMString>,
++        info: HandleValue,
++        has_ua_visual_transition: bool,
++        source_element: Option<&Element>,
++    ) -> DomRoot<NavigateEvent> {
++        let event = reflect_dom_object_with_proto(
++            cx,
++            Box::new(NavigateEvent {
++                event: Event::new_inherited(),
++                navigation_type,
++                destination: Dom::from_ref(destination),
++                can_intercept,
++                user_initiated,
++                hash_change,
++                signal: Dom::from_ref(signal),
++                form_data: form_data.map(Dom::from_ref),
++                download_request,
++                info: Heap::default(),
++                has_ua_visual_transition,
++                source_element: source_element.map(Dom::from_ref),
++                interception: Cell::new(Interception::None),
++                handlers: DomRefCell::new(vec![]),
++                pending_handlers: Cell::new(0),
++                settled: Cell::new(false),
++            }),
++            window,
++            proto,
++        );
++        event.info.set(info.get());
++        event.upcast::<Event>().init_event(type_, bubbles, cancelable);
++        event
++    }
++
++    pub(crate) fn navigation_type(&self) -> NavigationType {
++        self.navigation_type
++    }
++
++    pub(crate) fn signal(&self) -> DomRoot<AbortSignal> {
++        self.signal.as_rooted()
++    }
++
++    pub(crate) fn interception(&self) -> Interception {
++        self.interception.get()
++    }
++
++    pub(crate) fn set_interception(&self, interception: Interception) {
++        self.interception.set(interception);
++    }
++
++    pub(crate) fn take_handlers(&self) -> Vec<TracedCallback<NavigationInterceptHandler>> {
++        std::mem::take(&mut *self.handlers.borrow_mut())
++    }
++
++    pub(crate) fn set_pending_handlers(&self, count: usize) {
++        self.pending_handlers.set(count);
++    }
++
++    /// One handler's promise settled; whether all have now.
++    pub(crate) fn handler_settled(&self) -> bool {
++        let left = self.pending_handlers.get().saturating_sub(1);
++        self.pending_handlers.set(left);
++        left == 0
++    }
++
++    /// Marks the outcome as reported; false if it was already.
++    pub(crate) fn settle(&self) -> bool {
++        !self.settled.replace(true)
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#navigateevent-perform-shared-checks>
++    fn shared_checks(&self, window: &Window) -> Fallible<()> {
++        if !window.Document().is_fully_active() {
++            return Err(Error::InvalidState(Some("The document is not fully active".into())));
++        }
++        if !self.event.IsTrusted() {
++            return Err(Error::Security(Some("The event is not trusted".into())));
++        }
++        if self.event.DefaultPrevented() {
++            return Err(Error::InvalidState(Some("The navigation was canceled".into())));
++        }
++        Ok(())
++    }
++
++    fn window(&self) -> DomRoot<Window> {
++        use crate::dom::bindings::reflector::DomGlobal;
++        DomRoot::downcast::<Window>(self.global()).expect("a NavigateEvent belongs to a window")
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#process-scroll-behavior>
++    pub(crate) fn process_scroll(&self, cx: &mut JSContext) {
++        self.interception.set(Interception::Scrolled);
++        let window = self.window();
++        let document = window.Document();
++        match self.destination.url().fragment() {
++            Some(fragment) if self.navigation_type != NavigationType::Reload => {
++                document.scroll_to_the_fragment(cx, fragment);
++            },
++            _ if matches!(
++                self.navigation_type,
++                NavigationType::Push | NavigationType::Replace
++            ) => {
++                window.scroll(cx, 0.0, 0.0, ScrollBehavior::Instant);
++            },
++            _ => {},
++        }
++    }
++}
++
++impl NavigateEventMethods<crate::DomTypeHolder> for NavigateEvent {
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigateevent-navigationtype>
++    fn NavigationType(&self) -> NavigationType {
++        self.navigation_type
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigateevent-destination>
++    fn Destination(&self) -> DomRoot<NavigationDestination> {
++        self.destination.as_rooted()
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigateevent-canintercept>
++    fn CanIntercept(&self) -> bool {
++        self.can_intercept
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigateevent-userinitiated>
++    fn UserInitiated(&self) -> bool {
++        self.user_initiated
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigateevent-hashchange>
++    fn HashChange(&self) -> bool {
++        self.hash_change
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigateevent-signal>
++    fn Signal(&self) -> DomRoot<AbortSignal> {
++        self.signal.as_rooted()
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigateevent-formdata>
++    fn GetFormData(&self) -> Option<DomRoot<FormData>> {
++        self.form_data.as_ref().map(|data| data.as_rooted())
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigateevent-downloadrequest>
++    fn GetDownloadRequest(&self) -> Option<DOMString> {
++        self.download_request.clone()
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigateevent-info>
++    fn Info(&self, mut retval: MutableHandleValue) {
++        retval.set(self.info.get());
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigateevent-hasuavisualtransition>
++    fn HasUAVisualTransition(&self) -> bool {
++        self.has_ua_visual_transition
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigateevent-sourceelement>
++    fn GetSourceElement(&self) -> Option<DomRoot<Element>> {
++        self.source_element.as_ref().map(|element| element.as_rooted())
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigateevent-intercept>
++    fn Intercept(&self, _cx: &mut JSContext, options: &NavigationInterceptOptions) -> Fallible<()> {
++        // Step 1. Perform shared checks.
++        self.shared_checks(&self.window())?;
++        // Step 2. If this's canIntercept is false, throw a "SecurityError".
++        if !self.can_intercept {
++            return Err(Error::Security(Some("This navigation cannot be intercepted".into())));
++        }
++        // Step 3. If this's dispatch flag is unset, throw an "InvalidStateError".
++        if !self.event.dispatching() {
++            return Err(Error::InvalidState(Some(
++                "intercept() may only be called while the event is dispatched".into(),
++            )));
++        }
++        // Step 5. If options["handler"] exists, append it to this's navigation handler list.
++        if let Some(handler) = &options.handler {
++            self.handlers.borrow_mut().push(handler.clone());
++        }
++        // Steps 6-7 (focus reset, scroll behavior): the defaults are kept.
++        // Step 8. Set this's interception state to "intercepted".
++        self.interception.set(Interception::Intercepted);
++        Ok(())
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigateevent-scroll>
++    fn Scroll(&self, cx: &mut JSContext) -> Fallible<()> {
++        self.shared_checks(&self.window())?;
++        if self.interception.get() != Interception::Committed {
++            return Err(Error::InvalidState(Some(
++                "scroll() is for a navigation that has committed".into(),
++            )));
++        }
++        self.process_scroll(cx);
++        Ok(())
++    }
++
++    /// <https://dom.spec.whatwg.org/#dom-event-istrusted>
++    fn IsTrusted(&self) -> bool {
++        self.event.IsTrusted()
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#navigateevent>
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        type_: DOMString,
++        init: &NavigateEventInit,
++    ) -> Fallible<DomRoot<NavigateEvent>> {
++        Ok(NavigateEvent::new(
++            cx,
++            window,
++            proto,
++            Atom::from(type_),
++            init.parent.bubbles,
++            init.parent.cancelable,
++            init.navigationType,
++            &init.destination,
++            init.canIntercept,
++            init.userInitiated,
++            init.hashChange,
++            &init.signal,
++            init.formData.as_deref(),
++            init.downloadRequest.clone(),
++            init.info.as_handle_value(),
++            init.hasUAVisualTransition,
++            init.sourceElement.as_deref(),
++        ))
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigationapi/navigationcurrententrychangeevent.rs b/servo-script/dom/navigationapi/navigationcurrententrychangeevent.rs
+--- a/servo-script/dom/navigationapi/navigationcurrententrychangeevent.rs
++++ b/servo-script/dom/navigationapi/navigationcurrententrychangeevent.rs
+@@ -0,0 +1,95 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
++use crate::dom::bindings::codegen::Bindings::NavigationBinding::{
++    NavigationCurrentEntryChangeEventInit, NavigationCurrentEntryChangeEventMethods,
++    NavigationType,
++};
++use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::event::Event;
++use crate::dom::navigationhistoryentry::NavigationHistoryEntry;
++use crate::dom::window::Window;
++
++/// <https://html.spec.whatwg.org/multipage/#navigationcurrententrychangeevent>
++#[dom_struct]
++pub(crate) struct NavigationCurrentEntryChangeEvent {
++    event: Event,
++    navigation_type: Option<NavigationType>,
++    from: Dom<NavigationHistoryEntry>,
++}
++
++impl NavigationCurrentEntryChangeEvent {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        type_: Atom,
++        bubbles: bool,
++        cancelable: bool,
++        navigation_type: Option<NavigationType>,
++        from: &NavigationHistoryEntry,
++    ) -> DomRoot<NavigationCurrentEntryChangeEvent> {
++        let event = reflect_dom_object_with_proto(
++            cx,
++            Box::new(NavigationCurrentEntryChangeEvent {
++                event: Event::new_inherited(),
++                navigation_type,
++                from: Dom::from_ref(from),
++            }),
++            window,
++            proto,
++        );
++        event.upcast::<Event>().init_event(type_, bubbles, cancelable);
++        event
++    }
++}
++
++impl NavigationCurrentEntryChangeEventMethods<crate::DomTypeHolder>
++    for NavigationCurrentEntryChangeEvent
++{
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationcurrententrychangeevent-navigationtype>
++    fn GetNavigationType(&self) -> Option<NavigationType> {
++        self.navigation_type
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationcurrententrychangeevent-from>
++    fn From(&self) -> DomRoot<NavigationHistoryEntry> {
++        self.from.as_rooted()
++    }
++
++    /// <https://dom.spec.whatwg.org/#dom-event-istrusted>
++    fn IsTrusted(&self) -> bool {
++        self.event.IsTrusted()
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#navigationcurrententrychangeevent>
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        type_: DOMString,
++        init: &NavigationCurrentEntryChangeEventInit,
++    ) -> Fallible<DomRoot<NavigationCurrentEntryChangeEvent>> {
++        Ok(NavigationCurrentEntryChangeEvent::new(
++            cx,
++            window,
++            proto,
++            Atom::from(type_),
++            init.parent.bubbles,
++            init.parent.cancelable,
++            init.navigationType,
++            &init.from,
++        ))
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigationapi/navigationdestination.rs b/servo-script/dom/navigationapi/navigationdestination.rs
+--- a/servo-script/dom/navigationapi/navigationdestination.rs
++++ b/servo-script/dom/navigationapi/navigationdestination.rs
+@@ -0,0 +1,97 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::MutableHandleValue;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++use servo_url::ServoUrl;
++
++use crate::dom::bindings::codegen::Bindings::NavigationBinding::{
++    NavigationDestinationMethods, NavigationHistoryEntryMethods,
++};
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::{DOMString, USVString};
++use crate::dom::navigationhistoryentry::{NavigationHistoryEntry, read_state};
++use crate::dom::window::Window;
++
++/// <https://html.spec.whatwg.org/multipage/#navigationdestination>
++#[dom_struct]
++pub(crate) struct NavigationDestination {
++    reflector_: Reflector,
++    #[no_trace]
++    url: ServoUrl,
++    /// The entry a traversal goes to; none for other navigations.
++    entry: Option<Dom<NavigationHistoryEntry>>,
++    state: Option<Vec<u8>>,
++    same_document: bool,
++}
++
++impl NavigationDestination {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        url: ServoUrl,
++        entry: Option<&NavigationHistoryEntry>,
++        state: Option<Vec<u8>>,
++        same_document: bool,
++    ) -> DomRoot<NavigationDestination> {
++        reflect_dom_object(
++            cx,
++            Box::new(NavigationDestination {
++                reflector_: Reflector::new(),
++                url,
++                entry: entry.map(Dom::from_ref),
++                state,
++                same_document,
++            }),
++            window,
++        )
++    }
++
++    pub(crate) fn url(&self) -> &ServoUrl {
++        &self.url
++    }
++
++    pub(crate) fn state(&self) -> Option<Vec<u8>> {
++        self.state.clone()
++    }
++
++    pub(crate) fn same_document(&self) -> bool {
++        self.same_document
++    }
++}
++
++impl NavigationDestinationMethods<crate::DomTypeHolder> for NavigationDestination {
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationdestination-url>
++    fn Url(&self) -> USVString {
++        USVString(self.url.to_string())
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationdestination-key>
++    fn Key(&self) -> DOMString {
++        self.entry.as_ref().map(|entry| entry.Key()).unwrap_or_default()
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationdestination-id>
++    fn Id(&self) -> DOMString {
++        self.entry.as_ref().map(|entry| entry.Id()).unwrap_or_default()
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationdestination-index>
++    fn Index(&self) -> i64 {
++        self.entry.as_ref().map(|entry| entry.Index()).unwrap_or(-1)
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationdestination-samedocument>
++    fn SameDocument(&self) -> bool {
++        self.same_document
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationdestination-getstate>
++    fn GetState(&self, cx: &mut JSContext, rval: MutableHandleValue) {
++        read_state(cx, &self.global(), self.state.clone(), rval);
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigationapi/navigationhistoryentry.rs b/servo-script/dom/navigationapi/navigationhistoryentry.rs
+--- a/servo-script/dom/navigationapi/navigationhistoryentry.rs
++++ b/servo-script/dom/navigationapi/navigationhistoryentry.rs
+@@ -0,0 +1,143 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::cell::Cell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::jsval::UndefinedValue;
++use js::rust::MutableHandleValue;
++use script_bindings::reflector::reflect_dom_object;
++use servo_base::id::HistoryStateId;
++use servo_url::ServoUrl;
++
++use script_bindings::cell::DomRefCell;
++use crate::dom::bindings::codegen::Bindings::NavigationBinding::NavigationHistoryEntryMethods;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::{DOMString, USVString};
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::navigation::Navigation;
++use crate::dom::window::Window;
++
++/// <https://html.spec.whatwg.org/multipage/#navigationhistoryentry>: one entry of the
++/// document's session history, as the Navigation API shows it.
++#[dom_struct]
++pub(crate) struct NavigationHistoryEntry {
++    eventtarget: EventTarget,
++    navigation: Dom<Navigation>,
++    /// The slot in the history: kept when the entry is replaced.
++    key: String,
++    /// This entry itself.
++    id: String,
++    #[no_trace]
++    url: ServoUrl,
++    /// The `history.state` of the entry, by which a traversal to it is recognised.
++    #[no_trace]
++    state_id: Cell<Option<HistoryStateId>>,
++    /// The navigation API state, serialized; `None` is undefined.
++    state: DomRefCell<Option<Vec<u8>>>,
++}
++
++pub(crate) fn new_key() -> String {
++    uuid::Uuid::new_v4().to_string()
++}
++
++impl NavigationHistoryEntry {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        navigation: &Navigation,
++        key: String,
++        url: ServoUrl,
++        state_id: Option<HistoryStateId>,
++        state: Option<Vec<u8>>,
++    ) -> DomRoot<NavigationHistoryEntry> {
++        reflect_dom_object(
++            cx,
++            Box::new(NavigationHistoryEntry {
++                eventtarget: EventTarget::new_inherited(),
++                navigation: Dom::from_ref(navigation),
++                key,
++                id: new_key(),
++                url,
++                state_id: Cell::new(state_id),
++                state: DomRefCell::new(state),
++            }),
++            window,
++        )
++    }
++
++    pub(crate) fn key(&self) -> &str {
++        &self.key
++    }
++
++    pub(crate) fn url(&self) -> &ServoUrl {
++        &self.url
++    }
++
++    pub(crate) fn state_id(&self) -> Option<HistoryStateId> {
++        self.state_id.get()
++    }
++
++    pub(crate) fn state(&self) -> Option<Vec<u8>> {
++        self.state.borrow().clone()
++    }
++
++    pub(crate) fn set_state(&self, state: Option<Vec<u8>>) {
++        *self.state.borrow_mut() = state;
++    }
++}
++
++/// Reads serialized navigation API state into `rval` (undefined for none).
++pub(crate) fn read_state(
++    cx: &mut JSContext,
++    global: &crate::dom::globalscope::GlobalScope,
++    state: Option<Vec<u8>>,
++    mut rval: MutableHandleValue,
++) {
++    rval.set(UndefinedValue());
++    if let Some(serialized) = state {
++        let data = servo_constellation_traits::StructuredSerializedData {
++            serialized,
++            ..Default::default()
++        };
++        let _ = crate::dom::bindings::structuredclone::read(cx, global, data, rval);
++    }
++}
++
++impl NavigationHistoryEntryMethods<crate::DomTypeHolder> for NavigationHistoryEntry {
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationhistoryentry-url>
++    fn GetUrl(&self) -> Option<USVString> {
++        Some(USVString(self.url.to_string()))
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationhistoryentry-key>
++    fn Key(&self) -> DOMString {
++        DOMString::from(self.key.clone())
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationhistoryentry-id>
++    fn Id(&self) -> DOMString {
++        DOMString::from(self.id.clone())
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationhistoryentry-index>
++    fn Index(&self) -> i64 {
++        self.navigation.index_of(self)
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationhistoryentry-samedocument>
++    /// (The entries are all of this document.)
++    fn SameDocument(&self) -> bool {
++        self.navigation.index_of(self) >= 0
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationhistoryentry-getstate>
++    fn GetState(&self, cx: &mut JSContext, rval: MutableHandleValue) {
++        read_state(cx, &self.global(), self.state(), rval);
++    }
++
++    event_handler!(dispose, GetOndispose, SetOndispose);
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigationapi/navigation.rs b/servo-script/dom/navigationapi/navigation.rs
+--- a/servo-script/dom/navigationapi/navigation.rs
++++ b/servo-script/dom/navigationapi/navigation.rs
+@@ -0,0 +1,928 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `window.navigation`: <https://html.spec.whatwg.org/multipage/#navigation-interface>
++//!
++//! Servo's session history is kept by the constellation. What the Navigation API shows
++//! of it is the document's own part: the entry the document was loaded into, and those
++//! that `pushState()`, fragment navigations and intercepted navigations added. Each
++//! entry remembers the `history.state` it has, by which a traversal to it is known when
++//! it arrives (`History::activate_state`).
++
++use std::cell::Cell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::jsapi::Heap;
++use js::jsval::{JSVal, UndefinedValue};
++use js::realm::CurrentRealm;
++use js::rust::HandleValue;
++use script_bindings::callback::ExceptionHandling;
++use script_bindings::reflector::reflect_dom_object;
++use servo_base::id::HistoryStateId;
++use servo_constellation_traits::NavigationHistoryBehavior as HistoryHandling;
++use servo_url::ServoUrl;
++use stylo_atoms::Atom;
++
++use crate::dom::abortsignal::AbortSignal;
++use script_bindings::cell::DomRefCell;
++use crate::dom::bindings::codegen::Bindings::AbortSignalBinding::AbortSignalMethods;
++use crate::dom::bindings::codegen::Bindings::LocationBinding::Location_Binding::LocationMethods;
++use crate::dom::bindings::codegen::Bindings::NavigationBinding::{
++    NavigationHistoryBehavior, NavigationMethods, NavigationNavigateOptions, NavigationOptions,
++    NavigationReloadOptions, NavigationResult, NavigationType,
++    NavigationUpdateCurrentEntryOptions,
++};
++use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::refcounted::Trusted;
++use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
++use crate::dom::bindings::str::{DOMString, USVString};
++use crate::dom::bindings::structuredclone;
++use crate::dom::bindings::trace::RootedTraceableBox;
++use crate::dom::element::Element;
++use crate::dom::errorevent::ErrorEvent;
++use crate::dom::event::{Event, EventBubbles, EventCancelable};
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::formdata::FormData;
++use crate::dom::history::History;
++use crate::dom::navigateevent::{Interception, NavigateEvent};
++use crate::dom::navigationcurrententrychangeevent::NavigationCurrentEntryChangeEvent;
++use crate::dom::navigationdestination::NavigationDestination;
++use crate::dom::navigationhistoryentry::{NavigationHistoryEntry, new_key};
++use crate::dom::navigationtransition::NavigationTransition;
++use crate::dom::promise::{Promise, TracedPromise};
++use crate::dom::promisenativehandler::{Callback, PromiseNativeHandler};
++use crate::dom::window::Window;
++use crate::realms::enter_auto_realm;
++
++/// <https://html.spec.whatwg.org/multipage/#navigation-api-method-tracker>: what a
++/// `navigate()`, `reload()` or traversal call returned, until its navigation has
++/// committed and finished.
++#[derive(JSTraceable)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++pub(crate) struct ApiMethodTracker {
++    /// For a traversal: the key of the entry it goes to.
++    key: Option<String>,
++    info: Box<Heap<JSVal>>,
++    /// The navigation API state the new entry is to have, serialized.
++    state: Option<Vec<u8>>,
++    committed: TracedPromise,
++    finished: TracedPromise,
++}
++
++/// What the firing of a `navigate` event came to.
++pub(crate) enum NavigateOutcome {
++    /// Nobody intercepted or canceled it: the navigation goes on as it would have.
++    Continue,
++    /// A listener canceled it.
++    Canceled,
++    /// A listener intercepted it: it is the page's to carry out, in this document.
++    Intercepted(DomRoot<NavigateEvent>),
++}
++
++#[dom_struct]
++pub(crate) struct Navigation {
++    eventtarget: EventTarget,
++    window: Dom<Window>,
++    entries: DomRefCell<Vec<Dom<NavigationHistoryEntry>>>,
++    current: Cell<usize>,
++    transition: MutNullableDom<NavigationTransition>,
++    /// <https://html.spec.whatwg.org/multipage/#ongoing-navigate-event>
++    ongoing_event: MutNullableDom<NavigateEvent>,
++    #[ignore_malloc_size_of = "promises"]
++    ongoing_tracker: DomRefCell<Option<ApiMethodTracker>>,
++    #[ignore_malloc_size_of = "promises"]
++    upcoming_non_traverse: DomRefCell<Option<ApiMethodTracker>>,
++    #[ignore_malloc_size_of = "promises"]
++    upcoming_traverse: DomRefCell<Vec<ApiMethodTracker>>,
++    /// The navigation API state for the entry that the next URL and history update
++    /// makes (that of an intercepted navigation).
++    pending_entry_state: DomRefCell<Option<Option<Vec<u8>>>>,
++}
++
++/// What follows when a promise that an intercept handler returned settles.
++#[derive(JSTraceable, MallocSizeOf)]
++struct HandlerSettled {
++    navigation: Trusted<Navigation>,
++    event: Trusted<NavigateEvent>,
++    fulfilled: bool,
++}
++
++impl Callback for HandlerSettled {
++    fn callback(&self, cx: &mut CurrentRealm, value: HandleValue) {
++        let event = self.event.root();
++        self.navigation
++            .root()
++            .handler_settled(cx, &event, self.fulfilled, value);
++    }
++}
++
++/// The navigation API state a value is serialized to; `None` for undefined.
++fn serialize_state(cx: &mut JSContext, value: HandleValue) -> Fallible<Option<Vec<u8>>> {
++    if value.get().is_undefined() {
++        return Ok(None);
++    }
++    Ok(Some(structuredclone::write(cx, value, None)?.serialized))
++}
++
++impl Navigation {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window) -> DomRoot<Navigation> {
++        let navigation = reflect_dom_object(
++            cx,
++            Box::new(Navigation {
++                eventtarget: EventTarget::new_inherited(),
++                window: Dom::from_ref(window),
++                entries: DomRefCell::new(vec![]),
++                current: Cell::new(0),
++                transition: Default::default(),
++                ongoing_event: Default::default(),
++                ongoing_tracker: DomRefCell::new(None),
++                upcoming_non_traverse: DomRefCell::new(None),
++                upcoming_traverse: DomRefCell::new(vec![]),
++                pending_entry_state: DomRefCell::new(None),
++            }),
++            window,
++        );
++        // The entry the document was loaded into, or is at now.
++        let state_id = window.History(cx).state_id();
++        let entry = NavigationHistoryEntry::new(
++            cx,
++            window,
++            &navigation,
++            new_key(),
++            window.Document().url(),
++            state_id,
++            None,
++        );
++        navigation.entries.borrow_mut().push(Dom::from_ref(&*entry));
++        navigation
++    }
++
++    pub(crate) fn index_of(&self, entry: &NavigationHistoryEntry) -> i64 {
++        self.entries
++            .borrow()
++            .iter()
++            .position(|candidate| &**candidate == entry)
++            .map_or(-1, |index| index as i64)
++    }
++
++    fn current_entry(&self) -> Option<DomRoot<NavigationHistoryEntry>> {
++        self.entries
++            .borrow()
++            .get(self.current.get())
++            .map(|entry| entry.as_rooted())
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#has-entries-and-events-disabled>
++    fn has_entries_and_events_disabled(&self) -> bool {
++        let document = self.window.Document();
++        !document.is_fully_active() || document.is_initial_about_blank()
++    }
++
++    fn fire_current_entry_change(
++        &self,
++        cx: &mut JSContext,
++        navigation_type: Option<NavigationType>,
++        from: &NavigationHistoryEntry,
++    ) {
++        let event = NavigationCurrentEntryChangeEvent::new(
++            cx,
++            &self.window,
++            None,
++            Atom::from("currententrychange"),
++            false,
++            false,
++            navigation_type,
++            from,
++        );
++        event.upcast::<Event>().fire(cx, self.upcast());
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#update-the-navigation-api-entries-for-a-same-document-navigation>
++    /// for a push or a replace: after `pushState()`, `replaceState()`, a fragment
++    /// navigation or an intercepted navigation.
++    pub(crate) fn update_entries_for_same_document(
++        &self,
++        cx: &mut JSContext,
++        push: bool,
++        url: ServoUrl,
++        state_id: Option<HistoryStateId>,
++    ) {
++        let Some(old) = self.current_entry() else {
++            return;
++        };
++        let state = self
++            .pending_entry_state
++            .borrow_mut()
++            .take()
++            .unwrap_or_else(|| if push { None } else { old.state() });
++        let key = if push {
++            new_key()
++        } else {
++            old.key().to_owned()
++        };
++        let entry =
++            NavigationHistoryEntry::new(cx, &self.window, self, key, url, state_id, state);
++        let disposed: Vec<DomRoot<NavigationHistoryEntry>> = {
++            let mut entries = self.entries.borrow_mut();
++            let current = self.current.get();
++            if push {
++                let later = entries
++                    .drain(current + 1..)
++                    .map(|entry| entry.as_rooted())
++                    .collect();
++                entries.push(Dom::from_ref(&*entry));
++                self.current.set(entries.len() - 1);
++                later
++            } else {
++                entries[current] = Dom::from_ref(&*entry);
++                vec![old.clone()]
++            }
++        };
++        let navigation_type = if push {
++            NavigationType::Push
++        } else {
++            NavigationType::Replace
++        };
++        self.fire_current_entry_change(cx, Some(navigation_type), &old);
++        for entry in disposed {
++            entry
++                .upcast::<EventTarget>()
++                .fire_event(cx, Atom::from("dispose"));
++        }
++    }
++
++    /// The entry that a traversal to `state_id` and `url` arrives at: of those that
++    /// have both, the nearest to the current one other than it.
++    pub(crate) fn traversal_target(
++        &self,
++        state_id: Option<HistoryStateId>,
++        url: &ServoUrl,
++    ) -> Option<usize> {
++        let current = self.current.get();
++        self.entries
++            .borrow()
++            .iter()
++            .enumerate()
++            .filter(|(_, entry)| entry.state_id() == state_id && entry.url() == url)
++            .min_by_key(|(index, _)| (*index == current, index.abs_diff(current)))
++            .map(|(index, _)| index)
++    }
++
++    /// Fires the `navigate` event of a traversal to the entry at `target`, before
++    /// the traversal is applied.
++    pub(crate) fn fire_traverse_navigate_event(
++        &self,
++        cx: &mut JSContext,
++        target: usize,
++    ) -> NavigateOutcome {
++        let Some(entry) = self
++            .entries
++            .borrow()
++            .get(target)
++            .map(|entry| entry.as_rooted())
++        else {
++            return NavigateOutcome::Continue;
++        };
++        let tracker = {
++            let mut upcoming = self.upcoming_traverse.borrow_mut();
++            upcoming
++                .iter()
++                .position(|tracker| tracker.key.as_deref() == Some(entry.key()))
++                .map(|index| upcoming.remove(index))
++        };
++        let destination = NavigationDestination::new(
++            cx,
++            &self.window,
++            entry.url().clone(),
++            Some(&entry),
++            entry.state(),
++            true,
++        );
++        self.fire_navigate_event(
++            cx,
++            NavigationType::Traverse,
++            &destination,
++            false,
++            None,
++            None,
++            tracker,
++            None,
++        )
++    }
++
++    /// The traversal to the entry at `target` has been applied.
++    pub(crate) fn commit_traversal(&self, cx: &mut JSContext, target: usize) {
++        let Some(from) = self.current_entry() else {
++            return;
++        };
++        if target >= self.entries.borrow().len() || target == self.current.get() {
++            return;
++        }
++        self.current.set(target);
++        self.fire_current_entry_change(cx, Some(NavigationType::Traverse), &from);
++    }
++
++    /// After a navigation in this document has committed: an intercepted one runs
++    /// its handlers; another is finished.
++    pub(crate) fn same_document_navigation_committed(
++        &self,
++        cx: &mut JSContext,
++        outcome: NavigateOutcome,
++    ) {
++        match outcome {
++            NavigateOutcome::Intercepted(event) => self.run_handlers(cx, &event),
++            NavigateOutcome::Continue => {
++                let Some(event) = self.ongoing_event.get() else {
++                    return;
++                };
++                if event.settle() {
++                    self.navigation_succeeded(cx, &event);
++                }
++            },
++            NavigateOutcome::Canceled => {},
++        }
++    }
++
++    /// Takes what a `navigate()` or `reload()` call left for the `navigate` event that
++    /// its navigation fires.
++    pub(crate) fn take_upcoming_non_traverse(&self) -> Option<ApiMethodTracker> {
++        self.upcoming_non_traverse.borrow_mut().take()
++    }
++
++    /// The `navigate` event of a navigation that `navigation::navigate()` begins (to
++    /// another document, as far as anyone knows yet): `Continue` if the navigation is
++    /// to go on.
++    pub(crate) fn fire_push_replace_reload_navigate_event(
++        &self,
++        cx: &mut JSContext,
++        navigation_type: NavigationType,
++        url: &ServoUrl,
++        same_document: bool,
++        source_element: Option<&Element>,
++        form_data: Option<&FormData>,
++        classic_state: Option<Vec<u8>>,
++    ) -> NavigateOutcome {
++        let tracker = self.take_upcoming_non_traverse();
++        let state = match &tracker {
++            Some(tracker) if tracker.state.is_some() => tracker.state.clone(),
++            _ if navigation_type == NavigationType::Reload => {
++                self.current_entry().and_then(|entry| entry.state())
++            },
++            _ => None,
++        };
++        let destination =
++            NavigationDestination::new(cx, &self.window, url.clone(), None, state, same_document);
++        self.fire_navigate_event(
++            cx,
++            navigation_type,
++            &destination,
++            false,
++            source_element,
++            form_data,
++            tracker,
++            classic_state,
++        )
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#inner-navigate-event-firing-algorithm>
++    #[expect(clippy::too_many_arguments)]
++    fn fire_navigate_event(
++        &self,
++        cx: &mut JSContext,
++        navigation_type: NavigationType,
++        destination: &NavigationDestination,
++        user_initiated: bool,
++        source_element: Option<&Element>,
++        form_data: Option<&FormData>,
++        tracker: Option<ApiMethodTracker>,
++        classic_state: Option<Vec<u8>>,
++    ) -> NavigateOutcome {
++        // Step 1. If navigation has entries and events disabled, then …return true.
++        if self.has_entries_and_events_disabled() {
++            return NavigateOutcome::Continue;
++        }
++        let window = self.window.as_rooted();
++        let document = window.Document();
++        // Step 4 (and 21). Abort the ongoing navigation, if any.
++        self.abort_ongoing_navigation(cx);
++
++        let current_url = document.url();
++        let url = destination.url();
++        // Step 11. canIntercept: the document can have its URL rewritten to the
++        // destination's, and a traversal is within the document.
++        let can_intercept = History::can_have_url_rewritten(&current_url, url) &&
++            (navigation_type != NavigationType::Traverse || destination.same_document());
++        // Step 12. A traversal cannot be canceled (here).
++        let cancelable = navigation_type != NavigationType::Traverse;
++        // Step 14. hashChange.
++        let hash_change = navigation_type != NavigationType::Traverse &&
++            destination.same_document() &&
++            url.as_url()[..url::Position::AfterQuery] ==
++                current_url.as_url()[..url::Position::AfterQuery] &&
++            url.fragment().is_some() &&
++            url.fragment() != current_url.fragment();
++        let signal = AbortSignal::new_with_proto(cx, window.as_global_scope(), None);
++        rooted!(&in(cx) let mut info = UndefinedValue());
++        if let Some(tracker) = &tracker {
++            info.set(tracker.info.get());
++        }
++        let event = NavigateEvent::new(
++            cx,
++            &window,
++            None,
++            Atom::from("navigate"),
++            false,
++            cancelable,
++            navigation_type,
++            destination,
++            can_intercept,
++            user_initiated,
++            hash_change,
++            &signal,
++            form_data,
++            None,
++            info.handle(),
++            false,
++            source_element,
++        );
++        // Steps 22-23. The event and the tracker are the ongoing ones.
++        *self.ongoing_tracker.borrow_mut() = tracker;
++        self.ongoing_event.set(Some(&event));
++
++        // Step 31. Dispatch.
++        let not_canceled = event.upcast::<Event>().fire(cx, self.upcast());
++
++        // Step 32. If it was canceled, abort the ongoing navigation.
++        if !not_canceled {
++            if self.ongoing_event.get().as_deref() == Some(&*event) {
++                self.abort_ongoing_navigation(cx);
++            }
++            return NavigateOutcome::Canceled;
++        }
++
++        if event.interception() == Interception::Intercepted {
++            // Steps 34-35. The navigation is committed by this document.
++            event.set_interception(Interception::Committed);
++            if let Some(from) = self.current_entry() {
++                let transition = NavigationTransition::new(cx, &window, navigation_type, &from);
++                self.transition.set(Some(&transition));
++            }
++            // A push or a replace changes the URL and the history as pushState() does,
++            // with the destination's navigation API state on the new entry.
++            if matches!(
++                navigation_type,
++                NavigationType::Push | NavigationType::Replace
++            ) {
++                if classic_state.is_none() {
++                    *self.pending_entry_state.borrow_mut() = Some(destination.state());
++                }
++                window.History(cx).update_for_intercepted_navigation(
++                    cx,
++                    url.clone(),
++                    navigation_type == NavigationType::Push,
++                    classic_state,
++                );
++            }
++            // A traversal is committed by the traversal; its handlers run after.
++            if navigation_type != NavigationType::Traverse {
++                self.run_handlers(cx, &event);
++            }
++            return NavigateOutcome::Intercepted(event);
++        }
++
++        // Not intercepted: a navigation to another document unloads this one, and
++        // its promises never settle; one in this document finishes when committed.
++        if !destination.same_document() {
++            self.ongoing_event.set(None);
++            *self.ongoing_tracker.borrow_mut() = None;
++        }
++        NavigateOutcome::Continue
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#navigateevent-finish> and around: calls
++    /// the intercept handlers and waits for the promises they return.
++    fn run_handlers(&self, cx: &mut JSContext, event: &NavigateEvent) {
++        // The navigation has committed.
++        if let Some(entry) = self.current_entry() &&
++            let Some(tracker) = self.ongoing_tracker.borrow().as_ref()
++        {
++            tracker.committed.resolve_native(cx, &entry);
++        }
++        let global = self.window.as_global_scope();
++        let handlers = event.take_handlers();
++        let promises: Vec<_> = if handlers.is_empty() {
++            vec![Promise::new_resolved(cx, global, ())]
++        } else {
++            handlers
++                .iter()
++                .map(|handler| {
++                    handler
++                        .Call__(cx, ExceptionHandling::Rethrow)
++                        .unwrap_or_else(|error| {
++                            let promise = Promise::new(cx, global);
++                            promise.reject_error(cx, error);
++                            promise
++                        })
++                })
++                .collect()
++        };
++        event.set_pending_handlers(promises.len());
++        for promise in promises {
++            let handler = PromiseNativeHandler::new(
++                cx,
++                global,
++                Some(Box::new(HandlerSettled {
++                    navigation: Trusted::new(self),
++                    event: Trusted::new(event),
++                    fulfilled: true,
++                })),
++                Some(Box::new(HandlerSettled {
++                    navigation: Trusted::new(self),
++                    event: Trusted::new(event),
++                    fulfilled: false,
++                })),
++            );
++            let mut realm = enter_auto_realm(cx, global);
++            promise.append_native_handler(&mut realm.current_realm(), &handler);
++        }
++    }
++
++    fn handler_settled(
++        &self,
++        cx: &mut JSContext,
++        event: &NavigateEvent,
++        fulfilled: bool,
++        value: HandleValue,
++    ) {
++        if !fulfilled {
++            if event.settle() {
++                self.navigation_failed(cx, event, value);
++            }
++            return;
++        }
++        if event.handler_settled() && event.settle() {
++            // The default scroll behavior "after-transition".
++            if event.interception() == Interception::Committed &&
++                matches!(
++                    event.navigation_type(),
++                    NavigationType::Push | NavigationType::Replace
++                )
++            {
++                event.process_scroll(cx);
++            }
++            event.set_interception(Interception::Finished);
++            self.navigation_succeeded(cx, event);
++        }
++    }
++
++    fn navigation_succeeded(&self, cx: &mut JSContext, event: &NavigateEvent) {
++        if self.ongoing_event.get().as_deref() == Some(event) {
++            self.ongoing_event.set(None);
++        }
++        self.upcast::<EventTarget>()
++            .fire_event(cx, Atom::from("navigatesuccess"));
++        let tracker = self.ongoing_tracker.borrow_mut().take();
++        if let Some(entry) = self.current_entry() &&
++            let Some(tracker) = tracker
++        {
++            tracker.committed.resolve_native(cx, &entry);
++            tracker.finished.resolve_native(cx, &entry);
++        }
++        if let Some(transition) = self.transition.get() {
++            transition.finished().resolve_native(cx, &());
++            self.transition.set(None);
++        }
++    }
++
++    fn navigation_failed(&self, cx: &mut JSContext, event: &NavigateEvent, reason: HandleValue) {
++        if self.ongoing_event.get().as_deref() == Some(event) {
++            self.ongoing_event.set(None);
++        }
++        {
++            let mut realm = enter_auto_realm(cx, &*self.window.as_global_scope());
++            event
++                .signal()
++                .signal_abort(&mut realm.current_realm(), reason);
++        }
++        self.fire_navigate_error(cx, reason);
++        if let Some(tracker) = self.ongoing_tracker.borrow_mut().take() {
++            tracker.committed.reject_native(cx, &reason);
++            tracker.finished.reject_native(cx, &reason);
++        }
++        if let Some(transition) = self.transition.get() {
++            transition.finished().reject_native(cx, &reason);
++            self.transition.set(None);
++        }
++    }
++
++    fn fire_navigate_error(&self, cx: &mut JSContext, error: HandleValue) {
++        let message = if error.get().is_object() {
++            DOMString::from("The navigation failed")
++        } else {
++            DOMString::from("The navigation was aborted")
++        };
++        let event = ErrorEvent::new(
++            cx,
++            self.window.as_global_scope(),
++            Atom::from("navigateerror"),
++            EventBubbles::DoesNotBubble,
++            EventCancelable::NotCancelable,
++            message,
++            DOMString::new(),
++            0,
++            0,
++            error,
++        );
++        event.upcast::<Event>().fire(cx, self.upcast());
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#abort-the-ongoing-navigation>
++    fn abort_ongoing_navigation(&self, cx: &mut JSContext) {
++        let Some(event) = self.ongoing_event.get() else {
++            return;
++        };
++        self.ongoing_event.set(None);
++        if !event.settle() {
++            return;
++        }
++        let signal = event.signal();
++        {
++            rooted!(&in(cx) let reason = UndefinedValue());
++            let mut realm = enter_auto_realm(cx, &*self.window.as_global_scope());
++            // An undefined reason becomes an "AbortError" DOMException.
++            signal.signal_abort(&mut realm.current_realm(), reason.handle());
++        }
++        rooted!(&in(cx) let mut reason = UndefinedValue());
++        signal.Reason(reason.handle_mut());
++        self.fire_navigate_error(cx, reason.handle());
++        if let Some(tracker) = self.ongoing_tracker.borrow_mut().take() {
++            tracker.committed.reject_native(cx, &reason.handle());
++            tracker.finished.reject_native(cx, &reason.handle());
++        }
++        if let Some(transition) = self.transition.get() {
++            transition.finished().reject_native(cx, &reason.handle());
++            self.transition.set(None);
++        }
++    }
++
++    /// A new tracker for a method call, and the result the call returns.
++    fn new_tracker(
++        &self,
++        cx: &mut JSContext,
++        key: Option<String>,
++        info: HandleValue,
++        state: Option<Vec<u8>>,
++    ) -> (ApiMethodTracker, RootedTraceableBox<NavigationResult>) {
++        let global = self.window.as_global_scope();
++        let committed = Promise::new(cx, global);
++        let finished = Promise::new(cx, global);
++        // A page that looks at `committed` only is not told of `finished` failing.
++        finished.set_promise_is_handled(cx);
++        let tracker_info = Box::new(Heap::default());
++        tracker_info.set(info.get());
++        let tracker = ApiMethodTracker {
++            key,
++            info: tracker_info,
++            state,
++            committed: committed.to_traced(),
++            finished: finished.to_traced(),
++        };
++        let result = RootedTraceableBox::new(NavigationResult {
++            committed: Some(committed.to_traced()),
++            finished: Some(finished.to_traced()),
++        });
++        (tracker, result)
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#early-error-result>
++    fn early_error(&self, cx: &mut JSContext, error: Error) -> RootedTraceableBox<NavigationResult> {
++        rooted!(&in(cx) let undefined = UndefinedValue());
++        let (tracker, result) = self.new_tracker(cx, None, undefined.handle(), None);
++        tracker.committed.reject_error(cx, error.clone());
++        tracker.finished.reject_error(cx, error);
++        result
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#performing-a-navigation-api-traversal>
++    fn traverse_to_key(
++        &self,
++        cx: &mut JSContext,
++        key: &str,
++        info: HandleValue,
++    ) -> RootedTraceableBox<NavigationResult> {
++        let document = self.window.Document();
++        if !document.is_fully_active() || document.is_prompting_or_unloading() {
++            return self.early_error(cx, Error::InvalidState(Some("The document is not active".into())));
++        }
++        let target = self
++            .entries
++            .borrow()
++            .iter()
++            .position(|entry| entry.key() == key);
++        let Some(target) = target else {
++            return self.early_error(cx, Error::InvalidState(Some("No entry has that key".into())));
++        };
++        let current = self.current.get();
++        if target == current {
++            let (tracker, result) = self.new_tracker(cx, None, info, None);
++            if let Some(entry) = self.current_entry() {
++                tracker.committed.resolve_native(cx, &entry);
++                tracker.finished.resolve_native(cx, &entry);
++            }
++            return result;
++        }
++        let (tracker, result) = self.new_tracker(cx, Some(key.to_owned()), info, None);
++        self.upcoming_traverse.borrow_mut().push(tracker);
++        let delta = target as isize - current as isize;
++        let _ = self.window.History(cx).traverse_by(delta);
++        result
++    }
++}
++
++impl NavigationMethods<crate::DomTypeHolder> for Navigation {
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigation-entries>
++    fn Entries(&self, _cx: &mut JSContext) -> Vec<DomRoot<NavigationHistoryEntry>> {
++        if self.has_entries_and_events_disabled() {
++            return vec![];
++        }
++        self.entries
++            .borrow()
++            .iter()
++            .map(|entry| entry.as_rooted())
++            .collect()
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigation-currententry>
++    fn GetCurrentEntry(&self) -> Option<DomRoot<NavigationHistoryEntry>> {
++        if self.has_entries_and_events_disabled() {
++            return None;
++        }
++        self.current_entry()
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigation-updatecurrententry>
++    fn UpdateCurrentEntry(
++        &self,
++        cx: &mut JSContext,
++        options: &NavigationUpdateCurrentEntryOptions,
++    ) -> Fallible<()> {
++        let Some(current) = self.GetCurrentEntry() else {
++            return Err(Error::InvalidState(Some("There is no current entry".into())));
++        };
++        rooted!(&in(cx) let value = options.state.get());
++        let state = serialize_state(cx, value.handle())?;
++        current.set_state(state);
++        self.fire_current_entry_change(cx, None, &current);
++        Ok(())
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigation-transition>
++    fn GetTransition(&self) -> Option<DomRoot<NavigationTransition>> {
++        self.transition.get()
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigation-cangoback>
++    fn CanGoBack(&self) -> bool {
++        !self.has_entries_and_events_disabled() && self.current.get() > 0
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigation-cangoforward>
++    fn CanGoForward(&self) -> bool {
++        !self.has_entries_and_events_disabled() &&
++            self.current.get() + 1 < self.entries.borrow().len()
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigation-navigate>
++    fn Navigate(
++        &self,
++        cx: &mut JSContext,
++        url: USVString,
++        options: &NavigationNavigateOptions,
++    ) -> RootedTraceableBox<NavigationResult> {
++        let window = self.window.as_rooted();
++        let document = window.Document();
++        // Steps 1-2. Parse the URL.
++        let Ok(url) = ServoUrl::parse_with_base(Some(&document.base_url()), &url.0) else {
++            return self.early_error(cx, Error::Syntax(Some("The URL could not be parsed".into())));
++        };
++        // Step 3. A push that must be a replace.
++        if options.history == NavigationHistoryBehavior::Push &&
++            (url.scheme() == "javascript" || document.is_initial_about_blank())
++        {
++            return self.early_error(
++                cx,
++                Error::NotSupported(Some("This navigation cannot be a push".into())),
++            );
++        }
++        // Step 4. Serialize the state.
++        rooted!(&in(cx) let value = options.state.get());
++        let state = match serialize_state(cx, value.handle()) {
++            Ok(state) => state,
++            Err(error) => return self.early_error(cx, error),
++        };
++        // Step 5.
++        if !document.is_fully_active() || document.is_prompting_or_unloading() {
++            return self.early_error(cx, Error::InvalidState(Some("The document is not active".into())));
++        }
++        // Step 6. The upcoming non-traverse tracker.
++        rooted!(&in(cx) let info = options.parent.info.get());
++        let (tracker, result) = self.new_tracker(cx, None, info.handle(), state);
++        *self.upcoming_non_traverse.borrow_mut() = Some(tracker);
++        // Step 9. Navigate.
++        let mut load_data = window.load_data_for_document(url, window.pipeline_id());
++        load_data.about_base_url = document.about_base_url();
++        let history_handling = match options.history {
++            NavigationHistoryBehavior::Auto => HistoryHandling::Auto,
++            NavigationHistoryBehavior::Push => HistoryHandling::Push,
++            NavigationHistoryBehavior::Replace => HistoryHandling::Replace,
++        };
++        crate::navigation::navigate(cx, &window, history_handling, false, load_data);
++        // Step 10. A navigation that fired no event leaves the tracker unused.
++        self.upcoming_non_traverse.borrow_mut().take();
++        result
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigation-reload>
++    fn Reload(
++        &self,
++        cx: &mut JSContext,
++        options: &NavigationReloadOptions,
++    ) -> RootedTraceableBox<NavigationResult> {
++        let window = self.window.as_rooted();
++        let document = window.Document();
++        rooted!(&in(cx) let value = options.state.get());
++        let state = if value.get().is_undefined() {
++            self.current_entry().and_then(|entry| entry.state())
++        } else {
++            match serialize_state(cx, value.handle()) {
++                Ok(state) => state,
++                Err(error) => return self.early_error(cx, error),
++            }
++        };
++        if !document.is_fully_active() || document.is_prompting_or_unloading() {
++            return self.early_error(cx, Error::InvalidState(Some("The document is not active".into())));
++        }
++        rooted!(&in(cx) let info = options.parent.info.get());
++        let (tracker, result) = self.new_tracker(cx, None, info.handle(), state);
++        *self.upcoming_non_traverse.borrow_mut() = Some(tracker);
++        let _ = window.Location(cx).Reload(cx);
++        self.upcoming_non_traverse.borrow_mut().take();
++        result
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigation-traverseto>
++    fn TraverseTo(
++        &self,
++        cx: &mut JSContext,
++        key: DOMString,
++        options: &NavigationOptions,
++    ) -> RootedTraceableBox<NavigationResult> {
++        rooted!(&in(cx) let info = options.info.get());
++        self.traverse_to_key(cx, &key.to_string(), info.handle())
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigation-back>
++    fn Back(
++        &self,
++        cx: &mut JSContext,
++        options: &NavigationOptions,
++    ) -> RootedTraceableBox<NavigationResult> {
++        let current = self.current.get();
++        let key: Option<String> = current
++            .checked_sub(1)
++            .and_then(|index| self.entries.borrow().get(index).map(|entry| String::from(entry.key())));
++        let Some(key) = key.filter(|_| !self.has_entries_and_events_disabled()) else {
++            return self.early_error(cx, Error::InvalidState(Some("Cannot go back".into())));
++        };
++        rooted!(&in(cx) let info = options.info.get());
++        self.traverse_to_key(cx, &key, info.handle())
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigation-forward>
++    fn Forward(
++        &self,
++        cx: &mut JSContext,
++        options: &NavigationOptions,
++    ) -> RootedTraceableBox<NavigationResult> {
++        let current = self.current.get();
++        let key: Option<String> = self
++            .entries
++            .borrow()
++            .get(current + 1)
++            .map(|entry| String::from(entry.key()));
++        let Some(key) = key.filter(|_| !self.has_entries_and_events_disabled()) else {
++            return self.early_error(cx, Error::InvalidState(Some("Cannot go forward".into())));
++        };
++        rooted!(&in(cx) let info = options.info.get());
++        self.traverse_to_key(cx, &key, info.handle())
++    }
++
++    event_handler!(navigate, GetOnnavigate, SetOnnavigate);
++    event_handler!(navigatesuccess, GetOnnavigatesuccess, SetOnnavigatesuccess);
++    event_handler!(navigateerror, GetOnnavigateerror, SetOnnavigateerror);
++    event_handler!(currententrychange, GetOncurrententrychange, SetOncurrententrychange);
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigationapi/navigationtransition.rs b/servo-script/dom/navigationapi/navigationtransition.rs
+--- a/servo-script/dom/navigationapi/navigationtransition.rs
++++ b/servo-script/dom/navigationapi/navigationtransition.rs
+@@ -0,0 +1,68 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::NavigationBinding::{
++    NavigationTransitionMethods, NavigationType,
++};
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::navigationhistoryentry::NavigationHistoryEntry;
++use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
++use crate::dom::window::Window;
++
++/// <https://html.spec.whatwg.org/multipage/#navigationtransition>
++#[dom_struct]
++pub(crate) struct NavigationTransition {
++    reflector_: Reflector,
++    navigation_type: NavigationType,
++    from: Dom<NavigationHistoryEntry>,
++    finished: TracedPromise,
++}
++
++impl NavigationTransition {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        navigation_type: NavigationType,
++        from: &NavigationHistoryEntry,
++    ) -> DomRoot<NavigationTransition> {
++        let finished = Promise::new(cx, window.as_global_scope());
++        // "Mark as handled": a page need not look at it.
++        finished.set_promise_is_handled(cx);
++        reflect_dom_object(
++            cx,
++            Box::new(NavigationTransition {
++                reflector_: Reflector::new(),
++                navigation_type,
++                from: Dom::from_ref(from),
++                finished: finished.to_traced(),
++            }),
++            window,
++        )
++    }
++
++    pub(crate) fn finished(&self) -> &Promise {
++        &self.finished
++    }
++}
++
++impl NavigationTransitionMethods<crate::DomTypeHolder> for NavigationTransition {
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationtransition-navigationtype>
++    fn NavigationType(&self) -> NavigationType {
++        self.navigation_type
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationtransition-from>
++    fn From(&self) -> DomRoot<NavigationHistoryEntry> {
++        self.from.as_rooted()
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-navigationtransition-finished>
++    fn Finished(&self, cx: &JSContext) -> RootedPromise {
++        self.finished.root(cx)
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/focus.rs b/servo-script/dom/node/focus.rs
 --- a/servo-script/dom/node/focus.rs
 +++ b/servo-script/dom/node/focus.rs
@@ -21190,6 +22925,209 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        changed
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/history.rs b/servo-script/dom/window/history.rs
+--- a/servo-script/dom/window/history.rs
++++ b/servo-script/dom/window/history.rs
+@@ -35,7 +35,10 @@
+ use crate::dom::hashchangeevent::HashChangeEvent;
+ use crate::dom::popstateevent::PopStateEvent;
+ use crate::dom::window::Window;
++use crate::dom::bindings::codegen::Bindings::NavigationBinding::NavigationType;
++use crate::dom::navigation::NavigateOutcome;
+ 
++#[derive(Clone, Copy, PartialEq)]
+ enum PushOrReplace {
+     Push,
+     Replace,
+@@ -70,6 +73,57 @@
+ }
+ 
+ impl History {
++    /// (kweb) The `history.state` of the current entry, by its id.
++    pub(crate) fn state_id(&self) -> Option<HistoryStateId> {
++        self.state_id.get()
++    }
++
++    /// (kweb) Goes `delta` entries back (negative) or forward in the session history.
++    pub(crate) fn traverse_by(&self, delta: isize) -> ErrorResult {
++        let direction = match delta.cmp(&0) {
++            Ordering::Greater => TraversalDirection::Forward(delta as usize),
++            Ordering::Less => TraversalDirection::Back(delta.unsigned_abs()),
++            Ordering::Equal => return Ok(()),
++        };
++        self.traverse_history(direction)
++    }
++
++    /// (kweb) The URL and history update of a navigation that a `navigate` event's
++    /// listener intercepted: as `pushState()` or `replaceState()` with no state.
++    /// `classic_state` is that of `pushState()` or `replaceState()`, for an
++    /// intercepted navigation that one of them began; others have a null state.
++    pub(crate) fn update_for_intercepted_navigation(
++        &self,
++        cx: &mut JSContext,
++        url: ServoUrl,
++        push: bool,
++        classic_state: Option<Vec<u8>>,
++    ) {
++        let serialized_data = match classic_state {
++            Some(serialized) => StructuredSerializedData {
++                serialized,
++                ..Default::default()
++            },
++            None => {
++                rooted!(&in(cx) let null = NullValue());
++                match structuredclone::write(cx, null.handle(), None) {
++                    Ok(data) => data,
++                    Err(_) => return,
++                }
++            },
++        };
++        self.url_and_history_update(
++            cx,
++            serialized_data,
++            url,
++            if push {
++                PushOrReplace::Push
++            } else {
++                PushOrReplace::Replace
++            },
++        );
++    }
++
+     fn traverse_history(&self, direction: TraversalDirection) -> ErrorResult {
+         if !self.window.Document().is_fully_active() {
+             return Err(Error::Security(Some("Document is not fully active".into())));
+@@ -96,6 +150,13 @@
+         state_id: Option<HistoryStateId>,
+         url: ServoUrl,
+     ) {
++        // (kweb) The Navigation API: a traversal within this document fires `navigate`
++        // before it is applied, moves the current entry after, and runs what a
++        // listener intercepted it with once `popstate` has been fired.
++        let navigation = self.window.Navigation(cx);
++        let target = navigation.traversal_target(state_id, &url);
++        let outcome = target.map(|target| navigation.fire_traverse_navigate_event(cx, target));
++
+         // Steps 5
+         let document = self.window.Document();
+         let old_url = document.url();
+@@ -150,6 +211,11 @@
+             },
+         }
+ 
++        // (kweb) The navigation API entries are updated before `popstate`.
++        if let Some(target) = target {
++            navigation.commit_traversal(cx, target);
++        }
++
+         // TODO: Queue events on DOM Manipulation task source if non-blocking flag is set.
+         // Step 16.1
+         if state_changed {
+@@ -176,6 +242,10 @@
+                 .upcast::<Event>()
+                 .fire(cx, self.window.upcast::<EventTarget>());
+         }
++
++        if let Some(outcome) = outcome {
++            navigation.same_document_navigation_committed(cx, outcome);
++        }
+     }
+ 
+     pub(crate) fn remove_states(&self, states: Vec<HistoryStateId>) {
+@@ -207,6 +277,10 @@
+         // TODO: Step 3 Optionally abort these steps
+         // https://github.com/servo/servo/issues/19159
+ 
++        // (kweb) The Navigation API's entries are made before the URL changes, so that
++        // its first entry is the one the document is at now.
++        let navigation = self.window.Navigation(cx);
++
+         // Step 4. Let serializedData be StructuredSerializeForStorage(data). Rethrow any exceptions.
+         let serialized_data = structuredclone::write(cx, data, None)?;
+ 
+@@ -236,6 +310,47 @@
+             None => document.url(),
+         };
+ 
++        // (kweb) Step 8. Let continue be the result of firing a push/replace/reload
++        // navigate event at history's relevant global object's navigation API, with
++        // navigationType set to historyHandling, isSameDocument set to true,
++        // destinationURL set to newURL, and classicHistoryAPIState set to
++        // serializedData. Step 9. If continue is false, then return. (An intercepted
++        // one has had its URL and history update done by the event's firing.)
++        let outcome = navigation.fire_push_replace_reload_navigate_event(
++            cx,
++            if push_or_replace == PushOrReplace::Push {
++                NavigationType::Push
++            } else {
++                NavigationType::Replace
++            },
++            &new_url,
++            true,
++            None,
++            None,
++            Some(serialized_data.serialized.clone()),
++        );
++        match outcome {
++            NavigateOutcome::Continue => {},
++            NavigateOutcome::Canceled | NavigateOutcome::Intercepted(_) => return Ok(()),
++        }
++
++        // Step 10. Run the URL and history update steps.
++        self.url_and_history_update(cx, serialized_data, new_url, push_or_replace);
++        navigation.same_document_navigation_committed(cx, NavigateOutcome::Continue);
++        Ok(())
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#url-and-history-update-steps>
++    fn url_and_history_update(
++        &self,
++        cx: &mut JSContext,
++        serialized_data: StructuredSerializedData,
++        new_url: ServoUrl,
++        push_or_replace: PushOrReplace,
++    ) {
++        let document = self.window.Document();
++        let navigation = self.window.Navigation(cx);
++
+         // Step 8
+         let state_id = match push_or_replace {
+             PushOrReplace::Push => {
+@@ -277,7 +392,7 @@
+         // https://github.com/servo/servo/issues/19156
+ 
+         // Step 10
+-        document.set_url(new_url);
++        document.set_url(new_url.clone());
+ 
+         // Step 11
+         rooted!(&in(cx) let mut state = UndefinedValue());
+@@ -295,15 +410,22 @@
+         // Step 12
+         self.state.set(state.get());
+ 
++        // (kweb) <https://html.spec.whatwg.org/multipage/#url-and-history-update-steps>
++        // Step 9: update the navigation API entries for a same-document navigation.
++        navigation.update_entries_for_same_document(
++            cx,
++            matches!(push_or_replace, PushOrReplace::Push),
++            new_url,
++            Some(state_id),
++        );
++
+         // TODO: Step 13 Update Document's latest entry to current entry
+         // https://github.com/servo/servo/issues/19158
+-
+-        Ok(())
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#can-have-its-url-rewritten>
+     /// Step 2-6
+-    fn can_have_url_rewritten(document_url: &ServoUrl, target_url: &ServoUrl) -> bool {
++    pub(crate) fn can_have_url_rewritten(document_url: &ServoUrl, target_url: &ServoUrl) -> bool {
+         // Step 2. If targetURL and documentURL differ in their scheme, username,
+         // password, host, or port components, then return false.
+         if target_url.scheme() != document_url.scheme() ||
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/mod.rs b/servo-script/dom/window/mod.rs
 --- a/servo-script/dom/window/mod.rs
 +++ b/servo-script/dom/window/mod.rs
@@ -23194,7 +25132,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -1692,7 +1809,15 @@
+@@ -1579,6 +1696,11 @@
+         self.Document().history(cx)
+     }
+ 
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#dom-navigation>
++    fn Navigation(&self, cx: &mut JSContext) -> DomRoot<crate::dom::navigation::Navigation> {
++        self.Document().navigation(cx)
++    }
++
+     /// <https://w3c.github.io/IndexedDB/#factory-interface>
+     fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
+         self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
+@@ -1692,7 +1814,15 @@
              return None;
          }
          // Step 7.
@@ -23211,7 +25161,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1897,6 +2022,12 @@
+@@ -1897,6 +2027,12 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -23224,7 +25174,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2164,61 @@
+@@ -2033,10 +2169,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -23286,7 +25236,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2226,14 @@
+@@ -2044,6 +2231,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -23301,7 +25251,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2371,10 @@
+@@ -2181,7 +2376,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -23313,7 +25263,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2534,6 +2727,21 @@
+@@ -2534,6 +2732,21 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -23335,7 +25285,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +2839,380 @@
+@@ -2631,11 +2844,380 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -23718,7 +25668,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3238,8 @@
+@@ -2661,6 +3243,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -23727,7 +25677,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2827,6 +3406,7 @@
+@@ -2827,6 +3411,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -23735,7 +25685,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2888,6 +3468,34 @@
+@@ -2888,6 +3473,34 @@
  
          document.update_animations_post_reflow();
  
@@ -23770,7 +25720,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3675,25 @@
+@@ -3067,6 +3680,25 @@
          );
      }
  
@@ -23796,7 +25746,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3162,6 +3789,41 @@
+@@ -3162,6 +3794,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -23838,7 +25788,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3991,9 +4653,14 @@
+@@ -3991,9 +4658,14 @@
  
          for node in pending_svg_element_for_serialization.into_iter() {
              let node = unsafe { from_untrusted_node_address(node) };
@@ -23856,7 +25806,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -4211,8 +4878,25 @@
+@@ -4211,8 +4883,25 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -23882,7 +25832,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,9 +4905,15 @@
+@@ -4221,9 +4910,15 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -23898,7 +25848,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              player_context,
              throttled: Cell::new(false),
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
-@@ -4235,6 +4925,7 @@
+@@ -4235,6 +4930,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -24957,6 +26907,113 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub use event_loop::script_thread::ScriptThread;
  pub(crate) use script_bindings::DomTypes;
  pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/navigation.rs b/servo-script/navigation.rs
+--- a/servo-script/navigation.rs
++++ b/servo-script/navigation.rs
+@@ -39,6 +39,8 @@
+ 
+ use crate::dom::bindings::codegen::Bindings::HTMLIFrameElementBinding::HTMLIFrameElementMethods;
+ use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
++use crate::dom::bindings::codegen::Bindings::NavigationBinding::NavigationType;
++use crate::dom::navigation::NavigateOutcome;
+ use crate::dom::bindings::refcounted::Trusted;
+ use crate::dom::document::AbortReason;
+ use crate::dom::element::Element;
+@@ -324,19 +326,34 @@
+ ) {
+     let doc = window.Document();
+     // Step 1. Let navigation be navigable's active window's navigation API.
+-    // TODO
+-    // Step 2. Let destinationNavigationAPIState be navigable's active session history entry's navigation API state.
+-    // TODO
+-    // Step 3. If navigationAPIState is not null, then set destinationNavigationAPIState to navigationAPIState.
+-    // TODO
++    // (kweb) Steps 2-3: the destination's navigation API state is that of a
++    // `navigation.navigate()` call, if any (taken in the event's firing).
++    let navigation = window.Navigation(cx);
+ 
+     // Step 4. Let continue be the result of firing a push/replace/reload navigate event
+     // at navigation with navigationType set to historyHandling, isSameDocument set to true,
+     // userInvolvement set to userInvolvement, sourceElement set to sourceElement,
+     // destinationURL set to url, and navigationAPIState set to destinationNavigationAPIState.
+-    // TODO
+-    // Step 5. If continue is false, then return.
+-    // TODO
++    let push = history_handling != NavigationHistoryBehavior::Replace;
++    let outcome = navigation.fire_push_replace_reload_navigate_event(
++        cx,
++        if push {
++            NavigationType::Push
++        } else {
++            NavigationType::Replace
++        },
++        url,
++        true,
++        None,
++        None,
++        None,
++    );
++    // Step 5. If continue is false, then return. (kweb: an intercepted navigation has
++    // been carried out by the page: its URL and history update is done.)
++    match outcome {
++        NavigateOutcome::Continue => {},
++        NavigateOutcome::Canceled | NavigateOutcome::Intercepted(_) => return,
++    }
+ 
+     // Step 6. Let historyEntry be a new session history entry, with
+     // Step 7. Let entryToReplace be navigable's active session history entry if historyHandling is "replace", otherwise null.
+@@ -360,6 +377,10 @@
+         unreachable!("Must always have a fragment");
+     };
+     doc.scroll_to_the_fragment(cx, fragment);
++    // (kweb) The navigation API entries, and the navigation finished.
++    let state_id = window.History(cx).state_id();
++    navigation.update_entries_for_same_document(cx, push, url.clone(), state_id);
++    navigation.same_document_navigation_committed(cx, NavigateOutcome::Continue);
+     // Step 16. Let traversable be navigable's traversable navigable.
+     // TODO
+     // Step 17. Append the following session history synchronous navigation steps involving navigable to traversable:
+@@ -457,6 +478,40 @@
+         return;
+     }
+ 
++    // (kweb) Step 21. A navigation that a document of the same origin starts, to a
++    // fetch scheme, fires `navigate` at the navigable's Navigation API, whose listeners
++    // may cancel it or intercept it (carry it out within the document).
++    if load_data.url.scheme() != "javascript" &&
++        matches!(
++            load_data.url.scheme(),
++            "http" | "https" | "file" | "data" | "blob" | "about"
++        ) &&
++        !document.is_initial_about_blank() &&
++        let LoadOrigin::Script(initiator_origin) = &load_data.load_origin &&
++        initiator_origin.same_origin(&*document.origin())
++    {
++        let navigation_type = if force_reload {
++            NavigationType::Reload
++        } else if history_handling == NavigationHistoryBehavior::Replace {
++            NavigationType::Replace
++        } else {
++            NavigationType::Push
++        };
++        let outcome = window.Navigation(cx).fire_push_replace_reload_navigate_event(
++            cx,
++            navigation_type,
++            &load_data.url,
++            false,
++            None,
++            None,
++            None,
++        );
++        match outcome {
++            NavigateOutcome::Continue => {},
++            NavigateOutcome::Canceled | NavigateOutcome::Intercepted(_) => return,
++        }
++    }
++
+     // Step 15. If navigable's parent is non-null, then set navigable's is delaying load events to true.
+     let window_proxy = window.window_proxy();
+     if window_proxy.parent().is_some() {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/runtime/script_runtime.rs b/servo-script/runtime/script_runtime.rs
 --- a/servo-script/runtime/script_runtime.rs
 +++ b/servo-script/runtime/script_runtime.rs
