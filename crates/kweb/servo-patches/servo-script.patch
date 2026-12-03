@@ -10422,6 +10422,74 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let events = std::mem::take(&mut *self.pending_events.safe_borrow_mut(cx.no_gc()));
          if events.is_empty() {
              return;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document_embedder_controls.rs b/servo-script/dom/document/document_embedder_controls.rs
+--- a/servo-script/dom/document/document_embedder_controls.rs
++++ b/servo-script/dom/document/document_embedder_controls.rs
+@@ -107,23 +107,54 @@
+         point: Option<DevicePoint>,
+     ) -> EmbedderControlId {
+         let id = self.next_control_id();
++        // (kweb) The place is given to the embedder as pixels of the device from the
++        // corner of the view, which is what its type says. Servo gave it in CSS pixels
++        // from the corner of the element's own frame ("FIXME", it said): on a screen
++        // that is scaled, or with the page zoomed, a menu's place was not where the
++        // click was (Kite's "Inspect Element" looked up another element), and the
++        // list of a `<select>` was not under it. The frames between this document and
++        // the view are passed through as far as they are this script thread's (a frame
++        // of another site's is not: what is in one is still placed from its corner).
++        let scale = self.window.device_pixel_ratio().get();
++        let (mut frame_x, mut frame_y) = (0.0f32, 0.0f32);
++        {
++            let mut window = DomRoot::from_ref(&*self.window);
++            for _ in 0..32 {
++                let Some(frame) = window
++                    .undiscarded_window_proxy()
++                    .and_then(|proxy| proxy.frame_element().map(DomRoot::from_ref))
++                else {
++                    break;
++                };
++                let Some(content) = frame.upcast::<Node>().content_box(cx) else {
++                    break;
++                };
++                frame_x += content.origin.x.to_f32_px();
++                frame_y += content.origin.y.to_f32_px();
++                window = frame.owner_window();
++            }
++        }
++        let in_view = |x: f32, y: f32| {
++            Point2D::new(
++                ((x + frame_x) * scale).round() as i32,
++                ((y + frame_y) * scale).round() as i32,
++            )
++        };
+         let rect = point
+-            .map(|point| DeviceIntRect::from_origin_and_size(point.to_i32(), Size2D::zero()))
++            .map(|point| DeviceIntRect::from_origin_and_size(in_view(point.x, point.y), Size2D::zero()))
+             .unwrap_or_else(|| {
+                 let rect = element
+                     .node()
+                     .upcast::<Node>()
+                     .border_box(cx)
+                     .unwrap_or_default();
+-
+-                let rect = Rect::new(
+-                    Point2D::new(rect.origin.x.to_px(), rect.origin.y.to_px()),
+-                    Size2D::new(rect.size.width.to_px(), rect.size.height.to_px()),
+-                );
+-
+-                // FIXME: This is a CSS pixel rect relative to this frame, we need a DevicePixel rectangle
+-                // relative to the entire WebView!
+-                DeviceIntRect::from_untyped(&rect.to_box2d())
++                DeviceIntRect::new(
++                    in_view(rect.origin.x.to_f32_px(), rect.origin.y.to_f32_px()),
++                    in_view(
++                        (rect.origin.x + rect.size.width).to_f32_px(),
++                        (rect.origin.y + rect.size.height).to_f32_px(),
++                    ),
++                )
+             });
+ 
+         self.visible_elements
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document_event_handler.rs b/servo-script/dom/document/document_event_handler.rs
 --- a/servo-script/dom/document/document_event_handler.rs
 +++ b/servo-script/dom/document/document_event_handler.rs
@@ -18182,7 +18250,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgsvgelement.rs b/servo-script/dom/svg/svgsvgelement.rs
 --- a/servo-script/dom/svg/svgsvgelement.rs
 +++ b/servo-script/dom/svg/svgsvgelement.rs
-@@ -21,8 +21,9 @@
+@@ -10,6 +10,7 @@
+ use js::context::{JSContext, NoGC};
+ use js::rust::HandleObject;
+ use layout_api::SVGElementData;
++use net_traits::image_cache::PendingImageId;
+ use servo_url::ServoUrl;
+ use style::attr::AttrValue;
+ use style::parser::ParserContext;
+@@ -21,8 +22,9 @@
  
  use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
  use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
@@ -18193,7 +18269,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::bindings::str::DOMString;
  use crate::dom::document::Document;
  use crate::dom::element::attributes::storage::AttrRef;
-@@ -32,7 +33,9 @@
+@@ -32,7 +34,9 @@
  use crate::dom::node::{
      ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
  };
@@ -18203,24 +18279,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  #[dom_struct]
  pub(crate) struct SVGSVGElement {
-@@ -44,6 +47,8 @@
+@@ -44,6 +48,16 @@
      // on each layout and must be invalidated when the subtree changes.
      #[no_trace]
      cached_serialized_data_url: AtomicRefCell<Option<Result<ServoUrl, ()>>>,
 +    /// (kweb) The `viewBox` attribute as an object.
 +    view_box: MutNullableDom<SVGAnimatedRect>,
++    /// (kweb) The pictures that `<image>` elements in here show, as `data:` URLs
++    /// written into the copy the drawing is made from: see [`Self::embed_images`].
++    #[no_trace]
++    embedded_images: AtomicRefCell<Vec<(ServoUrl, String)>>,
++    /// (kweb) The pictures of `<image>` elements that are being loaded, each waited
++    /// for once.
++    #[no_trace]
++    awaited_images: AtomicRefCell<Vec<PendingImageId>>,
  }
  
  impl SVGSVGElement {
-@@ -56,6 +61,7 @@
+@@ -56,6 +70,9 @@
              svggraphicselement: SVGGraphicsElement::new_inherited(local_name, prefix, document),
              uuid: Uuid::new_v4(),
              cached_serialized_data_url: Default::default(),
 +            view_box: Default::default(),
++            embedded_images: Default::default(),
++            awaited_images: Default::default(),
          }
      }
  
-@@ -75,7 +81,9 @@
+@@ -75,7 +92,9 @@
          )
      }
  
@@ -18231,7 +18317,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document_fragment = self.owner_document().CreateDocumentFragment(cx);
          let cloned_node = Node::clone(
              cx,
-@@ -91,23 +99,417 @@
+@@ -91,23 +110,615 @@
          {
              error!("Unable to clone SVG tree");
              *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
@@ -18241,6 +18327,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
 +        self.write_styles_into_copy(cx, &cloned_node);
          self.process_use_elements(cx, &cloned_node);
++        self.embed_images(cx, &cloned_node);
 +        // (kweb) The rules of a `<style>` in here are followed by the page's style
 +        // engine and are in what was just written. The renderer would read them once
 +        // more with a CSS of its own that knows no nested rules, `var()` or `calc()`:
@@ -18473,14 +18560,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            let (color, _) = rgb(style, &Color::CurrentColor);
 +            let _ = write!(text, "color:{color};");
 +            let font = style.get_font();
++            // (The renderer reads a weight only as one of the nine hundreds: 650 was
++            // no weight to it, and the text came out as thin as its parent's.)
++            let weight = ((font.font_weight.value() / 100.0).round() * 100.0).clamp(100.0, 900.0);
 +            let _ = write!(
 +                text,
 +                "font-family:{};font-size:{}px;font-weight:{};font-style:{};",
 +                font.font_family.to_css_string(),
 +                font.font_size.computed_size().px(),
-+                font.font_weight.to_css_string(),
++                weight,
 +                font.font_style.to_css_string(),
 +            );
++            // Where the text sits on its line, and the room between its letters and
++            // words.
++            let inherited_text = style.get_inherited_text();
++            let _ = write!(
++                text,
++                "dominant-baseline:{};letter-spacing:{};word-spacing:{};",
++                style.get_inherited_box().dominant_baseline.to_css_string(),
++                inherited_text.letter_spacing.to_css_string(),
++                inherited_text.word_spacing.to_css_string(),
++            );
++            // `overflow: visible` on the `<svg>` itself: what reaches beyond its box
++            // is drawn too. The picture is made as large as what is drawn by the one
++            // who makes it (`rasterize_vector_image` of the image cache), who is told
++            // by this attribute.
++            if is_root {
++                let style_box = style.get_box();
++                let visible = style_box.overflow_x == style::values::computed::Overflow::Visible &&
++                    style_box.overflow_y == style::values::computed::Overflow::Visible;
++                copy.set_string_attribute(
++                    cx,
++                    &LocalName::from("data-kweb-overflow"),
++                    DOMString::from(if visible { "visible" } else { "hidden" }),
++                );
++            }
 +            // What is the element's alone is applied to the picture as a whole where it
 +            // is the `<svg>` itself.
 +            if !is_root {
@@ -18497,6 +18611,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                }
 +            }
 +
++            // Where a shape is and how large, when CSS says so (`circle { r: 40px }`):
++            // as the attributes the renderer reads. The attributes do not reach the
++            // style here, so a property at its initial value is one that CSS has not
++            // set, and the markup's attribute stands. A value with `calc()` of a
++            // percentage is not carried.
++            if !is_root {
++                let mut geometry: Vec<(&str, String)> = vec![];
++                let name = &**original.local_name();
++                let zero_or_calc = |value: &str| value == "0px" || value == "auto" || value.contains("calc");
++                if matches!(name, "circle" | "ellipse") {
++                    geometry.push(("cx", own.cx.to_css_string()));
++                    geometry.push(("cy", own.cy.to_css_string()));
++                }
++                if name == "circle" {
++                    geometry.push(("r", own.r.to_css_string()));
++                }
++                if matches!(name, "ellipse" | "rect") {
++                    geometry.push(("rx", own.rx.to_css_string()));
++                    geometry.push(("ry", own.ry.to_css_string()));
++                }
++                if matches!(name, "rect" | "image" | "use" | "foreignObject") {
++                    geometry.push(("x", own.x.to_css_string()));
++                    geometry.push(("y", own.y.to_css_string()));
++                }
++                if matches!(name, "rect" | "image") {
++                    let position = style.get_position();
++                    geometry.push(("width", position.width.to_css_string()));
++                    geometry.push(("height", position.height.to_css_string()));
++                }
++                for (attribute, value) in geometry {
++                    if !zero_or_calc(&value) {
++                        copy.set_string_attribute(
++                            cx,
++                            &LocalName::from(attribute),
++                            DOMString::from(value.trim_end_matches("px").to_owned()),
++                        );
++                    }
++                }
++            }
++
 +            // A transform that CSS gives something in the picture, as the attribute
 +            // the renderer reads. (The `<svg>` itself is turned as a box of the page.)
 +            if !is_root &&
@@ -18506,13 +18660,143 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            }
 +
 +            // After what the markup has, so that this is what counts.
++            // (Of what the markup has, only what the renderer's own reading of CSS
++            // can take: at `r: calc((50 - var(--w) / 2) * 1px)` it gave up on the whole
++            // attribute, and the shape was filled black.)
 +            let before = String::from(copy.get_string_attribute(&local_name!("style")));
-+            let whole = if before.trim().is_empty() {
-+                text
-+            } else {
-+                format!("{};{text}", before.trim().trim_end_matches(';'))
-+            };
++            let before = declarations_the_renderer_reads(&before);
++            let whole = if before.is_empty() { text } else { format!("{before};{text}") };
 +            copy.set_string_attribute(cx, &local_name!("style"), DOMString::from(whole));
++        }
++    }
++
++    /// (kweb) The pictures that `<image>` elements in the drawing show, written into
++    /// the copy as `data:` URLs.
++    ///
++    /// The SVG renderer is given the drawing as text and loads nothing: an `<image>`
++    /// with a picture from the network (the head in an avatar of Reddit's) showed
++    /// nothing. The picture is asked of the page's image cache, and fetched as the
++    /// pictures of the page's style are; when it has come, the copy is made again
++    /// with it. What the cache holds is the decoded picture, so it is written as a
++    /// PNG, once for each address. A picture that is itself an SVG is not shown.
++    fn embed_images(&self, cx: &mut JSContext, copy: &Node) {
++        use net_traits::image_cache::{
++            Image, ImageCacheResult, ImageLoadListener, ImageOrMetadataAvailable, ImageResponse,
++        };
++        use net_traits::request::InternalRequest;
++        use pixels::EncodedImageType;
++
++        use crate::dom::bindings::refcounted::Trusted;
++        use crate::dom::window::layout_image::fetch_image_for_layout;
++
++        let images: Vec<DomRoot<Element>> = copy
++            .traverse_preorder(ShadowIncluding::No)
++            .filter_map(DomRoot::downcast::<Element>)
++            .filter(|element| {
++                element.namespace() == &ns!(svg) && element.local_name() == &local_name!("image")
++            })
++            .collect();
++        if images.is_empty() {
++            return;
++        }
++        let window = self.owner_window();
++        let base = self.owner_document().base_url();
++        let cache = window.image_cache();
++        for image in images {
++            let mut href = String::from(image.get_string_attribute(&local_name!("href")));
++            if href.is_empty() &&
++                let Some(attribute) =
++                    image.get_attribute_with_namespace(cx, &ns!(xlink), &local_name!("href"))
++            {
++                href = (**attribute.value()).to_owned();
++            }
++            let href = href.trim();
++            if href.is_empty() || href.starts_with("data:") {
++                continue;
++            }
++            let Ok(url) = base.join(href) else {
++                continue;
++            };
++
++            let known = self
++                .embedded_images
++                .borrow()
++                .iter()
++                .find(|(known, _)| *known == url)
++                .map(|(_, data)| data.clone());
++            let data = match known {
++                Some(data) => Some(data),
++                None => match cache.get_cached_image_status(
++                    url.clone(),
++                    window.origin().immutable(),
++                    None,
++                ) {
++                    ImageCacheResult::Available(ImageOrMetadataAvailable::ImageAvailable {
++                        image: Image::Raster(raster),
++                        ..
++                    }) => {
++                        let mut data = String::from("data:image/png;base64,");
++                        let mut encoder = base64::write::EncoderStringWriter::from_consumer(
++                            &mut data,
++                            &base64::engine::general_purpose::STANDARD,
++                        );
++                        let written = raster
++                            .as_snapshot()
++                            .encode_for_mime_type(&EncodedImageType::Png, None, &mut encoder)
++                            .is_ok();
++                        encoder.into_inner();
++                        written.then(|| {
++                            self.embedded_images.borrow_mut().push((url.clone(), data.clone()));
++                            data
++                        })
++                    },
++                    ImageCacheResult::Available(ImageOrMetadataAvailable::ImageAvailable {
++                        ..
++                    }) |
++                    ImageCacheResult::FailedToLoadOrDecode => None,
++                    result => {
++                        let (id, unrequested) = match result {
++                            ImageCacheResult::ReadyForRequest(id) => (id, true),
++                            ImageCacheResult::Pending(id) |
++                            ImageCacheResult::Available(
++                                ImageOrMetadataAvailable::MetadataAvailable(_, id),
++                            ) => (id, false),
++                            _ => continue,
++                        };
++                        if unrequested {
++                            fetch_image_for_layout(
++                                url.clone(),
++                                self.upcast(),
++                                id,
++                                InternalRequest::No,
++                                cache.clone(),
++                            );
++                        }
++                        if !self.awaited_images.borrow().contains(&id) {
++                            self.awaited_images.borrow_mut().push(id);
++                            let this = Trusted::new(self);
++                            let sender = window.register_image_cache_listener(id, move |response, cx| {
++                                if matches!(
++                                    response.response,
++                                    ImageResponse::Loaded(..) | ImageResponse::FailedToLoadOrDecode
++                                ) {
++                                    let this = this.root();
++                                    this.awaited_images.borrow_mut().retain(|awaited| *awaited != response.id);
++                                    this.invalidate_cached_serialized_subtree_and_rasterization_result(
++                                        cx.no_gc(),
++                                    );
++                                }
++                            });
++                            cache.add_listener(ImageLoadListener::new(sender, window.pipeline_id(), id));
++                        }
++                        None
++                    },
++                },
++            };
++            if let Some(data) = data {
++                image.remove_attribute(cx, &ns!(xlink), &local_name!("href"));
++                image.set_string_attribute(cx, &local_name!("href"), DOMString::from(data));
++            }
 +        }
 +    }
 +
@@ -18652,7 +18936,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
-@@ -203,6 +605,15 @@
+@@ -182,6 +793,42 @@
+     }
+ }
+ 
++/// (kweb) The declarations of a `style` attribute without those that have a function
++/// of CSS that the SVG renderer does not know (`var()`, `calc()` and the like): what
++/// those say is in the computed values that are written after them anyway.
++fn declarations_the_renderer_reads(style: &str) -> String {
++    const NOT_READ: [&str; 9] =
++        ["var(", "calc(", "env(", "min(", "max(", "clamp(", "light-dark(", "color-mix(", "attr("];
++    let mut kept: Vec<&str> = vec![];
++    let (mut depth, mut quote, mut start) = (0usize, None, 0usize);
++    let mut ends: Vec<usize> = vec![];
++    for (at, character) in style.char_indices() {
++        match (quote, character) {
++            (Some(open), _) if character == open => quote = None,
++            (Some(_), _) => {},
++            (None, '"' | '\'') => quote = Some(character),
++            (None, '(') => depth += 1,
++            (None, ')') => depth = depth.saturating_sub(1),
++            (None, ';') if depth == 0 => ends.push(at),
++            _ => {},
++        }
++    }
++    ends.push(style.len());
++    for end in ends {
++        let declaration = style[start..end].trim();
++        start = (end + 1).min(style.len());
++        if declaration.is_empty() {
++            continue;
++        }
++        let lower = declaration.to_ascii_lowercase();
++        if NOT_READ.iter().any(|function| lower.contains(function)) {
++            continue;
++        }
++        kept.push(declaration);
++    }
++    kept.join(";")
++}
++
+ impl<'dom> LayoutDom<'dom, SVGSVGElement> {
+     pub(crate) fn data(self) -> SVGElementData<'dom> {
+         let svg_id = self.unsafe_get().uuid;
+@@ -203,6 +850,15 @@
      }
  }
  
@@ -20098,8 +20425,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/mod.rs b/servo-script/dom/window/mod.rs
 --- a/servo-script/dom/window/mod.rs
 +++ b/servo-script/dom/window/mod.rs
-@@ -8,8 +8,12 @@
- mod layout_image;
+@@ -5,11 +5,15 @@
+ pub(crate) use self::window::*;
+ pub(crate) mod dissimilaroriginwindow;
+ pub(crate) mod history;
+-mod layout_image;
++pub(crate) mod layout_image; // (kweb: for the pictures in an <svg>)
  pub(crate) mod location;
  pub(crate) mod screen;
 +pub(crate) mod scroll_snap;

@@ -1764,6 +1764,9 @@ Item {
                 QQC2.ToolBar {
                     Layout.fillWidth: true
                     position: QQC2.ToolBar.Header
+                    // (Kite's own tools, for a page kweb shows, have these buttons in
+                    // the bar of their parts: KwebDevTools.qml.)
+                    visible: !kwebTools.item
                     contentItem: RowLayout {
                         spacing: Kirigami.Units.smallSpacing
                         QQC2.Label {
@@ -1794,6 +1797,8 @@ Item {
                             icon.name: "window-close"
                             text: "Close Developer Tools"
                             display: QQC2.AbstractButton.IconOnly
+                            // (In a window of their own, the window's close button does that.)
+                            visible: wt.devToolsPlace !== "window"
                             onClicked: wt.closeDevTools()
                             QQC2.ToolTip.text: text
                             QQC2.ToolTip.visible: hovered

@@ -12,10 +12,94 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          // This is necessary to allow hyper to perform various background tasks for HTTP/2.
          .timer(TokioTimer::new())
          // This is necessary for hyper to reap unused idle keep-alive connections.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/http_loader.rs b/servo-net/http_loader.rs
+--- a/servo-net/http_loader.rs
++++ b/servo-net/http_loader.rs
+@@ -1692,6 +1692,16 @@
+     let http_request = &mut http_fetch_params.request;
+     let mut response = response.unwrap();
+ 
++    // (kweb) An answer that the cache gave, for the embedder's developer tools.
++    if matches!(response.cache_state, CacheState::Local | CacheState::Validated) {
++        crate::kweb_observer::cached(
++            http_request,
++            &response,
++            matches!(response.cache_state, CacheState::Validated),
++            &http_fetch_params.timing_info,
++        );
++    }
++
+     // Step 11. Set response’s URL list to a clone of httpRequest’s URL list.
+     response.url_list = http_request
+         .url_list
+@@ -2270,7 +2280,16 @@
+             // This will only get the headers, the body is read later
+             let (response_stream, msg) = match response_future.await {
+                 Ok(wrapped_response) => wrapped_response,
+-                Err(error) => return Response::network_error(error),
++                Err(error) => {
++                    // (kweb: for the embedder's developer tools.)
++                    crate::kweb_observer::unanswered(
++                        &fetch_params.request,
++                        &url,
++                        &fetch_params.timing_info,
++                        format!("{error:?}"),
++                    );
++                    return Response::network_error(error);
++                },
+             };
+             (response_stream, msg)
+         },
+@@ -2335,6 +2354,16 @@
+     response.referrer = request.referrer.to_url().cloned();
+     response.referrer_policy = request.referrer_policy;
+ 
++    // (kweb) The embedder's developer tools are told of the request and the head of
++    // its answer, and below of the answer's content: `kweb_observer`.
++    let observed = crate::kweb_observer::answered(
++        request,
++        &url,
++        &response,
++        response_stream.version(),
++        &fetch_params.timing_info,
++    );
++
+     let response_body = response.body.clone();
+ 
+     // We're about to spawn a future to be waited on here
+@@ -2424,6 +2453,8 @@
+                 #[cfg(feature = "devtools")]
+                 let devtools_response_body =
+                     devtools_chan.is_some().then(|| completed_body.clone());
++                let observed_content =
++                    observed.map(|_| crate::kweb_observer::kept(&completed_body));
+                 *body = ResponseBody::Done(completed_body);
+                 #[cfg(feature = "devtools")]
+                 send_response_values_to_devtools(
+@@ -2435,6 +2466,9 @@
+                     devtools_chan,
+                 );
+                 timing_ptr2.set_attribute(ResourceAttribute::ResponseEnd);
++                if let (Some(told), Some(content)) = (observed, observed_content) {
++                    crate::kweb_observer::finished(told, content, &timing_ptr2);
++                }
+                 let _ = done_sender2.send(Data::Done);
+                 future::ready(Ok(()))
+             })
+@@ -2454,6 +2488,9 @@
+                 };
+                 *body = ResponseBody::Done(completed_body);
+                 timing_ptr3.set_attribute(ResourceAttribute::ResponseEnd);
++                if let Some(told) = observed {
++                    crate::kweb_observer::broke_off(told, format!("{error}"));
++                }
+                 let _ = done_sender3.send(Data::Done);
+             }),
+     );
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/image_cache.rs b/servo-net/image_cache.rs
 --- a/servo-net/image_cache.rs
 +++ b/servo-net/image_cache.rs
-@@ -93,6 +93,157 @@
+@@ -93,6 +93,186 @@
          .map_err(|_| "Not a valid SVG document")
  }
  
@@ -30,6 +114,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +struct SvgFit {
 +    view_box: Option<(f32, f32, f32, f32)>,
 +    align: Option<(f32, f32, bool)>,
++    /// An `<svg>` in a page with `overflow: visible`, as the one who wrote its copy
++    /// has marked it (`data-kweb-overflow`): what its drawing has beyond its box is
++    /// drawn too, see [`ink_margins`].
++    overflow_visible: bool,
 +}
 +
 +impl Default for SvgFit {
@@ -37,6 +125,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        SvgFit {
 +            view_box: None,
 +            align: Some((0.5, 0.5, false)),
++            overflow_visible: false,
 +        }
 +    }
 +}
@@ -95,6 +184,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +                        fit.view_box = Some((x, y, width, height));
 +                    }
 +                },
++                "data-kweb-overflow" => fit.overflow_visible = value == "visible",
 +                "preserveAspectRatio" => {
 +                    let mut words = value.split_ascii_whitespace();
 +                    let align = words.next().unwrap_or("xMidYMid");
@@ -170,10 +260,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    }
 +}
 +
++/// (kweb) By how many pixels, across and down, the picture of an `<svg>` with
++/// `overflow: visible` is made larger on each side than the size asked for, so that
++/// what its drawing has beyond its box is in the picture: the stroke of a circle that
++/// fills the box, say. The same on both sides of a direction, so that the one who
++/// asked can tell from the picture's size where the box lies in it.
++///
++/// No more than the box's own size and 512 pixels on a side: a drawing may have
++/// something a long way off, and the picture is memory.
++fn ink_margins(tree: &usvg::Tree, transform: tiny_skia::Transform, width: u32, height: u32) -> (u32, u32) {
++    let Some(ink) = tree.root().abs_layer_bounding_box().transform(transform) else {
++        return (0, 0);
++    };
++    let margin = |before: f32, after: f32, size: u32| {
++        let wanted = before.max(after).max(0.).ceil();
++        let most = (size.max(16).min(512)).min(MAX_SVG_PIXMAP_DIMENSION.saturating_sub(size) / 2);
++        if wanted.is_finite() { (wanted as u32).min(most) } else { 0 }
++    };
++    (
++        margin(-ink.left(), ink.right() - width as f32, width),
++        margin(-ink.top(), ink.bottom() - height as f32, height),
++    )
++}
++
  fn decode_bytes_sync(
      key: LoadKey,
      bytes: &[u8],
-@@ -115,6 +266,7 @@
+@@ -115,6 +295,7 @@
                  DecodedImage::Vector(VectorImageData {
                      svg_tree: Arc::new(svg_tree),
                      cors_status: cors,
@@ -181,7 +294,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  })
              })
      } else {
-@@ -250,6 +402,8 @@
+@@ -250,6 +431,8 @@
      #[conditional_malloc_size_of]
      svg_tree: Arc<usvg::Tree>,
      cors_status: CorsStatus,
@@ -190,7 +303,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  impl std::fmt::Debug for VectorImageData {
-@@ -1130,9 +1284,13 @@
+@@ -1130,10 +1313,31 @@
  
          let store = self.store.clone();
          self.thread_pool.spawn(move || {
@@ -205,5 +318,289 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +                ),
 +                svg_id.is_some(),
              );
++            // (kweb) `overflow: visible` on an `<svg>` of a page: see `ink_margins`.
++            let (margin_x, margin_y) = if svg_id.is_some() && vector_image.fit.overflow_visible {
++                ink_margins(
++                    &vector_image.svg_tree,
++                    transform,
++                    tinyskia_requested_size.width(),
++                    tinyskia_requested_size.height(),
++                )
++            } else {
++                (0, 0)
++            };
++            let transform = transform.post_translate(margin_x as f32, margin_y as f32);
++            let tinyskia_requested_size = tiny_skia::IntSize::from_wh(
++                tinyskia_requested_size.width() + 2 * margin_x,
++                tinyskia_requested_size.height() + 2 * margin_y,
++            )
++            .unwrap_or(tinyskia_requested_size);
              let mut pixmap = tiny_skia::Pixmap::new(
                  tinyskia_requested_size.width(),
+                 tinyskia_requested_size.height(),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/kweb_observer.rs b/servo-net/kweb_observer.rs
+--- a/servo-net/kweb_observer.rs
++++ b/servo-net/kweb_observer.rs
+@@ -0,0 +1,251 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) What the network does, told to the embedder for its developer tools: for a
++//! request that went out over the network, the headers that were sent, the status and
++//! headers of the answer, the answer's content, and when each step was.
++//!
++//! Servo tells this to its own developer tools server only (the `devtools` feature,
++//! which kweb is built without). Here it goes to one function that the embedder sets,
++//! and only while the embedder says that someone is looking ([`set_watching`]): nothing
++//! is copied otherwise.
++//!
++//! Told of: what `http_network_fetch` does, and an answer that the HTTP cache gave
++//! (with or without asking the server whether it still holds). What is not asked of
++//! the network at all (`data:`, `blob:`, `file:`) is not told of.
++
++use std::sync::OnceLock;
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++
++use http::HeaderMap;
++use net_traits::request::{Referrer, Request};
++use net_traits::response::Response;
++use net_traits::{ResourceFetchTiming, ResourceFetchTimingContainer};
++use servo_base::id::WebViewId;
++use servo_url::ServoUrl;
++
++/// No more of an answer's content than this is kept for the tools.
++pub const MOST_KEPT: usize = 4 * 1024 * 1024;
++
++/// When the steps of a request were, in milliseconds from its start. `None`: not known.
++///
++/// Known are when the request was sent, when the head of the answer came (taken here)
++/// and when the answer ended. Looking up the name and connecting happen inside the
++/// HTTP client and are not timed by Servo (what its timings have for them are the
++/// moments before the request is handed over), so those stay `None`.
++#[derive(Clone, Debug, Default)]
++pub struct Times {
++    pub name_lookup: Option<f64>,
++    pub connect_start: Option<f64>,
++    pub secure_start: Option<f64>,
++    pub connect_end: Option<f64>,
++    pub request_sent: Option<f64>,
++    pub answer_start: Option<f64>,
++    pub answer_end: Option<f64>,
++}
++
++/// A request and the head of its answer.
++#[derive(Clone, Debug)]
++pub struct Answered {
++    pub id: u64,
++    pub webview: Option<WebViewId>,
++    pub url: String,
++    pub method: String,
++    pub destination: String,
++    pub mode: String,
++    pub referrer: String,
++    pub request_headers: Vec<(String, String)>,
++    pub status: u16,
++    pub status_text: String,
++    pub version: String,
++    pub response_headers: Vec<(String, String)>,
++    pub times: Times,
++}
++
++#[derive(Clone, Debug)]
++pub enum Observed {
++    /// The answer's head has come.
++    Answered(Box<Answered>),
++    /// The answer's content has come: the first [`MOST_KEPT`] bytes of it, decoded
++    /// (not as compressed for the way), and how long it is in all.
++    Finished {
++        id: u64,
++        webview: Option<WebViewId>,
++        content: Vec<u8>,
++        length: usize,
++        times: Times,
++    },
++    /// The HTTP cache gave the answer: its head, and its content as for
++    /// [`Observed::Finished`] (`None` while the cache is still receiving it).
++    /// `validated`: after the server said that it still holds (an exchange with the
++    /// status 304, told before this as any other).
++    Cached {
++        answer: Box<Answered>,
++        content: Option<(Vec<u8>, usize)>,
++        validated: bool,
++    },
++    /// There was no answer, or it broke off. `request`: what was asked, when no
++    /// [`Observed::Answered`] was told for it.
++    Failed {
++        id: u64,
++        webview: Option<WebViewId>,
++        request: Option<Box<Answered>>,
++        error: String,
++    },
++}
++
++type Observer = Box<dyn Fn(Observed) + Send + Sync>;
++static OBSERVER: OnceLock<Observer> = OnceLock::new();
++static WATCHING: AtomicBool = AtomicBool::new(false);
++static NEXT: AtomicU64 = AtomicU64::new(1);
++
++/// The embedder's function, set once. Called on the network's threads.
++pub fn set_observer(observer: Observer) {
++    let _ = OBSERVER.set(observer);
++}
++
++/// Whether anyone is looking.
++pub fn set_watching(watching: bool) {
++    WATCHING.store(watching, Ordering::Relaxed);
++}
++
++fn tell(observed: Observed) {
++    if let Some(observer) = OBSERVER.get() {
++        observer(observed)
++    }
++}
++
++fn watched(request: &Request) -> bool {
++    WATCHING.load(Ordering::Relaxed) && OBSERVER.get().is_some() && request.target_webview_id.is_some()
++}
++
++fn headers(map: &HeaderMap) -> Vec<(String, String)> {
++    map.iter()
++        .map(|(name, value)| (name.as_str().to_owned(), String::from_utf8_lossy(value.as_bytes()).into_owned()))
++        .collect()
++}
++
++/// `answer_start`: when the head of the answer came, as taken here; `Some(None)` to
++/// take it now.
++fn times(timing: &ResourceFetchTiming, answer_start: Option<Option<f64>>) -> Times {
++    use servo_base::cross_process_instant::CrossProcessInstant;
++    let Some(start) = timing.start_time.or(timing.fetch_start) else {
++        return Times::default();
++    };
++    let since = |at: Option<CrossProcessInstant>| at.map(|at| ((at - start).as_seconds_f64() * 1000.0).max(0.0));
++    Times {
++        name_lookup: None,
++        connect_start: None,
++        secure_start: None,
++        connect_end: None,
++        request_sent: since(timing.request_start),
++        answer_start: match answer_start {
++            Some(Some(known)) => Some(known),
++            Some(None) => since(Some(CrossProcessInstant::now())),
++            None => None,
++        },
++        answer_end: since(timing.response_end),
++    }
++}
++
++fn asked(request: &Request, url: &ServoUrl, timing: &ResourceFetchTimingContainer) -> Box<Answered> {
++    Box::new(Answered {
++        id: NEXT.fetch_add(1, Ordering::Relaxed),
++        webview: request.target_webview_id,
++        url: url.as_str().to_owned(),
++        method: request.method.as_str().to_owned(),
++        destination: request.destination.as_str().to_owned(),
++        mode: format!("{:?}", request.mode).split([' ', '{', '(']).next().unwrap_or_default().to_owned(),
++        referrer: match &request.referrer {
++            Referrer::NoReferrer => String::new(),
++            Referrer::Client(url) | Referrer::ReferrerUrl(url) => url.as_str().to_owned(),
++        },
++        request_headers: headers(&request.headers),
++        status: 0,
++        status_text: String::new(),
++        version: String::new(),
++        response_headers: vec![],
++        times: times(&timing.inner(), None),
++    })
++}
++
++/// A request that is told of: its number, its view, and when the head of its answer came.
++pub(crate) type Told = (u64, Option<WebViewId>, Option<f64>);
++
++/// The head of an answer has come. Gives the number under which the rest is told, if
++/// the request is one that is told of.
++pub(crate) fn answered(
++    request: &Request,
++    url: &ServoUrl,
++    response: &Response,
++    version: http::Version,
++    timing: &ResourceFetchTimingContainer,
++) -> Option<Told> {
++    if !watched(request) {
++        return None;
++    }
++    let mut answered = asked(request, url, timing);
++    answered.times = times(&timing.inner(), Some(None));
++    answered.status = response.status.raw_code();
++    answered.status_text = String::from_utf8_lossy(response.status.message()).into_owned();
++    answered.version = format!("{version:?}");
++    answered.response_headers = headers(&response.headers);
++    let told = (answered.id, answered.webview, answered.times.answer_start);
++    tell(Observed::Answered(answered));
++    Some(told)
++}
++
++/// The HTTP cache gave the answer.
++pub(crate) fn cached(
++    request: &Request,
++    response: &Response,
++    validated: bool,
++    timing: &ResourceFetchTimingContainer,
++) {
++    if !watched(request) {
++        return;
++    }
++    let mut answer = asked(request, &request.current_url(), timing);
++    answer.status = response.status.raw_code();
++    answer.status_text = String::from_utf8_lossy(response.status.message()).into_owned();
++    answer.response_headers = headers(&response.headers);
++    let content = match &*response.body.lock() {
++        net_traits::response::ResponseBody::Done(content) => Some(kept(content)),
++        _ => None,
++    };
++    tell(Observed::Cached { answer, content, validated });
++}
++
++/// What of an answer's content is kept, and how long the content is.
++pub(crate) fn kept(content: &[u8]) -> (Vec<u8>, usize) {
++    (content[..content.len().min(MOST_KEPT)].to_vec(), content.len())
++}
++
++pub(crate) fn finished(
++    told: Told,
++    (content, length): (Vec<u8>, usize),
++    timing: &ResourceFetchTimingContainer,
++) {
++    let times = times(&timing.inner(), Some(told.2));
++    tell(Observed::Finished { id: told.0, webview: told.1, content, length, times });
++}
++
++/// The answer broke off.
++pub(crate) fn broke_off(told: Told, error: String) {
++    tell(Observed::Failed { id: told.0, webview: told.1, request: None, error });
++}
++
++/// There was no answer.
++pub(crate) fn unanswered(
++    request: &Request,
++    url: &ServoUrl,
++    timing: &ResourceFetchTimingContainer,
++    error: String,
++) {
++    if !watched(request) {
++        return;
++    }
++    let asked = asked(request, url, timing);
++    tell(Observed::Failed { id: asked.id, webview: asked.webview, request: Some(asked), error });
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/lib.rs b/servo-net/lib.rs
+--- a/servo-net/lib.rs
++++ b/servo-net/lib.rs
+@@ -18,6 +18,7 @@
+ pub mod http_cache;
+ pub mod http_loader;
+ pub mod image_cache;
++pub mod kweb_observer;
+ pub mod local_directory_listing;
+ pub mod protocols;
+ pub mod request_interceptor;

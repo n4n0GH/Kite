@@ -156,6 +156,51 @@ static STARTED: OnceLock<()> = OnceLock::new();
 /// What C++ holds of a view.
 pub struct KwebHandle {
     view: kweb::View,
+    /// What answers held, for the developer tools while they watch the network
+    /// (`kweb_view_watch_network`): by the request's number, with the answer's content
+    /// type. The oldest go when it is more than `NET_KEPT` in all.
+    net: Mutex<NetContents>,
+}
+
+#[derive(Default)]
+struct NetContents {
+    types: HashMap<u64, String>,
+    contents: HashMap<u64, (Vec<u8>, usize)>,
+    order: std::collections::VecDeque<u64>,
+    bytes: usize,
+}
+
+const NET_KEPT: usize = 96 * 1024 * 1024;
+
+impl NetContents {
+    fn keep(&mut self, id: u64, content: Vec<u8>, length: usize) {
+        self.bytes += content.len();
+        self.contents.insert(id, (content, length));
+        self.order.push_back(id);
+        while self.bytes > NET_KEPT {
+            let Some(old) = self.order.pop_front() else { break };
+            if let Some((content, _)) = self.contents.remove(&old) {
+                self.bytes -= content.len();
+            }
+            self.types.remove(&old);
+        }
+    }
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+fn net_times(times: &kweb::NetworkTimes) -> serde_json::Value {
+    json!({"dns": times.name_lookup, "connect": times.connect_start, "tls": times.secure_start, "connected": times.connect_end,
+           "sent": times.request_sent, "answer": times.answer_start, "end": times.answer_end})
+}
+
+fn net_exchange(phase: &str, exchange: &kweb::NetworkExchange) -> serde_json::Value {
+    let pairs = |headers: &[(String, String)]| headers.iter().map(|(name, value)| json!([name, value])).collect::<Vec<_>>();
+    json!({"t": "net", "phase": phase, "id": exchange.id.to_string(), "url": exchange.url, "method": exchange.method, "kind": exchange.destination,
+           "mode": exchange.mode, "referrer": exchange.referrer, "requestHeaders": pairs(&exchange.request_headers), "status": exchange.status,
+           "statusText": exchange.status_text, "version": exchange.version, "responseHeaders": pairs(&exchange.response_headers),
+           "times": net_times(&exchange.times)})
 }
 
 /// Views pages opened by themselves, until the user interface takes or refuses them.
@@ -191,7 +236,7 @@ pub unsafe extern "C" fn kweb_view_new(url: *const c_char, width: u32, height: u
     let view = engine().new_view(width, height, scale, text(url), Some(dark != 0));
     let _ = STARTED.set(());
     watch(&view, notify, ctx);
-    Box::into_raw(Box::new(KwebHandle { view }))
+    Box::into_raw(Box::new(KwebHandle { view, net: Default::default() }))
 }
 
 /// Takes a view a page opened (the token of its "opened" event). Null if it's gone.
@@ -199,7 +244,7 @@ pub unsafe extern "C" fn kweb_view_new(url: *const c_char, width: u32, height: u
 pub unsafe extern "C" fn kweb_view_adopt(token: u64, notify: extern "C" fn(*mut c_void), ctx: *mut c_void) -> *mut KwebHandle {
     let Some(view) = opened().lock().unwrap().remove(&token) else { return std::ptr::null_mut() };
     watch(&view, notify, ctx);
-    Box::into_raw(Box::new(KwebHandle { view }))
+    Box::into_raw(Box::new(KwebHandle { view, net: Default::default() }))
 }
 
 /// Closes a view a page opened without showing it.
@@ -240,6 +285,44 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
             kweb::Event::Console { level, message } => json!({"t": "console", "level": level, "message": message}),
             kweb::Event::Request { url, method, kind, main_frame, blocked } => {
                 json!({"t": "request", "url": url, "method": method, "kind": kind, "main": main_frame, "blocked": blocked})
+            }
+            kweb::Event::Network(kweb::NetworkEvent::Answered(exchange)) => {
+                let content_type = exchange.response_headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+                if let (Ok(mut net), Some((_, content_type))) = (h.net.lock(), content_type) {
+                    net.types.insert(exchange.id, content_type.clone());
+                }
+                net_exchange("answered", &exchange)
+            }
+            kweb::Event::Network(kweb::NetworkEvent::Cached { answer, content, validated }) => {
+                let content_type = answer.response_headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+                let mut said = net_exchange("cached", &answer);
+                said["validated"] = json!(validated);
+                if let Ok(mut net) = h.net.lock() {
+                    if let Some((_, content_type)) = content_type {
+                        net.types.insert(answer.id, content_type.clone());
+                    }
+                    if let Some((content, length)) = content {
+                        said["length"] = json!(length);
+                        said["kept"] = json!(content.len());
+                        net.keep(answer.id, content, length);
+                    }
+                }
+                said
+            }
+            kweb::Event::Network(kweb::NetworkEvent::Finished { id, content, length, times, .. }) => {
+                let kept = content.len();
+                if let Ok(mut net) = h.net.lock() {
+                    net.keep(id, content, length);
+                }
+                json!({"t": "net", "phase": "finished", "id": id.to_string(), "length": length, "kept": kept, "times": net_times(&times)})
+            }
+            kweb::Event::Network(kweb::NetworkEvent::Failed { id, request, error, .. }) => {
+                let mut said = match &request {
+                    Some(exchange) => net_exchange("failed", exchange),
+                    None => json!({"t": "net", "phase": "failed", "id": id.to_string()}),
+                };
+                said["error"] = json!(error);
+                said
             }
             kweb::Event::Message { world, top, url, level, text } => {
                 json!({"t": "message", "world": world, "top": top, "url": url, "level": level, "text": text})
@@ -337,6 +420,54 @@ pub unsafe extern "C" fn kweb_view_set(h: *mut KwebHandle, what: c_int, on: c_in
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_zoom(h: *mut KwebHandle, zoom: f32) {
     (*h).view.set_zoom(zoom)
+}
+
+/// Whether the network's doings for the view are told (events of kind "net"): for the
+/// developer tools, while they are open. Off: what was kept of answers is let go.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_watch_network(h: *mut KwebHandle, on: c_int) {
+    let h = &*h;
+    h.view.watch_network(on != 0);
+    if on == 0 {
+        if let Ok(mut net) = h.net.lock() {
+            net.clear()
+        }
+    }
+}
+
+/// What an answer held, as JSON: `{known, type, length, kept, text}` for what reads as
+/// text (no more than a mebibyte of it), `{…, base64}` for a picture of at most 4 MiB,
+/// and neither for anything else. `known` is false when nothing is kept for the number.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_net_content(h: *mut KwebHandle, id: u64) -> KiteBuf {
+    use base64::Engine as _;
+    const MOST_TEXT: usize = 1024 * 1024;
+    let h = &*h;
+    let said = match h.net.lock() {
+        Ok(net) => match net.contents.get(&id) {
+            Some((content, length)) => {
+                let content_type = net.types.get(&id).cloned().unwrap_or_default();
+                let essence = content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+                let mut said = json!({"known": true, "type": content_type, "length": length, "kept": content.len()});
+                let texty = essence.starts_with("text/") ||
+                    ["json", "javascript", "ecmascript", "xml", "x-www-form-urlencoded", "x-ndjson", "csv", "yaml", "graphql", "wasm-text"]
+                        .iter()
+                        .any(|kind| essence.contains(kind)) ||
+                    (essence.is_empty() && std::str::from_utf8(&content[..content.len().min(4096)]).is_ok());
+                if essence.starts_with("image/") && !essence.contains("svg") {
+                    said["base64"] = json!(base64::engine::general_purpose::STANDARD.encode(content));
+                } else if texty || essence.contains("svg") {
+                    let shown = &content[..content.len().min(MOST_TEXT)];
+                    said["text"] = json!(String::from_utf8_lossy(shown));
+                    said["shown"] = json!(shown.len());
+                }
+                said
+            }
+            None => json!({"known": false}),
+        },
+        Err(_) => json!({"known": false}),
+    };
+    KiteBuf::from_vec(serde_json::to_vec(&said).unwrap_or_default())
 }
 
 /// What became of a context menu: 0 closed (or done by Kite), 1 cut, 2 copy, 3 paste, 4 select all.

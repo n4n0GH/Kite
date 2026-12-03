@@ -1,7 +1,98 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/painter.rs b/servo-paint/painter.rs
 --- a/servo-paint/painter.rs
 +++ b/servo-paint/painter.rs
-@@ -880,6 +880,17 @@
+@@ -135,6 +135,11 @@
+ 
+     /// A counter used to generate new property binding keys for [`WebView`]s.
+     property_binding_key_counter: Cell<u64>,
++
++    /// (kweb) Whether the root display list that the renderer has gives it the
++    /// transforms of the views as values that may change (while a view is zoomed by
++    /// pinching), not as fixed ones: see [`Self::any_pinch_zoom`].
++    root_transforms_may_change: Cell<bool>,
+ }
+ 
+ impl Drop for Painter {
+@@ -298,6 +303,7 @@
+                 (*timer_refresh_driver).clone(),
+             ),
+             property_binding_key_counter: Default::default(),
++            root_transforms_may_change: Cell::new(false),
+         };
+         painter.assert_gl_framebuffer_complete();
+         painter.clear_background();
+@@ -311,6 +317,26 @@
+         PropertyBindingKey::<T>::new(value)
+     }
+ 
++    /// (kweb) Whether a view that is shown is zoomed by pinching.
++    ///
++    /// The transform of a view, from the page's pixels to the screen's, is the
++    /// screen's scale and the page zoom, and the pinch zoom on top. Servo gave it to
++    /// the renderer always as a value that may change, so that pinching need not send
++    /// the display list again. The renderer takes such a transform for none when it
++    /// puts things on whole pixels: with a screen scaled by one and a quarter, every
++    /// box was put on whole pixels of the page and then moved to the next pixel of
++    /// the screen, a clip with round corners was not moved, and a round picture lost
++    /// a sliver to a straight edge at its side (Reddit's avatars at their left and
++    /// top). Unless a view is being pinched the transform is given as the fixed
++    /// thing it is, and the renderer puts everything on the screen's pixels in one
++    /// step.
++    fn any_pinch_zoom(&self) -> bool {
++        self.webview_renderers.values().any(|webview_renderer| {
++            !webview_renderer.hidden() &&
++                webview_renderer.pinch_zoom().transform() != euclid::Transform2D::identity()
++        })
++    }
++
+     pub(crate) fn perform_updates(&mut self) {
+         let mut need_zoom = false;
+         let scroll_offset_updates: Vec<_> = self
+@@ -687,6 +713,8 @@
+ 
+         let root_clip_id = builder.define_clip_rect(root_reference_frame, viewport_rect);
+         let clip_chain_id = builder.define_clip_chain(None, [root_clip_id]);
++        let may_change = self.any_pinch_zoom();
++        self.root_transforms_may_change.set(may_change);
+         for webview_renderer in self.webview_renderers.values() {
+             if webview_renderer.hidden() {
+                 continue;
+@@ -696,10 +724,15 @@
+             };
+ 
+             let transform = webview_renderer.root_transform();
+-            let property_binding = PropertyBinding::Binding(
+-                webview_renderer.pinch_zoom_property_binding_key(),
+-                transform,
+-            );
++            // (kweb: see `any_pinch_zoom`.)
++            let property_binding = if may_change {
++                PropertyBinding::Binding(
++                    webview_renderer.pinch_zoom_property_binding_key(),
++                    transform,
++                )
++            } else {
++                PropertyBinding::Value(transform)
++            };
+ 
+             let webview_reference_frame = builder.push_reference_frame(
+                 LayoutPoint::zero(),
+@@ -790,7 +823,13 @@
+ 
+         let mut transaction = Transaction::new();
+         if dynamic_properties_updated {
+-            self.add_dynamic_properties_to_transaction(&mut transaction);
++            // (kweb) A pinch that begins or has come back to no zoom at all: the root
++            // display list is sent with the other kind of transform.
++            if self.any_pinch_zoom() != self.root_transforms_may_change.get() {
++                self.send_root_pipeline_display_list_in_transaction(&mut transaction);
++            } else {
++                self.add_dynamic_properties_to_transaction(&mut transaction);
++            }
+         }
+ 
+         for update in scroll_offset_updates {
+@@ -880,6 +919,17 @@
          self.send_root_pipeline_display_list();
      }
  
@@ -19,7 +110,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      pub(crate) fn set_throttled(
          &mut self,
          webview_id: WebViewId,
-@@ -1172,6 +1183,13 @@
+@@ -1172,6 +1222,13 @@
                      self.frame_delayer.delete_image(key);
                      self.animation_image_cache.remove(&key);
                  },
@@ -33,7 +124,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
                  ImageUpdate::UpdateImage(key, desc, data, epoch) => {
                      if let Some(epoch) = epoch {
                          self.frame_delayer.update_image(key, epoch);
-@@ -1255,8 +1273,17 @@
+@@ -1255,8 +1312,17 @@
  
          let mut transaction = Transaction::new();
  

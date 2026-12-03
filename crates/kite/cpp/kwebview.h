@@ -79,6 +79,11 @@ public:
     Q_INVOKABLE void cut();
     Q_INVOKABLE void paste();
     Q_INVOKABLE void exitFullScreen();
+    // For the developer tools, while they are open: what the network does for this
+    // view is told (networkEvent), and what an answer held can be asked for by the
+    // request's number: {known, type, length, kept, text | base64}.
+    Q_INVOKABLE void watchNetwork(bool watch);
+    Q_INVOKABLE QVariantMap networkContent(const QString &id);
     // As WebEngineView's: (code), (code, callback), (code, world, callback). World 0 is
     // the page's own; any other is a world apart, of this page (see kweb::UserScript).
     Q_INVOKABLE void runJavaScript(const QString &code, const QJSValue &a = QJSValue(), const QJSValue &b = QJSValue());
@@ -135,6 +140,9 @@ Q_SIGNALS:
     // `blocked`: the content blocker refused it. (kweb says no more of a request: not
     // how it ended.)
     void requestStarted(const QString &url, const QString &method, const QString &kind, bool main, bool blocked);
+    // What the network says of a request while it is watched (watchNetwork):
+    // {phase: "answered" | "finished" | "failed", id, …}.
+    void networkEvent(const QVariantMap &event);
     // A script in one of the page's worlds (not world 0) wrote to its console, or said
     // something with __kwebPost(level, text). The page can neither see nor forge these.
     // `top`: from the page itself, not a frame; `url`: the document it ran in.
@@ -189,6 +197,7 @@ private:
     // What of the wheel's notches the page has not been moved by yet (in its own
     // pixels), where the pointer was, and what hands it over bit by bit.
     bool m_smoothScrolling = true;
+    bool m_watchNetwork = false;
     QPointF m_wheelLeft;
     QPointF m_wheelAt;
     QTimer m_wheelTimer;

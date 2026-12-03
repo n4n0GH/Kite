@@ -5,13 +5,16 @@ import org.kde.kirigami as Kirigami
 import org.kde.kite
 
 // The network list of kweb's developer tools (KwebDevTools.qml): what the page asks
-// the network for.
+// the network for, when, and what came back.
 //
 // kweb says of a request that it starts (KwebView.requestStarted: address, method,
-// what it is for, whether the content blocker refused it) and nothing of how it ends.
-// How long it took is read from the page's own timings (performance entries), where
-// the engine keeps them; the answer's status, headers and body are not known here.
-// Requests from before the tools were opened are listed from those timings alone.
+// what it is for, whether the content blocker refused it). While the tools are open
+// the engine's network code also says what was sent and what came back
+// (KwebView.watchNetwork, networkEvent): the headers both ways, the status, when each
+// step was, and it keeps the answer's content to be asked for (networkContent). That
+// is so for what goes out over the network: an answer from the HTTP cache, and what
+// was asked before the tools were opened, is known only by the page's own timings
+// (performance entries), as far as the engine keeps them.
 FocusScope {
     id: net
 
@@ -23,16 +26,41 @@ FocusScope {
     // Requests stay when the tab goes to another page.
     property bool preserve: false
     property string filter: ""
-    // Which kinds are listed: "" all, or a group of `groupOf`, or "blocked".
-    property string group: ""
+    // Which kinds are listed (groups of `groupOf`, "blocked", "inpage"): none chosen
+    // is all of them but what is in the page itself.
+    property var groups: []
+    function toggleGroup(g) {
+        if (g === "") { groups = []; return }
+        const next = groups.slice(), at = next.indexOf(g)
+        if (at < 0) next.push(g); else next.splice(at, 1)
+        groups = next
+    }
     // Counts the documents the list has seen: timings are the latest one's.
     property int doc: 0
     property int serial: 0
     property int selected: -1
+    // Counts up when something of the chosen request changes (a list model's row
+    // says nothing by itself).
+    property int rev: 0
     property int blockedCount: 0
     property int inPageCount: 0
     property real lastStarted: 0
     property real navStarted: 0
+    // The timeline: how far it reaches (milliseconds from the page's start), and when
+    // the page's DOM was ready and the page loaded, where the page says so.
+    property real spanEnd: 0
+    property real dclAt: 0
+    property real loadAt: 0
+    // Which part of the chosen request is shown: 0 headers, 1 preview, 2 response,
+    // 3 initiator, 4 timing. And what its answer held, once asked for.
+    property int tab: 0
+    property var content: null
+    property string contentFor: ""
+
+    // The engine's network code tells of this view's requests while the tools are there.
+    readonly property var page: dev.page
+    onPageChanged: if (page) page.watchNetwork(true)
+    Component.onDestruction: if (page) page.watchNetwork(false)
 
     // dur: milliseconds, -1 while not known. done: the page's timings have it.
     // early: from before the tools were open (its method isn't known). timing: JSON
@@ -59,30 +87,114 @@ FocusScope {
                 report: "report"}[kind] || kind
     }
     function passes(r) {
-        if (inPage(r.url) !== (group === "inpage")) return false
-        if (group === "blocked" ? !r.blocked : group !== "" && group !== "inpage" && groupOf(r.kind) !== group) return false
+        const own = inPage(r.url)
+        if (groups.length === 0) { if (own) return false }
+        else if (!(own ? groups.includes("inpage") : (r.blocked && groups.includes("blocked")) || groups.includes(groupOf(r.kind)))) return false
         return filter === "" || r.url.toLowerCase().includes(filter.toLowerCase())
     }
     function refilter() { for (let i = 0; i < reqs.count; i++) { const hit = passes(reqs.get(i)); if (reqs.get(i).hit !== hit) reqs.setProperty(i, "hit", hit) } }
     onFilterChanged: refilter()
-    onGroupChanged: refilter()
+    onGroupsChanged: refilter()
+    function put(i, values) {
+        for (const role in values) reqs.setProperty(i, role, values[role])
+        const r = reqs.get(i)
+        if (r.doc === doc) spanEnd = Math.max(spanEnd, r.at + Math.max(r.dur, 0))
+        if (i === selected) rev++
+    }
     function add(more) {
         const r = Object.assign({n: ++serial, url: "", method: "", kind: "", main: false, blocked: false, doc: doc, at: 0, dur: -1, size: 0, body: 0, status: 0,
-                                 proto: "", early: false, done: false, timing: "", hit: true}, more)
+                                 proto: "", early: false, done: false, timing: "", hit: true, nid: "", statusText: "", version: "", mode: "", referrer: "",
+                                 reqHeaders: "", resHeaders: "", error: "", fin: false, length: -1, kept: 0, etimes: "", cnid: "", cached: false}, more)
         r.hit = passes(r)
         const atEnd = view.atYEnd
         reqs.append(r)
+        spanEnd = Math.max(spanEnd, r.at + Math.max(r.dur, 0))
         if (r.blocked) blockedCount++
         else if (inPage(r.url)) inPageCount++
         else if (!r.done) waiting = true
-        if (reqs.count > 5000) { reqs.remove(0, 500); selected = -1 }
+        if (reqs.count > 5000) { reqs.remove(0, 500); selected = selected >= 500 ? selected - 500 : -1 }
         if (atEnd) Qt.callLater(view.positionViewAtEnd)
+        return reqs.count - 1
     }
     function clear() {
         reqs.clear()
         selected = -1
         blockedCount = 0
         inPageCount = 0
+        spanEnd = 0
+        dclAt = 0
+        loadAt = 0
+    }
+    // The row the engine's report is of: by its number once it has one, before that
+    // the oldest request for the address that has none yet (of the latest few hundred).
+    function rowOfNid(nid) {
+        for (let i = reqs.count - 1; i >= 0; i--) if (reqs.get(i).nid === nid) return i
+        return -1
+    }
+    function rowAwaiting(e) {
+        const u = e.url.split("#")[0]
+        for (let i = Math.max(0, reqs.count - 400); i < reqs.count; i++) {
+            const r = reqs.get(i)
+            if (r.nid === "" && !r.blocked && !r.early && r.method === e.method && r.url.split("#")[0] === u) return i
+        }
+        return -1
+    }
+    // The latest request for an address that the server answered with "not modified".
+    function rowNotModified(e) {
+        const u = e.url.split("#")[0]
+        for (let i = reqs.count - 1; i >= Math.max(0, reqs.count - 400); i--) {
+            const r = reqs.get(i)
+            if (r.status === 304 && r.cnid === "" && r.url.split("#")[0] === u) return i
+        }
+        return -1
+    }
+    function reported(e) {
+        const t = e.times || {}
+        if (e.phase === "cached") {
+            // The HTTP cache gave the answer. After the server said "not modified":
+            // what the page got is the cache's copy, shown with that exchange.
+            const kept = e.length !== undefined ? {cnid: e.id, length: e.length, kept: e.kept} : {}
+            let i = e.validated ? rowNotModified(e) : -1
+            if (i >= 0) { put(i, Object.assign({cached: true, fin: true}, kept)); if (i === selected) loadContent(); return }
+            i = rowAwaiting(e)
+            if (i < 0) {
+                const now = Date.now()
+                if (navStarted === 0) navStarted = now
+                i = add({url: e.url, method: e.method, kind: e.kind, at: Math.max(0, now - navStarted)})
+            }
+            const r = reqs.get(i)
+            put(i, Object.assign({nid: e.id, cached: true, fin: true, status: e.status, statusText: e.statusText || "", mode: e.mode || "", referrer: e.referrer || "",
+                                  reqHeaders: JSON.stringify(e.requestHeaders || []), resHeaders: JSON.stringify(e.responseHeaders || [])},
+                                 r.body <= 0 && e.length !== undefined ? {body: e.length} : {}, kept))
+            if (i === selected) loadContent()
+            return
+        }
+        if (e.phase === "finished") {
+            const i = rowOfNid(e.id)
+            if (i < 0) return
+            const r = reqs.get(i), more = {fin: true, length: e.length, kept: e.kept, etimes: JSON.stringify(t)}
+            // (A "not modified" has no content of its own: the cache's copy comes apart.)
+            if (r.status !== 304 || e.length > 0) more.cnid = e.id
+            if (t.end !== null && t.end !== undefined) more.dur = t.end
+            if (r.body <= 0) more.body = e.length
+            put(i, more)
+            if (i === selected) loadContent()
+            return
+        }
+        let i = e.url !== undefined ? rowAwaiting(e) : rowOfNid(e.id)
+        if (i < 0 && e.url === undefined) return
+        if (i < 0) {
+            const now = Date.now()
+            if (navStarted === 0) navStarted = now
+            i = add({url: e.url, method: e.method, kind: e.kind, at: Math.max(0, now - navStarted - (t.answer || 0))})
+        }
+        const more = {}
+        if (e.url !== undefined) Object.assign(more, {nid: e.id, mode: e.mode || "", referrer: e.referrer || "", version: e.version || "",
+                                                    reqHeaders: JSON.stringify(e.requestHeaders || []), resHeaders: JSON.stringify(e.responseHeaders || []),
+                                                    etimes: JSON.stringify(t)})
+        if (e.status > 0) { more.status = e.status; more.statusText = e.statusText || "" }
+        if (e.phase === "failed") { more.error = e.error || "failed"; more.fin = true }
+        put(i, more)
     }
 
     Connections {
@@ -100,6 +212,7 @@ FocusScope {
             net.lastStarted = now
             net.add({url: url, method: method, kind: kind, main: main, blocked: blocked, at: now - net.navStarted})
         }
+        function onNetworkEvent(event) { net.reported(event) }
         function onLoadFinished(u) { settle.restart() }
     }
     // The page's timings are asked for while the list is looked at and requests are
@@ -114,10 +227,11 @@ FocusScope {
     // Requests of this page are without a timing still, and may yet get one.
     property bool waiting: false
     onShownChanged: if (shown) readTimings()
-    Component.onCompleted: readTimings()
+    Component.onCompleted: { if (page) page.watchNetwork(true); readTimings() }
     function readTimings() {
         dev.call("perf", [], p => {
             if (!p) return
+            if (p.nav) { dclAt = p.nav.dcl || 0; loadAt = p.nav.load || 0 }
             // The tools were opened on a page that had loaded: its requests as the
             // timings have them.
             if (reqs.count === 0 && serial === 0) {
@@ -140,7 +254,9 @@ FocusScope {
                 if (r.done) continue
                 if (!e) { left++; continue }
                 const t = timed(e)
-                for (const role in t) reqs.setProperty(i, role, t[role])
+                // (What the engine's network code said itself is the better word.)
+                if (r.nid !== "") { delete t.at; if (r.dur >= 0) delete t.dur; if (r.status > 0) delete t.status }
+                put(i, t)
             }
             // (A request that gets no timing isn't waited for without end.)
             waiting = left > 0 && Date.now() - lastStarted < 20000
@@ -157,7 +273,7 @@ FocusScope {
     }
     function ms(v) { return v < 0 ? "–" : v < 1000 ? Math.round(v) + " ms" : (v / 1000).toFixed(2) + " s" }
     function bytes(v) { return v <= 0 ? "–" : v < 1024 ? v + " B" : v < 1048576 ? (v / 1024).toFixed(1) + " kB" : (v / 1048576).toFixed(1) + " MB" }
-    function stateOf(r) { return r.blocked ? "blocked" : r.status > 0 ? String(r.status) : r.done ? "done" : "…" }
+    function stateOf(r) { return r.blocked ? "blocked" : r.error !== "" ? "failed" : r.status > 0 ? r.status + (r.cached && r.status !== 304 ? " cache" : "") : r.done || r.fin ? "done" : "…" }
     function hostOf(url) {
         const m = url.match(/^[a-z][a-z0-9+.-]*:\/\/([^\/?#]*)/i)
         return m ? m[1] : ""
@@ -169,41 +285,246 @@ FocusScope {
         const last = m[1].split("/").filter(s => s !== "").pop()
         return (last || "/") + (m[2] ? (m[2].length > 30 ? m[2].substring(0, 30) + "…" : m[2]) : "")
     }
-    // What is said of the chosen request, as lines of name and value.
-    readonly property var details: {
-        if (selected < 0 || selected >= reqs.count) return []
-        const r = reqs.get(selected), out = []
-        out.push(["Address", r.url])
-        out.push(["Method", r.early ? "not known (asked before the tools were open)" : r.method])
-        out.push(["For", kindName(r.kind) + (r.main ? " (the page itself)" : "")])
-        out.push(["State", r.blocked ? "refused by the content blocker" : r.status > 0 ? "answered with " + r.status : r.done ? "done" : "not known yet"])
-        if (r.done || !r.early) out.push(["Started", ms(r.at) + " after the page"])
-        if (r.dur >= 0) out.push(["Took", ms(r.dur)])
-        let t = null
-        try { t = r.timing ? JSON.parse(r.timing) : null } catch (e) {}
-        if (t) {
-            if (t.dns > 0) out.push(["Looking up the name", ms(t.dns)])
-            if (t.con > 0) out.push(["Connecting", ms(t.con) + (t.tls > 0 ? " (of it " + ms(t.tls) + " TLS)" : "")])
-            if (t.rs > 0 && t.req > 0 && t.rs >= t.req) out.push(["Waiting for the answer", ms(t.rs - t.req)])
-            if (t.re > 0 && t.rs > 0 && t.re >= t.rs) out.push(["Receiving", ms(t.re - t.rs)])
+    // ---- the chosen request ----
+    readonly property var chosen: { const _ = rev; return selected >= 0 && selected < reqs.count ? reqs.get(selected) : null }
+    onSelectedChanged: { rev++; content = null; contentFor = ""; loadContent() }
+    onTabChanged: loadContent()
+    // What the answer held is asked for when the preview or the response is looked at.
+    function loadContent() {
+        const r = selected >= 0 && selected < reqs.count ? reqs.get(selected) : null
+        if (!r || (tab !== 1 && tab !== 2) || r.cnid === "" || !page || contentFor === r.cnid) return
+        contentFor = r.cnid
+        content = page.networkContent(r.cnid)
+    }
+    function parsed(text, otherwise) { try { return text ? JSON.parse(text) : otherwise } catch (e) { return otherwise } }
+    function headerOf(r, name) {
+        for (const h of parsed(r.resHeaders, [])) if (h[0].toLowerCase() === name) return h[1]
+        return ""
+    }
+    // The steps of a request, each from when to when (milliseconds from its start):
+    // by the engine's network code where it told, else by the page's timing.
+    readonly property var stepColors: ({queued: "#9e9e9e", dns: "#009688", connect: "#ff9800", tls: "#9c27b0", waiting: "#4caf50", receiving: "#2196f3", whole: "#78909c"})
+    function stepsOf(r) {
+        const out = [], known = v => v !== null && v !== undefined
+        const step = (key, name, from, to) => { if (known(from) && known(to) && to >= from) out.push({key: key, name: name, from: from, to: to}) }
+        const t = parsed(r.etimes, null)
+        if (t && (known(t.end) || known(t.answer))) {
+            // (The engine times when the request was sent, when the answer's head came
+            // and when it ended. Looking up the name and connecting are inside
+            // "waiting": the HTTP client does not say how long they took.)
+            const sent = known(t.sent) ? t.sent : 0
+            if (sent > 0.5) step("queued", "Queued", 0, sent)
+            step("waiting", "Waiting for the answer", sent, t.answer)
+            step("receiving", "Receiving", t.answer, t.end)
+            if (out.length === 0) step("whole", "All of it", 0, t.end)
+            return out
         }
-        if (r.size > 0) out.push(["Over the network", bytes(r.size)])
-        if (r.body > 0) out.push(["Content", bytes(r.body)])
-        if (r.proto !== "") out.push(["Protocol", r.proto])
-        const q = r.url.split("#")[0].split("?")[1]
-        if (q) for (const part of q.split("&")) {
-            if (part === "") continue
-            const at = part.indexOf("=")
-            let name = at < 0 ? part : part.substring(0, at), value = at < 0 ? "" : part.substring(at + 1)
-            try { name = decodeURIComponent(name.replace(/\+/g, " ")); value = decodeURIComponent(value.replace(/\+/g, " ")) } catch (e) {}
-            out.push(["?" + name, value])
+        const e = parsed(r.timing, null)
+        if (e && r.dur >= 0) {
+            const s0 = e.s || 0
+            if (e.req > s0 && e.re >= e.req) {
+                step("queued", "Queued, connecting", 0, e.req - s0)
+                step("waiting", "Waiting for the answer", e.req - s0, e.rs - s0)
+                step("receiving", "Receiving", e.rs - s0, e.re - s0)
+            }
         }
+        if (out.length === 0 && r.dur >= 0) step("whole", "All of it", 0, r.dur)
         return out
     }
+    // The headers part: lines of name and value under headings.
+    readonly property var headerLines: {
+        const r = chosen, out = []
+        if (!r) return out
+        out.push({h: "General"})
+        out.push({n: "Address", v: r.url})
+        out.push({n: "Method", v: r.early ? "not known (asked before the tools were open)" : r.method})
+        out.push({n: "Status", v: r.blocked ? "refused by the content blocker" : r.error !== "" ? "failed: " + r.error
+                                 : r.status > 0 ? r.status + (r.statusText ? " " + r.statusText : "") + (r.cached ? r.status === 304 ? " (the page used the cache's copy)" : " (from the cache, nothing was asked of the server)" : "")
+                                 : r.done || r.fin ? "done" : "not known yet"})
+        if (r.version !== "" || r.proto !== "") out.push({n: "Protocol", v: r.version || r.proto})
+        if (r.referrer !== "") out.push({n: "Referrer", v: r.referrer})
+        out.push({n: "For", v: kindName(r.kind) + (r.main ? " (the page itself)" : "")})
+        if (r.size > 0) out.push({n: "Over the network", v: bytes(r.size)})
+        if (r.length >= 0) out.push({n: "Content", v: bytes(r.length)})
+        else if (r.body > 0) out.push({n: "Content", v: bytes(r.body)})
+        const res = parsed(r.resHeaders, []), req = parsed(r.reqHeaders, [])
+        if (res.length) { out.push({h: "Response headers (" + res.length + ")"}); for (const h of res) out.push({n: h[0], v: h[1]}) }
+        if (req.length) { out.push({h: "Request headers (" + req.length + ")"}); for (const h of req) out.push({n: h[0], v: h[1]}) }
+        const q = r.url.split("#")[0].split("?")[1]
+        if (q) {
+            out.push({h: "Query"})
+            for (const part of q.split("&")) {
+                if (part === "") continue
+                const at = part.indexOf("=")
+                let name = at < 0 ? part : part.substring(0, at), value = at < 0 ? "" : part.substring(at + 1)
+                try { name = decodeURIComponent(name.replace(/\+/g, " ")); value = decodeURIComponent(value.replace(/\+/g, " ")) } catch (e) {}
+                out.push({n: name, v: value})
+            }
+        }
+        if (r.nid === "" && !r.blocked) out.push({note: r.early ? "Asked before the tools were open: the headers were not kept. Reload the page to see them."
+                                                               : inPage(r.url) ? "In the page itself: nothing was asked of the network."
+                                                               : r.done ? "The engine's network code said nothing of this one: answered from the cache, most likely." : "No answer yet."})
+        return out
+    }
+    readonly property var initiatorLines: {
+        const r = chosen, out = []
+        if (!r) return out
+        const e = parsed(r.timing, null)
+        const by = e ? ({script: "a script element", link: "a link element", css: "a style sheet", img: "an img element", image: "an image in SVG", iframe: "a frame",
+                         frame: "a frame", fetch: "fetch() in a script", xmlhttprequest: "XMLHttpRequest in a script", navigation: "going to the page",
+                         audio: "an audio element", video: "a video element", beacon: "sendBeacon() in a script", other: "something else"}[e.it] || e.it) : ""
+        out.push({n: "Asked for as", v: kindName(r.kind) + (r.main ? " (the page itself)" : "")})
+        if (by) out.push({n: "By", v: by})
+        if (r.referrer !== "") out.push({n: "From", v: r.referrer})
+        if (r.mode !== "") out.push({n: "Mode", v: ({SameOrigin: "same-origin", CorsMode: "cors", NoCors: "no-cors", Navigate: "navigate", WebSocket: "websocket"})[r.mode] || r.mode})
+        if (!r.early) out.push({n: "Method", v: r.method})
+        out.push({note: "kweb does not keep which line of a script asked: there is no call stack here." + (r.referrer !== "" ? " \"From\" is the document or the style sheet the request came out of." : "")})
+        return out
+    }
+    function niceStep(span) {
+        if (!(span > 0)) return 100
+        const rough = span / 4, power = Math.pow(10, Math.floor(Math.log(rough) / Math.LN10))
+        for (const m of [1, 2, 5, 10]) if (m * power >= rough) return m * power
+        return 10 * power
+    }
+    readonly property real span: Math.max(spanEnd, loadAt, 100) * 1.04
     readonly property real methodWidth: Kirigami.Units.gridUnit * 3.2
     readonly property real kindWidth: Kirigami.Units.gridUnit * 3.6
-    readonly property real stateWidth: Kirigami.Units.gridUnit * 3.6
-    readonly property real timeWidth: Kirigami.Units.gridUnit * 4
+    readonly property real stateWidth: Kirigami.Units.gridUnit * 4.2
+    readonly property real timeWidth: Kirigami.Units.gridUnit * 3.6
+    // What of the columns there is room for: the name always.
+    readonly property real listWidth: view.width
+    readonly property bool showState: listWidth > Kirigami.Units.gridUnit * 9
+    readonly property bool showTime: listWidth > Kirigami.Units.gridUnit * 13
+    readonly property bool showLine: listWidth > Kirigami.Units.gridUnit * 20
+    readonly property bool showKind: listWidth > Kirigami.Units.gridUnit * 30
+    readonly property bool showMethod: listWidth > Kirigami.Units.gridUnit * 34
+    readonly property real lineWidth: showLine ? Math.max(Kirigami.Units.gridUnit * 6, listWidth * 0.3) : 0
+
+    // A cell of the timeline: the bar of a request's steps, and the page's two moments.
+    component Bars: Item {
+        id: bars
+        property var steps: []
+        property real startAt: 0
+        property bool pending: false
+        property bool marks: true
+        clip: true
+        Repeater {
+            model: bars.steps
+            delegate: Rectangle {
+                required property var modelData
+                x: (bars.startAt + modelData.from) / net.span * bars.width
+                width: Math.max(modelData.key === "queued" ? 1 : 2, (modelData.to - modelData.from) / net.span * bars.width)
+                y: modelData.key === "queued" ? bars.height / 2 - 1 : 3
+                height: modelData.key === "queued" ? 2 : bars.height - 6
+                radius: modelData.key === "queued" ? 0 : 1
+                color: net.stepColors[modelData.key]
+            }
+        }
+        Rectangle {
+            visible: bars.pending
+            x: bars.startAt / net.span * bars.width
+            y: bars.height / 2 - 1; width: 6; height: 2
+            color: Kirigami.Theme.disabledTextColor
+        }
+        Rectangle { visible: bars.marks && net.dclAt > 0; x: net.dclAt / net.span * bars.width; width: 1; height: bars.height; color: "#2196f3"; opacity: 0.6 }
+        Rectangle { visible: bars.marks && net.loadAt > 0; x: net.loadAt / net.span * bars.width; width: 1; height: bars.height; color: "#f44336"; opacity: 0.6 }
+    }
+    // Lines of name and value, with headings and notes between: the headers and the
+    // initiator parts.
+    component Lines: ListView {
+        id: lines
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+        delegate: Item {
+            id: line
+            required property var modelData
+            readonly property bool heading: modelData.h !== undefined
+            readonly property bool note: modelData.note !== undefined
+            width: lines.width
+            height: (heading ? head.implicitHeight + Kirigami.Units.smallSpacing * 2 : note ? said.implicitHeight + Kirigami.Units.smallSpacing * 2 : value.implicitHeight + 4)
+            QQC2.Label {
+                id: head
+                visible: line.heading
+                x: Kirigami.Units.smallSpacing
+                y: Kirigami.Units.smallSpacing
+                width: parent.width - x * 2
+                elide: Text.ElideRight
+                font.bold: true
+                text: line.heading ? line.modelData.h : ""
+            }
+            QQC2.Label {
+                id: said
+                visible: line.note
+                x: Kirigami.Units.smallSpacing
+                y: Kirigami.Units.smallSpacing
+                width: parent.width - x * 2 - Kirigami.Units.gridUnit
+                wrapMode: Text.Wrap
+                font: Kirigami.Theme.smallFont
+                opacity: 0.7
+                text: line.note ? line.modelData.note : ""
+            }
+            Text {
+                id: name
+                visible: !line.heading && !line.note
+                x: Kirigami.Units.largeSpacing
+                y: 2
+                width: Math.min(Kirigami.Units.gridUnit * 9, parent.width * 0.38)
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                color: net.dev.nameColor
+                text: line.modelData.n || ""
+            }
+            TextEdit {
+                id: value
+                visible: name.visible
+                x: name.x + name.width + Kirigami.Units.smallSpacing
+                y: 2
+                width: parent.width - x - Kirigami.Units.gridUnit
+                readOnly: true
+                selectByMouse: true
+                wrapMode: TextEdit.WrapAnywhere
+                textFormat: TextEdit.PlainText
+                font.family: net.dev.mono
+                color: Kirigami.Theme.textColor
+                selectedTextColor: Kirigami.Theme.highlightedTextColor
+                selectionColor: Kirigami.Theme.highlightColor
+                text: line.modelData.v !== undefined ? line.modelData.v : ""
+            }
+        }
+    }
+    // Text of an answer, to read and to copy.
+    component Source: QQC2.ScrollView {
+        id: source
+        property string text: ""
+        QQC2.TextArea {
+            readOnly: true
+            selectByMouse: true
+            wrapMode: TextEdit.NoWrap
+            textFormat: TextEdit.PlainText
+            font.family: net.dev.mono
+            background: null
+            text: source.text
+        }
+    }
+    readonly property int mostShown: 300000
+    function shownText(text) { return text.length > mostShown ? text.substring(0, mostShown) : text }
+    readonly property string contentNote: {
+        const c = content, r = chosen
+        if (!r) return ""
+        if (r.blocked) return "Refused by the content blocker: nothing came back."
+        if (r.error !== "") return "The request failed: " + r.error
+        if (r.nid === "") return r.early ? "Asked before the tools were open: what came back was not kept. Reload the page to see it."
+                                 : inPage(r.url) ? "In the page itself: nothing was asked of the network."
+                                 : "The engine's network code said nothing of this one (answered from the cache, most likely): what came back is not kept here."
+        if (!r.fin) return "The answer is still coming."
+        if (r.cnid === "") return r.status === 304 ? "Not modified: the server sent nothing again, and the page used the copy it had, which the cache did not hand over."
+                                                    : "The cache gave the answer while it was still receiving it: its content was not handed over."
+        if (!c || !c.known) return "What came back is no longer kept (the tools keep the latest answers, up to 96 MiB)."
+        if (c.length === 0) return "The answer has no content."
+        return ""
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -228,216 +549,388 @@ FocusScope {
                 placeholderText: "Filter addresses…"
                 onTextChanged: net.filter = text.trim()
             }
-            QQC2.ComboBox {
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 8
-                textRole: "text"
-                model: [{text: "All", group: ""}, {text: "Pages, frames", group: "doc"}, {text: "Style sheets", group: "css"}, {text: "Scripts", group: "js"},
-                        {text: "Images", group: "img"}, {text: "Fonts", group: "font"}, {text: "Fetch, XHR", group: "fetch"}, {text: "Media", group: "media"},
-                        {text: "Other", group: "other"}, {text: "Blocked", group: "blocked"}, {text: "In the page (data:)", group: "inpage"}]
-                onActivated: index => net.group = model[index].group
-            }
             QQC2.CheckBox {
                 text: "Keep on navigation"
                 checked: net.preserve
                 onToggled: net.preserve = checked
             }
         }
-        Kirigami.Separator { Layout.fillWidth: true }
-        // The columns' names.
-        Item {
+        // Which kinds are listed: any number of them.
+        Flow {
             Layout.fillWidth: true
-            Layout.preferredHeight: heads.implicitHeight + Kirigami.Units.smallSpacing
-            RowLayout {
-                id: heads
-                anchors.verticalCenter: parent.verticalCenter
-                x: Kirigami.Units.smallSpacing
-                width: parent.width - x * 2 - Kirigami.Units.gridUnit
-                spacing: Kirigami.Units.smallSpacing
-                QQC2.Label { Layout.fillWidth: true; text: "Name"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
-                QQC2.Label { Layout.preferredWidth: net.methodWidth; text: "Method"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
-                QQC2.Label { Layout.preferredWidth: net.kindWidth; text: "For"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
-                QQC2.Label { Layout.preferredWidth: net.stateWidth; text: "State"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
-                QQC2.Label { Layout.preferredWidth: net.timeWidth; text: "Took"; font: Kirigami.Theme.smallFont; opacity: 0.7; horizontalAlignment: Text.AlignRight }
+            Layout.leftMargin: Kirigami.Units.smallSpacing
+            Layout.rightMargin: Kirigami.Units.smallSpacing
+            Layout.bottomMargin: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.smallSpacing
+            Repeater {
+                model: [{text: "All", group: ""}, {text: "Pages", group: "doc"}, {text: "CSS", group: "css"}, {text: "Scripts", group: "js"},
+                        {text: "Images", group: "img"}, {text: "Fonts", group: "font"}, {text: "Fetch, XHR", group: "fetch"}, {text: "Media", group: "media"},
+                        {text: "Other", group: "other"}, {text: "Blocked", group: "blocked"}, {text: "In the page (data:)", group: "inpage"}]
+                delegate: Kirigami.Chip {
+                    required property var modelData
+                    text: modelData.text
+                    closable: false
+                    checkable: true
+                    readonly property bool on: modelData.group === "" ? net.groups.length === 0 : net.groups.includes(modelData.group)
+                    checked: on
+                    onClicked: { net.toggleGroup(modelData.group); checked = Qt.binding(() => on) }
+                }
             }
         }
         Kirigami.Separator { Layout.fillWidth: true }
         QQC2.SplitView {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            orientation: Qt.Vertical
-            ListView {
-                id: view
-                QQC2.SplitView.fillHeight: true
-                QQC2.SplitView.minimumHeight: Kirigami.Units.gridUnit * 4
-                clip: true
-                focus: true
-                model: reqs
-                boundsBehavior: Flickable.StopAtBounds
-                reuseItems: false
-                QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
-                function step(by) {
-                    for (let i = net.selected + by; i >= 0 && i < reqs.count; i += by)
-                        if (reqs.get(i).hit) { net.selected = i; positionViewAtIndex(i, ListView.Contain); return }
-                }
-                Keys.onUpPressed: step(-1)
-                Keys.onDownPressed: step(1)
-                Keys.onEscapePressed: { if (net.selected >= 0) net.selected = -1; else net.dev.wt.focusPage() }
-                Kirigami.PlaceholderMessage {
-                    anchors.centerIn: parent
-                    width: parent.width - Kirigami.Units.gridUnit * 4
-                    visible: reqs.count - (net.group === "inpage" ? 0 : net.inPageCount) === 0
-                    icon.name: "network-connect"
-                    text: "No requests yet"
-                    explanation: "What the page asks for from now on is listed here. Reload the page to see all of it."
-                    helpfulAction: Kirigami.Action { text: "Reload"; icon.name: "view-refresh"; onTriggered: if (net.dev.page) net.dev.page.reload() }
-                }
-                delegate: Item {
-                    id: req
-                    required property int index
-                    required property string url
-                    required property string method
-                    required property string kind
-                    required property bool main
-                    required property bool blocked
-                    required property bool early
-                    required property bool done
-                    required property real dur
-                    required property int status
-                    required property bool hit
-                    readonly property bool chosen: net.selected === index
-                    readonly property color ink: chosen ? Kirigami.Theme.highlightedTextColor : blocked ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
-                    width: view.width
-                    height: hit ? cells.implicitHeight + Kirigami.Units.smallSpacing : 0
-                    visible: hit
-                    Rectangle {
-                        anchors.fill: parent
-                        color: req.chosen ? Kirigami.Theme.highlightColor : hover.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.15) : req.index % 2 ? Qt.alpha(Kirigami.Theme.textColor, 0.03) : "transparent"
-                    }
-                    HoverHandler { id: hover }
-                    TapHandler { onTapped: { view.forceActiveFocus(); net.selected = req.index } }
-                    TapHandler { acceptedButtons: Qt.RightButton; onTapped: { net.selected = req.index; menu.url = req.url; menu.popup() } }
+            orientation: Qt.Horizontal
+            ColumnLayout {
+                QQC2.SplitView.fillWidth: true
+                QQC2.SplitView.minimumWidth: Kirigami.Units.gridUnit * 8
+                spacing: 0
+                // The columns' names, and over the timeline its times.
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: heads.implicitHeight + Kirigami.Units.smallSpacing
                     RowLayout {
-                        id: cells
+                        id: heads
                         anchors.verticalCenter: parent.verticalCenter
                         x: Kirigami.Units.smallSpacing
                         width: parent.width - x * 2 - Kirigami.Units.gridUnit
                         spacing: Kirigami.Units.smallSpacing
-                        Text {
-                            Layout.fillWidth: true
-                            elide: Text.ElideMiddle
-                            textFormat: Text.PlainText
-                            font.bold: req.main
-                            color: req.ink
-                            text: net.nameOf(req.url)
+                        QQC2.Label { Layout.fillWidth: true; text: "Name"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
+                        QQC2.Label { visible: net.showMethod; Layout.preferredWidth: net.methodWidth; text: "Method"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
+                        QQC2.Label { visible: net.showKind; Layout.preferredWidth: net.kindWidth; text: "For"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
+                        QQC2.Label { visible: net.showState; Layout.preferredWidth: net.stateWidth; text: "State"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
+                        QQC2.Label { visible: net.showTime; Layout.preferredWidth: net.timeWidth; text: "Took"; font: Kirigami.Theme.smallFont; opacity: 0.7; horizontalAlignment: Text.AlignRight }
+                        Item {
+                            id: ruler
+                            visible: net.showLine
+                            Layout.preferredWidth: net.lineWidth
+                            Layout.fillHeight: true
+                            clip: true
+                            readonly property real each: net.niceStep(net.span)
+                            Repeater {
+                                model: Math.min(12, Math.floor(net.span / ruler.each) + 1)
+                                delegate: Item {
+                                    required property int index
+                                    x: index * ruler.each / net.span * ruler.width
+                                    height: ruler.height
+                                    Rectangle { width: 1; height: parent.height; color: Kirigami.Theme.textColor; opacity: 0.2 }
+                                    QQC2.Label { x: 3; anchors.verticalCenter: parent.verticalCenter; font: Kirigami.Theme.smallFont; opacity: 0.7; text: net.ms(index * ruler.each) }
+                                }
+                            }
                         }
-                        // Where it is from, when that is not the page's own site.
-                        Text {
-                            readonly property string host: net.hostOf(req.url)
-                            visible: host !== "" && host !== net.pageHost
-                            Layout.maximumWidth: cells.width * 0.3
-                            elide: Text.ElideLeft
-                            textFormat: Text.PlainText
-                            font: Kirigami.Theme.smallFont
-                            color: req.ink
-                            opacity: 0.6
-                            text: host
+                    }
+                }
+                Kirigami.Separator { Layout.fillWidth: true }
+                ListView {
+                    id: view
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    focus: true
+                    model: reqs
+                    boundsBehavior: Flickable.StopAtBounds
+                    reuseItems: false
+                    QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+                    function step(by) {
+                        for (let i = net.selected + by; i >= 0 && i < reqs.count; i += by)
+                            if (reqs.get(i).hit) { net.selected = i; positionViewAtIndex(i, ListView.Contain); return }
+                    }
+                    Keys.onUpPressed: step(-1)
+                    Keys.onDownPressed: step(1)
+                    Keys.onEscapePressed: { if (net.selected >= 0) net.selected = -1; else net.dev.wt.focusPage() }
+                    Kirigami.PlaceholderMessage {
+                        anchors.centerIn: parent
+                        width: parent.width - Kirigami.Units.gridUnit * 4
+                        visible: reqs.count - (net.groups.includes("inpage") ? 0 : net.inPageCount) === 0
+                        icon.name: "network-connect"
+                        text: "No requests yet"
+                        explanation: "What the page asks for from now on is listed here. Reload the page to see all of it."
+                        helpfulAction: Kirigami.Action { text: "Reload"; icon.name: "view-refresh"; onTriggered: if (net.dev.page) net.dev.page.reload() }
+                    }
+                    delegate: Item {
+                        id: req
+                        required property int index
+                        required property string url
+                        required property string method
+                        required property string kind
+                        required property bool main
+                        required property bool blocked
+                        required property bool early
+                        required property bool done
+                        required property bool fin
+                        required property bool cached
+                        required property real dur
+                        required property real at
+                        required property int status
+                        required property string error
+                        required property string etimes
+                        required property string timing
+                        required property int doc
+                        required property bool hit
+                        readonly property bool chosen: net.selected === index
+                        readonly property bool bad: blocked || error !== "" || status >= 400
+                        readonly property color ink: chosen ? Kirigami.Theme.highlightedTextColor : bad ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
+                        width: view.width
+                        height: hit ? cells.implicitHeight + Kirigami.Units.smallSpacing : 0
+                        visible: hit
+                        Rectangle {
+                            anchors.fill: parent
+                            color: req.chosen ? Kirigami.Theme.highlightColor : hover.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.15) : req.index % 2 ? Qt.alpha(Kirigami.Theme.textColor, 0.03) : "transparent"
                         }
-                        Text { Layout.preferredWidth: net.methodWidth; elide: Text.ElideRight; color: req.ink; opacity: 0.8; text: req.early ? "–" : req.method }
-                        Text { Layout.preferredWidth: net.kindWidth; elide: Text.ElideRight; color: req.ink; opacity: 0.8; text: net.kindName(req.kind) }
-                        Text { Layout.preferredWidth: net.stateWidth; elide: Text.ElideRight; color: req.ink; opacity: req.blocked ? 1 : 0.8; text: net.stateOf(req) }
-                        Text { Layout.preferredWidth: net.timeWidth; horizontalAlignment: Text.AlignRight; color: req.ink; opacity: 0.8; text: net.ms(req.dur) }
+                        HoverHandler { id: hover }
+                        TapHandler { onTapped: { view.forceActiveFocus(); net.selected = req.index } }
+                        TapHandler { acceptedButtons: Qt.RightButton; onTapped: { net.selected = req.index; menu.url = req.url; menu.popup() } }
+                        RowLayout {
+                            id: cells
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: Kirigami.Units.smallSpacing
+                            width: parent.width - x * 2 - Kirigami.Units.gridUnit
+                            spacing: Kirigami.Units.smallSpacing
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideMiddle
+                                textFormat: Text.PlainText
+                                font.bold: req.main
+                                color: req.ink
+                                text: net.nameOf(req.url)
+                            }
+                            // Where it is from, when that is not the page's own site.
+                            Text {
+                                readonly property string host: net.hostOf(req.url)
+                                visible: host !== "" && host !== net.pageHost && net.showKind
+                                Layout.maximumWidth: cells.width * 0.25
+                                elide: Text.ElideLeft
+                                textFormat: Text.PlainText
+                                font: Kirigami.Theme.smallFont
+                                color: req.ink
+                                opacity: 0.6
+                                text: host
+                            }
+                            Text { visible: net.showMethod; Layout.preferredWidth: net.methodWidth; elide: Text.ElideRight; color: req.ink; opacity: 0.8; text: req.early ? "–" : req.method }
+                            Text { visible: net.showKind; Layout.preferredWidth: net.kindWidth; elide: Text.ElideRight; color: req.ink; opacity: 0.8; text: net.kindName(req.kind) }
+                            Text { visible: net.showState; Layout.preferredWidth: net.stateWidth; elide: Text.ElideRight; color: req.ink; opacity: req.bad ? 1 : 0.8; text: net.stateOf(req) }
+                            Text { visible: net.showTime; Layout.preferredWidth: net.timeWidth; horizontalAlignment: Text.AlignRight; color: req.ink; opacity: 0.8; text: net.ms(req.dur) }
+                            Bars {
+                                visible: net.showLine
+                                Layout.preferredWidth: net.lineWidth
+                                Layout.fillHeight: true
+                                Layout.minimumHeight: Kirigami.Units.gridUnit * 0.9
+                                // (Of the page that is shown: an earlier page's requests have another start.)
+                                steps: req.doc === net.doc && !req.blocked ? net.stepsOf(req) : []
+                                startAt: req.at
+                                // (Not known how long it took: still under way, or answered from the cache.)
+                                pending: req.doc === net.doc && !req.blocked && req.dur < 0
+                            }
+                        }
                     }
                 }
             }
-            // The chosen request.
+            // The chosen request, beside the list.
             ColumnLayout {
                 visible: net.selected >= 0
-                QQC2.SplitView.preferredHeight: Math.min(net.height * 0.45, Kirigami.Units.gridUnit * 14)
-                QQC2.SplitView.minimumHeight: Kirigami.Units.gridUnit * 4
+                // (Its five parts want room: in narrow tools it takes most of the width,
+                // and the list beside it is down to the names.)
+                QQC2.SplitView.preferredWidth: Math.max(Kirigami.Units.gridUnit * 14, Math.min(net.width - Kirigami.Units.gridUnit * 7, Math.max(net.width * 0.6, Kirigami.Units.gridUnit * 24)))
+                QQC2.SplitView.minimumWidth: Kirigami.Units.gridUnit * 10
                 spacing: 0
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.leftMargin: Kirigami.Units.smallSpacing
-                    QQC2.Label { Layout.fillWidth: true; text: "Request"; font.bold: true }
-                    QQC2.ToolButton {
-                        icon.name: "edit-copy"
-                        text: "Copy the address"
-                        display: QQC2.AbstractButton.IconOnly
-                        onClicked: if (net.selected >= 0) Browser.copyText(reqs.get(net.selected).url)
-                        QQC2.ToolTip.text: text
-                        QQC2.ToolTip.visible: hovered
-                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                    }
+                    spacing: 0
                     QQC2.ToolButton {
                         icon.name: "window-close"
                         text: "Close"
                         display: QQC2.AbstractButton.IconOnly
                         onClicked: net.selected = -1
+                        QQC2.ToolTip.text: text
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                    // The request's parts, as buttons that share the width there is
+                    // (a tab bar keeps its tabs' widths, and in narrow tools the last
+                    // was out of reach).
+                    RowLayout {
+                        id: parts
+                        Layout.fillWidth: true
+                        spacing: 0
+                        Repeater {
+                            model: ["Headers", "Preview", "Response", "Initiator", "Timing"]
+                            delegate: QQC2.ToolButton {
+                                required property string modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.maximumWidth: implicitWidth + Kirigami.Units.largeSpacing * 2
+                                text: modelData
+                                font: parts.width < Kirigami.Units.gridUnit * 24 ? Kirigami.Theme.smallFont : Kirigami.Theme.defaultFont
+                                readonly property bool current: net.tab === index
+                                checkable: true
+                                checked: current
+                                onClicked: { net.tab = index; checked = Qt.binding(() => current) }
+                                Accessible.role: Accessible.PageTab
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
                     }
                 }
                 Kirigami.Separator { Layout.fillWidth: true }
-                ListView {
-                    id: detailView
+                StackLayout {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    model: net.details
-                    QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
-                    footer: QQC2.Label {
-                        width: detailView.width
-                        padding: Kirigami.Units.smallSpacing
-                        wrapMode: Text.Wrap
-                        font: Kirigami.Theme.smallFont
-                        opacity: 0.7
-                        text: "kweb doesn't say how a request ended: the answer's status, headers and content aren't known here. Times are the page's own, where the engine keeps them."
-                    }
-                    delegate: Item {
-                        id: fact
-                        required property var modelData
-                        width: detailView.width
-                        height: factValue.implicitHeight + 4
-                        Text {
-                            id: factName
-                            x: Kirigami.Units.smallSpacing
-                            y: 2
-                            width: Kirigami.Units.gridUnit * 9
-                            elide: Text.ElideRight
-                            textFormat: Text.PlainText
-                            color: net.dev.nameColor
-                            text: fact.modelData[0]
+                    currentIndex: net.tab
+                    Lines { model: net.headerLines }
+                    // Preview: a picture as a picture, JSON laid out, other text as it is.
+                    Item {
+                        id: preview
+                        readonly property var c: net.content
+                        readonly property bool picture: !!(c && c.known && c.base64)
+                        readonly property string laidOut: {
+                            if (!c || !c.known || c.text === undefined) return ""
+                            const kind = String(c.type || "").toLowerCase()
+                            if (kind.includes("json") || /^\s*[\[{]/.test(c.text)) { try { return JSON.stringify(JSON.parse(c.text), null, 2) } catch (e) {} }
+                            return c.text
                         }
-                        TextEdit {
-                            id: factValue
-                            x: factName.x + factName.width + Kirigami.Units.smallSpacing
-                            y: 2
-                            width: parent.width - x - Kirigami.Units.gridUnit
-                            readOnly: true
-                            selectByMouse: true
-                            wrapMode: TextEdit.WrapAnywhere
-                            textFormat: TextEdit.PlainText
-                            font.family: net.dev.mono
-                            color: Kirigami.Theme.textColor
-                            selectedTextColor: Kirigami.Theme.highlightedTextColor
-                            selectionColor: Kirigami.Theme.highlightColor
-                            text: fact.modelData[1]
+                        Image {
+                            id: shownPicture
+                            visible: preview.picture
+                            anchors.fill: parent
+                            anchors.margins: Kirigami.Units.largeSpacing
+                            anchors.bottomMargin: pictureSays.height + Kirigami.Units.largeSpacing
+                            // (Made smaller to fit, never larger than it is.)
+                            fillMode: implicitWidth > width || implicitHeight > height ? Image.PreserveAspectFit : Image.Pad
+                            source: preview.picture ? "data:" + String(preview.c.type).split(";")[0] + ";base64," + preview.c.base64 : ""
+                            horizontalAlignment: Image.AlignHCenter
+                            verticalAlignment: Image.AlignVCenter
+                        }
+                        QQC2.Label {
+                            id: pictureSays
+                            visible: preview.picture
+                            anchors.bottom: parent.bottom
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.bottomMargin: Kirigami.Units.smallSpacing
+                            font: Kirigami.Theme.smallFont
+                            opacity: 0.7
+                            text: preview.picture ? shownPicture.implicitWidth + " × " + shownPicture.implicitHeight + " · " + net.bytes(preview.c.length) + " · " + String(preview.c.type).split(";")[0] : ""
+                        }
+                        Source {
+                            visible: !preview.picture && preview.laidOut !== ""
+                            anchors.fill: parent
+                            text: net.shownText(preview.laidOut)
+                        }
+                        Kirigami.PlaceholderMessage {
+                            visible: !preview.picture && preview.laidOut === ""
+                            anchors.centerIn: parent
+                            width: parent.width - Kirigami.Units.gridUnit * 2
+                            icon.name: "view-preview"
+                            text: "Nothing to preview"
+                            explanation: net.contentNote !== "" ? net.contentNote
+                                         : preview.c && preview.c.known ? "Neither text nor a picture: " + (preview.c.type || "no content type") + ", " + net.bytes(preview.c.length) + "." : ""
+                        }
+                    }
+                    // Response: what came back, as it is.
+                    Item {
+                        id: answer
+                        readonly property var c: net.content
+                        readonly property bool texty: !!(c && c.known && c.text !== undefined && c.text !== "")
+                        ColumnLayout {
+                            anchors.fill: parent
+                            spacing: 0
+                            visible: answer.texty
+                            Source {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                text: answer.texty ? net.shownText(answer.c.text) : ""
+                            }
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                Layout.margins: Kirigami.Units.smallSpacing
+                                visible: answer.texty && (answer.c.text.length > net.mostShown || answer.c.shown < answer.c.length)
+                                wrapMode: Text.Wrap
+                                font: Kirigami.Theme.smallFont
+                                opacity: 0.7
+                                text: answer.texty ? "The start of it: " + net.bytes(answer.c.length) + " in all." : ""
+                            }
+                        }
+                        Kirigami.PlaceholderMessage {
+                            visible: !answer.texty
+                            anchors.centerIn: parent
+                            width: parent.width - Kirigami.Units.gridUnit * 2
+                            icon.name: "text-x-generic"
+                            text: "No text to show"
+                            explanation: net.contentNote !== "" ? net.contentNote
+                                         : answer.c && answer.c.known ? "Not text: " + (answer.c.type || "no content type") + ", " + net.bytes(answer.c.length) + "." + (answer.c.base64 ? " See Preview." : "") : ""
+                        }
+                    }
+                    Lines { model: net.initiatorLines }
+                    // Timing: the steps, each with its bar.
+                    Item {
+                        id: timing
+                        readonly property var r: net.chosen
+                        readonly property var steps: r ? net.stepsOf(r) : []
+                        readonly property real whole: steps.length ? Math.max(steps[steps.length - 1].to, r && r.dur > 0 ? r.dur : 0, 1) : 1
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: Kirigami.Units.largeSpacing
+                            spacing: Kirigami.Units.smallSpacing
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                text: !timing.r ? "" : (timing.r.done || !timing.r.early ? "Started " + net.ms(timing.r.at) + " after the page" : "Asked before the tools were open")
+                                      + (timing.r.dur >= 0 ? ", took " + net.ms(timing.r.dur) + "." : timing.r.blocked ? "; refused by the content blocker." : "; not ended yet.")
+                            }
+                            Repeater {
+                                model: timing.steps
+                                delegate: RowLayout {
+                                    id: stepRow
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: Kirigami.Units.smallSpacing
+                                    QQC2.Label { Layout.preferredWidth: Math.min(Kirigami.Units.gridUnit * 10, timing.width * 0.4); elide: Text.ElideRight; text: stepRow.modelData.name }
+                                    Item {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: Kirigami.Units.gridUnit
+                                        Rectangle {
+                                            x: stepRow.modelData.from / timing.whole * parent.width
+                                            width: Math.max(2, (stepRow.modelData.to - stepRow.modelData.from) / timing.whole * parent.width)
+                                            y: 3; height: parent.height - 6; radius: 1
+                                            color: net.stepColors[stepRow.modelData.key]
+                                        }
+                                    }
+                                    QQC2.Label { Layout.preferredWidth: Kirigami.Units.gridUnit * 4; horizontalAlignment: Text.AlignRight; text: net.ms(stepRow.modelData.to - stepRow.modelData.from) }
+                                }
+                            }
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                font: Kirigami.Theme.smallFont
+                                opacity: 0.7
+                                text: !timing.r ? "" : timing.r.nid !== "" ? "As the engine's network code timed it. Looking up the name and connecting are part of the waiting: the engine does not time them apart."
+                                      : timing.steps.length ? "By the page's own timings: the engine's network code said nothing of this request." : "Nothing is known of how long this took."
+                            }
+                            Item { Layout.fillHeight: true }
                         }
                     }
                 }
             }
         }
         Kirigami.Separator { Layout.fillWidth: true }
-        QQC2.Label {
+        RowLayout {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.smallSpacing
-            font: Kirigami.Theme.smallFont
-            opacity: 0.75
-            elide: Text.ElideRight
-            text: {
-                const n = reqs.count - net.inPageCount
-                return n + (n === 1 ? " request" : " requests") + (net.blockedCount > 0 ? ", " + net.blockedCount + " blocked" : "")
-                    + (net.inPageCount > 0 ? "; " + net.inPageCount + " more from inside the page (data:), listed apart" : "")
+            spacing: Kirigami.Units.largeSpacing
+            QQC2.Label {
+                Layout.fillWidth: true
+                font: Kirigami.Theme.smallFont
+                opacity: 0.75
+                elide: Text.ElideRight
+                text: {
+                    const n = reqs.count - net.inPageCount
+                    return n + (n === 1 ? " request" : " requests") + (net.blockedCount > 0 ? ", " + net.blockedCount + " blocked" : "")
+                        + (net.inPageCount > 0 ? "; " + net.inPageCount + " more from inside the page (data:), listed apart" : "")
+                }
             }
+            QQC2.Label { visible: net.dclAt > 0; font: Kirigami.Theme.smallFont; color: "#2196f3"; text: "DOM ready " + net.ms(net.dclAt) }
+            QQC2.Label { visible: net.loadAt > 0; font: Kirigami.Theme.smallFont; color: "#f44336"; text: "Loaded " + net.ms(net.loadAt) }
         }
     }
     QQC2.Menu {

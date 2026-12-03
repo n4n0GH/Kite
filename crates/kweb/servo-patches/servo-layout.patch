@@ -2096,7 +2096,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// A tuple composed of the number of real WebRender stacking contexts pushed
      /// and the previous `Self::current_reference_frame_scroll_node_id` value of
      /// the `DisplayListBuilder` when a stacking context was visited (or `None` if
-@@ -1024,8 +1238,25 @@
+@@ -924,14 +1138,19 @@
+         }
+ 
+         let image_rendering = style.get_inherited_box().image_rendering.to_webrender();
++        // (kweb: `drawn_beyond`, the drawing of an `<svg>` with `overflow: visible`
++        // that reaches beyond its box.)
++        let beyond = fragment.drawn_beyond;
+         let rect = fragment
+             .base
+             .rect()
+             .translate(containing_block.origin.to_vector())
++            .inflate(beyond.width, beyond.height)
+             .to_webrender();
+         let clip = fragment
+             .clip
+             .translate(containing_block.origin.to_vector())
++            .inflate(beyond.width, beyond.height)
+             .to_webrender();
+         let common = self.common_properties(state, clip, &style);
+ 
+@@ -1024,8 +1243,25 @@
          Fragment::build_display_list_for_text_fragment(fragment, self, state, &line_box_rect);
      }
  
@@ -2123,7 +2143,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// This is an implementation of step 3 from:
-@@ -1187,7 +1418,7 @@
+@@ -1187,7 +1423,7 @@
          }
  
          let parent_style = fragment.style();
@@ -2132,7 +2152,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Gecko gets the text bounding box based on the ink overflow bounds. Since
          // we don't need to calculate this yet (as we do not implement `contain:
          // paint`), we just need to make sure these boundaries are big enough to
-@@ -1199,6 +1430,21 @@
+@@ -1199,6 +1435,21 @@
              .to_webrender();
          let common = builder.common_properties(state, glyph_bounds, &parent_style);
  
@@ -2154,7 +2174,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
          // back).
          let shadows = &parent_style.get_inherited_text().text_shadow;
-@@ -1235,14 +1481,126 @@
+@@ -1235,14 +1486,126 @@
              );
          }
  
@@ -2289,7 +2309,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if builder
              .paint_timing_handler
-@@ -1338,10 +1696,17 @@
+@@ -1338,10 +1701,17 @@
  
              let (color, style, y_offset, height) = match text_decoration_line {
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
@@ -2308,7 +2328,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1468,6 +1833,86 @@
+@@ -1468,6 +1838,86 @@
          );
      }
  
@@ -2395,7 +2415,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      // TODO: This caret/text selection implementation currently does not account for vertical text
      // and RTL text properly.
      fn build_display_list_for_text_selection(
-@@ -1603,7 +2048,11 @@
+@@ -1603,7 +2053,11 @@
              builder.common_properties(state, insertion_point_rect, &parent_style);
  
          let caret_color = rgba(caret_color);
@@ -2408,7 +2428,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              // It's okay to always use the same property binding key for this pipeline, as
              // there is currently only a single thing that animates in this way (the caret).
              // This code should be updated if we ever add more paint-side animations.
-@@ -1764,6 +2213,7 @@
+@@ -1764,6 +2218,7 @@
          if !self.fragment.is_table_grid_with_collapsed_borders() {
              self.build_border(builder, state);
          }
@@ -2416,7 +2436,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let overflow = self
              .fragment
-@@ -1823,7 +2273,8 @@
+@@ -1823,7 +2278,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -2426,7 +2446,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1866,12 +2317,21 @@
+@@ -1866,12 +2322,21 @@
          }
  
          let current_color = style.get_color();
@@ -2449,7 +2469,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut common = builder.common_properties(state, self.border_rect, style);
          if let Some(clip_chain_id) = self.border_edge_clip(builder, state, false) {
-@@ -1880,6 +2340,42 @@
+@@ -1880,6 +2345,42 @@
          builder.wr().push_backdrop_filter(&common, &filters, &[]);
      }
  
@@ -2492,7 +2512,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1924,9 +2420,184 @@
+@@ -1924,9 +2425,184 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -2677,7 +2697,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2255,8 +2926,17 @@
+@@ -2255,8 +2931,17 @@
              return;
          }
  
@@ -2697,7 +2717,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2388,7 +3068,58 @@
+@@ -2388,7 +3073,58 @@
          true
      }
  
@@ -2756,7 +2776,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.fragment.style();
          let outline = style.get_outline();
          if outline.outline_style.none_or_hidden() {
-@@ -2421,7 +3152,10 @@
+@@ -2421,7 +3157,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -2768,7 +2788,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
-@@ -2742,7 +3476,7 @@
+@@ -2742,7 +3481,7 @@
  }
  
  impl BoxFragment {
@@ -8885,6 +8905,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/fragment_tree/fragment.rs b/servo-layout/fragment_tree/fragment.rs
 --- a/servo-layout/fragment_tree/fragment.rs
 +++ b/servo-layout/fragment_tree/fragment.rs
+@@ -28,7 +28,7 @@
+ use crate::cell::{ArcRefCell, RefOrAtomicRef};
+ use crate::flow::inline::text_run::SharedTextRunData;
+ use crate::fragment_tree::FragmentStatus;
+-use crate::geom::{LogicalSides, PhysicalPoint, PhysicalRect};
++use crate::geom::{LogicalSides, PhysicalPoint, PhysicalRect, PhysicalSize};
+ use crate::layout_impl::LayoutThread;
+ 
+ #[derive(Clone, MallocSizeOf)]
 @@ -107,6 +107,26 @@
      /// Whether or not this [`TextFragment`] is an empty fragment added for the
      /// benefit of placing a text cursor on an otherwise empty editable line.
@@ -8912,7 +8941,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(MallocSizeOf)]
-@@ -433,6 +453,15 @@
+@@ -117,6 +137,11 @@
+     /// selected.
+     pub selected_style: SharedStyle,
+     pub clip: PhysicalRect<Au>,
++    /// (kweb) By how much the picture is larger than the fragment's rectangle on each
++    /// side, across and down: an `<svg>` with `overflow: visible` whose drawing
++    /// reaches beyond its box. It is painted that much larger; the fragment's own
++    /// rectangle stays the box (what scrolls and what is measured do not grow).
++    pub drawn_beyond: PhysicalSize<Au>,
+     pub image_key: Option<ImageKey>,
+     pub showing_broken_image_icon: bool,
+     pub url: Option<ServoUrl>,
+@@ -433,6 +458,15 @@
  
  impl TextFragment {
      pub(crate) fn style<'a>(&'a self) -> AtomicRef<'a, ServoArc<ComputedValues>> {
@@ -14312,6 +14353,63 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let base = BaseFragment::new(self.base_fragment_info, rect);
          match &self.kind {
+@@ -550,6 +638,7 @@
+                         style: style.clone().into(),
+                         selected_style: self.selected_style.clone(),
+                         clip,
++                        drawn_beyond: PhysicalSize::zero(),
+                         image_key: Some(image_key),
+                         showing_broken_image_icon: image_info.showing_broken_image_icon,
+                         url: image_info.url.clone(),
+@@ -567,6 +656,7 @@
+                     style: style.clone().into(),
+                     selected_style: self.selected_style.clone(),
+                     clip,
++                    drawn_beyond: PhysicalSize::zero(),
+                     image_key: video_info.image_key,
+                     showing_broken_image_icon: false,
+                     url: video_info.poster_or_src_url.clone(),
+@@ -614,6 +704,7 @@
+                     style: style.clone().into(),
+                     selected_style: self.selected_style.clone(),
+                     clip,
++                    drawn_beyond: PhysicalSize::zero(),
+                     image_key: Some(image_key),
+                     showing_broken_image_icon: false,
+                     url: None,
+@@ -665,13 +756,30 @@
+                         tag.node,
+                         vector_image.svg_id,
+                     )
+-                    .and_then(|image| image.id)
+-                    .map(|image_key| {
++                    .and_then(|image| {
++                        // (kweb) A picture larger than was asked for is that of an
++                        // `<svg>` with `overflow: visible` whose drawing reaches
++                        // beyond its box: the box is in its middle.
++                        let beyond = |got: u32, asked: i32| {
++                            if asked > 0 && got as i32 > asked {
++                                Au::from_f32_px((got as i32 - asked) as f32 / 2. / scale.0)
++                            } else {
++                                Au::zero()
++                            }
++                        };
++                        let drawn_beyond = PhysicalSize::new(
++                            beyond(image.metadata.width, raster_size.width),
++                            beyond(image.metadata.height, raster_size.height),
++                        );
++                        image.id.map(|image_key| (image_key, drawn_beyond))
++                    })
++                    .map(|(image_key, drawn_beyond)| {
+                         Fragment::Image(Arc::new(ImageFragment {
+                             base,
+                             style: style.clone().into(),
+                             selected_style: self.selected_style.clone(),
+                             clip,
++                            drawn_beyond,
+                             image_key: Some(image_key),
+                             showing_broken_image_icon: false,
+                             url: None,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/ruby.rs b/servo-layout/ruby.rs
 --- a/servo-layout/ruby.rs
 +++ b/servo-layout/ruby.rs
@@ -15940,7 +16038,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
  *|*::-servo-anonymous-box {
    unicode-bidi: inherit;
-@@ -564,3 +635,87 @@
+@@ -564,3 +635,96 @@
  *::selection {
    background: rgba(176, 214, 255, 1.0);
  }
@@ -15953,6 +16051,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +svg|*:not(svg|svg),
 +svg|*:not(svg|foreignObject) > svg|svg {
 +  transform-origin: 0 0;
++}
++
++/*
++ * (kweb) https://svgwg.org/svg2-draft/styling.html#UAStyleSheet: an <svg> in a page
++ * cuts its drawing at its box unless the page says `overflow: visible`, which then
++ * means what it says (the drawing is made as large as what is drawn).
++ */
++svg|svg:not(:root) {
++  overflow: hidden;
 +}
 +
 +/*

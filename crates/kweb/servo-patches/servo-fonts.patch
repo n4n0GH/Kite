@@ -1451,7 +1451,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/platform/freetype/font_list.rs b/servo-fonts/platform/freetype/font_list.rs
 --- a/servo-fonts/platform/freetype/font_list.rs
 +++ b/servo-fonts/platform/freetype/font_list.rs
-@@ -78,6 +78,60 @@
+@@ -6,13 +6,15 @@
+ use std::ptr;
+ 
+ use fontconfig_sys::constants::{
+-    FC_FAMILY, FC_FILE, FC_FONTFORMAT, FC_INDEX, FC_SLANT, FC_SLANT_ITALIC, FC_SLANT_OBLIQUE,
++    FC_CHARSET, FC_FAMILY, FC_FILE, FC_FONTFORMAT, FC_INDEX, FC_SLANT, FC_SLANT_ITALIC, FC_SLANT_OBLIQUE,
+     FC_WEIGHT, FC_WEIGHT_BOLD, FC_WEIGHT_EXTRABLACK, FC_WEIGHT_REGULAR, FC_WIDTH,
+     FC_WIDTH_CONDENSED, FC_WIDTH_EXPANDED, FC_WIDTH_EXTRACONDENSED, FC_WIDTH_EXTRAEXPANDED,
+     FC_WIDTH_NORMAL, FC_WIDTH_SEMICONDENSED, FC_WIDTH_SEMIEXPANDED, FC_WIDTH_ULTRACONDENSED,
+     FC_WIDTH_ULTRAEXPANDED,
+ };
+ use fontconfig_sys::{
++    FcCharSet, FcCharSetAddChar, FcCharSetCreate, FcCharSetDestroy, FcCharSetHasChar,
++    FcPatternAddCharSet, FcPatternGetCharSet,
+     FcChar8, FcConfigGetCurrent, FcConfigGetFonts, FcConfigSubstitute, FcDefaultSubstitute,
+     FcFontMatch, FcFontSetDestroy, FcFontSetList, FcMatchPattern, FcNameParse, FcObjectSetAdd,
+     FcObjectSetCreate, FcObjectSetDestroy, FcPattern, FcPatternAddString, FcPatternCreate,
+@@ -78,6 +80,60 @@
      }
  }
  
@@ -1512,7 +1529,95 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  pub(crate) fn for_each_variation<F>(family_name: &str, mut callback: F)
  where
      F: FnMut(FontTemplate),
-@@ -223,6 +277,64 @@
+@@ -209,6 +265,14 @@
+         }
+     }
+ 
++    // (kweb) Before the fonts of last resort, the font that the system's fontconfig
++    // gives for the character: Servo only has the list here, and a character that
++    // none of its fonts has (U+FE6A, the small percent sign, which the CJK fonts
++    // have) was a box, whatever fonts were installed.
++    if let Some(family) = family_with_character(options.character) {
++        families.push(family);
++    }
++
+     families.push("DejaVu Serif");
+     families.push("FreeSerif");
+     families.push("DejaVu Sans");
+@@ -220,9 +284,137 @@
+     families
+ }
+ 
++/// (kweb) The family of the font that fontconfig thinks best for a character, if that
++/// font has the character. The answers are kept, and the names live as long as the
++/// process does (there are no more of them than families installed).
++fn family_with_character(character: char) -> Option<&'static str> {
++    use std::collections::HashMap;
++    use std::sync::{Mutex, OnceLock};
++
++    #[derive(Default)]
++    struct Known {
++        by_character: HashMap<char, Option<&'static str>>,
++        names: HashMap<String, &'static str>,
++    }
++    static KNOWN: OnceLock<Mutex<Known>> = OnceLock::new();
++    let mut known = KNOWN.get_or_init(Default::default).lock().ok()?;
++    if let Some(family) = known.by_character.get(&character) {
++        return *family;
++    }
++
++    let found = unsafe {
++        let pattern = FcPatternCreate();
++        let charset = FcCharSetCreate();
++        let mut found = None;
++        if !pattern.is_null() && !charset.is_null() {
++            FcCharSetAddChar(charset, character as u32);
++            FcPatternAddCharSet(pattern, FC_CHARSET.as_ptr() as *mut c_char, charset);
++            FcConfigSubstitute(ptr::null_mut(), pattern, FcMatchPattern);
++            FcDefaultSubstitute(pattern);
++            let mut result = 0;
++            let matched = FcFontMatch(ptr::null_mut(), pattern, &mut result);
++            if !matched.is_null() {
++                let mut its_characters: *mut FcCharSet = ptr::null_mut();
++                let mut name: *mut FcChar8 = ptr::null_mut();
++                if FcPatternGetCharSet(
++                    matched,
++                    FC_CHARSET.as_ptr() as *mut c_char,
++                    0,
++                    &mut its_characters,
++                ) == FcResultMatch &&
++                    FcCharSetHasChar(its_characters, character as u32) != 0 &&
++                    FcPatternGetString(matched, FC_FAMILY.as_ptr() as *mut c_char, 0, &mut name) ==
++                        FcResultMatch
++                {
++                    found = CStr::from_ptr(name as *const c_char)
++                        .to_str()
++                        .ok()
++                        .map(str::to_owned);
++                }
++                FcPatternDestroy(matched);
++            }
++        }
++        if !charset.is_null() {
++            FcCharSetDestroy(charset);
++        }
++        if !pattern.is_null() {
++            FcPatternDestroy(pattern);
++        }
++        found
++    };
++    let family = found.map(|name| match known.names.get(&name) {
++        Some(family) => *family,
++        None => {
++            let family: &'static str = Box::leak(name.clone().into_boxed_str());
++            known.names.insert(name, family);
++            family
++        },
++    });
++    known.by_character.insert(character, family);
++    family
++}
++
  pub(crate) fn default_system_generic_font_family(
      generic: GenericFontFamily,
  ) -> LowercaseFontFamilyName {
@@ -1577,7 +1682,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      let generic_string = match generic {
          GenericFontFamily::None | GenericFontFamily::Serif => c"serif",
          GenericFontFamily::SansSerif => c"sans-serif",
-@@ -230,6 +342,7 @@
+@@ -230,6 +422,7 @@
          GenericFontFamily::Cursive => c"cursive",
          GenericFontFamily::Fantasy => c"fantasy",
          GenericFontFamily::SystemUi => c"sans-serif",
@@ -1585,7 +1690,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      };
  
      let generic_name_ptr = generic_string.as_ptr();
-@@ -271,6 +384,7 @@
+@@ -271,6 +464,7 @@
          GenericFontFamily::Cursive => "Comic Sans MS",
          GenericFontFamily::Fantasy => "Impact",
          GenericFontFamily::SystemUi => "Noto Sans",

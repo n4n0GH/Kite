@@ -58,7 +58,10 @@ fn main() {
     let world = std::env::var("KWEB_WORLD").unwrap_or_default();
     let all_frames = world.ends_with('a');
     let world: u32 = world.trim_end_matches('a').parse().unwrap_or(0);
-    let view = engine.new_view(width, height, 1.0, &url, None);
+    // (KWEB_SCALE: the scale of the screen, 1.25 say; width and height are the
+    // screen's own pixels.)
+    let scale = std::env::var("KWEB_SCALE").ok().and_then(|scale| scale.parse().ok()).unwrap_or(1.0);
+    let view = engine.new_view(width, height, scale, &url, None);
     let (tx, rx) = channel();
     view.set_notify(Some(Box::new(move || {
         let _ = tx.send(());

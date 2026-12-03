@@ -277,7 +277,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     core.open(&servo, id, shared, width, height, scale, &url, dark)
                 },
                 Cmd::View(id, ViewCmd::Close) => {
-                    core.pages.borrow_mut().remove(&id);
+                    if let Some(page) = core.pages.borrow_mut().remove(&id) {
+                        watch_network(page.webview.id(), None);
+                    }
                 },
                 Cmd::View(id, cmd) => {
                     let page = core.pages.borrow().get(&id).map(|p| (p.webview.clone(), p.context.clone(), p.shared.clone(), p.controls.clone()));
@@ -457,8 +459,41 @@ fn view_command(webview: &WebView, context: &Rc<SoftwareRenderingContext>, share
                 select.submit();
             }
         },
+        ViewCmd::WatchNetwork(watch) => watch_network(webview.id(), watch.then(|| shared.clone())),
         ViewCmd::Close => {},
     }
+}
+
+/// The views whose requests are told to them (`View::watch_network`), and the network
+/// code's one function for it, set when the first view asks.
+fn watch_network(id: servo::WebViewId, shared: Option<Arc<Shared>>) {
+    use std::sync::Mutex;
+    static WATCHED: Mutex<Vec<(servo::WebViewId, Arc<Shared>)>> = Mutex::new(Vec::new());
+    static SET: std::sync::Once = std::sync::Once::new();
+    let Ok(mut watched) = WATCHED.lock() else {
+        return;
+    };
+    watched.retain(|(watched, _)| *watched != id);
+    if let Some(shared) = shared {
+        watched.push((id, shared));
+        SET.call_once(|| {
+            net::kweb_observer::set_observer(Box::new(|observed| {
+                use net::kweb_observer::Observed;
+                let webview = match &observed {
+                    Observed::Answered(answered) => answered.webview,
+                    Observed::Cached { answer, .. } => answer.webview,
+                    Observed::Finished { webview, .. } | Observed::Failed { webview, .. } => *webview,
+                };
+                let shared = WATCHED.lock().ok().and_then(|watched| {
+                    watched.iter().find(|(id, _)| Some(*id) == webview).map(|(_, shared)| shared.clone())
+                });
+                if let Some(shared) = shared {
+                    shared.push(Event::Network(observed));
+                }
+            }));
+        });
+    }
+    net::kweb_observer::set_watching(!watched.is_empty());
 }
 
 fn json(value: &JSValue) -> String {

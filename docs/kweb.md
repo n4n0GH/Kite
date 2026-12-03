@@ -397,6 +397,46 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - `element.animate()` animates. In Servo it is there and does nothing.
 - `Range.getClientRects()` on text, which editors measure characters with (CodeMirror
   in Speedometer's editor test failed without).
+- Where a context menu or the list of a `<select>` is: the engine tells the place in
+  pixels of the device from the corner of the view, as the type of the value says.
+  Servo told it in CSS pixels from the corner of the element's frame, so that on a
+  scaled screen, or with the page zoomed, or in a frame, the place was another than
+  where the click was: "Inspect Element" looked up the element at the wrong place
+  (often a neighbour or what is around it), and a list opened beside its field.
+  Frames of the same site are passed through; what is in a frame of another site is
+  still placed from that frame's corner. `kwebt/inspect2.py` (several inspections in
+  one go, with `SCALE=1.25`), `kwebt/selectat.py`, `site/inspect1.html` and
+  `site/inspect3.html`; `kwebt/scaled.py` shows any page in either engine with Kite
+  really scaled (`QT_SCALE_FACTOR`; the Wayland harness's `KW_SCALE` does not scale
+  Kite).
+- On a screen that is scaled (one and a quarter of its pixels to one of the page's),
+  everything is put on whole pixels of the screen. Servo gives the renderer a view's
+  transform (the screen's scale, the page zoom, a pinch zoom) as a value that may
+  change, and the renderer takes such a transform for none when it puts things on
+  whole pixels: boxes were put on whole pixels of the page and then moved to the
+  next pixel of the screen, a clip with round corners was not moved, and a round
+  picture lost a sliver to a straight edge at a side (Reddit's avatars, at the left
+  and top). kweb has no pinch zoom, so the transform is given as the fixed thing it
+  is. The screenshot tool takes the scale as `KWEB_SCALE`.
+- Inline SVG, where the drawing is made by a renderer that is handed the element as
+  text:
+  - An `<svg>` cuts its drawing at its box (the rule of the UA style sheet that
+    Servo lacked), and with `overflow: visible` it does not: the picture is made as
+    much larger as the drawing reaches.
+  - Where a shape is and how large can be said in CSS (`circle { r: calc(...) }`,
+    `cx`, `cy`, `rx`, `ry`, `x`, `y`, `width`, `height`): browserscore.dev sizes the
+    rings of its scores so, and without it they were larger than their boxes.
+  - Text: a font weight between the hundreds (650) is the nearest hundred, where the
+    renderer took it for no weight; `dominant-baseline`, `letter-spacing` and
+    `word-spacing` are carried.
+  - An `<image>` shows a picture from the network (the head in an avatar of
+    Reddit's): it is asked of the page's image cache and written into the copy.
+  - A `style` attribute with `var()` or `calc()` no longer has the renderer give up
+    on the whole attribute.
+- A character that none of Servo's listed fallback fonts has is looked for with
+  fontconfig: "﹪" (U+FE6A, in the CJK fonts) was an empty box.
+  `kwebt/svgink.py` checks all of this, with `site/svgink1.html` and
+  `site/round3.html`.
 - Three faults of Servo's that Reddit showed, put right. A line that is cut with
   an ellipsis (`text-overflow: ellipsis`) took the white space at its end for content
   that was too long: a box that just fitted, with a space or the markup's line break
@@ -594,11 +634,33 @@ menu; docked at the right or the bottom, or in a window (`qml/KwebDevTools.qml` 
 the `KwebDev….qml` files beside it; `WebTab.qml` shows them instead of Chromium's
 while kweb shows the tab).
 
+What the network part knows beyond a request's start it has from the engine's network
+code, which tells it while the tools are open and at no other time
+(`KwebView.watchNetwork`, `networkEvent`, `networkContent`; `kweb::View::watch_network`;
+`kweb_observer` in Servo's net crate): the headers sent and received, the status,
+when the request was sent, when the head of the answer came and when it ended, and
+the answer's content, of which the first 4 MiB are kept (96 MiB in all for a tab,
+the oldest go first). An answer from the HTTP cache is told of too, with the
+cache's copy. Limits: looking up the name and connecting are not timed apart (the
+HTTP client does not say), so they are part of "waiting"; there is no call stack for
+what asked (the initiator part has the kind of request, the page's own word for what
+started it, and the referrer); what was asked before the tools were open is known
+only by the page's timings; request bodies are not shown. `kwebt/netpanel.py`
+drives it on `site/net1.html`.
+
+They have one bar: the element picker, their five parts as buttons with an icon and
+a name, and at the right where they are docked and the button that closes them
+(Chromium's tools keep the bar with the title "Developer Tools" for those, as they
+bring their own tabs). The parts have their names while there is room; docked at the
+side there mostly is not, and then the part that is shown has its name and the
+others their icons alone, with the names as tooltips. `kwebt/devbar.py` takes
+pictures of it, in an icon theme of choice.
+
 | | |
 |---|---|
 | Console | The page's console lines (the latest 200 from before the tools were opened too), by level, with a filter. A line to evaluate code in the page: Enter runs, Shift+Enter is a new line, Up and Down go through what was run. What comes back can be opened: objects, arrays, maps, prototypes, getters, DOM nodes. A promise says what became of it. |
 | Elements | The DOM as a tree that follows the page, with shadow trees and the documents of frames of the page's own site. For the chosen node: the style rules that apply (switch off, change, add), the computed style, the box. The pointer on a row shows the node's box in the page; the picker chooses a node by a click in the page. A row's tag, text or whole markup can be rewritten, a node deleted, found by selector or text. |
-| Network | The page's requests as they start: address, method, what for, blocked or not, and how long where the page's own timings say. Filter by address and kind. |
+| Network | The page's requests: address, method, what for, the answer's status, how long it took, and a timeline (each request's bar from when it started, with the moments the page's DOM was ready and the page had loaded as lines). Filter by address and by any number of kinds. A chosen request opens beside the list with its parts: headers both ways, a preview (a picture as a picture, JSON laid out), the response as it came, what asked for it, and the timing of its steps. |
 | Storage | localStorage, sessionStorage and the cookies scripts can see: change, add, remove. |
 | Sources | The page's markup as it is now, its scripts and style sheets, as text. |
 

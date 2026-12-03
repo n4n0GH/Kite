@@ -282,30 +282,119 @@ FocusScope {
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
-        RowLayout {
+        // One bar for all of it: the element picker, the tools' parts, and at the right
+        // where the tools are docked and the button that closes them (which Chromium's
+        // tools have in a bar of the tab's, WebTab.qml).
+        QQC2.ToolBar {
+            id: bar
             Layout.fillWidth: true
-            spacing: 0
-            QQC2.ToolButton {
-                icon.name: "edit-select"
-                text: "Choose an element in the page"
-                display: QQC2.AbstractButton.IconOnly
-                down: tools.picking
-                onClicked: tools.setPicking(!tools.picking)
-                QQC2.ToolTip.text: text
-                QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+            position: QQC2.ToolBar.Header
+            // Which part is shown.
+            property int currentIndex: 0
+            readonly property var parts: [
+                {text: "Console", icon: "utilities-terminal"},
+                {text: "Elements", icon: "format-text-code"},
+                {text: "Network", icon: "network-wired"},
+                {text: "Storage", icon: "server-database"},
+                {text: "Sources", icon: "code-context"},
+            ]
+            // The parts have their names beside their icons while there is room for
+            // that (2). Docked at the side there mostly is not: then the part that is
+            // shown has its name and the others their icons alone (1), and where even
+            // that does not fit, icons alone (0).
+            readonly property real taken: picker.implicitWidth + places.implicitWidth + leftPadding + rightPadding
+                                          + (parts.length + 4) * Kirigami.Units.smallSpacing + Kirigami.Units.largeSpacing
+            readonly property real nameOfCurrent: namedParts.count > currentIndex && namedParts.itemAt(currentIndex)
+                                                  ? namedParts.itemAt(currentIndex).implicitWidth : 0
+            readonly property int names: width <= 0 || taken + named.implicitWidth <= width ? 2
+                                         : taken + nameOfCurrent + (parts.length - 1) * picker.implicitWidth <= width ? 1 : 0
+            // (What the parts' buttons come to with their names: never shown.)
+            Row {
+                id: named
+                visible: false
+                Repeater {
+                    id: namedParts
+                    model: bar.parts
+                    delegate: QQC2.ToolButton {
+                        required property var modelData
+                        icon.name: modelData.icon
+                        text: modelData.text
+                        display: QQC2.AbstractButton.TextBesideIcon
+                    }
+                }
             }
-            QQC2.TabBar {
-                id: bar
-                Layout.fillWidth: true
-                QQC2.TabButton { text: "Console"; width: implicitWidth }
-                QQC2.TabButton { text: "Elements"; width: implicitWidth }
-                QQC2.TabButton { text: "Network"; width: implicitWidth }
-                QQC2.TabButton { text: "Storage"; width: implicitWidth }
-                QQC2.TabButton { text: "Sources"; width: implicitWidth }
+            contentItem: RowLayout {
+                spacing: Kirigami.Units.smallSpacing
+                QQC2.ToolButton {
+                    id: picker
+                    icon.name: "edit-select"
+                    text: "Choose an element in the page"
+                    display: QQC2.AbstractButton.IconOnly
+                    down: tools.picking
+                    onClicked: tools.setPicking(!tools.picking)
+                    QQC2.ToolTip.text: text
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+                Kirigami.Separator { Layout.fillHeight: true; Layout.topMargin: Kirigami.Units.smallSpacing; Layout.bottomMargin: Kirigami.Units.smallSpacing }
+                Repeater {
+                    model: bar.parts
+                    delegate: QQC2.ToolButton {
+                        required property var modelData
+                        required property int index
+                        icon.name: modelData.icon
+                        text: modelData.text
+                        readonly property bool current: bar.currentIndex === index
+                        readonly property bool named: bar.names === 2 || (bar.names === 1 && current)
+                        display: named ? QQC2.AbstractButton.TextBesideIcon : QQC2.AbstractButton.IconOnly
+                        // The part that is shown is the button that is on. (A click
+                        // chooses a part and cannot switch it off: what a click has done
+                        // to `checked` is put right again.)
+                        checkable: true
+                        checked: current
+                        onClicked: { bar.currentIndex = index; checked = Qt.binding(() => current) }
+                        Accessible.role: Accessible.PageTab
+                        QQC2.ToolTip.text: text
+                        QQC2.ToolTip.visible: hovered && !named
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                RowLayout {
+                    id: places
+                    spacing: Kirigami.Units.smallSpacing
+                    Repeater {
+                        model: [
+                            {place: "right", text: "Dock to Right", icon: "view-split-left-right"},
+                            {place: "bottom", text: "Dock to Bottom", icon: "view-split-top-bottom"},
+                            {place: "window", text: "Open in a Window", icon: "window-new"},
+                        ]
+                        delegate: QQC2.ToolButton {
+                            required property var modelData
+                            icon.name: modelData.icon
+                            text: modelData.text
+                            display: QQC2.AbstractButton.IconOnly
+                            down: tools.wt.devToolsPlace === modelData.place
+                            onClicked: tools.wt.setDevToolsPlace(modelData.place)
+                            QQC2.ToolTip.text: text
+                            QQC2.ToolTip.visible: hovered
+                            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                        }
+                    }
+                    QQC2.ToolButton {
+                        icon.name: "window-close"
+                        text: "Close Developer Tools"
+                        display: QQC2.AbstractButton.IconOnly
+                        // (In a window of their own, the window's close button does that.)
+                        visible: tools.wt.devToolsPlace !== "window"
+                        onClicked: tools.wt.closeDevTools()
+                        QQC2.ToolTip.text: text
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                }
             }
         }
-        Kirigami.Separator { Layout.fillWidth: true }
         StackLayout {
             id: stack
             Layout.fillWidth: true

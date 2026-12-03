@@ -36,6 +36,8 @@ void kweb_view_do(KwebHandle *view, int what);
 void kweb_view_resize(KwebHandle *view, quint32 width, quint32 height, float scale);
 void kweb_view_set(KwebHandle *view, int what, int on);
 void kweb_view_zoom(KwebHandle *view, float zoom);
+void kweb_view_watch_network(KwebHandle *view, int on);
+KiteBuf kweb_view_net_content(KwebHandle *view, uint64_t id);
 quint64 kweb_view_evaluate(KwebHandle *view, const char *script, quint32 world, int frames);
 quint64 kweb_view_evaluate_formatted(KwebHandle *view, const char *script, quint32 format);
 void kweb_view_answer_menu(KwebHandle *view, quint64 id, int action);
@@ -197,6 +199,7 @@ void KwebView::start()
     kweb_view_set(m_view, 1, isVisible());
     kweb_view_set(m_view, 0, hasActiveFocus());
     kweb_view_set(m_view, 3, m_smoothScrolling);
+    if (m_watchNetwork) kweb_view_watch_network(m_view, 1);
 }
 
 void KwebView::setUrl(const QUrl &url)
@@ -233,6 +236,22 @@ void KwebView::setDark(bool dark)
     m_dark = dark;
     if (m_view) kweb_view_set(m_view, 2, dark);
     Q_EMIT darkChanged();
+}
+
+void KwebView::watchNetwork(bool watch)
+{
+    if (watch == m_watchNetwork) return;
+    m_watchNetwork = watch;
+    if (m_view) kweb_view_watch_network(m_view, watch);
+}
+
+QVariantMap KwebView::networkContent(const QString &id)
+{
+    if (!m_view) return {{QStringLiteral("known"), false}};
+    KiteBuf buf = kweb_view_net_content(m_view, id.toULongLong());
+    const QVariantMap said = QJsonDocument::fromJson(QByteArray::fromRawData(reinterpret_cast<const char *>(buf.ptr), qsizetype(buf.len))).object().toVariantMap();
+    kite_buf_free(buf);
+    return said;
 }
 
 void KwebView::goBack() { if (m_view) kweb_view_do(m_view, 1); }
@@ -383,6 +402,8 @@ void KwebView::pump()
             Q_EMIT requestStarted(e.value(QLatin1String("url")).toString(), e.value(QLatin1String("method")).toString(),
                                   e.value(QLatin1String("kind")).toString(), e.value(QLatin1String("main")).toBool(),
                                   e.value(QLatin1String("blocked")).toBool());
+        } else if (t == QLatin1String("net")) {
+            Q_EMIT networkEvent(e.toVariantMap());
         } else if (t == QLatin1String("message")) {
             Q_EMIT worldMessage(e.value(QLatin1String("world")).toInt(), e.value(QLatin1String("top")).toBool(),
                                 e.value(QLatin1String("url")).toString(), e.value(QLatin1String("level")).toString(),

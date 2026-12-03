@@ -120,6 +120,9 @@ pub enum Event {
     FullScreen(bool),
     /// A line a page wrote to its console.
     Console { level: &'static str, message: String },
+    /// What the network says of a request of this view's, while the view is watched
+    /// ([`View::watch_network`]).
+    Network(NetworkEvent),
     /// The page was right-clicked: a context menu is due.
     ContextMenu(MenuRequest),
     /// A drop-down list was opened.
@@ -298,8 +301,13 @@ pub(crate) enum ViewCmd {
     ExitFullScreen,
     AnswerMenu(u64, Option<MenuAction>),
     AnswerSelect(u64, Option<Vec<usize>>),
+    WatchNetwork(bool),
     Close,
 }
+
+/// What the network says of a request ([`Event::Network`]): the request and the head
+/// of its answer; the answer's content; or that there was none.
+pub use net::kweb_observer::{Answered as NetworkExchange, Observed as NetworkEvent, Times as NetworkTimes};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -555,6 +563,15 @@ impl View {
     /// What the page is told the user prefers: a dark or a light look.
     pub fn set_dark(&self, dark: bool) {
         self.send(ViewCmd::Dark(dark))
+    }
+    /// Whether the network's doings for this view are told ([`Event::Network`]): for
+    /// each request that goes out over the network, the headers sent, the answer's
+    /// status and headers, its content (the first 4 MiB) and when each step was. For
+    /// developer tools, while they are open: the content of every answer is copied
+    /// for it. An answer from the HTTP cache is not told of, nor what is not asked of
+    /// the network (`data:`, `blob:`).
+    pub fn watch_network(&self, watch: bool) {
+        self.send(ViewCmd::WatchNetwork(watch))
     }
     /// Runs a script in the page. The answer comes as [`Event::Evaluated`] with the
     /// returned id.
