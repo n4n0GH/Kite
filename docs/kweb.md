@@ -397,6 +397,19 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - `element.animate()` animates. In Servo it is there and does nothing.
 - `Range.getClientRects()` on text, which editors measure characters with (CodeMirror
   in Speedometer's editor test failed without).
+- Three faults of Servo's that Reddit showed, put right. A line that is cut with
+  an ellipsis (`text-overflow: ellipsis`) took the white space at its end for content
+  that was too long: a box that just fitted, with a space or the markup's line break
+  after it, was taken away for an ellipsis that had no text to stand in, so the names
+  of those who comment were not there. And an empty flex container with a `gap` was
+  one gap narrower than nothing, which took that much from the row it stood in and
+  cut the last letter of the text beside it ("11h ag"). `site/linefix1.html`.
+  The third is in what is drawn as selected: a selection that is one place inside an
+  element, where the child at that place is in no slot of the element's shadow tree
+  (the white space between a shadow host's children), marked all that is in the
+  element as selected. A click on a post leaves such a place behind, in the element
+  that holds the whole page, when Reddit puts the post's page into it: the whole
+  page was drawn as selected. `kwebt/selinside.py`.
 - Text is set as in other browsers on Linux. A font family that the system does not
   have is drawn in the family that the system's fontconfig has stand for it: Arial
   in Liberation Sans, Helvetica in Nimbus Sans, Times New Roman in Liberation Serif

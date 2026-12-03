@@ -16655,6 +16655,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  #[derive(Default, JSTraceable, MallocSizeOf)]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/selection.rs b/servo-script/dom/selection.rs
+--- a/servo-script/dom/selection.rs
++++ b/servo-script/dom/selection.rs
+@@ -1689,7 +1689,23 @@
+     fn traversal(&self) -> VisibleSelectionTraversal<'no_gc> {
+         let start_position = position_in_flat_tree_for_selection(self.no_gc, &self.start);
+         let end_position = position_in_flat_tree_for_selection(self.no_gc, &self.end);
++        // (kweb) A selection that is one place in an element, not in a text, where the
++        // child at that place is not in the flat tree (a child of a shadow host that
++        // goes to no slot: the white space between its elements, say) is "inside" that
++        // element at both ends. Walked as from the element's start to its end, that
++        // marked all that is in the element as selected: a click on a post of Reddit's,
++        // whose page is put anew into such a host with the place of the click kept, had
++        // the whole page drawn as selected. Nothing is between the ends: only the
++        // element itself is marked.
++        let only_the_start = self.start.container == self.end.container &&
++            self.start.offset == self.end.offset &&
++            matches!(
++                (&start_position, &end_position),
++                (FlatTreeNodePosition::Inside(start), FlatTreeNodePosition::Inside(end))
++                    if start == end && !start.is::<CharacterData>()
++            );
+         VisibleSelectionTraversal {
++            only_the_start,
+             following: start_position
+                 .node()
+                 .following_flat_tree_nodes_unrooted(self.no_gc),
+@@ -1707,6 +1723,9 @@
+     end: FlatTreeNodePosition,
+     finished: bool,
+     skip_subtree: bool,
++    /// (kweb) The selection is one place inside the start node, which is no text:
++    /// none of what is in that node is selected.
++    only_the_start: bool,
+ }
+ 
+ impl<'no_gc> Iterator for VisibleSelectionTraversal<'no_gc> {
+@@ -1737,6 +1756,9 @@
+                     {
+                         self.skip_subtree = true;
+                     }
++                    if self.only_the_start {
++                        self.finished = true;
++                    }
+                     return Some(node);
+                 },
+                 PrePostIteration::Leave(node) => {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/encoding.rs b/servo-script/dom/servoparser/encoding.rs
 --- a/servo-script/dom/servoparser/encoding.rs
 +++ b/servo-script/dom/servoparser/encoding.rs

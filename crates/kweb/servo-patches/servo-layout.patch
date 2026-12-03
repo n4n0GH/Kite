@@ -3837,7 +3837,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let main_gap = match self.config.flex_axis {
              FlexAxis::Row => self.style.get_column_gap(),
-@@ -559,22 +573,24 @@
+@@ -546,7 +560,10 @@
+             },
+             LengthPercentageOrNormal::Normal => Au::zero(),
+         };
+-        let extra_space_from_main_gap = main_gap * (item_infos.len() as i32 - 1);
++        // (kweb: there are gaps only between items. With no item at all this was one
++        // gap less than nothing: an empty flex container with a gap had a negative
++        // width, and took that much from the row it stood in.)
++        let extra_space_from_main_gap = main_gap * (item_infos.len() as i32 - 1).max(0);
+         let mut container_max_content_size = extra_space_from_main_gap;
+         let mut container_min_content_size = if self.config.flex_wrap == FlexWrap::NOWRAP {
+             extra_space_from_main_gap
+@@ -559,22 +576,24 @@
              outer_flex_base_size,
              outer_min_main_size,
              outer_max_main_size,
@@ -3869,7 +3881,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
              // > The min-content main size of a single-line flex container is calculated
              // > identically to the max-content main size, except that the flex items’
-@@ -587,11 +603,11 @@
+@@ -587,11 +606,11 @@
              // > base size if the item is not shrinkable, and then further clamped by the item’s
              // > min and max main sizes.
              if self.config.flex_wrap == FlexWrap::NOWRAP {
@@ -3886,7 +3898,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              } else {
                  container_min_content_size
                      .max_assign(*min_content_main_size_for_multiline_container);
-@@ -2574,6 +2590,16 @@
+@@ -722,7 +741,7 @@
+             .iter()
+             .map(|layout| layout.line_size.cross)
+             .sum::<Au>() +
+-            cross_gap * (line_count as i32 - 1);
++            cross_gap * (line_count as i32 - 1).max(0);
+         let content_block_size = match self.config.flex_axis {
+             FlexAxis::Row => content_cross_size,
+             FlexAxis::Column => container_main_size,
+@@ -1212,7 +1231,7 @@
+         let item_count = items.len();
+         let (item_used_main_sizes, free_space_in_main_axis) = Self::resolve_flexible_lengths(
+             &items,
+-            container_main_size - main_gap * (item_count as i32 - 1),
++            container_main_size - main_gap * (item_count as i32 - 1).max(0),
+         );
+ 
+         // https://drafts.csswg.org/css-flexbox/#algo-cross-item
+@@ -2574,6 +2593,16 @@
          min_content_main_size_for_multiline_container =
              min_content_main_size_for_multiline_container
                  .clamp_between_extremums(outer_min_main_size, outer_max_main_size);
@@ -3903,7 +3933,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          FlexItemBoxInlineContentSizesInfo {
              outer_flex_base_size,
-@@ -2582,6 +2608,7 @@
+@@ -2582,6 +2611,7 @@
              min_flex_factors,
              max_flex_factors,
              min_content_main_size_for_multiline_container,
@@ -5397,7 +5427,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  })),
                  content_rect,
              ));
-@@ -952,6 +963,193 @@
+@@ -952,6 +963,214 @@
      }
  }
  
@@ -5462,7 +5492,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    // A line that fits is left alone: only one that is too long gives up room for the
 +    // ellipsis. (A box as wide as its text, which is what a box sized by its content
 +    // is, must not lose the end of it.)
-+    if !always && items.iter().map(&width_of).sum::<Au>() <= available {
++    // (White space at the end of the line is not content that can be too long: it is
++    // taken away when the line is finished. Counted, it had a line that held a box
++    // and a space after it — a name in an inline flex box, with the line break of the
++    // markup behind it — lose the box to an ellipsis that had no text to stand in.)
++    let mut white_space_at_end = Au::zero();
++    'items: for item in items.iter().rev() {
++        match item {
++            LineItem::TextRun(_, text) => {
++                for slice in text.text.iter().rev() {
++                    if slice.all_removable() {
++                        white_space_at_end += slice.total_advance();
++                    } else {
++                        white_space_at_end += slice.removable_advance();
++                        break 'items;
++                    }
++                }
++            },
++            LineItem::Atomic(..) | LineItem::Tab { .. } | LineItem::BlockLevel(..) => break,
++            _ => {},
++        }
++    }
++    if !always && items.iter().map(&width_of).sum::<Au>() - white_space_at_end <= available {
 +        return false;
 +    }
 +    let room = (available - ellipsis.total_advance()).max(Au::zero());
@@ -5591,7 +5642,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub(super) struct TextRunLineItem {
      pub text_fragment_run_data: Arc<SharedTextRunData>,
      pub info: FontAndScriptInfo,
-@@ -963,6 +1161,9 @@
+@@ -963,6 +1182,9 @@
      /// Whether or not this [`TextFragment`] is an empty fragment added for the
      /// benefit of placing a text cursor on an otherwise empty editable line.
      pub is_empty_for_text_cursor: bool,
@@ -5601,7 +5652,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  impl TextRunLineItem {
-@@ -1106,3 +1307,64 @@
+@@ -1106,3 +1328,64 @@
          }
      }
  }
