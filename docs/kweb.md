@@ -828,6 +828,29 @@ itself (making elements, about a quarter; inserting each into its parent, anothe
 quarter; attributes), not the separate document (making it and moving the nodes out
 were 5 %).
 
+Then all twenty tests were profiled. What came of it:
+
+- A text field's inner tree is made when layout first gives the field a box: a field
+  that is not shown (the hidden edit field of every item of a to-do list) never makes
+  it. Layout says which fields want one, script makes them and lays out once more
+  before anything is drawn or measured, so a field measured right after it is
+  inserted is as high as ever. jQuery test about 628 → 590 ms. `kwebt/lazyfield.py`
+  (`site/lazyfield1.html`).
+- The font a font group gives a character is remembered, by the character: text is
+  laid out a character at a time, and each asked every family and `unicode-range`
+  subset anew. That was a third of making the boxes of the rich text editor's text
+  again (TipTap); the test as a whole is within its noise.
+- Canvas colours that come out absolute are remembered by their text (Chart.js sets
+  the same few strings for every shape): that test 69 → 64 ms.
+- Measured and found to give nothing here: marking the stack roots' bookkeeping
+  `#[inline]`, and thin link-time optimization for the release build.
+- What the profiles show for the rest, none of it one fault: layout queries
+  (`getBoundingClientRect()`, `offsetParent`) that lay out and build the stacking
+  context tree (the news sites, Perf-Dashboard); `focus()` asking for styles (Svelte,
+  Vue, Web Components); and in the rich text editor, Servo rebuilding the boxes of
+  everything from the nearest independent formatting context at each edit, shaping
+  all its text again.
+
 Two other ideas were measured and not done. A text field's inner tree made only when
 layout first needs it: since the field no longer makes it in the parsing document, what
 it would save is about 4.5 % of the jQuery test, for a round trip from layout to script

@@ -569,10 +569,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
          let mut cache = self.cached_shape_data.write();
          cache.glyph_indices.insert(codepoint, glyph_index);
-@@ -802,6 +993,10 @@
+@@ -802,6 +993,16 @@
      /// It's unclear if this is the right thing to do. Perhaps fallbacks should
      /// always be stored here as it's quite likely that they will be used again.
      fallbacks: RwLock<HashMap<FallbackKey, FontRef>>,
++    /// (kweb) What `find` (the group's own fonts) gave for a character, by the
++    /// character and its emoji presentation. Text is laid out a character at a time,
++    /// and each asked the group's families and `unicode-range` subsets anew: that was
++    /// a third of making the boxes of a page's text again (a rich text editor). Kept as
++    /// long as the group, as the fallbacks above are.
++    found: RwLock<HashMap<(char, u8), Option<FontRef>>>,
 +    /// (kweb) `font-variant-emoji`: whether a character that can be shown either way
 +    /// is shown as text or as an emoji.
 +    #[ignore_malloc_size_of = "a keyword"]
@@ -580,15 +586,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  impl FontGroup {
-@@ -817,6 +1012,7 @@
+@@ -817,6 +1018,8 @@
              descriptor,
              families,
              fallbacks: Default::default(),
++            found: Default::default(),
 +            variant_emoji: style.font_variant_emoji,
          }
      }
  
-@@ -839,12 +1035,18 @@
+@@ -839,12 +1042,18 @@
              _ => codepoint,
          };
  
@@ -611,7 +618,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  return font.synthesized_small_caps.clone();
              }
              Some(font)
-@@ -889,11 +1091,11 @@
+@@ -867,11 +1076,33 @@
+         let char_in_template =
+             |template: FontTemplateRef| template.char_in_unicode_range(options.character);
+ 
+-        if let Some(font) = self.find(
+-            font_context,
+-            &char_in_template,
+-            &font_has_glyph_and_presentation,
+-        ) {
++        let found_key = (
++            options.character,
++            match options.presentation_preference {
++                EmojiPresentationPreference::None => 0,
++                EmojiPresentationPreference::Text => 1,
++                EmojiPresentationPreference::Emoji => 2,
++            },
++        );
++        let found = self.found.read().get(&found_key).cloned();
++        let found = match found {
++            Some(found) => found,
++            None => {
++                let found = self.find(
++                    font_context,
++                    &char_in_template,
++                    &font_has_glyph_and_presentation,
++                );
++                let mut cache = self.found.write();
++                // (A page of many scripts does not make it grow for good.)
++                if cache.len() > 8192 {
++                    cache.clear();
++                }
++                cache.insert(found_key, found.clone());
++                found
++            },
++        };
++        if let Some(font) = found {
+             return font_or_synthesized_small_caps(font);
+         }
+ 
+@@ -889,11 +1120,11 @@
              &char_in_template,
              &font_has_glyph_and_presentation,
          ) {

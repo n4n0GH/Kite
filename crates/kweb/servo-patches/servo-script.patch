@@ -2922,6 +2922,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // Step 1. If namespace is the empty string, then set it to null.
      let namespace = namespace_from_domstring(namespace);
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/canvas/2d/canvas_state.rs b/servo-script/dom/canvas/2d/canvas_state.rs
+--- a/servo-script/dom/canvas/2d/canvas_state.rs
++++ b/servo-script/dom/canvas/2d/canvas_state.rs
+@@ -2721,6 +2721,21 @@
+     string: &DOMString,
+ ) -> Result<AbsoluteColor, ()> {
+     let string = string.str();
++
++    // (kweb) Colours that come out absolute (all but `currentcolor` and the system
++    // colours) are remembered by their text: a chart sets `fillStyle` and
++    // `strokeStyle` to the same few strings for every shape it draws, and parsing
++    // each with the CSS parser was a sixth of drawing a chart.
++    thread_local! {
++        static ABSOLUTE_COLORS: std::cell::RefCell<rustc_hash::FxHashMap<String, AbsoluteColor>> =
++            Default::default();
++    }
++    if let Some(color) =
++        ABSOLUTE_COLORS.with(|colors| colors.borrow().get(&*string).copied())
++    {
++        return Ok(color);
++    }
++
+     let mut parser = Parser::new(&string);
+     let context = parser_context_for_anonymous_content(
+         CssRuleType::Style,
+@@ -2738,6 +2753,13 @@
+         //
+         // Fast path: if the parsed color is already absolute we can return immediately.
+         if let ComputedColor::Absolute(color) = color {
++            ABSOLUTE_COLORS.with(|colors| {
++                let mut colors = colors.borrow_mut();
++                if colors.len() > 1024 {
++                    colors.clear();
++                }
++                colors.insert(string.to_string(), color);
++            });
+             return color;
+         }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/caretposition.rs b/servo-script/dom/caretposition.rs
 --- a/servo-script/dom/caretposition.rs
 +++ b/servo-script/dom/caretposition.rs
@@ -14486,6 +14525,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmlinputelement.rs b/servo-script/dom/html/form_controls/htmlinputelement.rs
 --- a/servo-script/dom/html/form_controls/htmlinputelement.rs
 +++ b/servo-script/dom/html/form_controls/htmlinputelement.rs
+@@ -67,7 +67,7 @@
+ use crate::dom::iterators::ShadowIncluding;
+ use crate::dom::node::virtualmethods::VirtualMethods;
+ use crate::dom::node::{
+-    BindContext, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
++    BindContext, CloneChildrenFlag, Node, NodeDamage, NodeFlags, NodeTraits, UnbindContext,
+ };
+ use crate::dom::nodelist::NodeList;
+ use crate::dom::text_input::EmbedderClipboardProvider;
 @@ -1098,6 +1098,12 @@
  }
  
@@ -14499,11 +14547,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#dom-input-accept
      make_getter!(Accept, "accept");
  
-@@ -2092,7 +2098,14 @@
+@@ -2092,9 +2098,58 @@
      fn value_changed(&self, cx: &mut JSContext) {
          self.maybe_update_shared_selection();
          self.update_related_validity_states(cx);
 -        if self.upcast::<Node>().is_connected() {
+-            self.input_type().as_specific().update_shadow_tree(cx, self);
 +        // (kweb) The inner tree that shows the value is made only in a document that
 +        // is shown: not in the one that `innerHTML` and `DOMParser` parse into, where
 +        // nothing is drawn and from which the input is moved on (and makes its tree
@@ -14512,9 +14561,75 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if self.upcast::<Node>().is_connected() &&
 +            self.owner_document().browsing_context().is_some()
 +        {
-             self.input_type().as_specific().update_shadow_tree(cx, self);
++            // (kweb) A text field whose inner tree is not made yet waits for layout to
++            // ask for it (`NodeFlags::WANTS_UA_WIDGET`): one that is not shown (the
++            // hidden edit field of each item of a to-do list) never makes it.
++            if self.ua_widget_not_made() {
++                self.upcast::<Node>()
++                    .set_flag(NodeFlags::WANTS_UA_WIDGET, true);
++            } else {
++                self.input_type().as_specific().update_shadow_tree(cx, self);
++            }
++        }
++    }
++
++    /// (kweb) Whether this is a text field whose inner tree is not made yet.
++    fn ua_widget_not_made(&self) -> bool {
++        self.input_type()
++            .as_specific()
++            .text_input_widget()
++            .is_some_and(|widget| !widget.borrow().has_shadow_tree())
++    }
++
++    /// (kweb) Makes the inner tree that layout asked for (see `value_changed`).
++    pub(crate) fn make_ua_widget(&self, cx: &mut JSContext) {
++        let node = self.upcast::<Node>();
++        if !node.get_flag(NodeFlags::WANTS_UA_WIDGET) {
++            return;
++        }
++        node.set_flag(NodeFlags::WANTS_UA_WIDGET, false);
++        if !node.is_connected() {
++            return;
++        }
++        let input_type = self.input_type();
++        let specific = input_type.as_specific();
++        specific.update_shadow_tree(cx, self);
++        specific.update_placeholder_contents(cx, self);
++    }
++
++    /// (kweb) The placeholder is written into the inner tree once that is made.
++    fn update_placeholder_contents_if_made(&self, cx: &mut JSContext) {
++        if self.ua_widget_not_made() {
++            return;
          }
++        self.input_type()
++            .as_specific()
++            .update_placeholder_contents(cx, self);
      }
+ 
+     /// Fire the events a value change asks for, in spec order.
+@@ -2345,9 +2400,7 @@
+                 }
+ 
+                 self.update_placeholder_shown_state(cx.no_gc());
+-                self.input_type()
+-                    .as_specific()
+-                    .update_placeholder_contents(cx, self);
++                self.update_placeholder_contents_if_made(cx);
+ 
+                 self.update_checked_state(cx.no_gc());
+                 self.update_indeterminate_state(cx.no_gc());
+@@ -2402,9 +2455,7 @@
+                     }
+                 }
+                 self.update_placeholder_shown_state(cx.no_gc());
+-                self.input_type()
+-                    .as_specific()
+-                    .update_placeholder_contents(cx, self);
++                self.update_placeholder_contents_if_made(cx);
+             },
+             local_name!("readonly") => {
+                 if self.input_type().is_textual() {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmllegendelement.rs b/servo-script/dom/html/form_controls/htmllegendelement.rs
 --- a/servo-script/dom/html/form_controls/htmllegendelement.rs
 +++ b/servo-script/dom/html/form_controls/htmllegendelement.rs
@@ -14878,7 +14993,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/text_input_widget.rs b/servo-script/dom/html/form_controls/input_type/text_input_widget.rs
 --- a/servo-script/dom/html/form_controls/input_type/text_input_widget.rs
 +++ b/servo-script/dom/html/form_controls/input_type/text_input_widget.rs
-@@ -71,8 +71,70 @@
+@@ -44,6 +44,11 @@
+             .update(cx, self, element)
+     }
+ 
++    /// (kweb) Whether the inner tree has been made.
++    pub(crate) fn has_shadow_tree(&self) -> bool {
++        self.shadow_tree.borrow().is_some()
++    }
++
+     pub(crate) fn update_placeholder_contents(
+         &self,
+         cx: &mut JSContext,
+@@ -71,8 +76,70 @@
          }
          updated
      }
@@ -14949,7 +15076,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[derive(JSTraceable, MallocSizeOf, PartialEq)]
  #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
  /// Contains reference to text control inner editor and placeholder container element in the UA
-@@ -98,6 +160,9 @@
+@@ -98,6 +165,9 @@
      inner_container: Dom<Element>,
      text_container: Dom<Element>,
      placeholder_container: MutNullableDom<Element>,
@@ -14959,7 +15086,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl TextInputWidgetShadowTree {
-@@ -130,6 +195,8 @@
+@@ -130,6 +200,8 @@
              inner_container: inner_container.as_traced(),
              text_container: text_container.as_traced(),
              placeholder_container: MutNullableDom::new(None),
@@ -18994,7 +19121,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::iterators::{
      ShadowIncluding, UnrootedAncestorIterator, UnrootedFollowingFlatTreeNodesTraversal,
      UnrootedFollowingNodeIterator, UnrootedPrecedingNodeIterator,
-@@ -2077,6 +2078,9 @@
+@@ -202,6 +203,12 @@
+         /// animating image. This flag is never cleared once it is set.
+         const HAS_EVER_ANIMATED = 1 << 3;
+ 
++        /// (kweb) A text field whose inner tree (the one that shows its value) is
++        /// not made yet: layout asks for it when it makes the field's box. A field
++        /// that is not shown (`display: none`, like the edit field of every item of
++        /// a to-do list) never makes it.
++        const WANTS_UA_WIDGET = 1 << 4;
++
+         // There are two free bits here.
+ 
+         /// Specifies whether the parser has set an associated form owner for
+@@ -2077,6 +2084,9 @@
              node.get_cssom_stylesheet(cx)
          } else if let Some(node) = self.downcast::<HTMLLinkElement>() {
              node.get_cssom_stylesheet(cx)
@@ -19004,7 +19144,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          } else {
              None
          }
-@@ -2252,6 +2256,25 @@
+@@ -2252,6 +2262,25 @@
          self.ensure_rare_data().implemented_pseudo_element = Some(pseudo_element);
      }
  
@@ -19030,7 +19170,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn implemented_pseudo_element(&self) -> Option<PseudoElement> {
          self.rare_data
              .borrow()
-@@ -2259,6 +2282,38 @@
+@@ -2259,6 +2288,38 @@
              .and_then(|rare_data| rare_data.implemented_pseudo_element)
      }
  
@@ -19069,7 +19209,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/editing/docs/execCommand/#editing-host-of>
      pub(crate) fn editing_host_of(&self) -> Option<DomRoot<Node>> {
          // > The editing host of node is null if node is neither editable nor an editing host;
-@@ -3111,7 +3166,10 @@
+@@ -3111,7 +3172,10 @@
              document.live_range_pre_remove_steps(cx.no_gc(), node, parent, &mut lazy_index);
          }
  
@@ -25931,10 +26071,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +3508,34 @@
+@@ -2888,6 +3508,51 @@
  
          document.update_animations_post_reflow();
  
++        // (kweb) Text fields that this layout gave a box and whose inner tree was not
++        // made yet: it is made now, and laid out at once, so that nothing is drawn or
++        // measured without it.
++        if !reflow_result.pending_ua_widgets.is_empty() {
++            for address in &reflow_result.pending_ua_widgets {
++                #[expect(unsafe_code)]
++                let node = unsafe { from_untrusted_node_address(*address) };
++                if let Some(input) =
++                    node.downcast::<crate::dom::html::form_controls::htmlinputelement::HTMLInputElement>()
++                {
++                    input.make_ua_widget(cx);
++                }
++            }
++            let (phases, statistics) = self.reflow(cx, goal_for_container_queries);
++            return (reflow_result.reflow_phases_run | phases, statistics);
++        }
++
 +        // (kweb) Container queries: the layout found containers of another size than the
 +        // styles were worked out with. What is inside them is styled anew, and laid out
 +        // again right here, so that nothing is drawn or measured in between.
@@ -25966,7 +26123,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3715,25 @@
+@@ -3067,6 +3732,25 @@
          );
      }
  
@@ -25992,7 +26149,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3162,6 +3829,41 @@
+@@ -3162,6 +3846,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -26034,7 +26191,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3924,10 +4626,8 @@
+@@ -3924,10 +4643,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -26045,7 +26202,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,11 +4689,32 @@
+@@ -3989,11 +4706,32 @@
              }
          }
  
@@ -26083,7 +26240,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -4211,8 +4932,26 @@
+@@ -4211,8 +4949,26 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -26110,7 +26267,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,9 +4960,15 @@
+@@ -4221,9 +4977,15 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -26126,7 +26283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              player_context,
              throttled: Cell::new(false),
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
-@@ -4235,6 +4980,7 @@
+@@ -4235,6 +4997,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -27139,6 +27296,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn add_element_unique_hashes(&self, filter: &mut BloomFilter) -> bool {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/layout_dom/servo_layout_element.rs b/servo-script/layout_dom/servo_layout_element.rs
+--- a/servo-script/layout_dom/servo_layout_element.rs
++++ b/servo-script/layout_dom/servo_layout_element.rs
+@@ -242,6 +242,15 @@
+         self.element.is_body_element_of_html_element_root()
+     }
+ 
++    fn wants_ua_widget(&self) -> bool {
++        self.pseudo_element_chain.is_empty() &&
++            unsafe {
++                self.element
++                    .upcast::<Node>()
++                    .get_flag(crate::dom::node::NodeFlags::WANTS_UA_WIDGET)
++            }
++    }
++
+     fn is_html_element_in_html_document(&self) -> bool {
+         self.element.is_html_element() &&
+             self.element
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/layout_dom/servo_layout_node.rs b/servo-script/layout_dom/servo_layout_node.rs
 --- a/servo-script/layout_dom/servo_layout_node.rs
 +++ b/servo-script/layout_dom/servo_layout_node.rs

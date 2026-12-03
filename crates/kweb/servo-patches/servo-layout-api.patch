@@ -1,3 +1,19 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout-api/layout_element.rs b/servo-layout-api/layout_element.rs
+--- a/servo-layout-api/layout_element.rs
++++ b/servo-layout-api/layout_element.rs
+@@ -123,6 +123,12 @@
+     /// the parent until all the children have been processed.
+     fn is_body_element_of_html_element_root(&self) -> bool;
+ 
++    /// (kweb) Whether this is a text field whose inner tree is to be made by script
++    /// now that layout makes its box (see `ReflowResult::pending_ua_widgets`).
++    fn wants_ua_widget(&self) -> bool {
++        false
++    }
++
+     /// Returns `true` if this [`LayoutNode`] is any kind of HTML element inside an HTML document
+     /// and `false` otherwise.
+     fn is_html_element_in_html_document(&self) -> bool;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout-api/layout_node.rs b/servo-layout-api/layout_node.rs
 --- a/servo-layout-api/layout_node.rs
 +++ b/servo-layout-api/layout_node.rs
@@ -207,7 +223,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum ReflowGoal {
      /// A reflow has been requesting by the *update the rendering* step of the HTML
      /// event loop. This nominally driven by the display's VSync.
-@@ -662,9 +803,163 @@
+@@ -662,9 +803,166 @@
      }
  }
  
@@ -368,6 +384,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// counter whose value is another now, and whose box this layout did not build: it
 +    /// is to be built again.
 +    pub counters_changed: Vec<UntrustedNodeAddress>,
++    /// (kweb) Text fields that this layout made a box for and whose inner tree is
++    /// not made yet: script makes it, and lays out again at once.
++    pub pending_ua_widgets: Vec<UntrustedNodeAddress>,
      /// The phases that were run during this reflow.
      pub reflow_phases_run: ReflowPhasesRun,
      pub reflow_statistics: ReflowStatistics,
