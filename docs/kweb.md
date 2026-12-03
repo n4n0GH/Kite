@@ -397,6 +397,23 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - `element.animate()` animates. In Servo it is there and does nothing.
 - `Range.getClientRects()` on text, which editors measure characters with (CodeMirror
   in Speedometer's editor test failed without).
+- Text is set as in other browsers on Linux. A font family that the system does not
+  have is drawn in the family that the system's fontconfig has stand for it: Arial
+  in Liberation Sans, Helvetica in Nimbus Sans, Times New Roman in Liberation Serif
+  on most systems (Servo went on to the page's next family, which for a page that
+  asks for "arial, helvetica, sans-serif" was the font for everything: other letter
+  shapes, other widths). And glyphs keep the widths their outlines have and are
+  drawn where they fall, to a quarter of a pixel: Servo rounded every advance to a
+  whole pixel and drew every glyph at a whole pixel, which on a screen scaled by
+  1.25 made text 3 % narrower than in Chromium, with uneven gaps. Looked at with
+  `site/crisp1.html` on the headless KWin at a scale of 1.25 (`wl/go-scale.sh`),
+  beside QtWebEngine; `kwebt/fontsub.py` checks the families against `fc-match`.
+- `focus()` on the element that has the focus already does nothing, as in other
+  browsers. In Servo it laid the whole page out and scrolled to the element each
+  time, which an app that calls it after every change it draws paid for at every
+  change. And a check box or radio button is no longer given an inner tree with an
+  empty text in it (`inputtree1.html`). Both were found with Speedometer 3.1's jQuery
+  test, which takes half the time with them: see "Speed" below.
 
 - The content blocker refuses requests, by the user's own rules as by the lists
   (`kwebt/block.py`: the same requests are left out as in a QtWebEngine tab).
@@ -601,6 +618,32 @@ Limits, most of them the engine's:
 - No script debugger, no profiler, no memory tools.
 - Closing the tools forgets what they showed.
 - Not tried: a dark theme, Wayland, split view, pages much larger than 1700 elements.
+
+## Speed
+
+Speedometer 3.1 (browserbench.org), measured on 2026-12-02 with kweb's `shot` at
+1280×900, three iterations, medians of what it says:
+
+| Build | Score |
+|---|---|
+| kweb, release build, before the two fixes named above | 10.2 |
+| kweb, release build | 11.1 |
+| kweb, debug build (what `target/debug/kite` is), before the fixes | 7.0 |
+| Kite with QtWebEngine (`docs/performance.md`) | 25.8 |
+
+- A debug build is not for measuring: Servo's crates are optimized in it but keep
+  their debug assertions, and one of them (that DOM objects are touched on the script
+  thread only) was 44 % of the script thread's time while a page built DOM.
+- The JavaScript engine is the same optimized one in both builds, with its compilers.
+  In the tests the page's own script is a few per cent of the time; the rest is the
+  engine making DOM nodes, styling and laying out.
+- The jQuery test stood out: 1.5 s an iteration where the others take 30 to 500 ms. It
+  writes its whole list anew with `innerHTML` at every change and then calls `focus()`
+  on its text field. With the fixes it takes 0.7 s. What is left there is the making
+  and unmaking of nodes: each to-do is seven nodes of the page and a text field's
+  inner tree, each node with its object for scripts; about two microseconds a node.
+- How it was looked into: `target/kite-test/perf` (perf with a build that keeps frame
+  pointers, `--target-dir target/profiling`), with the stacks folded by function.
 
 ## CSS and HTML against the standards' tests
 

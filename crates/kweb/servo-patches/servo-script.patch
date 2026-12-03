@@ -14219,6 +14219,62 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // TODO A few of these attributes have default values and additional
      // constraints
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/checkbox_input_type.rs b/servo-script/dom/html/form_controls/input_type/checkbox_input_type.rs
+--- a/servo-script/dom/html/form_controls/input_type/checkbox_input_type.rs
++++ b/servo-script/dom/html/form_controls/input_type/checkbox_input_type.rs
+@@ -7,6 +7,7 @@
+ use script_bindings::domstring::DOMString;
+ use script_bindings::inheritance::Castable;
+ 
++use crate::dom::Element;
+ use crate::dom::event::Event;
+ use crate::dom::eventtarget::EventTarget;
+ use crate::dom::html::form_controls::htmlinputelement::{HTMLInputElement, InputActivationState};
+@@ -66,10 +67,17 @@
+         input.SetChecked(cx, cache.checked);
+     }
+ 
++    // (kweb) A check box and a radio button show no text: Servo gave each of them a
++    // tree of its own with an empty text in it all the same, whenever one came into
++    // a document, which is a shadow root and a node made, styled and laid out for
++    // nothing (a list of a hundred to-dos is a hundred of them). None is made now. A
++    // tree that another type of the same element left behind is emptied.
+     fn update_shadow_tree(&self, cx: &mut JSContext, input: &HTMLInputElement) {
+-        self.text_value_widget
+-            .borrow()
+-            .update_shadow_tree(cx, input)
++        if let Some(shadow_root) = input.upcast::<Element>().shadow_root() &&
++            shadow_root.upcast::<Node>().children_count() > 0
++        {
++            Node::replace_all(cx, None, shadow_root.upcast::<Node>());
++        }
+     }
+ }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/radio_input_type.rs b/servo-script/dom/html/form_controls/input_type/radio_input_type.rs
+--- a/servo-script/dom/html/form_controls/input_type/radio_input_type.rs
++++ b/servo-script/dom/html/form_controls/input_type/radio_input_type.rs
+@@ -128,10 +128,17 @@
+         }
+     }
+ 
++    // (kweb) A check box and a radio button show no text: Servo gave each of them a
++    // tree of its own with an empty text in it all the same, whenever one came into
++    // a document, which is a shadow root and a node made, styled and laid out for
++    // nothing (a list of a hundred to-dos is a hundred of them). None is made now. A
++    // tree that another type of the same element left behind is emptied.
+     fn update_shadow_tree(&self, cx: &mut JSContext, input: &HTMLInputElement) {
+-        self.text_value_widget
+-            .borrow()
+-            .update_shadow_tree(cx, input)
++        if let Some(shadow_root) = input.upcast::<Element>().shadow_root() &&
++            shadow_root.upcast::<Node>().children_count() > 0
++        {
++            Node::replace_all(cx, None, shadow_root.upcast::<Node>());
++        }
+     }
+ 
+     fn attribute_mutated(
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/grouping_content/htmldlistelement.rs b/servo-script/dom/html/grouping_content/htmldlistelement.rs
 --- a/servo-script/dom/html/grouping_content/htmldlistelement.rs
 +++ b/servo-script/dom/html/grouping_content/htmldlistelement.rs
@@ -14330,6 +14386,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#attr-title
      make_getter!(Title, "title");
      // https://html.spec.whatwg.org/multipage/#attr-title
+@@ -563,6 +578,18 @@
+         // 1. If the allow focus steps given this's node document return false, then return.
+         // TODO: Implement this.
+ 
++        // (kweb) The element that has the focus already: nothing changes, and nothing is
++        // scrolled, as in the other engines (the focusing steps end at "the currently
++        // focused area", and only the standard's text goes on to scroll). An app that
++        // calls `focus()` on its text field after every change it draws is spared a
++        // layout of the page each time: the steps ask for the element's style to know
++        // whether it can take the focus, and the scroll for where it is.
++        if let FocusableArea::Node { node, .. } = &*self.owner_document().focus_handler().focused_area() &&
++            &**node == self.upcast::<Node>()
++        {
++            return;
++        }
++
+         // 2. Run the focusing steps for this.
+         if !self
+             .upcast::<Node>()
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/links/mod.rs b/servo-script/dom/html/links/mod.rs
 --- a/servo-script/dom/html/links/mod.rs
 +++ b/servo-script/dom/html/links/mod.rs

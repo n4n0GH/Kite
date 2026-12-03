@@ -1451,7 +1451,68 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/platform/freetype/font_list.rs b/servo-fonts/platform/freetype/font_list.rs
 --- a/servo-fonts/platform/freetype/font_list.rs
 +++ b/servo-fonts/platform/freetype/font_list.rs
-@@ -223,6 +223,64 @@
+@@ -78,6 +78,60 @@
+     }
+ }
+ 
++/// (kweb) The families that the system's font configuration puts in the place of
++/// `family_name`, best first: for Arial that is Liberation Sans or Arimo on most
++/// systems, which are drawn to Arial's measures. A page that asks for a font the
++/// system does not have gets what the system's configuration says stands for it, as
++/// it does in other browsers, and not the font for everything else.
++///
++/// As Firefox does it: the name and a made-up one after it go through the
++/// configuration's rules; what the rules have put before the made-up name stands
++/// for the name asked for, what comes after it is the system's fallback for any
++/// name.
++pub(crate) fn substitute_families(family_name: &str) -> Vec<String> {
++    const SENTINEL: &CStr = c"-kweb-no-such-family";
++    let mut substitutes = vec![];
++    let Ok(family_name_cstr) = CString::new(family_name) else {
++        return substitutes;
++    };
++    unsafe {
++        let pattern = FcPatternCreate();
++        if pattern.is_null() {
++            return substitutes;
++        }
++        FcPatternAddString(
++            pattern,
++            FC_FAMILY.as_ptr() as *mut c_char,
++            family_name_cstr.as_ptr() as *const FcChar8,
++        );
++        FcPatternAddString(
++            pattern,
++            FC_FAMILY.as_ptr() as *mut c_char,
++            SENTINEL.as_ptr() as *const FcChar8,
++        );
++        FcConfigSubstitute(ptr::null_mut(), pattern, FcMatchPattern);
++        for index in 0.. {
++            let mut name: *mut FcChar8 = ptr::null_mut();
++            if FcPatternGetString(pattern, FC_FAMILY.as_ptr() as *mut c_char, index, &mut name) !=
++                FcResultMatch
++            {
++                break;
++            }
++            let name = CStr::from_ptr(name as *const c_char);
++            if name == SENTINEL {
++                break;
++            }
++            if let Ok(name) = name.to_str() &&
++                !name.eq_ignore_ascii_case(family_name)
++            {
++                substitutes.push(name.to_owned());
++            }
++        }
++        FcPatternDestroy(pattern);
++    }
++    substitutes
++}
++
+ pub(crate) fn for_each_variation<F>(family_name: &str, mut callback: F)
+ where
+     F: FnMut(FontTemplate),
+@@ -223,6 +277,64 @@
  pub(crate) fn default_system_generic_font_family(
      generic: GenericFontFamily,
  ) -> LowercaseFontFamilyName {
@@ -1516,7 +1577,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      let generic_string = match generic {
          GenericFontFamily::None | GenericFontFamily::Serif => c"serif",
          GenericFontFamily::SansSerif => c"sans-serif",
-@@ -230,6 +288,7 @@
+@@ -230,6 +342,7 @@
          GenericFontFamily::Cursive => c"cursive",
          GenericFontFamily::Fantasy => c"fantasy",
          GenericFontFamily::SystemUi => c"sans-serif",
@@ -1524,7 +1585,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      };
  
      let generic_name_ptr = generic_string.as_ptr();
-@@ -271,6 +330,7 @@
+@@ -271,6 +384,7 @@
          GenericFontFamily::Cursive => "Comic Sans MS",
          GenericFontFamily::Fantasy => "Impact",
          GenericFontFamily::SystemUi => "Noto Sans",
@@ -1532,6 +1593,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
      .into()
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/platform/freetype/font.rs b/servo-fonts/platform/freetype/font.rs
+--- a/servo-fonts/platform/freetype/font.rs
++++ b/servo-fonts/platform/freetype/font.rs
+@@ -212,6 +212,18 @@
+             mozilla_glyphslot_embolden_less(slot);
+         }
+ 
++        // (kweb) The advance as the font's outline has it, not rounded to whole pixels
++        // as it is in the hinted metrics. Rounded advances are right only where glyphs
++        // are drawn at whole pixels of the page's own size; on a screen that is scaled
++        // (a pixel of the page is one and a quarter of the screen's, say) they made
++        // text a few per cent narrower than in other browsers and its letters unevenly
++        // spaced. The renderer is asked to draw glyphs where they are, to a quarter
++        // of a pixel (`webrender_font_instance_flags`).
++        if face.scalable() && !self.synthetic_bold {
++            let advance = unsafe { (*slot).linearHoriAdvance };
++            return Some(advance as f64 / 65536.0);
++        }
++
+         let advance = unsafe { (*slot).metrics.horiAdvance };
+         Some(fixed_26_dot_6_to_float(advance) * self.unscalable_font_metrics_scale())
+     }
+@@ -386,7 +398,9 @@
+         // On other platforms, we only pass this when we know that we are loading a font with
+         // color characters, but not passing this flag simply *prevents* WebRender from
+         // loading bitmaps. There's no harm to always passing it.
+-        let mut flags = FontInstanceFlags::EMBEDDED_BITMAPS;
++        // (kweb: and glyphs are drawn where the layout puts them, to a quarter of a
++        // pixel, not moved to the next whole pixel: see `glyph_h_advance`.)
++        let mut flags = FontInstanceFlags::EMBEDDED_BITMAPS | FontInstanceFlags::SUBPIXEL_POSITION;
+ 
+         // TODO: Add support for synthetic italics.
+         // <https://github.com/servo/servo/issues/39637>
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/platform/macos/font_list.rs b/servo-fonts/platform/macos/font_list.rs
 --- a/servo-fonts/platform/macos/font_list.rs
 +++ b/servo-fonts/platform/macos/font_list.rs
@@ -1580,7 +1674,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/system_font_service.rs b/servo-fonts/system_font_service.rs
 --- a/servo-fonts/system_font_service.rs
 +++ b/servo-fonts/system_font_service.rs
-@@ -42,6 +42,8 @@
+@@ -33,6 +33,23 @@
+     default_system_generic_font_family, for_each_available_family, for_each_variation,
+ };
+ 
++/// (kweb) See `substitute_families` in the font list of the systems with fontconfig.
++#[cfg(any(
++    all(target_os = "linux", not(target_env = "ohos"), not(ohos_mock)),
++    target_os = "freebsd"
++))]
++fn substitute_families(family_name: &str) -> Vec<String> {
++    crate::platform::font_list::substitute_families(family_name)
++}
++
++#[cfg(not(any(
++    all(target_os = "linux", not(target_env = "ohos"), not(ohos_mock)),
++    target_os = "freebsd"
++)))]
++fn substitute_families(_: &str) -> Vec<String> {
++    vec![]
++}
++
+ #[derive(Default, MallocSizeOf)]
+ struct ResolvedGenericFontFamilies {
+     default: OnceCell<LowercaseFontFamilyName>,
+@@ -42,6 +59,8 @@
      fantasy: OnceCell<LowercaseFontFamilyName>,
      cursive: OnceCell<LowercaseFontFamilyName>,
      system_ui: OnceCell<LowercaseFontFamilyName>,
@@ -1589,7 +1707,67 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  #[derive(Eq, Hash, MallocSizeOf, PartialEq)]
-@@ -334,6 +336,7 @@
+@@ -67,6 +86,11 @@
+     font_instances: HashMap<FontInstancesMapKey, FontInstanceKey>,
+     generic_fonts: ResolvedGenericFontFamilies,
+ 
++    /// (kweb) For the names of families that the system does not have and that were
++    /// asked for: the family the system's font configuration has stand for each, if
++    /// there is one.
++    substitute_families: FxHashMap<LowercaseFontFamilyName, Option<LowercaseFontFamilyName>>,
++
+     /// This is an optimization that allows the [`SystemFontService`] to send font data to
+     /// `Paint` asynchronously for creating WebRender fonts, while immediately
+     /// returning a font key for that data. Once the free keys are exhausted, the
+@@ -99,6 +123,7 @@
+                     webrender_fonts: HashMap::new(),
+                     font_instances: HashMap::new(),
+                     generic_fonts: Default::default(),
++                    substitute_families: Default::default(),
+                     free_font_keys: Default::default(),
+                     free_font_instance_keys: Default::default(),
+                 };
+@@ -227,6 +252,7 @@
+     #[servo_tracing::instrument(skip_all)]
+     fn refresh_local_families(&mut self) {
+         self.local_families.clear();
++        self.substitute_families.clear();
+         for_each_available_family(|family_name| {
+             self.local_families
+                 .families
+@@ -243,7 +269,30 @@
+     ) -> Vec<FontTemplateRef> {
+         // TODO(Issue #188): look up localized font family names if canonical name not found
+         // look up canonical name
+-        let family_name = self.family_name_for_single_font_family(family);
++        let mut family_name = self.family_name_for_single_font_family(family);
++
++        // (kweb) A family by its name that the system does not have: the family that
++        // the system's font configuration has stand for it, if there is one (Arial is
++        // Liberation Sans on most Linux systems). Not for `local()` in `@font-face`,
++        // which asks with no descriptor and means the font itself.
++        if descriptor_to_match.is_some() &&
++            matches!(family, SingleFontFamily::FamilyName(_)) &&
++            !self.local_families.families.contains_key(&family_name)
++        {
++            let families = &self.local_families.families;
++            let substitute = self
++                .substitute_families
++                .entry(family_name.clone())
++                .or_insert_with(|| {
++                    substitute_families(&family_name)
++                        .into_iter()
++                        .map(LowercaseFontFamilyName::from)
++                        .find(|substitute| families.contains_key(substitute))
++                });
++            if let Some(substitute) = substitute {
++                family_name = substitute.clone();
++            }
++        }
+         self.local_families
+             .families
+             .get_mut(&family_name)
+@@ -334,6 +383,7 @@
              GenericFontFamily::Cursive => &self.generic_fonts.cursive,
              GenericFontFamily::Fantasy => &self.generic_fonts.fantasy,
              GenericFontFamily::SystemUi => &self.generic_fonts.system_ui,
