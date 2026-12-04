@@ -103,7 +103,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  struct PlayerInner {
-@@ -127,6 +186,9 @@
+@@ -127,11 +186,16 @@
      signal_adapter: gstreamer_play::PlaySignalAdapter,
      source: Option<PlayerSource>,
      video_sink: gstreamer_app::AppSink,
@@ -113,7 +113,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      input_size: u64,
      seekable: bool,
      play_state: gstreamer_play::PlayState,
-@@ -170,7 +232,10 @@
+     paused: Cell<bool>,
+     can_resume: Cell<bool>,
++    /// (kweb) The stream has ended and GstPlay has not been told to do anything since.
++    at_end: Cell<bool>,
+     playback_rate: Cell<f64>,
+     muted: Cell<bool>,
+     volume: Cell<f64>,
+@@ -170,7 +234,10 @@
          }
  
          self.muted.set(muted);
@@ -125,7 +132,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          Ok(())
      }
  
-@@ -179,7 +244,7 @@
+@@ -179,7 +246,7 @@
      }
  
      pub fn set_playback_rate(&mut self, playback_rate: f64) -> Result<(), PlayerError> {
@@ -134,7 +141,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              return Err(PlayerError::NonSeekableStream);
          }
  
-@@ -259,10 +324,13 @@
+@@ -210,6 +277,7 @@
+ 
+         self.paused.set(false);
+         self.can_resume.set(false);
++        self.at_end.set(false);
+         self.player.play();
+         Ok(())
+     }
+@@ -218,6 +286,7 @@
+         self.player.stop();
+         self.paused.set(true);
+         self.can_resume.set(false);
++        self.at_end.set(false);
+         self.last_metadata = None;
+         self.source = None;
+         Ok(())
+@@ -259,10 +328,13 @@
      }
  
      pub fn seek(&mut self, time: f64) -> Result<(), PlayerError> {
@@ -150,7 +173,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let Some(ref duration) = metadata.duration &&
              duration < &time::Duration::new(time as u64, 0)
          {
-@@ -282,7 +350,10 @@
+@@ -270,6 +342,12 @@
+             return Err(PlayerError::SeekOutOfRange);
+         }
+ 
++        // (kweb) At its end the stream still runs in GstPlay: a seek there, the element
++        // being paused, would play on. GstPlay pausing at the end goes to the start first
++        // (and forgets the end); then the seek.
++        if self.at_end.replace(false) && self.paused.get() {
++            self.player.pause();
++        }
+         let time = time * 1_000_000_000.;
+         self.player
+             .seek(gstreamer::ClockTime::from_nseconds(time as u64));
+@@ -282,7 +360,10 @@
          }
  
          self.volume.set(volume);
@@ -162,7 +198,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          Ok(())
      }
  
-@@ -454,6 +525,8 @@
+@@ -454,6 +535,8 @@
      /// Whether to enable download buffering. This is only enabled heuristically for some media,
      /// because it causes issues in certain situations. See <https://github.com/servo/servo/issues/23241>.
      download_buffering_enabled: AtomicBool,
@@ -171,7 +207,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  impl GStreamerPlayer {
-@@ -486,6 +559,12 @@
+@@ -486,6 +569,12 @@
              stream_type,
              render: Arc::new(Mutex::new(GStreamerRender::new(gl_context))),
              download_buffering_enabled: AtomicBool::new(false),
@@ -184,7 +220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
      }
  
-@@ -511,6 +590,7 @@
+@@ -511,6 +600,7 @@
  
          // FIXME(#282): The progressive downloading breaks playback on Windows and Android.
          if !cfg!(any(target_os = "windows", target_os = "android")) &&
@@ -192,7 +228,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              self.download_buffering_enabled.load(Ordering::Relaxed)
          {
              // Set player to perform progressive downloading. This will make the
-@@ -544,9 +624,13 @@
+@@ -544,9 +634,13 @@
          // Set max size for the player buffer.
          pipeline.set_property("buffer-size", MAX_BUFFER_SIZE);
  
@@ -208,7 +244,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          player
              .set_config(config)
              .map_err(|e| PlayerError::Backend(e.to_string()))?;
-@@ -603,6 +687,35 @@
+@@ -603,6 +697,35 @@
              );
          }
  
@@ -244,7 +280,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let video_sink = self.render.lock().unwrap().setup_video_sink(&pipeline)?;
  
          // There's a known bug in gstreamer that may cause a wrong transition
-@@ -627,6 +740,12 @@
+@@ -627,6 +750,12 @@
                  })?;
                  "servosrc://".to_value()
              },
@@ -257,7 +293,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          };
          player.set_property("uri", &uri);
  
-@@ -640,6 +759,7 @@
+@@ -640,11 +769,13 @@
              signal_adapter: signal_adapter.clone(),
              source: None,
              video_sink,
@@ -265,7 +301,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              input_size: 0,
              seekable: true,
              play_state: gstreamer_play::PlayState::Stopped,
-@@ -656,6 +776,12 @@
+             paused: Cell::new(DEFAULT_PAUSED),
+             can_resume: Cell::new(DEFAULT_CAN_RESUME),
++            at_end: Cell::new(false),
+             playback_rate: Cell::new(DEFAULT_PLAYBACK_RATE),
+             muted: Cell::new(DEFAULT_MUTED),
+             volume: Cell::new(DEFAULT_VOLUME),
+@@ -656,9 +787,26 @@
  
          let inner = self.inner.borrow();
          let inner = inner.as_ref().unwrap();
@@ -276,9 +318,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            });
 +        }
          let observer = self.observer.clone();
++        let inner_clone = inner.clone();
          // Handle `end-of-stream` signal.
          signal_adapter.connect_end_of_stream(move |_| {
-@@ -832,11 +958,29 @@
++            // (kweb) At its end the player stands still, as if paused. Without this the
++            // element, no longer potentially playing, paused it; GstPlay, paused after the
++            // end of the stream, went back to the start, so the element's position became
++            // 0, it was no longer ended, and a `play()` (the controls' Replay, a page's
++            // "play again") waited for data for ever.
++            let inner = inner_clone.lock().unwrap();
++            inner.paused.set(true);
++            inner.can_resume.set(false);
++            inner.at_end.set(true);
++            drop(inner);
+             let _ = notify!(observer, PlayerEvent::EndOfStream);
+         });
+ 
+@@ -832,11 +980,29 @@
              let sender_clone = sender.clone();
              let is_ready_clone = self.is_ready.clone();
              let observer = self.observer.clone();
@@ -308,7 +364,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                      StreamType::Seekable => {
                          let servosrc = source
                              .dynamic_cast::<ServoSrc>()
-@@ -999,8 +1143,38 @@
+@@ -999,8 +1165,38 @@
      inner_player_proxy!(seek, time, f64);
      inner_player_proxy!(set_volume, volume, f64);
      inner_player_proxy_getter!(volume, f64, DEFAULT_VOLUME);
@@ -349,7 +405,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      inner_player_proxy!(set_stream, stream, &MediaStreamId, only_stream, bool);
      inner_player_proxy!(set_audio_track, stream_index, i32, enabled, bool);
      inner_player_proxy!(set_video_track, stream_index, i32, enabled, bool);
-@@ -1019,6 +1193,140 @@
+@@ -1019,6 +1215,140 @@
      fn render_use_gl(&self) -> bool {
          self.render.lock().unwrap().is_gl()
      }

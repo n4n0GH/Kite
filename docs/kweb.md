@@ -545,6 +545,25 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   `kwebt/tileseam.py` renders `site/tileseam1.html` at 125 % and 150 % and looks for
   pixel lines without any change in the tiled areas. Border images use another shader
   and showed no seam.
+- The media controls (2026-12-04) are made anew, and their sliders work. Servo's
+  tracker had no listener at all, so dragging it did nothing. The volume slider was a
+  range element in the `<video>`'s shadow tree, and Servo gave an event's built-in
+  handling to its target after retargeting, the outermost shadow host. So a range or
+  text field in any shadow tree (also a page's web component) never got its pointer
+  events. That handling now goes to the element the event was fired at, moved out only
+  of a form control's own inner tree. The new controls: a bar that fades in over the
+  bottom of a video, with the tracker across its width (time under the pointer, seeks
+  while dragged) above the buttons; a volume slider that opens beside its button; SVG
+  icons; a large play button while paused; a spinner when the wait lasts; a click on
+  the picture plays or pauses, a double click goes full screen; the bar and the pointer
+  hide while it plays. An `<audio>` is one rounded bar. A video or a sound opened by
+  itself gets a dark page with the player in its middle. On the way: playing again
+  after the end waited for ever. The player was paused at its end, and GStreamer's
+  player, paused after the end of a stream, goes back to the start, so the element was
+  no longer ended and nothing fed the restarted pipeline. The player now counts as paused
+  at its end, a seek from there pauses GStreamer first, and the ready state rises again
+  once it plays. `kwebt/mediactl.py` drags and clicks it all in Kite, with Replay, the
+  `<audio>`, a range in a page's shadow tree and a `.webm` opened by itself.
 - The mouse's back and forward buttons go back and forward in the tab's history when
   they are let go, unless the page cancels that `mouseup` (as in Chromium and
   Firefox). Servo only told the page of them. `kwebt/mouseback.py kweb|qt` presses
