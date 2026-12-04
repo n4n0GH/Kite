@@ -416,6 +416,63 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  /// Choose the compartment to create a new global object in.
  fn select_compartment(cx: &mut js::context::JSContext, options: &mut RealmOptions) {
      type Data = *mut Compartment;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/root.rs b/servo-script-bindings/root.rs
+--- a/servo-script-bindings/root.rs
++++ b/servo-script-bindings/root.rs
+@@ -394,6 +394,8 @@
+ /// [cstack]: https://developer.mozilla.org/en-US/docs/Mozilla/Projects/SpiderMonkey/Internals/GC/Exact_Stack_Rooting
+ pub struct RootCollection {
+     roots: UnsafeCell<Vec<*const dyn JSTraceable>>,
++    /// (kweb) Where the last root was removed: see `unroot`.
++    last_removed: std::cell::Cell<usize>,
+ }
+ 
+ impl RootCollection {
+@@ -402,6 +404,7 @@
+     pub const fn new() -> RootCollection {
+         RootCollection {
+             roots: UnsafeCell::new(vec![]),
++            last_removed: std::cell::Cell::new(0),
+         }
+     }
+ 
+@@ -415,9 +418,33 @@
+     unsafe fn unroot(&self, object: *const dyn JSTraceable) {
+         assert_in_script();
+         let roots = unsafe { &mut *self.roots.get() };
+-        match roots
+-            .iter()
+-            .rposition(|r| std::ptr::addr_eq(*r as *const (), object as *const ()))
++        // (kweb) Roots mostly go in the reverse order they came, and are found at the
++        // end. A vector of roots (`Vec<DomRoot<_>>`) drops its first element first,
++        // though, and after the swap below its next one is just after where that one
++        // was: looked for from the end, dropping such a vector took time in the square
++        // of its length (a tenth of making the picture of an SVG chart).
++        let hint = self.last_removed.get();
++        let found = if roots.last().is_some_and(|r| std::ptr::addr_eq(*r as *const (), object as *const ())) {
++            Some(roots.len() - 1)
++        } else if roots
++            .get(hint)
++            .is_some_and(|r| std::ptr::addr_eq(*r as *const (), object as *const ()))
++        {
++            Some(hint)
++        } else if roots
++            .get(hint + 1)
++            .is_some_and(|r| std::ptr::addr_eq(*r as *const (), object as *const ()))
++        {
++            Some(hint + 1)
++        } else {
++            roots
++                .iter()
++                .rposition(|r| std::ptr::addr_eq(*r as *const (), object as *const ()))
++        };
++        if let Some(idx) = found {
++            self.last_removed.set(idx);
++        }
++        match found
+         {
+             Some(idx) => {
+                 // Partial inlining of `Vec::swap_remove` to avoid having to read and return the value since
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Animatable.webidl b/servo-script-bindings/webidls/Animatable.webidl
 --- a/servo-script-bindings/webidls/Animatable.webidl
 +++ b/servo-script-bindings/webidls/Animatable.webidl

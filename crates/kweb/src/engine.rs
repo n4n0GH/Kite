@@ -85,6 +85,35 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // Parts of the web platform Servo has but keeps off until they are finished. Sites
     // of today lean on them (pictures that load when scrolled to, say), so a browser is
     // better off with them on; `Config::enable` adds to these.
+    // How many threads style and layout use: Servo's 3 has a to-do to follow the
+    // processors. A quarter of them, from 3 to 6: on 24, 6 made Speedometer about 3 %
+    // faster than 3 (more did no better). `KWEB_LAYOUT_THREADS=n` sets it (a test hook).
+    preferences.layout_threads = std::env::var("KWEB_LAYOUT_THREADS")
+        .ok()
+        .and_then(|threads| threads.parse().ok())
+        .unwrap_or_else(|| {
+            let processors = std::thread::available_parallelism().map_or(4, |n| n.get());
+            (processors / 4).clamp(3, 6) as i64
+        });
+    // Test hook: `KWEB_GC=incremental,zone,malloc=MB,growth=PCT` for the collector.
+    if let Ok(gc) = std::env::var("KWEB_GC") {
+        for part in gc.split(',') {
+            match part.split_once('=') {
+                None if part == "incremental" => preferences.js_mem_gc_incremental_enabled = true,
+                None if part == "zone" => preferences.js_mem_gc_per_zone_enabled = true,
+                Some(("malloc", value)) => {
+                    preferences.js_mem_gc_malloc_threshold_base_mb = value.parse().unwrap_or(38)
+                },
+                Some(("growth", value)) => {
+                    let value = value.parse().unwrap_or(150);
+                    preferences.js_mem_gc_low_frequency_heap_growth = value;
+                    preferences.js_mem_gc_high_frequency_heap_growth_min = value;
+                    preferences.js_mem_gc_high_frequency_heap_growth_max = value * 2;
+                },
+                _ => {},
+            }
+        }
+    }
     preferences.dom_intersection_observer_enabled = true;
     preferences.dom_adoptedstylesheet_enabled = true;
     preferences.dom_indexeddb_enabled = true;

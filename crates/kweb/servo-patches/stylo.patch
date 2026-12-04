@@ -2635,7 +2635,52 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
              }
  
          % elif style_struct.name == "Column":
-@@ -2839,7 +2852,8 @@
+@@ -2061,6 +2074,44 @@
+         }
+     % endfor
+ 
++
++    /// (kweb) The number of style structs, for `style_struct_index_of`.
++    pub const STYLE_STRUCT_COUNT: usize = ${len([s for s in data.active_style_structs() if s.longhands])};
++
++    /// (kweb) Which style struct `longhand` is in, as an index below
++    /// `STYLE_STRUCT_COUNT`.
++    pub fn style_struct_index_of(longhand: LonghandId) -> usize {
++        match longhand {
++        <% struct_index = 0 %>
++        % for style_struct in data.active_style_structs():
++            % if style_struct.longhands:
++            ${" | ".join("LonghandId::" + p.camel_case for p in style_struct.longhands)} => ${struct_index},
++            <% struct_index += 1 %>
++            % endif
++        % endfor
++            #[allow(unreachable_patterns)]
++            _ => usize::MAX,
++        }
++    }
++
++    /// (kweb) Whether `self` and `other` have the same style struct of the given
++    /// index (see `style_struct_index_of`): the same one, or one that is equal.
++    pub fn style_struct_equal(&self, other: &Self, index: usize) -> bool {
++        <% struct_index = 0 %>
++        match index {
++        % for style_struct in data.active_style_structs():
++            % if style_struct.longhands:
++            ${struct_index} => {
++                std::ptr::eq(&*self.${style_struct.ident}, &*other.${style_struct.ident}) ||
++                    *self.${style_struct.ident} == *other.${style_struct.ident}
++            },
++            <% struct_index += 1 %>
++            % endif
++        % endfor
++            _ => false,
++        }
++    }
++
+     /// Gets a reference to the rule node. Panic if no rule node exists.
+     pub fn rules(&self) -> &StrongRuleNode {
+         self.rules.as_ref().unwrap()
+@@ -2839,7 +2890,8 @@
          $macro_name! {
              % for kind, props in [("Longhand", data.longhands), ("Shorthand", data.shorthands)]:
                  % for property in props:
@@ -4171,7 +4216,43 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          let timing_function = style.transition_timing_function_mod(index);
          let duration = style.transition_duration_mod(index).seconds() as f64;
-@@ -1807,6 +2129,99 @@
+@@ -1785,6 +2107,8 @@
+     transition_properties.reverse();
+ 
+     let mut properties_that_transition = PropertyDeclarationIdSet::default();
++    // (kweb) Whether each style struct is the same in the old style as in the new.
++    let mut struct_equal = [None; crate::properties::ComputedValuesInner::STYLE_STRUCT_COUNT];
+     for transition in transition_properties {
+         let physical_property = transition
+             .property
+@@ -1795,6 +2119,26 @@
+         }
+ 
+         properties_that_transition.insert(physical_property);
++        // (kweb) A property whose value is the old one, because its style struct is the
++        // same in the new style as in the old, starts nothing unless a transition of it is
++        // running: with `transition: all`, every animatable property was made into an
++        // animation value twice and compared, for every element restyled (a third of
++        // restyling the pages of a news site).
++        if let PropertyDeclarationId::Longhand(longhand) = physical_property
++            && {
++                let index = crate::properties::ComputedValuesInner::style_struct_index_of(longhand);
++                index < crate::properties::ComputedValuesInner::STYLE_STRUCT_COUNT
++                    && *struct_equal[index].get_or_insert_with(|| {
++                        old_style.style_struct_equal(new_style, index)
++                    })
++            }
++            && !animation_state
++                .transitions
++                .iter()
++                .any(|transition| transition.property_animation.property_id() == physical_property)
++        {
++            continue;
++        }
+         animation_state.start_transition_if_applicable(
+             context,
+             &physical_property,
+@@ -1807,6 +2151,99 @@
      properties_that_transition
  }
  
@@ -4271,7 +4352,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  /// Triggers animations for a given node looking at the animation property
  /// values.
  pub fn maybe_start_animations<E>(
-@@ -1826,7 +2241,16 @@
+@@ -1826,7 +2263,16 @@
          };
  
          debug!("maybe_start_animations: name={}", name);
@@ -4289,7 +4370,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          if duration == 0. {
              continue;
          }
-@@ -1840,7 +2264,11 @@
+@@ -1840,7 +2286,11 @@
          // NB: This delay may be negative, meaning that the animation may be created
          // in a state where we have advanced one or more iterations or even that the
          // animation begins in a finished state.
@@ -4302,7 +4383,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          let iteration_count = style.animation_iteration_count_mod(i);
          let iteration_state = if iteration_count.0.is_infinite() {
-@@ -1864,9 +2292,19 @@
+@@ -1864,9 +2314,19 @@
          let started_at = now + delay;
          let starting_progress = (now - started_at) / duration;
          let state = match style.animation_play_state_mod(i) {
@@ -4324,7 +4405,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          // Determine the set of animating properties. This is not equivalent to the set of changed properties
          // when one changed property overrides another. (For example, "block-size" with writing-mode: initial
-@@ -1907,6 +2345,10 @@
+@@ -1907,6 +2367,10 @@
              current_direction: initial_direction,
              number_of_animating_properties,
              is_new: true,
@@ -4335,7 +4416,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          };
  
          // If we started with a negative delay, make sure we iterate the animation if
-@@ -1922,6 +2364,19 @@
+@@ -1922,6 +2386,19 @@
              }
  
              if new_animation.name == existing_animation.name {

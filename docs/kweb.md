@@ -867,6 +867,50 @@ lays the page out. Measured: the fixup's share is the frame's layout, done there
 of a moment later; a `focus()` that only restyled would save at most about 5 % of the
 tests that focus often, and needs layout to keep its damage across reflows. Not done.
 
+A sixth round (2026-12-04) measured what Speedometer times: `KWEB_MARKS=1` prints each
+`performance.mark()` with the monotonic clock, so a `perf` recording made with that
+clock can be cut to the steps Speedometer measures (the page loads and the runner are
+left out). Against QtWebEngine (21.4 on this machine), and what was done:
+
+- `innerHTML`, `outerHTML`, `insertAdjacentHTML` and `DOMParser` read plain markup on a
+  fast path (`servoparser/fast_fragment.rs`), as Blink has one: a set of elements whose
+  "in body" rules come down to "insert it here", plain attributes and the common
+  character references. The rest, or anything that would close or reopen an element,
+  goes to the parser untouched. Elements are made by the parser's own
+  `create_element_for_token` in the target document, with no throwaway document.
+  `DOMParser` lets the parser make the document of an empty string (`html`, `head`,
+  `body`, quirks mode, as the markup would) and the fast path fills the body.
+  `kwebt/fastfrag.py` compares 54 samples with the parser's result. jQuery 545 → 397
+  ms, ES5 122 → 102, ES6-Webpack 187 → 145, Backbone 65 → 55.
+- An input out of the document validates when it is inserted or its validity is asked
+  for, not for each attribute the parser sets and not when it is removed (checked
+  against QtWebEngine in `site/validity1.html`). A form control without a `form`
+  attribute reads none.
+- The font a font group gives a plain ASCII character (all but digits, `#` and `*`) is
+  kept in a table without a lock: hashing, locking and the emoji property of each
+  character were most of choosing its font. TipTap about 119 → 104 ms.
+- The pictures of inline SVG: each element's style is written on the copy under a
+  plain name (setting `style` parsed it for nothing), the same drawing gives its
+  `data:` URL from a cache, and the declarations are compared with the parent's
+  without hash maps (each parent's read once, looked up in their order). The stack roots: dropping a `Vec` of roots front to back took time
+  in the square of its length; `unroot` now looks next to the last removal first.
+  observable-plot 125 → 95 ms, React-Stockcharts 146 → 127.
+- `transition: all` made every animatable property into two animation values and
+  compared them for each element restyled: a property whose style struct is equal in
+  the old and new style (compared once per struct) starts nothing and is skipped unless
+  a transition of it runs (`kwebt/transall.py`, as QtWebEngine). A third of the news
+  sites' style time.
+- `getRootNode()` of a node out of the document (asked for each node `innerHTML`
+  inserts) walks its ancestors unrooted; an element without a `nonce` attribute is not
+  given the global and its CSP list when it is inserted.
+- Style and layout use a quarter of the processors, 3 to 6, where Servo used 3 (6 here:
+  about 3 % in full runs, two pairs).
+- Measured and not done: shaping a word at a time (TipTap got slower: its text is
+  mostly new, as nearly all its shaping is); a larger heap before collecting
+  (`KWEB_GC`): jQuery collects five times in five iterations, 50 ms each, most of it
+  finalizing DOM objects, and a larger threshold saves about 4 % at the cost of
+  memory.
+
 Two other ideas were measured and not done. A text field's inner tree made only when
 layout first needs it: since the field no longer makes it in the parsing document, what
 it would save is about 4.5 % of the jQuery test, for a round trip from layout to script

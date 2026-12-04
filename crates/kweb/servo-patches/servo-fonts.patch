@@ -569,7 +569,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
          let mut cache = self.cached_shape_data.write();
          cache.glyph_indices.insert(codepoint, glyph_index);
-@@ -802,6 +993,16 @@
+@@ -802,6 +993,22 @@
      /// It's unclear if this is the right thing to do. Perhaps fallbacks should
      /// always be stored here as it's quite likely that they will be used again.
      fallbacks: RwLock<HashMap<FallbackKey, FontRef>>,
@@ -578,7 +578,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +    /// and each asked the group's families and `unicode-range` subsets anew: that was
 +    /// a third of making the boxes of a page's text again (a rich text editor). Kept as
 +    /// long as the group, as the fallbacks above are.
-+    found: RwLock<HashMap<(char, u8), Option<FontRef>>>,
++    found: RwLock<FxHashMap<(char, u8), Option<FontRef>>>,
++    /// (kweb) The same for the ASCII characters that have no emoji presentation (all
++    /// but the digits, `#` and `*`), without a lock: text is mostly these, the boxes of
++    /// a paragraph are made on several threads at once, and the lock, the hash and the
++    /// emoji property of each character were most of what choosing its font cost.
++    #[ignore_malloc_size_of = "references to fonts the font context holds"]
++    found_ascii: [std::sync::OnceLock<FontRef>; 128],
 +    /// (kweb) `font-variant-emoji`: whether a character that can be shown either way
 +    /// is shown as text or as an emoji.
 +    #[ignore_malloc_size_of = "a keyword"]
@@ -586,20 +592,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  impl FontGroup {
-@@ -817,6 +1018,8 @@
+@@ -817,6 +1024,9 @@
              descriptor,
              families,
              fallbacks: Default::default(),
 +            found: Default::default(),
++            found_ascii: [const { std::sync::OnceLock::new() }; 128],
 +            variant_emoji: style.font_variant_emoji,
          }
      }
  
-@@ -839,12 +1042,18 @@
+@@ -824,6 +1034,19 @@
+     /// `codepoint`. If no such font is found, returns the first available font or fallback font
+     /// (which will cause a "glyph not found" character to be rendered). If no font at all can be
+     /// found, returns None.
++    /// (kweb) `font_or_synthesized_small_caps` of `find_by_codepoint`, for a character
++    /// whose font was found before.
++    fn small_caps_for(&self, font: FontRef, character: char) -> Option<FontRef> {
++        if let CapsUse::Synthesized { small, capital } = *font.caps() &&
++            ((small && capital_of(character).is_some()) ||
++                (capital && character.is_uppercase())) &&
++            font.synthesized_small_caps.is_some()
++        {
++            return font.synthesized_small_caps.clone();
++        }
++        Some(font)
++    }
++
+     pub fn find_by_codepoint(
+         &self,
+         font_context: &FontContext,
+@@ -839,12 +1062,27 @@
              _ => codepoint,
          };
  
 -        let options = FallbackFontSelectionOptions::new(codepoint, next_codepoint, language);
++        // (kweb) See `found_ascii`. (A character before U+FE0E/U+FE0F or U+20E3 can be
++        // asked to be shown otherwise: those take the way below.)
++        let plain_ascii = codepoint.is_ascii() &&
++            !matches!(codepoint, '0'..='9' | '#' | '*') &&
++            !matches!(next_codepoint, Some('\u{FE0E}' | '\u{FE0F}' | '\u{20E3}'));
++        if plain_ascii && let Some(font) = self.found_ascii[codepoint as usize].get() {
++            return self.small_caps_for(font.clone(), codepoint);
++        }
++
 +        let mut options = FallbackFontSelectionOptions::new(codepoint, next_codepoint, language);
 +        options.apply_font_variant_emoji(next_codepoint, self.variant_emoji);
  
@@ -618,7 +654,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  return font.synthesized_small_caps.clone();
              }
              Some(font)
-@@ -867,11 +1076,33 @@
+@@ -867,11 +1105,36 @@
          let char_in_template =
              |template: FontTemplateRef| template.char_in_unicode_range(options.character);
  
@@ -654,10 +690,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +            },
 +        };
 +        if let Some(font) = found {
++            if plain_ascii {
++                let _ = self.found_ascii[codepoint as usize].set(font.clone());
++            }
              return font_or_synthesized_small_caps(font);
          }
  
-@@ -889,11 +1120,11 @@
+@@ -889,11 +1152,11 @@
              &char_in_template,
              &font_has_glyph_and_presentation,
          ) {

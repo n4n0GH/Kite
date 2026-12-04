@@ -11554,6 +11554,69 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if !is_valid_doctype_name(&qualified_name) {
              return Err(Error::InvalidCharacter(Some(
                  "Doctype name contains ASCII whitespace".into(),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/domparser.rs b/servo-script/dom/document/domparser.rs
+--- a/servo-script/dom/document/domparser.rs
++++ b/servo-script/dom/document/domparser.rs
+@@ -15,7 +15,10 @@
+ use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentReadyState;
+ use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+ use crate::dom::bindings::codegen::UnionTypes::TrustedHTMLOrString;
++use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
+ use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::str::DOMString;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+ use crate::dom::document::{Document, HasBrowsingContext, IsHTMLDocument};
+ use crate::dom::servoparser::ServoParser;
+@@ -113,14 +116,41 @@
+                     doc.image_cache(),
+                 );
+                 // Step switch-1. Parse HTML from a string given document and compliantString.
+-                ServoParser::parse_html_document(
+-                    cx,
+-                    &document,
+-                    Some(compliant_string),
+-                    url,
+-                    None,
+-                    None,
++                // (kweb) Plain markup goes the fast way: the parser makes the document
++                // of an empty string (`html`, `head` and `body`, in quirks mode, as
++                // the markup without a doctype would make), and the body's content is
++                // made by `fast_fragment`.
++                let fast = crate::dom::servoparser::fast_fragment::tokenize_document_body(
++                    &compliant_string.str(),
+                 );
++                match fast {
++                    Some(tokens) => {
++                        ServoParser::parse_html_document(
++                            cx,
++                            &document,
++                            Some(DOMString::new()),
++                            url,
++                            None,
++                            None,
++                        );
++                        let body = document.GetBody().expect("the parser makes a body");
++                        crate::dom::servoparser::fast_fragment::build(
++                            cx,
++                            &document,
++                            body.upcast(),
++                            tokens,
++                        )
++                        .expect("a new body takes any content");
++                    },
++                    None => ServoParser::parse_html_document(
++                        cx,
++                        &document,
++                        Some(compliant_string),
++                        url,
++                        None,
++                        None,
++                    ),
++                }
+                 document
+             },
+             Text_xml | Application_xml | Application_xhtml_xml | Image_svg_xml => {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/element/create.rs b/servo-script/dom/element/create.rs
 --- a/servo-script/dom/element/create.rs
 +++ b/servo-script/dom/element/create.rs
@@ -11761,7 +11824,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          0 => None,
 -                        s => Some(s as i32),
 +                        s => Some(specified::NoCalcLength::from_servo_character_width(s as i32)),
-                     },
++                    },
 +                    // An unknown type is a text field.
 +                    Some(kind)
 +                        if !matches!(
@@ -11775,7 +11838,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                                s as i32,
 +                            )),
 +                        }
-+                    },
+                     },
 +                    _ => Some(specified::NoCalcLength::from_servo_character_width(20)),
                  }
              });
@@ -11827,7 +11890,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      specified::Size::LengthPercentage(NonNegative(
                          specified::LengthPercentage::Length(value),
                      )),
-@@ -2942,6 +3073,10 @@
+@@ -2618,6 +2749,11 @@
+         {
+             return;
+         }
++        // (kweb) Nothing below happens to an element without a `nonce` attribute (step
++        // 2), which is nearly every element: it is not given the global and its CSP list.
++        if !self.has_attribute(&local_name!("nonce")) {
++            return;
++        }
+         let global = self.owner_global();
+         // Step 1: Let CSP list be element's shadow-including root's policy container's CSP list.
+         let csp_list = match global.get_csp_list() {
+@@ -2795,6 +2931,12 @@
+         markup: DOMString,
+         cx: &mut JSContext,
+     ) -> Fallible<DomRoot<DocumentFragment>> {
++        // (kweb) Plain markup is read by a fast path (see `fast_fragment`).
++        if let Some(fragment) =
++                crate::dom::servoparser::fast_fragment::parse(cx, self, &markup.str())
++        {
++            return Ok(fragment);
++        }
+         // Steps 1-2.
+         // TODO(#11995): XML case.
+         let new_children = ServoParser::parse_html_fragment(cx, self, markup, false);
+@@ -2942,6 +3084,10 @@
      fn insert_selector_flags(&self, flags: ElementSelectorFlags) {
          self.selector_flags
              .fetch_or(flags.bits(), Ordering::Relaxed);
@@ -11838,7 +11926,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -3441,19 +3576,26 @@
+@@ -3441,19 +3587,26 @@
          let delta_top = options.top.unwrap_or(0.0f64);
          let left = self.ScrollLeft();
          let top = self.ScrollTop();
@@ -11865,7 +11953,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-scrolltop>
-@@ -4745,6 +4887,21 @@
+@@ -4745,6 +4898,21 @@
          part
      }
  
@@ -11887,7 +11975,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4780,11 +4937,19 @@
+@@ -4780,11 +4948,19 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -11907,7 +11995,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent)
              },
          };
-@@ -4802,14 +4967,53 @@
+@@ -4802,14 +4978,53 @@
              Some(Some(&timeline)),
          );
  
@@ -11963,7 +12051,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +5042,18 @@
+@@ -4838,6 +5053,18 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -11982,7 +12070,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -5075,17 +5291,66 @@
+@@ -5075,17 +5302,66 @@
              s.children_changed(cx, mutation);
          }
  
@@ -12050,7 +12138,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5358,9 @@
+@@ -5093,6 +5369,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -12060,7 +12148,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +5476,11 @@
+@@ -5208,6 +5487,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -12072,7 +12160,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +5593,9 @@
+@@ -5320,6 +5604,9 @@
              return;
          }
  
@@ -12082,7 +12170,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Add a pending restyle for this node which captures a snapshot of the state
          // before the change.
          {
-@@ -5648,3 +5924,25 @@
+@@ -5648,3 +5935,25 @@
          Some(NodeTraits::owner_window(self))
      }
  }
@@ -14522,6 +14610,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let button_type = self.button_type.get();
          // Step 3. If element has a form owner:
          if let Some(owner) = self.form_owner() {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmlformelement.rs b/servo-script/dom/html/form_controls/htmlformelement.rs
+--- a/servo-script/dom/html/form_controls/htmlformelement.rs
++++ b/servo-script/dom/html/form_controls/htmlformelement.rs
+@@ -1735,9 +1735,11 @@
+         let node = elem.upcast::<Node>();
+         let old_owner = self.form_owner();
+         let has_form_id = elem.has_attribute(&local_name!("form"));
++        // (kweb) Without rooting each ancestor on the way.
+         let nearest_form_ancestor = node
+-            .ancestors()
+-            .find_map(DomRoot::downcast::<HTMLFormElement>);
++            .ancestors_unrooted(cx.no_gc())
++            .find_map(script_bindings::dom::UnrootedDom::downcast::<HTMLFormElement>)
++            .map(|form| form.as_rooted());
+ 
+         // Step 1
+         if old_owner.is_some() &&
+@@ -1808,6 +1810,10 @@
+     /// <https://html.spec.whatwg.org/multipage/#association-of-controls-and-forms>
+     fn register_if_necessary(&self) {
+         let elem = self.to_element();
++        // (kweb) Most controls have no `form` attribute: then there is nothing to read.
++        if !elem.has_attribute(&local_name!("form")) {
++            return;
++        }
+         let form_id = elem.get_string_attribute(&local_name!("form"));
+         let node = elem.upcast::<Node>();
+ 
+@@ -1819,6 +1825,9 @@
+ 
+     fn unregister_if_necessary(&self) {
+         let elem = self.to_element();
++        if !elem.has_attribute(&local_name!("form")) {
++            return;
++        }
+         let form_id = elem.get_string_attribute(&local_name!("form"));
+ 
+         if self.is_listed() && !form_id.is_empty() {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmlinputelement.rs b/servo-script/dom/html/form_controls/htmlinputelement.rs
 --- a/servo-script/dom/html/form_controls/htmlinputelement.rs
 +++ b/servo-script/dom/html/form_controls/htmlinputelement.rs
@@ -14534,7 +14660,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use crate::dom::nodelist::NodeList;
  use crate::dom::text_input::EmbedderClipboardProvider;
-@@ -1098,6 +1098,12 @@
+@@ -127,6 +127,11 @@
+     form_owner: MutNullableDom<HTMLFormElement>,
+     labels_node_list: MutNullableDom<NodeList>,
+     validity_state: MutNullableDom<ValidityState>,
++    /// (kweb) The validity of an input that is not in a document waits until it is
++    /// inserted (`bind_to_tree` validates) or its validity is asked for: an input made
++    /// by the parser was validated for each of its attributes and once more on
++    /// insertion, which was a tenth of setting `innerHTML` to a to-do list.
++    validity_pending: Cell<bool>,
+     #[no_trace]
+     pending_webdriver_response: RefCell<Option<Box<PendingWebDriverResponse>>>,
+     /// <https://html.spec.whatwg.org/multipage/#concept-input-value-dirty-flag>
+@@ -190,6 +195,7 @@
+             form_owner: Default::default(),
+             labels_node_list: MutNullableDom::new(None),
+             validity_state: Default::default(),
++            validity_pending: Cell::new(false),
+             pending_webdriver_response: Default::default(),
+             has_scheduled_selectionchange_event: Default::default(),
+         }
+@@ -1098,6 +1104,12 @@
  }
  
  impl HTMLInputElementMethods<crate::DomTypeHolder> for HTMLInputElement {
@@ -14547,7 +14693,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#dom-input-accept
      make_getter!(Accept, "accept");
  
-@@ -2092,9 +2098,58 @@
+@@ -2078,6 +2090,12 @@
+     }
+ 
+     fn update_related_validity_states(&self, cx: &mut JSContext) {
++        let is_radio = matches!(*self.input_type(), InputType::Radio(_));
++        if !is_radio && !self.upcast::<Node>().is_connected() {
++            self.validity_pending.set(true);
++            return;
++        }
++        self.validity_pending.set(false);
+         match *self.input_type() {
+             InputType::Radio(_) => {
+                 perform_radio_group_validation(cx, self, self.radio_group_name().as_ref())
+@@ -2092,9 +2110,58 @@
      fn value_changed(&self, cx: &mut JSContext) {
          self.maybe_update_shared_selection();
          self.update_related_validity_states(cx);
@@ -14608,7 +14767,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Fire the events a value change asks for, in spec order.
-@@ -2345,9 +2400,7 @@
+@@ -2345,9 +2412,7 @@
                  }
  
                  self.update_placeholder_shown_state(cx.no_gc());
@@ -14619,7 +14778,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  self.update_checked_state(cx.no_gc());
                  self.update_indeterminate_state(cx.no_gc());
-@@ -2402,9 +2455,7 @@
+@@ -2402,9 +2467,7 @@
                      }
                  }
                  self.update_placeholder_shown_state(cx.no_gc());
@@ -14630,6 +14789,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
              local_name!("readonly") => {
                  if self.input_type().is_textual() {
+@@ -2492,6 +2555,13 @@
+             .as_specific()
+             .unbind_from_tree(cx, self, form_owner, context);
+ 
++        // (kweb) Out of the document, the validity waits (see `validity_pending`).
++        if !self.upcast::<Node>().is_connected() &&
++            !matches!(*self.input_type(), InputType::Radio(_))
++        {
++            self.validity_pending.set(true);
++            return;
++        }
+         self.validity_state(cx)
+             .perform_validation_and_update(cx, ValidationFlags::all());
+     }
+@@ -2581,8 +2651,13 @@
+     }
+ 
+     fn validity_state(&self, cx: &mut JSContext) -> DomRoot<ValidityState> {
+-        self.validity_state
+-            .or_init(|| ValidityState::new(cx, &self.owner_window(), self.upcast()))
++        let validity_state = self
++            .validity_state
++            .or_init(|| ValidityState::new(cx, &self.owner_window(), self.upcast()));
++        if self.validity_pending.take() {
++            validity_state.perform_validation_and_update(cx, ValidationFlags::all());
++        }
++        validity_state
+     }
+ 
+     fn is_instance_validatable(&self, no_gc: &NoGC) -> bool {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmllegendelement.rs b/servo-script/dom/html/form_controls/htmllegendelement.rs
 --- a/servo-script/dom/html/form_controls/htmllegendelement.rs
 +++ b/servo-script/dom/html/form_controls/htmllegendelement.rs
@@ -19221,6 +19410,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5.
          let old_previous_sibling = node.GetPreviousSibling();
+@@ -3800,9 +3864,15 @@
+         if self.is_connected() {
+             DomRoot::upcast(self.owner_document())
+         } else {
+-            self.inclusive_ancestors(ShadowIncluding::Yes)
++            // (kweb) Without rooting each ancestor on the way: this is asked for every
++            // node inserted into a tree that is not in a document (a fragment that
++            // `innerHTML` builds), and nothing on the way can collect garbage.
++            #[expect(unsafe_code)]
++            let no_gc = unsafe { NoGC::new() };
++            self.inclusive_ancestors_unrooted(&no_gc, ShadowIncluding::Yes)
+                 .last()
+                 .unwrap()
++                .as_rooted()
+         }
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/virtualmethods.rs b/servo-script/dom/node/virtualmethods.rs
 --- a/servo-script/dom/node/virtualmethods.rs
 +++ b/servo-script/dom/node/virtualmethods.rs
@@ -19242,6 +19448,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          NodeTypeId::Element(ElementTypeId::SVGElement(SVGElementTypeId::SVGGraphicsElement(
              SVGGraphicsElementTypeId::SVGAElement,
          ))) => node.downcast::<SVGAElement>().unwrap() as &dyn VirtualMethods,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/performance.rs b/servo-script/dom/performance/performance.rs
+--- a/servo-script/dom/performance/performance.rs
++++ b/servo-script/dom/performance/performance.rs
+@@ -599,6 +599,25 @@
+         mark_name: DOMString,
+         mark_options: &PerformanceMarkOptions,
+     ) -> Fallible<DomRoot<PerformanceMark>> {
++        // (kweb) Test hook: `KWEB_MARKS=1` prints each mark with the monotonic clock's
++        // time, so that a profile recorded with that clock (`perf record -k
++        // CLOCK_MONOTONIC`) can be cut to what a benchmark times.
++        if std::env::var_os("KWEB_MARKS").is_some() {
++            let mut now = libc::timespec {
++                tv_sec: 0,
++                tv_nsec: 0,
++            };
++            #[expect(unsafe_code)]
++            unsafe {
++                libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now)
++            };
++            eprintln!(
++                "KWEB_MARK {}.{:09} {}",
++                now.tv_sec,
++                now.tv_nsec,
++                &*mark_name.str()
++            );
++        }
+         // Step 1. Run the PerformanceMark constructor and let entry be the newly created object.
+         let entry =
+             PerformanceMark::Constructor(cx, &self.global(), None, mark_name, mark_options)?;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/range/range.rs b/servo-script/dom/range/range.rs
 --- a/servo-script/dom/range/range.rs
 +++ b/servo-script/dom/range/range.rs
@@ -19598,6 +19833,447 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      fn finish(self) -> Self::Output {
          self.output
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/fast_fragment.rs b/servo-script/dom/servoparser/fast_fragment.rs
+--- a/servo-script/dom/servoparser/fast_fragment.rs
++++ b/servo-script/dom/servoparser/fast_fragment.rs
+@@ -0,0 +1,437 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) A fast path for the HTML fragment parsing algorithm, as Blink has one
++//! (`HTMLDocumentParserFastPath`): `innerHTML` and the like are mostly given plain
++//! markup made from a template (a list of items, each a few elements with classes),
++//! and the general tokenizer and tree builder, and the throwaway document they build
++//! into, were most of the time of setting it.
++//!
++//! The markup is taken only if it is in a small subset of HTML for which the tree
++//! builder's "in body" rules come down to "insert the element where it stands": a
++//! known set of elements, none of which closes or reopens another (a `p`, `li`,
++//! heading, `button` or `a` while one is open, or anything a `p` gives way to while a
++//! `p` is open, is left to the parser), end tags that close the current element,
++//! attributes without duplicates, and only the common character references. It is all
++//! read first, and nothing is made unless all of it is taken, so markup the fast path
++//! does not take goes to the parser as if it had never been looked at.
++//!
++//! Elements are made by the parser's own `create_element_for_token`, in the context's
++//! document; the spec makes them in a new document and then adopts them, which is
++//! only seen through what adoption does, and none of the elements taken here (no
++//! images, scripts, styles, frames, templates, forms or custom elements) does anything
++//! on adoption.
++
++use html5ever::{LocalName, QualName, ns};
++use js::context::JSContext;
++use script_bindings::root::DomRoot;
++
++use super::{ElementAttribute, ParsingAlgorithm, create_element_for_token};
++use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::document::Document;
++use crate::dom::documentfragment::DocumentFragment;
++use crate::dom::element::{Element, ElementCreator};
++use crate::dom::html::htmltemplateelement::HTMLTemplateElement;
++use crate::dom::node::{Node, NodeTraits, SuppressObserver};
++use crate::dom::text::Text;
++
++/// Elements with no special rules in the "in body" insertion mode beyond the ones
++/// checked in `closes_a_p` and `nests_badly`.
++const CONTAINERS: &[&str] = &[
++    "a", "abbr", "article", "aside", "b", "bdi", "bdo", "button", "cite", "code", "data",
++    "dfn", "div", "em", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "i", "kbd",
++    "label", "li", "main", "mark", "nav", "ol", "p", "q", "s", "samp", "section", "small",
++    "span", "strong", "sub", "sup", "time", "u", "ul", "var",
++];
++
++/// Void elements taken: they have no end tag and no content.
++const VOIDS: &[&str] = &["br", "hr", "input", "wbr"];
++
++/// Start tags that close a `p` that is open ("in body": "If the stack of open elements
++/// has a p element in button scope, then close a p element").
++fn closes_a_p(name: &str) -> bool {
++    matches!(
++        name,
++        "article" |
++            "aside" |
++            "div" |
++            "footer" |
++            "header" |
++            "main" |
++            "nav" |
++            "ol" |
++            "p" |
++            "section" |
++            "ul" |
++            "h1" |
++            "h2" |
++            "h3" |
++            "h4" |
++            "h5" |
++            "h6" |
++            "hr" |
++            "li"
++    )
++}
++
++/// Start tags that close or reopen an open element of their own kind (or, for the
++/// headings, of another heading): left to the parser while one is open.
++fn nests_badly(name: &str, open: &[&'static str]) -> bool {
++    let is_heading = |name: &str| matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
++    match name {
++        "li" | "button" | "a" => open.contains(&name),
++        _ if is_heading(name) => open.iter().any(|open| is_heading(open)),
++        _ => false,
++    }
++}
++
++/// Elements that can be the context: the fragment parser is then "in body" and the
++/// tokenizer in the data state.
++const CONTEXTS: &[&str] = &[
++    "a", "article", "aside", "b", "body", "button", "div", "em", "footer", "h1", "h2", "h3",
++    "h4", "h5", "h6", "header", "i", "label", "li", "main", "nav", "ol", "p", "section",
++    "small", "span", "strong", "ul",
++];
++
++pub(crate) enum Token {
++    Start {
++        name: &'static str,
++        attributes: Vec<(LocalName, String)>,
++        void: bool,
++    },
++    End,
++    Text(String),
++}
++
++fn known(name: &str) -> Option<(&'static str, bool)> {
++    if let Some(name) = CONTAINERS.iter().find(|known| **known == name) {
++        return Some((name, false));
++    }
++    VOIDS
++        .iter()
++        .find(|known| **known == name)
++        .map(|name| (*name, true))
++}
++
++/// A character reference at the start of `rest` (which starts after the `&`): what it
++/// stands for and how many bytes of `rest` it took, or `Err` for one the fast path
++/// does not take. `Ok(None)` is an ampersand that is not a reference.
++#[expect(clippy::result_unit_err)]
++fn character_reference(rest: &str) -> Result<Option<(char, usize)>, ()> {
++    let bytes = rest.as_bytes();
++    match bytes.first() {
++        Some(b'#') => {
++            let (digits, radix, skip) = match bytes.get(1) {
++                Some(b'x' | b'X') => (&rest[2..], 16, 2),
++                _ => (&rest[1..], 10, 1),
++            };
++            let end = digits
++                .bytes()
++                .position(|byte| !(byte as char).is_digit(radix))
++                .ok_or(())?;
++            if end == 0 || end > 6 || digits.as_bytes()[end] != b';' {
++                return Err(());
++            }
++            let value = u32::from_str_radix(&digits[..end], radix).map_err(|_| ())?;
++            // Zero, the C1 controls (which the parser maps to other characters),
++            // surrogates and other controls are left to the parser.
++            if value < 0x20 && !matches!(value, 0x09 | 0x0A | 0x0C) ||
++                (0x7F..=0x9F).contains(&value)
++            {
++                return Err(());
++            }
++            let character = char::from_u32(value).ok_or(())?;
++            Ok(Some((character, skip + end + 1)))
++        },
++        Some(byte) if byte.is_ascii_alphanumeric() => {
++            for (name, character) in [
++                ("amp;", '&'),
++                ("lt;", '<'),
++                ("gt;", '>'),
++                ("quot;", '"'),
++                ("apos;", '\''),
++                ("nbsp;", '\u{A0}'),
++            ] {
++                if rest.starts_with(name) {
++                    return Ok(Some((character, name.len())));
++                }
++            }
++            Err(())
++        },
++        _ => Ok(None),
++    }
++}
++
++/// Text (of an element or of an attribute value) with its references replaced.
++fn decode(text: &str) -> Option<String> {
++    if !text.contains('&') {
++        return Some(text.to_owned());
++    }
++    let mut result = String::with_capacity(text.len());
++    let mut rest = text;
++    while let Some(at) = rest.find('&') {
++        result.push_str(&rest[..at]);
++        rest = &rest[at + 1..];
++        match character_reference(rest).ok()? {
++            Some((character, length)) => {
++                result.push(character);
++                rest = &rest[length..];
++            },
++            None => result.push('&'),
++        }
++    }
++    result.push_str(rest);
++    Some(result)
++}
++
++fn is_space(byte: u8) -> bool {
++    matches!(byte, b' ' | b'\t' | b'\n' | b'\x0C')
++}
++
++/// Reads all of `markup`, or gives up.
++pub(crate) fn tokenize(markup: &str) -> Option<Vec<Token>> {
++    if markup.contains(['\0', '\r']) {
++        return None;
++    }
++    let bytes = markup.as_bytes();
++    let mut tokens = Vec::new();
++    let mut open: Vec<&'static str> = Vec::new();
++    let mut position = 0;
++    while position < bytes.len() {
++        if bytes[position] != b'<' {
++            let end = markup[position..]
++                .find('<')
++                .map_or(bytes.len(), |at| position + at);
++            tokens.push(Token::Text(decode(&markup[position..end])?));
++            position = end;
++            continue;
++        }
++        position += 1;
++        let closing = bytes.get(position) == Some(&b'/');
++        if closing {
++            position += 1;
++        }
++        let name_start = position;
++        while position < bytes.len() && bytes[position].is_ascii_alphanumeric() {
++            position += 1;
++        }
++        if position == name_start || !bytes[name_start].is_ascii_alphabetic() {
++            return None;
++        }
++        let name = markup[name_start..position].to_ascii_lowercase();
++        let (name, void) = known(&name)?;
++
++        if closing {
++            while position < bytes.len() && is_space(bytes[position]) {
++                position += 1;
++            }
++            if bytes.get(position) != Some(&b'>') || void || open.last() != Some(&name) {
++                return None;
++            }
++            position += 1;
++            open.pop();
++            tokens.push(Token::End);
++            continue;
++        }
++
++        if open.contains(&"p") && closes_a_p(name) || nests_badly(name, &open) {
++            return None;
++        }
++
++        let mut attributes: Vec<(LocalName, String)> = Vec::new();
++        loop {
++            let had_space = position < bytes.len() && is_space(bytes[position]);
++            while position < bytes.len() && is_space(bytes[position]) {
++                position += 1;
++            }
++            match bytes.get(position) {
++                None => return None,
++                Some(b'>') => {
++                    position += 1;
++                    break;
++                },
++                Some(b'/') => {
++                    // `/>` only on a void element, where it means nothing.
++                    if !void || bytes.get(position + 1) != Some(&b'>') {
++                        return None;
++                    }
++                    position += 2;
++                    break;
++                },
++                _ if !had_space => return None,
++                _ => {},
++            }
++            let attribute_start = position;
++            while position < bytes.len() &&
++                (bytes[position].is_ascii_alphanumeric() ||
++                    matches!(bytes[position], b'-' | b'_' | b':' | b'.'))
++            {
++                position += 1;
++            }
++            if position == attribute_start {
++                return None;
++            }
++            let attribute_name = markup[attribute_start..position].to_ascii_lowercase();
++            if attribute_name == "is" ||
++                attributes
++                    .iter()
++                    .any(|(existing, _)| &**existing == attribute_name)
++            {
++                return None;
++            }
++            let mut probe = position;
++            while probe < bytes.len() && is_space(bytes[probe]) {
++                probe += 1;
++            }
++            let value = if bytes.get(probe) == Some(&b'=') {
++                position = probe + 1;
++                while position < bytes.len() && is_space(bytes[position]) {
++                    position += 1;
++                }
++                match bytes.get(position) {
++                    Some(quote @ (b'"' | b'\'')) => {
++                        let quote = *quote as char;
++                        let end = position + 1 + markup[position + 1..].find(quote)?;
++                        let value = decode(&markup[position + 1..end])?;
++                        position = end + 1;
++                        value
++                    },
++                    Some(_) => {
++                        let start = position;
++                        while position < bytes.len() &&
++                            !is_space(bytes[position]) &&
++                            bytes[position] != b'>'
++                        {
++                            if matches!(bytes[position], b'"' | b'\'' | b'<' | b'=' | b'`') {
++                                return None;
++                            }
++                            position += 1;
++                        }
++                        if position == start {
++                            return None;
++                        }
++                        decode(&markup[start..position])?
++                    },
++                    None => return None,
++                }
++            } else {
++                String::new()
++            };
++            // An image button loads its picture.
++            if name == "input" &&
++                attribute_name == "type" &&
++                value.eq_ignore_ascii_case("image")
++            {
++                return None;
++            }
++            attributes.push((LocalName::from(attribute_name), value));
++        }
++
++        tokens.push(Token::Start {
++            name,
++            attributes,
++            void,
++        });
++        if !void {
++            open.push(name);
++        }
++    }
++    Some(tokens)
++}
++
++/// The fragment `markup` parses to with `context` as the context element, if the fast
++/// path takes it; `None` leaves it to the parser.
++pub(crate) fn parse(
++    cx: &mut JSContext,
++    context: &Element,
++    markup: &str,
++) -> Option<DomRoot<DocumentFragment>> {
++    if context.is::<HTMLTemplateElement>() ||
++        *context.namespace() != ns!(html) ||
++        !context.html_element_in_html_document() ||
++        !CONTEXTS.contains(&&**context.local_name())
++    {
++        return None;
++    }
++    let tokens = tokenize(markup)?;
++
++    let document = context.owner_document();
++    let fragment = DocumentFragment::new(cx, &document);
++    build(cx, &document, fragment.upcast(), tokens)?;
++    Some(fragment)
++}
++
++/// (kweb) `DOMParser.parseFromString(markup, "text/html")`: the tokens of what follows
++/// the leading white space (which the parser drops before it makes the `head`), if the
++/// fast path takes it. They all go in the `body`: markup with a doctype, or with
++/// anything that goes in the head, is not taken.
++pub(crate) fn tokenize_document_body(markup: &str) -> Option<Vec<Token>> {
++    tokenize(markup.trim_start_matches(['\t', '\n', '\x0C', '\r', ' ']))
++}
++
++/// Makes the nodes of `tokens` in `document` and appends them to `parent`.
++pub(crate) fn build(
++    cx: &mut JSContext,
++    document: &Document,
++    parent: &Node,
++    tokens: Vec<Token>,
++) -> Option<()> {
++    let mut open: Vec<DomRoot<Node>> = vec![DomRoot::from_ref(parent)];
++    for token in tokens {
++        match token {
++            Token::Start {
++                name,
++                attributes,
++                void,
++            } => {
++                let attributes = attributes
++                    .into_iter()
++                    .map(|(name, value)| {
++                        ElementAttribute::new(
++                            QualName::new(None, ns!(), name),
++                            DOMString::from(value),
++                        )
++                    })
++                    .collect();
++                let element = create_element_for_token(
++                    cx,
++                    QualName::new(None, ns!(html), LocalName::from(name)),
++                    attributes,
++                    document,
++                    ElementCreator::ParserCreated(1),
++                    ParsingAlgorithm::Fragment,
++                    &document.custom_element_reaction_stack(),
++                    false,
++                );
++                let parent = open.last().expect("the parent stays open");
++                append(cx, parent, element.upcast());
++                if !void {
++                    open.push(DomRoot::upcast(element));
++                }
++            },
++            Token::End => {
++                open.pop();
++            },
++            Token::Text(text) => {
++                if text.is_empty() {
++                    continue;
++                }
++                let node = Text::new(cx, DOMString::from(text), document);
++                let parent = open.last().expect("the parent stays open");
++                append(cx, parent, node.upcast());
++            },
++        }
++    }
++    Some(())
++}
++
++/// Appends a node made just now (with no parent and no children) to `parent`: the
++/// insertion steps without the checks of `AppendChild`, which can only pass here (they
++/// walked the parent's ancestors for each node).
++fn append(cx: &mut JSContext, parent: &Node, node: &Node) {
++    debug_assert!(node.GetParentNode().is_none());
++    Node::insert(cx, node, parent, None, SuppressObserver::Unsuppressed);
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/html.rs b/servo-script/dom/servoparser/html.rs
 --- a/servo-script/dom/servoparser/html.rs
 +++ b/servo-script/dom/servoparser/html.rs
@@ -19625,7 +20301,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/mod.rs b/servo-script/dom/servoparser/mod.rs
 --- a/servo-script/dom/servoparser/mod.rs
 +++ b/servo-script/dom/servoparser/mod.rs
-@@ -323,8 +323,13 @@
+@@ -106,6 +106,7 @@
+ 
+ mod async_html;
+ pub(crate) mod encoding;
++pub(crate) mod fast_fragment;
+ pub(crate) mod html;
+ mod prefetch;
+ mod xml;
+@@ -323,8 +324,13 @@
              SetParserReason::ParsingHtmlFragment,
          );
  
@@ -19641,7 +20325,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          FragmentParsingResult {
              inner: root_element.upcast::<Node>().children(),
          }
-@@ -619,13 +624,35 @@
+@@ -619,13 +625,35 @@
          self.network_input.push_back(chunk);
      }
  
@@ -19680,7 +20364,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.push_tendril_input_chunk(decoded_chunk);
          }
  
-@@ -670,6 +697,7 @@
+@@ -670,6 +698,7 @@
  
          if self.last_chunk_received.get() {
              let chunk = self.network_decoder.borrow_mut().finish(&self.document);
@@ -19688,7 +20372,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if !chunk.is_empty() {
                  self.push_tendril_input_chunk(chunk);
              }
-@@ -1150,11 +1178,15 @@
+@@ -1150,11 +1179,15 @@
              );
              return;
          };
@@ -19704,7 +20388,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Return the result of loading a text document given navigationParams and type.
              MediaType::JavaScript | MediaType::Text | MediaType::Css => {
                  self.load_text_document(cx, parser.expect("Must have a parser for text"))
-@@ -1606,6 +1638,7 @@
+@@ -1606,6 +1639,7 @@
                      return;
                  },
              };
@@ -19712,7 +20396,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parser = document
                  .get_current_parser()
                  .expect("Must have a parser for errors");
-@@ -1842,8 +1875,21 @@
+@@ -1842,8 +1876,21 @@
      parsing_algorithm: ParsingAlgorithm,
      #[conditional_malloc_size_of]
      custom_element_reaction_stack: Rc<CustomElementReactionStack>,
@@ -19734,7 +20418,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl Sink {
      fn same_tree(&self, x: &Dom<Node>, y: &Dom<Node>) -> bool {
          let x = x.downcast::<Element>().expect("Element node expected");
-@@ -1998,6 +2044,9 @@
+@@ -1998,6 +2045,9 @@
      #[expect(unsafe_code)]
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      fn append_before_sibling(&self, sibling: &Dom<Node>, new_node: NodeOrText<Dom<Node>>) {
@@ -19744,7 +20428,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: https://github.com/servo/servo/issues/42839
          let mut cx = unsafe { temp_cx() };
          let cx = &mut cx;
-@@ -2018,6 +2067,11 @@
+@@ -2018,6 +2068,11 @@
  
      fn parse_error(&self, msg: Cow<'static, str>) {
          debug!("Parse error: {}", msg);
@@ -19756,7 +20440,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn set_quirks_mode(&self, mode: QuirksMode) {
-@@ -2032,6 +2086,18 @@
+@@ -2032,6 +2087,18 @@
      #[expect(unsafe_code)]
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      fn append(&self, parent: &Dom<Node>, child: NodeOrText<Dom<Node>>) {
@@ -21079,7 +21763,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document_fragment = self.owner_document().CreateDocumentFragment(cx);
          let cloned_node = Node::clone(
              cx,
-@@ -91,23 +110,684 @@
+@@ -91,23 +110,779 @@
          {
              error!("Unable to clone SVG tree");
              *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
@@ -21108,11 +21792,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            return true;
          };
  
-         let xml_source: String = xml_source.into();
-         let base64_encoded_source = base64::engine::general_purpose::STANDARD.encode(xml_source);
-         let data_url = format!("data:image/svg+xml;base64,{base64_encoded_source}");
-         match ServoUrl::parse(&data_url) {
+-        let xml_source: String = xml_source.into();
+-        let base64_encoded_source = base64::engine::general_purpose::STANDARD.encode(xml_source);
+-        let data_url = format!("data:image/svg+xml;base64,{base64_encoded_source}");
+-        match ServoUrl::parse(&data_url) {
 -            Ok(url) => *self.cached_serialized_data_url.borrow_mut() = Some(Ok(url)),
++        let xml_source: String = String::from(xml_source).replace(
++            concat!(" ", "kweb-style-for-the-renderer", "=\""),
++            " style=\"",
++        );
++        // (kweb) The same drawing (an icon in each item of a list) gives the same
++        // `data:` URL: made once, and not encoded and parsed for each.
++        thread_local! {
++            static URLS: std::cell::RefCell<rustc_hash::FxHashMap<String, ServoUrl>> =
++                Default::default();
++        }
++        let known = URLS.with(|urls| urls.borrow().get(&xml_source).cloned());
++        let parsed = match known {
++            Some(url) => Ok(url),
++            None => {
++                let base64_encoded_source =
++                    base64::engine::general_purpose::STANDARD.encode(&xml_source);
++                let data_url = format!("data:image/svg+xml;base64,{base64_encoded_source}");
++                let parsed = ServoUrl::parse(&data_url);
++                if let Ok(url) = &parsed {
++                    URLS.with(|urls| {
++                        let mut urls = urls.borrow_mut();
++                        if urls.len() > 256 {
++                            urls.clear();
++                        }
++                        urls.insert(xml_source, url.clone());
++                    });
++                }
++                parsed
++            },
++        };
++        match parsed {
 +            Ok(url) => {
 +                // (kweb) Made again because a style changed, and the same as before: the
 +                // picture there is stands.
@@ -21152,6 +21867,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    ///
 +    /// Not carried: a paint or a marker that is a `url()` to another document.
 +    fn write_styles_into_copy(&self, cx: &mut JSContext, copy: &Node) {
++        #[expect(non_snake_case)]
++        let STYLE_FOR_THE_RENDERER = "kweb-style-for-the-renderer";
 +        use std::fmt::Write;
 +
 +        use style::color::ColorSpace;
@@ -21211,13 +21928,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // on every element made the copy several times as large, and everything done
 +        // with it (parsing it back here, serializing, encoding, the renderer's
 +        // reading) took that much longer.
-+        let place: std::collections::HashMap<*const Node, usize> = originals
++        let place: rustc_hash::FxHashMap<*const Node, usize> = originals
 +            .iter()
 +            .enumerate()
 +            .map(|(index, node)| (&**node as *const Node, index))
 +            .collect();
-+        let mut declared: std::collections::HashMap<usize, std::collections::HashMap<String, String>> =
-+            Default::default();
++        // Each element's whole declaration text, `name:value;` after another.
++        let mut declared: Vec<Option<String>> = vec![None; originals.len()];
++        // And each one's declarations, as (name, value) ranges of that text, made once
++        // for all of an element's children.
++        let mut parsed: Vec<Option<Vec<(usize, usize, usize, usize)>>> =
++            vec![None; originals.len()];
++        fn ranges(text: &str) -> Vec<(usize, usize, usize, usize)> {
++            let mut ranges = Vec::new();
++            let mut start = 0;
++            for declaration in text.split(';') {
++                if let Some(colon) = declaration.find(':') {
++                    ranges.push((
++                        start,
++                        start + colon,
++                        start + colon + 1,
++                        start + declaration.len(),
++                    ));
++                }
++                start += declaration.len() + 1;
++            }
++            ranges
++        }
++        fn declarations(text: &str) -> impl Iterator<Item = (&str, &str)> {
++            text.split(';').filter_map(|declaration| declaration.split_once(':'))
++        }
 +        const NOT_INHERITED: [&str; 8] = [
 +            "stop-color",
 +            "stop-opacity",
@@ -21419,29 +22159,62 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            // and any the element has an attribute or a declaration of its own of, so
 +            // that this, the outcome of the cascade, is what counts.
 +            let markup_style = String::from(copy.get_string_attribute(&local_name!("style")));
-+            let all: std::collections::HashMap<String, String> = text
-+                .split(';')
-+                .filter_map(|declaration| declaration.split_once(':'))
-+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
-+                .collect();
-+            let parent = original
++            let parent_index = original
 +                .upcast::<Node>()
 +                .GetParentNode()
 +                .and_then(|parent| place.get(&(&*parent as *const Node)).copied())
-+                .and_then(|parent| declared.get(&parent));
-+            let text: String = text
-+                .split(';')
-+                .filter_map(|declaration| declaration.split_once(':'))
-+                .filter(|(name, value)| {
-+                    is_root ||
-+                        NOT_INHERITED.contains(name) ||
-+                        parent.is_none_or(|parent| parent.get(*name).map(String::as_str) != Some(*value)) ||
-+                        original.has_attribute(&LocalName::from(*name)) ||
-+                        markup_style.contains(*name)
++                .filter(|parent| declared[*parent].is_some());
++            if let Some(parent_index) = parent_index &&
++                parsed[parent_index].is_none()
++            {
++                parsed[parent_index] = Some(ranges(declared[parent_index].as_deref().unwrap()));
++            }
++            let parent_text = parent_index.and_then(|index| declared[index].as_deref()).unwrap_or("");
++            let parent: Vec<(&str, &str)> = parent_index
++                .and_then(|index| parsed[index].as_ref())
++                .map(|ranges| {
++                    ranges
++                        .iter()
++                        .map(|&(a, b, c, d)| (&parent_text[a..b], &parent_text[c..d]))
++                        .collect()
 +                })
-+                .map(|(name, value)| format!("{name}:{value};"))
++                .unwrap_or_default();
++            let has_parent = !parent.is_empty();
++            // The child's declarations come in the parent's order: look from where the
++            // last one was found.
++            let mut next_in_parent = 0;
++            let attribute_names: Vec<LocalName> = original
++                .attrs()
++                .borrow()
++                .iter()
++                .map(|attribute| attribute.local_name().clone())
 +                .collect();
-+            declared.insert(index, all);
++            let mut kept = String::with_capacity(text.len());
++            for (name, value) in declarations(&text) {
++                let in_parent = parent[next_in_parent.min(parent.len())..]
++                    .iter()
++                    .position(|(parent_name, _)| *parent_name == name)
++                    .map(|offset| next_in_parent + offset)
++                    .or_else(|| parent.iter().position(|(parent_name, _)| *parent_name == name));
++                if let Some(found) = in_parent {
++                    next_in_parent = found + 1;
++                }
++                let keep = is_root ||
++                    NOT_INHERITED.contains(&name) ||
++                    !has_parent ||
++                    in_parent.map(|found| parent[found].1) != Some(value) ||
++                    attribute_names.iter().any(|attribute| &**attribute == name) ||
++                    markup_style.contains(name);
++                if keep {
++                    kept.push_str(name);
++                    kept.push(':');
++                    kept.push_str(value);
++                    kept.push(';');
++                }
++            }
++            drop(parent);
++            declared[index] = Some(text);
++            let text = kept;
 +
 +            // Where a shape is and how large, when CSS says so (`circle { r: 40px }`):
 +            // as the attributes the renderer reads. The attributes do not reach the
@@ -21497,7 +22270,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            // attribute, and the shape was filled black.)
 +            let before = declarations_the_renderer_reads(&markup_style);
 +            let whole = if before.is_empty() { text } else { format!("{before};{text}") };
-+            copy.set_string_attribute(cx, &local_name!("style"), DOMString::from(whole));
++            // (kweb) Under another name, which the serialization turns back into
++            // `style`: set as `style`, the copy's declarations were parsed for nothing
++            // (a sixth of making the picture).
++            if copy.has_attribute(&local_name!("style")) {
++                copy.remove_attribute(cx, &ns!(), &local_name!("style"));
++            }
++            copy.set_string_attribute(
++                cx,
++                &LocalName::from(STYLE_FOR_THE_RENDERER),
++                DOMString::from(whole),
++            );
 +        }
 +    }
 +
@@ -21767,7 +22550,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
-@@ -182,6 +862,42 @@
+@@ -182,6 +957,42 @@
      }
  }
  
@@ -21810,7 +22593,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl<'dom> LayoutDom<'dom, SVGSVGElement> {
      pub(crate) fn data(self) -> SVGElementData<'dom> {
          let svg_id = self.unsafe_get().uuid;
-@@ -203,6 +919,15 @@
+@@ -203,6 +1014,15 @@
      }
  }
  
