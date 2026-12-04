@@ -10931,15 +10931,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1886,7 +1993,110 @@
+@@ -1886,9 +1993,112 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
 +                snap_target_block: None,
 +                snap_target_inline: None,
-+            });
-+    }
-+
+             });
+     }
+ 
 +    /// (kweb) A box that snaps is about to be scrolled, from `position`. If this is
 +    /// the first scroll of it that is seen, the position is kept: what the box rests
 +    /// at there is what the snap events of the scroll are measured against.
@@ -11037,11 +11037,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                event,
 +                snap_target_block: noted(&block),
 +                snap_target_inline: noted(&inline),
-             });
++            });
 +        }
-     }
- 
++    }
++
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
+     pub(crate) fn node_from_nodes_and_strings(
+         &self,
 @@ -2832,7 +3042,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
@@ -11196,7 +11198,51 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              theme: Default::default(),
              theme_override: Default::default(),
              default_language: Default::default(),
-@@ -4807,6 +5103,25 @@
+@@ -4665,6 +4961,43 @@
+                     "responseEnd" => resource_fetch_timing.response_end,
+                     _ => None,
+                 }),
++            // (kweb) The rest of the fetch of the document, which `performance.measure()`
++            // with a mark such as "fetchStart" threw for (Reddit). Where a step did not
++            // happen (a connection kept open, a name known), its time is that of the
++            // step before, as Navigation Timing has it.
++            "domLoading" => self.navigation_timing().dom_loading.get(),
++            "fetchStart" | "domainLookupStart" | "domainLookupEnd" | "connectStart" |
++            "connectEnd" | "requestStart" | "responseStart" => {
++                let timing = self.resource_fetch_timing();
++                let timing = timing.as_ref();
++                let fetch_start = timing
++                    .and_then(|timing| timing.fetch_start)
++                    .or_else(|| self.navigation_timing().navigation_start.get())
++                    .or_else(|| Some(self.window().navigation_start()));
++                let lookup_start = timing
++                    .and_then(|timing| timing.domain_lookup_start)
++                    .or(fetch_start);
++                // (The lookup is over when the connection is begun.)
++                let lookup_end = timing
++                    .and_then(|timing| timing.connect_start)
++                    .or(lookup_start);
++                let connect_start = lookup_end;
++                let connect_end = timing
++                    .and_then(|timing| timing.connect_end)
++                    .or(connect_start);
++                let request_start = timing
++                    .and_then(|timing| timing.request_start)
++                    .or(connect_end);
++                match name {
++                    "fetchStart" => fetch_start,
++                    "domainLookupStart" => lookup_start,
++                    "domainLookupEnd" => lookup_end,
++                    "connectStart" => connect_start,
++                    "connectEnd" => connect_end,
++                    "requestStart" => request_start,
++                    _ => timing.and_then(|timing| timing.response_start),
++                }
++            },
+             _ => {
+                 return Err(Error::Operation(Some(format!(
+                     "{name} hasn't been implemented."
+@@ -4807,6 +5140,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -11222,7 +11268,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5140,9 @@
+@@ -4825,6 +5177,9 @@
              return;
          }
  
@@ -11232,7 +11278,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5470,14 @@
+@@ -5152,6 +5507,14 @@
              .current_time_in_seconds()
      }
  
@@ -11247,7 +11293,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5541,9 @@
+@@ -5215,6 +5578,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -11257,7 +11303,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +5819,149 @@
+@@ -5490,6 +5856,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -11407,7 +11453,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6517,9 @@
+@@ -6045,7 +6554,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -11418,7 +11464,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -6682,6 +7156,12 @@
+@@ -6682,6 +7193,12 @@
          })
      }
  
@@ -11431,7 +11477,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -7019,6 +7499,39 @@
+@@ -7019,6 +7536,39 @@
          )
      }
  
@@ -11471,7 +11517,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7469,6 +7982,60 @@
+@@ -7469,6 +8019,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -19477,6 +19523,172 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1. Run the PerformanceMark constructor and let entry be the newly created object.
          let entry =
              PerformanceMark::Constructor(cx, &self.global(), None, mark_name, mark_options)?;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/performancetiming.rs b/servo-script/dom/performance/performancetiming.rs
+--- a/servo-script/dom/performance/performancetiming.rs
++++ b/servo-script/dom/performance/performancetiming.rs
+@@ -2,7 +2,6 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-use std::cell::Cell;
+ use std::rc::Rc;
+ 
+ use dom_struct::dom_struct;
+@@ -22,45 +21,12 @@
+ #[dom_struct]
+ pub(crate) struct PerformanceTiming {
+     reflector_: Reflector,
+-    /// <https://www.w3.org/TR/navigation-timing/#dom-performancetiming-redirectstart>
+-    redirect_start: Cell<u64>,
+-    /// <https://www.w3.org/TR/navigation-timing/#dom-performancetiming-redirectend>
+-    redirect_end: Cell<u64>,
+-    /// <https://www.w3.org/TR/navigation-timing/#dom-performancetiming-fetchstart>
+-    fetch_start: Cell<u64>,
+-    /// <https://www.w3.org/TR/navigation-timing/#dom-performancetiming-domainlookupstart>
+-    domain_lookup_start: Cell<u64>,
+-    /// <https://www.w3.org/TR/navigation-timing/#dom-performancetiming-domainlookupend>
+-    domain_lookup_end: Cell<u64>,
+-    /// <https://www.w3.org/TR/navigation-timing/#dom-performancetiming-connectstart>
+-    connect_start: Cell<u64>,
+-    /// <https://www.w3.org/TR/navigation-timing/#dom-performancetiming-connectend>
+-    connect_end: Cell<u64>,
+-    /// <https://www.w3.org/TR/navigation-timing/#dom-performancetiming-secureconnectstart>
+-    secure_connection_start: Cell<u64>,
+-    /// <https://www.w3.org/TR/navigation-timing/#dom-performancetiming-requeststart>
+-    request_start: Cell<u64>,
+-    /// <https://www.w3.org/TR/navigation-timing/#dom-performancetiming-responsestart>
+-    response_start: Cell<u64>,
+-    /// <https://www.w3.org/TR/navigation-timing/#dom-performancetiming-responseend>
+-    response_end: Cell<u64>,
+ }
+ 
+ impl PerformanceTiming {
+     pub(crate) fn new_inherited() -> PerformanceTiming {
+         PerformanceTiming {
+             reflector_: Reflector::new(),
+-            redirect_start: Default::default(),
+-            redirect_end: Default::default(),
+-            fetch_start: Default::default(),
+-            domain_lookup_start: Default::default(),
+-            domain_lookup_end: Default::default(),
+-            connect_start: Default::default(),
+-            connect_end: Default::default(),
+-            secure_connection_start: Default::default(),
+-            request_start: Default::default(),
+-            response_start: Default::default(),
+-            response_end: Default::default(),
+         }
+     }
+ 
+@@ -76,6 +42,22 @@
+         (instant - epoch).whole_milliseconds() as u64
+     }
+ 
++    /// (kweb) A time of the document's fetch, as `performance.measure()` reads it: these
++    /// were 0, kept in fields that nothing set.
++    fn fetch_timing(&self, name: &str) -> u64 {
++        Self::instant_to_millis(
++            self.global()
++                .downcast::<Window>()
++                .and_then(|window| {
++                    window
++                        .Document()
++                        .performance_timing_attribute(name)
++                        .ok()
++                        .flatten()
++                }),
++        )
++    }
++
+     fn navigation_timing(&self) -> Option<Rc<NavigationTiming>> {
+         self.global()
+             .downcast::<Window>()
+@@ -86,9 +68,15 @@
+ impl PerformanceTimingMethods<crate::DomTypeHolder> for PerformanceTiming {
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-navigationstart>
+     fn NavigationStart(&self) -> u64 {
++        // (kweb: or the window's, as the document's is not set: this was 0.)
+         Self::instant_to_millis(
+             self.navigation_timing()
+-                .and_then(|timing| timing.navigation_start.get()),
++                .and_then(|timing| timing.navigation_start.get())
++                .or_else(|| {
++                    self.global()
++                        .downcast::<Window>()
++                        .map(|window| window.navigation_start())
++                }),
+         )
+     }
+ 
+@@ -110,57 +98,57 @@
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-redirectstart>
+     fn RedirectStart(&self) -> u64 {
+-        self.redirect_start.get()
++        self.fetch_timing("redirectStart")
+     }
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-redirectend>
+     fn RedirectEnd(&self) -> u64 {
+-        self.redirect_end.get()
++        self.fetch_timing("redirectEnd")
+     }
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-fetchstart>
+     fn FetchStart(&self) -> u64 {
+-        self.fetch_start.get()
++        self.fetch_timing("fetchStart")
+     }
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-domainlookupstart>
+     fn DomainLookupStart(&self) -> u64 {
+-        self.domain_lookup_start.get()
++        self.fetch_timing("domainLookupStart")
+     }
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-domainlookupend>
+     fn DomainLookupEnd(&self) -> u64 {
+-        self.domain_lookup_end.get()
++        self.fetch_timing("domainLookupEnd")
+     }
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-connectstart>
+     fn ConnectStart(&self) -> u64 {
+-        self.connect_start.get()
++        self.fetch_timing("connectStart")
+     }
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-connectend>
+     fn ConnectEnd(&self) -> u64 {
+-        self.connect_end.get()
++        self.fetch_timing("connectEnd")
+     }
+ 
+     /// <https://w3c.github.io/navigation-timing#dom-performancetiming-secureconnectionstart>
+     fn SecureConnectionStart(&self) -> u64 {
+-        self.secure_connection_start.get()
++        self.fetch_timing("secureConnectionStart")
+     }
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-requeststart>
+     fn RequestStart(&self) -> u64 {
+-        self.request_start.get()
++        self.fetch_timing("requestStart")
+     }
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-responsestart>
+     fn ResponseStart(&self) -> u64 {
+-        self.response_start.get()
++        self.fetch_timing("responseStart")
+     }
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-responseend>
+     fn ResponseEnd(&self) -> u64 {
+-        self.response_end.get()
++        self.fetch_timing("responseEnd")
+     }
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-domloading>
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/range/range.rs b/servo-script/dom/range/range.rs
 --- a/servo-script/dom/range/range.rs
 +++ b/servo-script/dom/range/range.rs

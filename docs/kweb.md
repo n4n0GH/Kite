@@ -520,6 +520,20 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   the tab; `navigation.activation` is not there; `focusReset` and `scroll` options
   are taken as their defaults (a push or replace scrolls to the top or to the fragment
   when its handlers are done; a traversal does not restore the scroll position).
+- Navigation Timing (2026-12-04): `performance.measure()` from a mark named after a
+  time of `performance.timing` threw "fetchStart hasn't been implemented" for
+  `fetchStart`, `domainLookupStart`/`End`, `connectStart`/`End`, `requestStart`,
+  `responseStart` and `domLoading` (Reddit does that, and its promise failed). Those are
+  read now, and `performance.timing` gives them too: its network times and
+  `navigationStart` were all 0, kept in fields nothing set. Two faults behind it in
+  Servo's network code: `responseStart` was never set for any fetch (a TODO), and a
+  navigation that the browser began (with no page that asked for it) failed the
+  `Timing-Allow-Origin` check, which blanked the document's request, connection and
+  response times; Fetch keeps a navigation's full timing whatever that check gives. A
+  step that did not happen (a connection kept open) takes the time of the step before.
+  `kwebt/perftiming.py` serves `site/perftiming1.html` over HTTP and wants
+  QtWebEngine's report: which names `measure()` takes, and the times non-zero and in
+  order.
 - The mouse's back and forward buttons go back and forward in the tab's history when
   they are let go, unless the page cancels that `mouseup` (as in Chromium and
   Firefox). Servo only told the page of them. `kwebt/mouseback.py kweb|qt` presses
@@ -910,6 +924,27 @@ left out). Against QtWebEngine (21.4 on this machine), and what was done:
   (`KWEB_GC`): jQuery collects five times in five iterations, 50 ms each, most of it
   finalizing DOM objects, and a larger threshold saves about 4 % at the cost of
   memory.
+
+The display list is culled (2026-12-04, `display_list/cull.rs`): it is made of what can
+be seen and a margin of a viewport's size around it, not of the whole page. Each node
+of the scroll tree gets the area of it that is near the viewport: in a box that scrolls,
+what of the outer area is in its scrollport, with the margin, moved by its scroll; under
+a flat transform, what the transform takes that area to; under a sticky box or a 3D
+transform nothing is culled. A box is passed over, with all in it that is not a
+stacking context of its own, when the area that holds it and everything in it (the hit
+test's, `bounds_for_hit_test`), made larger by the farthest any box of the document
+paints out of itself (shadows, outlines, filters, border images, and the font size for
+glyphs), does not meet that area. That farthest reach is found while the stacking
+context tree is built; a style repaired without a new layout that reaches farther has
+the tree made anew. When a scroll, by the user or by script, moves a box more than half
+the margin from where it was when the list was made, a new list is made. The CSS images
+of a box left out are asked for all the same, once, so they load with the page. Not
+during a view transition. `KWEB_NO_CULL=1` turns it off. `kwebt/cull.py` draws
+`site/cull1.html` and `site/cull2.html` scrolled by script in 16 ways with and without
+culling and compares the pictures; `kwebt/cullwheel.py` does the same in Kite with the
+wheel. TipTap 92 → 72 ms, Lit-Complex 42 → 37, Svelte-Complex 7 % less, the other
+Complex-DOM tests 2 %. Full runs, alternating: 14.9 and 15.1 against 14.3 and 14.6
+(TipTap 70 against 88).
 
 Two other ideas were measured and not done. A text field's inner tree made only when
 layout first needs it: since the field no longer makes it in the parsing document, what

@@ -15,7 +15,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/http_loader.rs b/servo-net/http_loader.rs
 --- a/servo-net/http_loader.rs
 +++ b/servo-net/http_loader.rs
-@@ -1692,6 +1692,16 @@
+@@ -674,11 +674,15 @@
+     fetch_params
+         .timing_info
+         .set_attribute(ResourceAttribute::RequestStart);
++    // (kweb) For `responseStart`, which was never set.
++    let response_start_timing = fetch_params.timing_info.clone();
+ 
+     let client_future = client
+         .request(request)
+         .and_then(move |res| {
+-            // TODO(#21271) response_start: immediately after receiving first byte of response
++            // (kweb) The response's head has come: the time of its first byte, as near
++            // as the HTTP client tells it (#21271).
++            response_start_timing.set_attribute(ResourceAttribute::ResponseStart);
+             #[cfg(feature = "devtools")]
+             let msg = if let Some(request_id) = request_id {
+                 let send_end = CrossProcessInstant::now();
+@@ -984,7 +988,15 @@
+ 
+         // Step 4.5. If the TAO check for request and response returns failure,
+         // then set request’s timing allow failed flag.
+-        if let Err(()) = tao_check(&fetch_params.request, &fetch_result) {
++        //
++        // (kweb) Not for a navigation: what the document gets is its fetch's full
++        // timing info, which Fetch keeps whatever the check gives (only resource timing
++        // entries are made opaque). A navigation the browser itself began has an
++        // opaque origin, so the check failed and the document's `requestStart`,
++        // `responseStart`, `connectStart` and the like were blanked.
++        if fetch_params.request.mode != RequestMode::Navigate &&
++            let Err(()) = tao_check(&fetch_params.request, &fetch_result)
++        {
+             fetch_params.timing_info.inner().mark_timing_check_failed();
+         }
+         fetch_result.return_internal = false;
+@@ -1692,6 +1704,16 @@
      let http_request = &mut http_fetch_params.request;
      let mut response = response.unwrap();
  
@@ -32,7 +66,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 11. Set response’s URL list to a clone of httpRequest’s URL list.
      response.url_list = http_request
          .url_list
-@@ -2270,7 +2280,16 @@
+@@ -2270,7 +2292,16 @@
              // This will only get the headers, the body is read later
              let (response_stream, msg) = match response_future.await {
                  Ok(wrapped_response) => wrapped_response,
@@ -50,7 +84,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              };
              (response_stream, msg)
          },
-@@ -2335,6 +2354,16 @@
+@@ -2335,6 +2366,16 @@
      response.referrer = request.referrer.to_url().cloned();
      response.referrer_policy = request.referrer_policy;
  
@@ -67,7 +101,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let response_body = response.body.clone();
  
      // We're about to spawn a future to be waited on here
-@@ -2424,6 +2453,8 @@
+@@ -2424,6 +2465,8 @@
                  #[cfg(feature = "devtools")]
                  let devtools_response_body =
                      devtools_chan.is_some().then(|| completed_body.clone());
@@ -76,7 +110,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  *body = ResponseBody::Done(completed_body);
                  #[cfg(feature = "devtools")]
                  send_response_values_to_devtools(
-@@ -2435,6 +2466,9 @@
+@@ -2435,6 +2478,9 @@
                      devtools_chan,
                  );
                  timing_ptr2.set_attribute(ResourceAttribute::ResponseEnd);
@@ -86,7 +120,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _ = done_sender2.send(Data::Done);
                  future::ready(Ok(()))
              })
-@@ -2454,6 +2488,9 @@
+@@ -2454,6 +2500,9 @@
                  };
                  *body = ResponseBody::Done(completed_body);
                  timing_ptr3.set_attribute(ResourceAttribute::ResponseEnd);

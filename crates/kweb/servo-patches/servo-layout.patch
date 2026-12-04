@@ -702,7 +702,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/context.rs b/servo-layout/context.rs
 --- a/servo-layout/context.rs
 +++ b/servo-layout/context.rs
-@@ -63,6 +63,28 @@
+@@ -63,6 +63,32 @@
  
      /// The device dimensions on which this layout is running, in device pixels.
      pub device_size: Size2D<f32, DevicePixel>,
@@ -728,10 +728,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// (kweb) Whether a box of the document is where it is by an anchor that scrolls
 +    /// otherwise than the box does: a scroll then calls for a new layout.
 +    pub anchors_depend_on_scroll: std::sync::Arc<std::sync::atomic::AtomicBool>,
++
++    /// (kweb) The farthest that a box whose style was repaired without a new layout
++    /// paints out of itself (`display_list/cull.rs`), in app units.
++    pub repaired_ink_outset: std::sync::atomic::AtomicI32,
  }
  
  impl LayoutContext<'_> {
-@@ -129,6 +151,10 @@
+@@ -129,6 +155,10 @@
      /// background images).
      pub pending_svg_elements_for_serialization: Mutex<Vec<UntrustedNodeAddress>>,
  
@@ -742,7 +746,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// A shared reference to script's map of DOM nodes with animated images. This is used
      /// to manage image animations in script and inform the script about newly animating
      /// nodes.
-@@ -295,6 +321,11 @@
+@@ -295,6 +325,11 @@
          }
      }
  
@@ -1749,6 +1753,178 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/cull.rs b/servo-layout/display_list/cull.rs
+--- a/servo-layout/display_list/cull.rs
++++ b/servo-layout/display_list/cull.rs
+@@ -0,0 +1,168 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Culling: the display list is made of what can be seen and what is near it,
++//! not of the whole page. A box that is far from the viewport, with all that is in it,
++//! is passed over; when a scroll goes so far that what it shows may not be in the list,
++//! a new one is made (`LayoutThread::scrolled_out_of_culled_area`).
++//!
++//! What can be seen is worked out for each node of the scroll tree, in the coordinates
++//! of that node: the viewport, made larger by a margin on every side, and in a box
++//! that scrolls what of that is in its scrollport (again with the margin around it),
++//! moved by how far the box is scrolled. Under a transform it is what the transform
++//! takes that area to. Under a sticky box, or a transform that is not flat, nothing is
++//! culled.
++//!
++//! A box is passed over when the area that holds it and all in it
++//! (`BoxFragment::bounds_for_hit_test`), made larger by what is painted outside boxes
++//! (shadows, outlines, glyphs that reach out of their line; the largest of the
++//! document, [`ink_outset`]), does not meet that area.
++
++use std::sync::LazyLock;
++
++use app_units::Au;
++use paint_api::display_list::{ScrollTree, SpatialTreeNodeInfo};
++use servo_base::id::ScrollTreeNodeId;
++use style::Zero;
++use style::properties::ComputedValues;
++use style::values::computed::{Filter, Image, NonNegativeLengthOrNumber};
++use webrender_api::ReferenceFrameKind;
++use webrender_api::units::{LayoutRect, LayoutSize, LayoutVector2D};
++
++/// Culling is off with `KWEB_NO_CULL` set: for comparing, and for finding out whether
++/// a fault is culling's.
++pub(crate) static CULLING: LazyLock<bool> =
++    LazyLock::new(|| std::env::var_os("KWEB_NO_CULL").is_none());
++
++/// The margin around what can be seen that is put in the display list too: the size
++/// of the viewport, so that a scroll of half a viewport needs no new list.
++pub(crate) fn margin(viewport: LayoutSize) -> LayoutSize {
++    LayoutSize::new(viewport.width.max(256.0), viewport.height.max(256.0))
++}
++
++/// Whether a scroll from `then` to `now` may show what a display list made at `then`
++/// left out.
++pub(crate) fn scrolled_too_far(
++    margin: LayoutSize,
++    then: LayoutVector2D,
++    now: LayoutVector2D,
++) -> bool {
++    (now.x - then.x).abs() > margin.width / 2.0 || (now.y - then.y).abs() > margin.height / 2.0
++}
++
++pub(crate) struct CullRects {
++    /// By scroll tree node: the area that is painted, or `None` where nothing is culled.
++    rects: Vec<Option<LayoutRect>>,
++    /// See [`ink_outset`].
++    ink_outset: f32,
++}
++
++impl CullRects {
++    pub(crate) fn new(scroll_tree: &ScrollTree, viewport: LayoutSize, ink_outset: Au) -> Self {
++        let margin = margin(viewport);
++        let mut rects: Vec<Option<LayoutRect>> = Vec::with_capacity(scroll_tree.nodes.len());
++        for node in scroll_tree.nodes.iter() {
++            // (A node is added after its parent, so the parent's area is known.)
++            let parent = node
++                .parent
++                .and_then(|parent| rects.get(parent.index).copied().flatten());
++            let rect = match (&node.info, node.parent) {
++                (_, None) => {
++                    Some(LayoutRect::from_size(viewport).inflate(margin.width, margin.height))
++                },
++                (SpatialTreeNodeInfo::Scroll(info), Some(_)) => parent.map(|parent| {
++                    parent
++                        .intersection_unchecked(&info.clip_rect)
++                        .inflate(margin.width, margin.height)
++                        .translate(info.offset)
++                }),
++                (SpatialTreeNodeInfo::ReferenceFrame(info), Some(_)) => parent.and_then(|parent| {
++                    if !matches!(info.kind, ReferenceFrameKind::Transform { .. }) {
++                        return None;
++                    }
++                    let inverse = info.transform.inverse()?;
++                    let inverse = inverse.to_transform();
++                    if !inverse.is_2d() {
++                        return None;
++                    }
++                    inverse.outer_transformed_box2d(&parent.translate(-info.origin.to_vector()))
++                }),
++                (SpatialTreeNodeInfo::Sticky(_), Some(_)) => None,
++            };
++            rects.push(rect);
++        }
++        Self {
++            rects,
++            ink_outset: ink_outset.to_f32_px(),
++        }
++    }
++
++    /// Whether what is painted in `bounds`, in the coordinates of `spatial_id`, cannot
++    /// be seen.
++    pub(crate) fn culls(&self, spatial_id: ScrollTreeNodeId, bounds: LayoutRect) -> bool {
++        let Some(Some(area)) = self.rects.get(spatial_id.index) else {
++            return false;
++        };
++        !area.intersects(&bounds.inflate(self.ink_outset, self.ink_outset))
++    }
++}
++
++/// How far what a box with this style paints may reach out of the box, or out of the
++/// line of its text: shadows, outlines, filters, a border image's outset, and for the
++/// glyphs the size of the font.
++pub(crate) fn ink_outset(style: &ComputedValues) -> Au {
++    let px = |value: f32| Au::from_f32_px(value.abs());
++    let mut outset = Au::from(style.get_font().font_size.computed_size());
++    for shadow in style.get_effects().box_shadow.0.iter() {
++        if shadow.inset {
++            continue;
++        }
++        let reach = shadow.base.horizontal.px().abs() +
++            shadow.base.vertical.px().abs() +
++            3.0 * shadow.base.blur.px() +
++            shadow.spread.px().max(0.0);
++        outset = outset.max(px(reach));
++    }
++    for shadow in style.get_inherited_text().text_shadow.0.iter() {
++        let reach =
++            shadow.horizontal.px().abs() + shadow.vertical.px().abs() + 3.0 * shadow.blur.px();
++        outset = outset.max(px(reach) + Au::from(style.get_font().font_size.computed_size()));
++    }
++    let outline = style.get_outline();
++    if !outline.outline_style.none_or_hidden() {
++        outset = outset.max(outline.outline_width.0 + px(outline.outline_offset.to_f32_px()));
++    }
++    for filter in style.get_effects().filter.0.iter() {
++        let reach = match filter {
++            Filter::Blur(radius) => px(3.0 * radius.px()),
++            Filter::DropShadow(shadow) => px(shadow.horizontal.px().abs() +
++                shadow.vertical.px().abs() +
++                3.0 * shadow.blur.px()),
++            Filter::Url(_) => Au::from_px(1 << 20),
++            _ => Au::zero(),
++        };
++        outset = outset.max(reach);
++    }
++    let border = style.get_border();
++    if !matches!(border.border_image_source, Image::None) {
++        let widest = [
++            border.border_top_width.0,
++            border.border_right_width.0,
++            border.border_bottom_width.0,
++            border.border_left_width.0,
++        ]
++        .into_iter()
++        .max()
++        .unwrap_or_default();
++        let outsets = &border.border_image_outset;
++        for side in [&outsets.0, &outsets.1, &outsets.2, &outsets.3] {
++            let reach = match side {
++                NonNegativeLengthOrNumber::Length(length) => px(length.px()),
++                NonNegativeLengthOrNumber::Number(factor) => widest.scale_by(factor.0.max(0.0)),
++            };
++            outset = outset.max(reach);
++        }
++    }
++    outset
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/hit_test.rs b/servo-layout/display_list/hit_test.rs
 --- a/servo-layout/display_list/hit_test.rs
 +++ b/servo-layout/display_list/hit_test.rs
@@ -1819,7 +1995,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      NonNegativeLengthOrNumber, NumberOrPercentage, OutlineStyle,
  };
  use style::values::generics::NonNegative;
-@@ -70,7 +71,25 @@
+@@ -70,9 +71,28 @@
  use crate::replaced::NaturalSizes;
  use crate::style_ext::{BorderStyleColor, ComputedValuesExt};
  
@@ -1844,8 +2020,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +mod color_glyphs;
  mod clip;
  mod conversions;
++pub(crate) mod cull;
  mod gradient;
-@@ -96,6 +115,20 @@
+ mod hit_test;
+ mod paint_timing_handler;
+@@ -96,6 +116,20 @@
      LazyLock::new(|| AbsoluteColor::srgb_legacy(200, 200, 200, 1.0));
  
  pub(crate) struct DisplayListBuilder<'a> {
@@ -1866,17 +2045,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// The [`FragmentTree`] that we are building a display list for.
      fragment_tree: &'a FragmentTree,
  
-@@ -206,6 +239,9 @@
+@@ -154,6 +188,10 @@
+     /// Glyphs of the text fragment being built, reused across fragments to avoid
+     /// an allocation per fragment.
+     glyph_buffer: Vec<GlyphInstance>,
++
++    /// (kweb) What is far from the viewport is left out, see `cull.rs`. `None` where
++    /// all is painted.
++    cull: Option<cull::CullRects>,
+ }
+ 
+ struct InspectorHighlight {
+@@ -206,7 +244,20 @@
          paint_timing_handler: &mut PaintTimingHandler,
          reflow_statistics: &mut ReflowStatistics,
          frame_focused: bool,
 +        view_transition: Option<&layout_api::ViewTransitionPaint>,
 +        highlights: &rustc_hash::FxHashMap<OpaqueNode, Vec<layout_api::HighlightSegment>>,
 +        stylist: &style::stylist::Stylist,
++        culls: bool,
      ) -> BuiltDisplayList {
++        // (kweb) Culling, but not for a view transition, whose pictures are of boxes
++        // wherever they are.
++        let cull = (culls && view_transition.is_none()).then(|| {
++            cull::CullRects::new(
++                &stacking_context_tree.paint_info.scroll_tree,
++                stacking_context_tree.paint_info.viewport_details.layout_size(),
++                stacking_context_tree.ink_outset,
++            )
++        });
          // Build the rest of the display list which inclues all of the WebRender primitives.
          let paint_info = &mut stacking_context_tree.paint_info;
-@@ -236,6 +272,10 @@
+         let pipeline_id = paint_info.pipeline_id;
+@@ -236,6 +287,10 @@
  
          let _span = profile_traits::trace_span!("DisplayListBuilder::build").entered();
          let mut builder = DisplayListBuilder {
@@ -1887,7 +2088,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              fragment_tree,
              current_reference_frame_scroll_node_id: paint_info.root_reference_frame_id,
              webrender_display_list_builder: &mut webrender_display_list_builder,
-@@ -276,7 +316,56 @@
+@@ -252,6 +307,7 @@
+             shell_background_color,
+             frame_focused,
+             glyph_buffer: Vec::new(),
++            cull,
+         };
+ 
+         // Clear any caret color from previous display list constructions.
+@@ -276,7 +332,56 @@
              (0, 0), /* tag */
          );
  
@@ -1944,10 +2153,56 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          builder.paint_dom_inspector_highlight();
  
          webrender_display_list_builder.end().1
-@@ -286,6 +375,106 @@
+@@ -286,6 +391,152 @@
          self.webrender_display_list_builder
      }
  
++    /// (kweb) A box left out of the display list (`cull.rs`) still has its CSS images
++    /// asked for, with those of all in it, as when it was painted: they load with the
++    /// page, not when it is scrolled to. Once for each box.
++    fn request_images_in(&self, fragment: &BoxFragment) {
++        fn request_in(builder: &DisplayListBuilder, fragment: &Fragment) {
++            match fragment {
++                Fragment::Box(fragment) | Fragment::Float(fragment) => {
++                    builder.request_images_in(fragment)
++                },
++                Fragment::LayoutRoot(fragment) => {
++                    builder.request_images_in(&fragment.inner_box_fragment())
++                },
++                Fragment::Positioning(fragment) => {
++                    for child in fragment.children.iter() {
++                        request_in(builder, child);
++                    }
++                },
++                _ => {},
++            }
++        }
++        if fragment
++            .culled_images_requested
++            .swap(true, Ordering::Relaxed)
++        {
++            return;
++        }
++        let style = fragment.style();
++        let node = fragment.base.tag.map(|tag| tag.node);
++        let images = style
++            .get_background()
++            .background_image
++            .0
++            .iter()
++            .chain(style.get_svg().mask_image.0.iter())
++            .chain(std::iter::once(&style.get_border().border_image_source));
++        for image in images {
++            if matches!(image, Image::Url(_) | Image::ImageSet(_)) {
++                let _ = self.image_resolver.resolve_image(node, image);
++            }
++        }
++        drop(style);
++        for child in fragment.children.iter() {
++            request_in(self, child);
++        }
++    }
++
 +    /// (kweb) The pictures a view transition shows over the page: for each named
 +    /// part its old picture going out and its new one coming in, added up as the
 +    /// standard's `plus-lighter` has it, so that two pictures of the same thing stay
@@ -2051,7 +2306,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn pipeline_id(&self) -> wr::PipelineId {
          self.paint_info.pipeline_id
      }
-@@ -499,10 +688,13 @@
+@@ -499,10 +750,13 @@
          let mix_blend_mode;
          let mut filters: Vec<_>;
          let mut stacking_context_flags = StackingContextFlags::empty();
@@ -2065,7 +2320,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
                  mix_blend_mode = effects.mix_blend_mode.to_webrender();
  
-@@ -516,7 +708,8 @@
+@@ -516,7 +770,8 @@
  
                  // WebRender only uses the stacking context to apply certain effects. If we don't
                  // actually need to create a stacking context, just avoid creating one.
@@ -2075,7 +2330,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      effects.filter.0.is_empty() &&
                      effects.backdrop_filter.0.is_empty() &&
                      effects.opacity == 1.0 &&
-@@ -540,6 +733,23 @@
+@@ -540,6 +795,23 @@
                          effects.opacity,
                      ));
                  }
@@ -2099,7 +2354,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              // WebRender only needs a stacking context at the root when the root stacking
              // context itself is a blend container.
-@@ -574,7 +784,7 @@
+@@ -574,7 +846,7 @@
              &[], // filter_datas
              wr::RasterSpace::Screen,
              stacking_context_flags,
@@ -2108,7 +2363,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          true
-@@ -828,6 +1038,10 @@
+@@ -828,6 +1100,54 @@
  }
  
  impl PaintTraversalHandler for DisplayListBuilder<'_> {
@@ -2116,10 +2371,54 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        !self.painting_view_transition_layer && self.is_view_transition_layer(stacking_context)
 +    }
 +
++    /// (kweb) Culling, see `cull.rs`.
++    fn skips_box_with_what_is_in_it(
++        &mut self,
++        state: &TraversalState,
++        fragment: &BoxFragment,
++    ) -> bool {
++        let Some(cull) = &self.cull else {
++            return false;
++        };
++        let bounds = fragment
++            .bounds_for_hit_test()
++            .translate(state.origin.to_vector())
++            .to_webrender();
++        if !cull.culls(state.spatial_id, bounds) {
++            return false;
++        }
++        self.request_images_in(fragment);
++        true
++    }
++
++    fn skips_stacking_context_with_none_in_it(
++        &mut self,
++        stacking_context: &StackingContext,
++    ) -> bool {
++        let Some(cull) = &self.cull else {
++            return false;
++        };
++        let Some(fragment) = stacking_context.fragment() else {
++            return false;
++        };
++        if fragment.base.flags.contains(FragmentFlags::IS_ROOT_ELEMENT) {
++            return false;
++        }
++        let bounds = fragment
++            .bounds_for_hit_test()
++            .translate(stacking_context.containing_block_origin.to_vector())
++            .to_webrender();
++        if !cull.culls(stacking_context.scroll_tree_node_id, bounds) {
++            return false;
++        }
++        self.request_images_in(fragment);
++        true
++    }
++
      /// A tuple composed of the number of real WebRender stacking contexts pushed
      /// and the previous `Self::current_reference_frame_scroll_node_id` value of
      /// the `DisplayListBuilder` when a stacking context was visited (or `None` if
-@@ -924,14 +1138,19 @@
+@@ -924,14 +1244,19 @@
          }
  
          let image_rendering = style.get_inherited_box().image_rendering.to_webrender();
@@ -2139,7 +2438,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              .to_webrender();
          let common = self.common_properties(state, clip, &style);
  
-@@ -1024,8 +1243,25 @@
+@@ -1024,8 +1349,25 @@
          Fragment::build_display_list_for_text_fragment(fragment, self, state, &line_box_rect);
      }
  
@@ -2166,7 +2465,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// This is an implementation of step 3 from:
-@@ -1187,7 +1423,7 @@
+@@ -1187,7 +1529,7 @@
          }
  
          let parent_style = fragment.style();
@@ -2175,7 +2474,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Gecko gets the text bounding box based on the ink overflow bounds. Since
          // we don't need to calculate this yet (as we do not implement `contain:
          // paint`), we just need to make sure these boundaries are big enough to
-@@ -1199,6 +1435,21 @@
+@@ -1199,6 +1541,21 @@
              .to_webrender();
          let common = builder.common_properties(state, glyph_bounds, &parent_style);
  
@@ -2197,7 +2496,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
          // back).
          let shadows = &parent_style.get_inherited_text().text_shadow;
-@@ -1235,14 +1486,126 @@
+@@ -1235,14 +1592,126 @@
              );
          }
  
@@ -2332,7 +2631,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if builder
              .paint_timing_handler
-@@ -1338,10 +1701,17 @@
+@@ -1338,10 +1807,17 @@
  
              let (color, style, y_offset, height) = match text_decoration_line {
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
@@ -2351,7 +2650,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1468,6 +1838,86 @@
+@@ -1468,6 +1944,86 @@
          );
      }
  
@@ -2438,7 +2737,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      // TODO: This caret/text selection implementation currently does not account for vertical text
      // and RTL text properly.
      fn build_display_list_for_text_selection(
-@@ -1603,7 +2053,11 @@
+@@ -1603,7 +2159,11 @@
              builder.common_properties(state, insertion_point_rect, &parent_style);
  
          let caret_color = rgba(caret_color);
@@ -2451,7 +2750,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              // It's okay to always use the same property binding key for this pipeline, as
              // there is currently only a single thing that animates in this way (the caret).
              // This code should be updated if we ever add more paint-side animations.
-@@ -1764,6 +2218,7 @@
+@@ -1764,6 +2324,7 @@
          if !self.fragment.is_table_grid_with_collapsed_borders() {
              self.build_border(builder, state);
          }
@@ -2459,7 +2758,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let overflow = self
              .fragment
-@@ -1823,7 +2278,8 @@
+@@ -1823,7 +2384,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -2469,7 +2768,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1866,12 +2322,21 @@
+@@ -1866,12 +2428,21 @@
          }
  
          let current_color = style.get_color();
@@ -2492,7 +2791,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut common = builder.common_properties(state, self.border_rect, style);
          if let Some(clip_chain_id) = self.border_edge_clip(builder, state, false) {
-@@ -1880,6 +2345,42 @@
+@@ -1880,6 +2451,42 @@
          builder.wr().push_backdrop_filter(&common, &filters, &[]);
      }
  
@@ -2535,7 +2834,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1924,9 +2425,184 @@
+@@ -1924,9 +2531,184 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -2720,7 +3019,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2255,8 +2931,17 @@
+@@ -2255,8 +3037,17 @@
              return;
          }
  
@@ -2740,7 +3039,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2388,7 +3073,58 @@
+@@ -2388,7 +3179,58 @@
          true
      }
  
@@ -2799,7 +3098,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.fragment.style();
          let outline = style.get_outline();
          if outline.outline_style.none_or_hidden() {
-@@ -2421,7 +3157,10 @@
+@@ -2421,7 +3263,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -2811,7 +3110,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
-@@ -2742,7 +3481,7 @@
+@@ -2742,7 +3587,7 @@
  }
  
  impl BoxFragment {
@@ -3119,7 +3418,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  });
                  Rc::new(new_vector)
              },
-@@ -218,6 +232,28 @@
+@@ -218,6 +232,32 @@
      /// for things like `overflow`. More clips may be created later during WebRender
      /// display list construction, but they are never added here.
      pub clip_store: StackingContextTreeClipStore,
@@ -3133,6 +3432,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// tree: the boxes they are scrolled by begin scrolled to them.
 +    #[ignore_malloc_size_of = "small"]
 +    pub scroll_initial_targets: Vec<style::dom::OpaqueNode>,
++
++    /// (kweb) How far what any box of the page paints may reach out of it
++    /// (`display_list/cull.rs`).
++    pub ink_outset: Au,
 +}
 +
 +/// (kweb) See [`StackingContextTree::scroll_state_boxes`].
@@ -3148,16 +3451,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  impl StackingContextTree {
-@@ -284,6 +320,8 @@
+@@ -284,6 +324,9 @@
              root_stacking_context: StackingContext::root(root_scroll_node_id),
              paint_info,
              clip_store: Default::default(),
 +            scroll_state_boxes: vec![],
 +            scroll_initial_targets: vec![],
++            ink_outset: Au::zero(),
          };
  
          let mut root_stacking_context = StackingContext::root(root_scroll_node_id);
-@@ -308,6 +346,134 @@
+@@ -308,6 +351,134 @@
          stacking_context_tree
      }
  
@@ -3292,7 +3596,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn push_reference_frame(
          &mut self,
          origin: LayoutPoint,
-@@ -337,6 +503,7 @@
+@@ -337,6 +508,7 @@
          clip_rect: LayoutRect,
          scroll_sensitivity: AxesScrollSensitivity,
          touch_action: TouchAction,
@@ -3300,7 +3604,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> ScrollTreeNodeId {
          self.paint_info.scroll_tree.add_scroll_tree_node(
              Some(parent_scroll_node_id),
-@@ -348,6 +515,8 @@
+@@ -348,6 +520,8 @@
                  touch_action,
                  offset: LayoutVector2D::zero(),
                  offset_changed: Cell::new(false),
@@ -3309,7 +3613,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              }),
          )
      }
-@@ -419,6 +588,8 @@
+@@ -419,6 +593,8 @@
      pub color: AbsoluteColor,
      pub style: TextDecorationStyle,
      pub thickness: TextDecorationThickness,
@@ -3318,7 +3622,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(Clone, Copy, Debug, Eq, MallocSizeOf, PartialEq)]
-@@ -814,6 +985,12 @@
+@@ -686,6 +862,11 @@
+             return;
+         }
+ 
++        // (kweb) See `cull.rs`.
++        stacking_context_tree.ink_outset = stacking_context_tree
++            .ink_outset
++            .max(crate::display_list::cull::ink_outset(&self.style()));
++
+         self.clear_stacking_context_tree_traversal_data();
+         self.build_stacking_context_tree_maybe_creating_reference_frames(
+             stacking_context_tree,
+@@ -814,6 +995,12 @@
              &new_scroll_frame_size,
              containing_block.established_scroll_frame,
          );
@@ -3331,7 +3647,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let clip_id = with_style.build_clip_frame_if_necessary(
              stacking_context_tree,
-@@ -822,16 +999,36 @@
+@@ -822,16 +1009,36 @@
              &containing_block.rect,
          );
  
@@ -3376,7 +3692,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let containing_block = if clip_id.is_some() || spatial_id.is_some() {
              if let Some(clip_id) = clip_id {
-@@ -885,6 +1082,40 @@
+@@ -885,6 +1092,40 @@
  }
  
  impl BoxFragmentWithStyle<'_> {
@@ -3417,7 +3733,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_stacking_context_tree_for_children(
          &self,
          stacking_context_tree: &mut StackingContextTree,
-@@ -893,6 +1124,9 @@
+@@ -893,6 +1134,9 @@
          stacking_context: &mut StackingContext,
          parent_info: &StackingContextParentInfo,
      ) {
@@ -3427,7 +3743,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.style();
          let establishes_containing_block_for_all_descendants =
              style.establishes_containing_block_for_all_descendants(self.base.flags);
-@@ -933,6 +1167,28 @@
+@@ -933,6 +1177,28 @@
              }
          }
  
@@ -3456,7 +3772,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let new_perspective_node = self.build_perspective_frame_if_necessary(
              stacking_context_tree,
              containing_block,
-@@ -967,6 +1223,10 @@
+@@ -967,6 +1233,10 @@
          };
  
          let parent_info_for_children = parent_info.for_children(self, new_perspective_node);
@@ -3467,7 +3783,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for child in &self.children {
              child.build_stacking_context_tree(
                  stacking_context_tree,
-@@ -1167,6 +1427,16 @@
+@@ -1167,6 +1437,16 @@
                  x_sensitivity.remove(ScrollType::Touch);
                  y_sensitivity.remove(ScrollType::Touch);
              },
@@ -3484,7 +3800,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              TouchAction::Auto => {},
          }
          let sensitivity = AxesScrollSensitivity {
-@@ -1181,6 +1451,18 @@
+@@ -1181,6 +1461,18 @@
              scroll_frame_rect,
              sensitivity,
              touch_action,
@@ -3503,7 +3819,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          Some(OverflowFrameData {
-@@ -1388,6 +1670,23 @@
+@@ -1388,6 +1680,23 @@
      ) -> Option<LayoutTransform> {
          let style = self.style();
          let list = &style.get_box().transform;
@@ -3527,7 +3843,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let length_rect = au_rect_to_length_rect(border_rect);
          // https://drafts.csswg.org/css-transforms-2/#individual-transforms
          let rotate = match style.get_rotate() {
-@@ -1416,10 +1715,6 @@
+@@ -1416,10 +1725,6 @@
          let transform_base = list
              .to_transform_3d_matrix(Some(&length_rect.to_untyped()))
              .ok()?;
@@ -3538,7 +3854,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let transform_origin = &style.get_box().transform_origin;
          let transform_origin_x = transform_origin
-@@ -1432,7 +1727,53 @@
+@@ -1432,7 +1737,53 @@
              .to_f32_px();
          let transform_origin_z = transform_origin.depth.px();
  
@@ -9142,7 +9458,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      specific_layout_info: Some(info),
                      generated_clip_id: None,
                      generated_scroll_tree_node_id: None,
-@@ -139,6 +164,12 @@
+@@ -139,6 +164,16 @@
      scrollable_overflow: SyncPhysicalRectAu,
      scrollable_overflow_is_up_to_date: AtomicBool,
  
@@ -9152,10 +9468,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    #[ignore_malloc_size_of = "a rectangle"]
 +    bounds_of_what_is_in_it: std::sync::OnceLock<Option<PhysicalRect<Au>>>,
 +
++    /// (kweb) Whether the CSS images of this box and of what is in it have been asked
++    /// for while the box was left out of the display list (`display_list/cull.rs`).
++    pub(crate) culled_images_requested: AtomicBool,
++
      pub background_mode: BackgroundMode,
  
      /// Rare data that not all kinds of [`BoxFragment`] would have.
-@@ -167,6 +198,7 @@
+@@ -167,6 +202,7 @@
          specific_layout_info: Option<SpecificLayoutInfo>,
      ) -> Self {
          let rare_data = BoxFragmentRareData::new(specific_layout_info);
@@ -9163,15 +9483,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          Self {
              base: BaseFragment::new(base_fragment_info, content_rect),
              style: style.into(),
-@@ -178,6 +210,7 @@
+@@ -178,6 +214,8 @@
              baselines: Baselines::default(),
              scrollable_overflow: Default::default(),
              scrollable_overflow_is_up_to_date: AtomicBool::new(false),
 +            bounds_of_what_is_in_it: Default::default(),
++            culled_images_requested: AtomicBool::new(false),
              background_mode: BackgroundMode::Normal,
              rare_data,
              block_level_layout_info: None,
-@@ -194,6 +227,17 @@
+@@ -194,6 +232,17 @@
          self.style.borrow()
      }
  
@@ -9189,7 +9510,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn with_style(self: &Arc<Self>) -> BoxFragmentWithStyle<'_> {
          BoxFragmentWithStyle {
              box_fragment: self,
-@@ -227,9 +271,21 @@
+@@ -227,9 +276,21 @@
              let padding = self.padding.to_logical(writing_mode);
              let border = self.border.to_logical(writing_mode);
              let margin = self.margin.to_logical(writing_mode);
@@ -9214,7 +9535,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          baselines
      }
-@@ -280,6 +336,139 @@
+@@ -280,6 +341,140 @@
          self.ensure_rare_data().resolved_sticky_insets = Some(sticky_insets.into());
      }
  
@@ -9291,6 +9612,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            scrollable_overflow: Default::default(),
 +            scrollable_overflow_is_up_to_date: AtomicBool::new(false),
 +            bounds_of_what_is_in_it: Default::default(),
++            culled_images_requested: AtomicBool::new(false),
 +            background_mode: self.background_mode.clone(),
 +            rare_data,
 +            block_level_layout_info: self.block_level_layout_info.clone(),
@@ -9354,7 +9676,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn generated_clip_id(&self) -> Option<ClipId> {
          self.rare_data.get()?.borrow().generated_clip_id
      }
-@@ -321,6 +510,9 @@
+@@ -321,6 +516,9 @@
  
      #[inline]
      pub(crate) fn set_cumulative_content_rect(&self, content_rect: &PhysicalRect<Au>) {
@@ -9364,7 +9686,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.cumulative_parent_content_rect.set(*content_rect);
      }
  
-@@ -371,6 +563,53 @@
+@@ -371,6 +569,53 @@
          self.content_rect().outer_rect(self.padding)
      }
  
@@ -9418,7 +9740,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn border_rect(&self) -> PhysicalRect<Au> {
          self.padding_rect().outer_rect(self.border)
      }
-@@ -631,6 +870,10 @@
+@@ -631,6 +876,10 @@
          let physical_padding_rect = self.padding_rect();
          let content_origin = self.base.rect().origin.to_vector();
  
@@ -9571,7 +9893,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/layout_impl.rs b/servo-layout/layout_impl.rs
 --- a/servo-layout/layout_impl.rs
 +++ b/servo-layout/layout_impl.rs
-@@ -41,7 +41,7 @@
+@@ -34,14 +34,16 @@
+ use malloc_size_of::{MallocConditionalSizeOf, MallocSizeOf, MallocSizeOfOps};
+ use net_traits::image_cache::ImageCache;
+ use paint_api::CrossProcessPaintApi;
+-use paint_api::display_list::{AxesScrollSensitivity, PaintDisplayListInfo, ScrollType};
++use paint_api::display_list::{
++    AxesScrollSensitivity, PaintDisplayListInfo, ScrollType, SpatialTreeNodeInfo,
++};
+ use parking_lot::{Mutex, RwLock};
+ use profile_traits::mem::{Report, ReportKind};
+ use profile_traits::time::{
      self as profile_time, TimerMetadata, TimerMetadataFrameType, TimerMetadataReflowType,
  };
  use profile_traits::{path, time_profile};
@@ -9580,7 +9912,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use script::layout_dom::{
      ServoDangerousStyleDocument, ServoDangerousStyleElement, ServoLayoutElement, ServoLayoutNode,
  };
-@@ -91,7 +91,9 @@
+@@ -83,7 +85,7 @@
+ use stylo_atoms::Atom;
+ use url::Url;
+ use webrender_api::ExternalScrollId;
+-use webrender_api::units::{DevicePixel, LayoutVector2D};
++use webrender_api::units::{DevicePixel, LayoutSize, LayoutVector2D};
+ 
+ use crate::accessibility::{AccessibilityContext, AccessibilityDamageMap, AccessibilityTree};
+ use crate::context::{CachedImageOrError, ImageResolver, LayoutContext};
+@@ -91,7 +93,9 @@
  use crate::dom::NodeExt;
  use crate::query::{
      BoxAreaInclusion, find_character_offset_in_fragment_descendants, get_the_text_steps,
@@ -9591,7 +9932,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      process_containing_block_descendant_query, process_containing_block_query,
      process_current_css_zoom_query, process_effective_overflow_query,
      process_node_scroll_area_request, process_offset_parent_query, process_padding_request,
-@@ -119,6 +121,9 @@
+@@ -119,6 +123,9 @@
  /// A CSS file to style the Servo browser.
  static SERVO_CSS: &[u8] = include_bytes!("./stylesheets/servo.css");
  
@@ -9601,10 +9942,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  /// A CSS file to style the presentational hints.
  static PRESENTATIONAL_HINTS_CSS: &[u8] = include_bytes!("./stylesheets/presentational-hints.css");
  
-@@ -182,11 +187,30 @@
+@@ -182,11 +189,34 @@
      /// layout trees remain the same.
      need_new_display_list: Cell<bool>,
  
++    /// (kweb) For the last display list, if it was culled (`display_list/cull.rs`): its
++    /// margin and how far each box was scrolled when it was made.
++    culled_at: RefCell<Option<(LayoutSize, FxHashMap<ExternalScrollId, LayoutVector2D>)>>,
++
 +    /// (kweb) What a view transition has the display lists do, see
 +    /// [`layout_api::ViewTransitionPaint`].
 +    view_transition: RefCell<Option<layout_api::ViewTransitionPaint>>,
@@ -9632,7 +9977,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
      /// Whether or not the existing stacking context tree is dirty and needs to be
      /// rebuilt. This happens after a relayout or overflow update. The reason that we
-@@ -211,6 +235,10 @@
+@@ -211,6 +241,10 @@
      /// The executors for paint worklets.
      registered_painters: RegisteredPaintersImpl,
  
@@ -9643,7 +9988,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Cross-process access to the `Paint` API.
      paint_api: CrossProcessPaintApi,
  
-@@ -223,6 +251,24 @@
+@@ -223,6 +257,24 @@
      /// If this changed, then we need to create a new display list.
      previously_highlighted_dom_node: Cell<Option<OpaqueNode>>,
  
@@ -9668,7 +10013,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Handler for all Paint Timings
      paint_timing_handler: RefCell<Option<PaintTimingHandler>>,
  
-@@ -263,6 +309,8 @@
+@@ -263,6 +315,8 @@
  
  impl Drop for LayoutThread {
      fn drop(&mut self) {
@@ -9677,7 +10022,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let (keys, instance_keys) = self
              .font_context
              .collect_unused_webrender_resources(true /* all */);
-@@ -427,44 +475,94 @@
+@@ -427,44 +481,94 @@
              }
  
              let node = unsafe { ServoLayoutNode::new(&node) };
@@ -9782,7 +10127,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[servo_tracing::instrument(skip_all)]
      fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel> {
          with_layout_state(|| {
-@@ -492,9 +590,33 @@
+@@ -492,9 +596,33 @@
      fn query_offset_parent(&self, node: TrustedNodeAddress) -> OffsetParentResponse {
          with_layout_state(|| {
              let node = unsafe { ServoLayoutNode::new(&node) };
@@ -9818,7 +10163,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          })
          .unwrap_or_default()
      }
-@@ -563,6 +685,38 @@
+@@ -563,6 +691,38 @@
          })
      }
  
@@ -9857,10 +10202,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[servo_tracing::instrument(skip_all)]
      fn query_resolved_font_style(
          &self,
-@@ -765,6 +919,16 @@
+@@ -765,6 +925,21 @@
              .scroll_tree
              .set_all_scroll_offsets(scroll_states);
  
++        // (kweb) A scroll to where the culled display list may have left something out.
++        if self.scrolled_out_of_culled_area(stacking_context_tree) {
++            self.need_new_display_list.set(true);
++        }
++
 +        // (kweb) A box that is where it is by an anchor that scrolls otherwise than
 +        // it: the page is laid out again.
 +        if self
@@ -9874,7 +10224,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Accessibility node bounds are relative to the viewport origin, so a renderer scroll
          // makes every one of them stale without any reflow occurring. Requesting an accessibility
          // update schedules a rendering update and prevents that update's reflow from being skipped,
-@@ -795,6 +959,200 @@
+@@ -795,6 +970,200 @@
          self.need_new_display_list.set(true);
      }
  
@@ -10075,7 +10425,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// <https://drafts.css-houdini.org/css-properties-values-api-1/#the-registerproperty-function>
      fn stylist_mut(&mut self) -> &mut Stylist {
          &mut self.stylist
-@@ -896,6 +1254,7 @@
+@@ -896,6 +1265,7 @@
              time_profiler_chan: config.time_profiler_chan,
              embedder_chan: config.embedder_chan.clone(),
              registered_painters: RegisteredPaintersImpl(Default::default()),
@@ -10083,12 +10433,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              image_cache: config.image_cache,
              font_context: config.font_context,
              have_added_user_agent_stylesheets: false,
-@@ -903,7 +1262,16 @@
+@@ -903,7 +1273,17 @@
              last_display_list_was_empty: Cell::new(true),
              device_has_changed: false,
              need_containing_block_calculation: Cell::new(false),
 +            viewport_details_for_queries: Cell::new(config.viewport_details),
              need_new_display_list: Cell::new(false),
++            culled_at: Default::default(),
 +            view_transition: Default::default(),
 +            anchors_in_use: Default::default(),
 +            position_try_styles: Default::default(),
@@ -10100,7 +10451,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              need_new_stacking_context_tree: Cell::new(false),
              box_tree: Default::default(),
              fragment_tree: Default::default(),
-@@ -913,6 +1281,13 @@
+@@ -913,6 +1293,13 @@
              resolved_images_cache: Default::default(),
              debug: opts::get().debug.clone(),
              previously_highlighted_dom_node: Cell::new(None),
@@ -10114,7 +10465,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              paint_timing_handler: Default::default(),
              pending_container_timing_records: Default::default(),
              user_stylesheets: config.user_stylesheets,
-@@ -937,7 +1312,8 @@
+@@ -937,7 +1324,8 @@
              stylist: &self.stylist,
              options: GLOBAL_STYLE_DATA.options.clone(),
              guards,
@@ -10124,7 +10475,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
-@@ -1098,6 +1474,8 @@
+@@ -1098,6 +1486,8 @@
      )]
      fn handle_reflow(&mut self, mut reflow_request: ReflowRequest) -> Option<ReflowResult> {
          self.maybe_print_reflow_event(&reflow_request);
@@ -10133,7 +10484,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if self.can_skip_reflow_request_entirely(&reflow_request) {
              // We can skip layout, but we might need to update a scroll node.
-@@ -1125,6 +1503,7 @@
+@@ -1125,6 +1515,7 @@
              pending_images: Mutex::default(),
              pending_rasterization_images: Mutex::default(),
              pending_svg_elements_for_serialization: Mutex::default(),
@@ -10141,7 +10492,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animating_images: reflow_request.animating_images.clone(),
              animation_timeline_value: reflow_request.animation_timeline_value,
          });
-@@ -1146,11 +1525,52 @@
+@@ -1146,11 +1537,52 @@
                  accessibility_damage.as_mut(),
              );
  
@@ -10154,7 +10505,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                .pending_svg_elements_for_serialization
 +                .lock()
 +                .push(svg.into());
-+        }
+         }
+-        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
+-            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
 +
 +        // (kweb) Container queries: if this layout found containers of another size
 +        // than the styles were worked out with, script styles and lays out again right
@@ -10174,9 +10527,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        // shape that is another now moves its boxes anew.
 +        if crate::motion_path::find_shapes_for_urls(root_element.as_node(), self.url.as_url()) {
 +            self.need_new_stacking_context_tree.set(true);
-         }
--        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
--            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
++        }
 +        // And `filter: url()`: the `<filter>` elements that boxes are drawn through.
 +        if crate::svg_filter::find_filters_for_urls(root_element.as_node(), self.url.as_url()) {
 +            self.need_new_stacking_context_tree.set(true);
@@ -10198,7 +10549,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          if self.handle_update_scroll_node_request(&reflow_request) {
              reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
-@@ -1178,6 +1598,7 @@
+@@ -1178,6 +1610,7 @@
              std::mem::take(&mut *image_resolver.pending_rasterization_images.lock());
          let pending_svg_elements_for_serialization =
              std::mem::take(&mut *image_resolver.pending_svg_elements_for_serialization.lock());
@@ -10206,7 +10557,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let lcp_candidate = self
              .paint_timing_handler
-@@ -1187,10 +1608,13 @@
+@@ -1187,10 +1620,13 @@
              .unwrap_or_default();
  
          Some(ReflowResult {
@@ -10220,7 +10571,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              iframe_sizes: Some(iframe_sizes),
              reflow_statistics,
              changed_web_fonts,
-@@ -1203,6 +1627,48 @@
+@@ -1203,6 +1639,48 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -10269,7 +10620,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
-@@ -1245,6 +1711,33 @@
+@@ -1245,6 +1723,33 @@
              self.have_added_user_agent_stylesheets = true;
          }
  
@@ -10303,7 +10654,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if reflow_request.stylesheets_changed() {
              self.stylist
                  .force_stylesheet_origins_dirty(Origin::Author.into());
-@@ -1326,12 +1819,48 @@
+@@ -1326,12 +1831,48 @@
              .invalidation_set
              .process_style(dangerous_root_element, Some(&snapshot_map));
  
@@ -10352,7 +10703,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let layout_context = LayoutContext {
              style_context: self.build_shared_style_context(
                  guards,
-@@ -1351,6 +1880,12 @@
+@@ -1351,6 +1892,13 @@
              parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
              parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
              device_size: reflow_request.viewport_details.device_size.cast_unit(),
@@ -10362,10 +10713,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            scroll_offsets,
 +            viewport_scroll_offset,
 +            anchors_depend_on_scroll: self.anchors_depend_on_scroll.clone(),
++            repaired_ink_outset: Default::default(),
          };
  
          let restyle = reflow_request
-@@ -1387,7 +1922,8 @@
+@@ -1387,7 +1935,8 @@
          }
  
          let root_node = root_element.as_node();
@@ -10375,7 +10727,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              LayoutDamage::Relayout
          } else {
              LayoutDamage::empty()
-@@ -1415,6 +1951,27 @@
+@@ -1415,12 +1964,47 @@
              }
          };
  
@@ -10403,20 +10755,64 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if damage.contains(LayoutDamage::RebuildStackingContextTree) {
              self.need_new_stacking_context_tree.set(true);
          }
-@@ -1643,6 +2200,9 @@
+         if damage.contains(LayoutDamage::Repaint) {
+             self.need_new_display_list.set(true);
+         }
++        // (kweb) A box repaired to paint farther out of itself than any did: the
++        // stacking context tree, which finds that out for culling, is made anew.
++        let repaired_ink_outset = Au(layout_context
++            .repaired_ink_outset
++            .load(std::sync::atomic::Ordering::Relaxed));
++        if self
++            .stacking_context_tree
++            .borrow()
++            .as_ref()
++            .is_some_and(|tree| repaired_ink_outset > tree.ink_outset)
++        {
++            self.need_new_stacking_context_tree.set(true);
++            self.need_new_display_list.set(true);
++        }
+ 
+         let mut insert_accessibility_damage_if_necessary = |node: ServoLayoutNode<'dom>| {
+             if let Some(map) = accessibility_damage.as_mut() {
+@@ -1618,6 +2202,17 @@
+         // ensuring that the Epoch is passed to any method that can creates `StackingContextTree`.
+         stacking_context_tree.paint_info.epoch = reflow_request.epoch;
+ 
++        // (kweb) Culling, see `display_list/cull.rs`; not for a view transition.
++        let culls = *crate::display_list::cull::CULLING && self.view_transition.borrow().is_none();
++        *self.culled_at.borrow_mut() = culls.then(|| {
++            (
++                crate::display_list::cull::margin(
++                    stacking_context_tree.paint_info.viewport_details.layout_size(),
++                ),
++                stacking_context_tree.paint_info.scroll_tree.scroll_offsets(),
++            )
++        });
++
+         let mut paint_timing_handler = self.paint_timing_handler.borrow_mut();
+         // This ensures that we only create the PaintTimingHandler once per layout thread.
+         let paint_timing_handler = match paint_timing_handler.as_mut() {
+@@ -1643,6 +2238,10 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
 +            self.view_transition.borrow().as_ref(),
 +            &self.highlights.borrow(),
 +            &self.stylist,
++            culls,
          );
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
-@@ -1713,6 +2273,15 @@
+@@ -1713,6 +2312,20 @@
                  external_scroll_id,
              );
  
++            // (kweb) As for a scroll by the user.
++            if self.scrolled_out_of_culled_area(stacking_context_tree) {
++                self.need_new_display_list.set(true);
++            }
++
 +            // (kweb) As for a scroll by the user, above.
 +            if self
 +                .anchors_depend_on_scroll
@@ -10429,7 +10825,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -1788,6 +2357,80 @@
+@@ -1728,6 +2341,26 @@
+         }
+     }
+ 
++    /// (kweb) Whether a box has been scrolled so far from where it was when the last
++    /// display list was made and culled that the list may not have all it now shows.
++    fn scrolled_out_of_culled_area(&self, stacking_context_tree: &StackingContextTree) -> bool {
++        let culled_at = self.culled_at.borrow();
++        let Some((margin, offsets)) = culled_at.as_ref() else {
++            return false;
++        };
++        stacking_context_tree
++            .paint_info
++            .scroll_tree
++            .nodes
++            .iter()
++            .any(|node| match &node.info {
++                SpatialTreeNodeInfo::Scroll(info) => offsets.get(&info.external_id).is_none_or(
++                    |then| crate::display_list::cull::scrolled_too_far(*margin, *then, info.offset),
++                ),
++                _ => false,
++            })
++    }
++
+     /// Returns profiling information which is passed to the time profiler.
+     fn profiler_metadata(&self) -> Option<TimerMetadata> {
+         Some(TimerMetadata {
+@@ -1788,6 +2421,80 @@
          })
      }
  
@@ -10510,7 +10933,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn ensure_containing_block_calculation(&self) {
          if !self.need_containing_block_calculation.get() {
              return;
-@@ -1854,6 +2497,7 @@
+@@ -1854,6 +2561,7 @@
                  let user_agent_stylesheets = vec![
                      parse_ua_stylesheet(shared_lock, "user-agent.css", USER_AGENT_CSS),
                      parse_ua_stylesheet(shared_lock, "servo.css", SERVO_CSS),
@@ -10518,7 +10941,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      parse_ua_stylesheet(
                          shared_lock,
                          "presentational-hints.css",
-@@ -1951,7 +2595,7 @@
+@@ -1951,7 +2659,7 @@
          _vertical: bool,
          font: &Font,
          base_size: CSSPixelLength,
@@ -10527,7 +10950,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> FontMetrics {
          let font_context = &self.0;
          let font_group = self
-@@ -1991,17 +2635,46 @@
+@@ -1991,17 +2699,46 @@
              })
              .map(CSSPixelLength::from);
  
@@ -10576,7 +10999,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length {
          Length::new(match generic {
              GenericFontFamily::Monospace => pref!(fonts_default_monospace_size),
-@@ -2117,12 +2790,14 @@
+@@ -2117,12 +2854,14 @@
                  QueryMsg::NodesFromPointQuery => {
                      Self::StackingContextTreeConstruction | Self::DisplayListConstruction
                  },
@@ -18428,7 +18851,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let will_rebuild_box = action.rebuilds_box();
          let damage_for_parent = match action {
              BoxDamageAction::TryRebuild => {
-@@ -459,7 +494,9 @@
+@@ -454,12 +489,22 @@
+         // structures' style references.
+         if !self.on_element.is_empty() && !will_rebuild_box {
+             self.node.repair_style(&layout_context.style_context);
++            // (kweb) A shadow or outline that now reaches farther than any did when
++            // the display list was culled (`display_list/cull.rs`).
++            self.node.with_layout_box_base_including_pseudos(|base| {
++                layout_context.repaired_ink_outset.fetch_max(
++                    crate::display_list::cull::ink_outset(&base.style).0,
++                    std::sync::atomic::Ordering::Relaxed,
++                );
++            });
+         }
+ 
          damage_for_parent
      }
  
@@ -18439,7 +18875,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // When a parent box is going to be reconstructed, that overrides everything else.
          if self
              .from_parent
-@@ -477,6 +514,7 @@
+@@ -477,6 +522,7 @@
  
          if element_and_children_damage.contains(LayoutDamage::Relayout) &&
              !self.from_parent.contains(LayoutDamage::Relayout) &&
