@@ -534,6 +534,17 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   `kwebt/perftiming.py` serves `site/perftiming1.html` over HTTP and wants
   QtWebEngine's report: which names `measure()` takes, and the times non-zero and in
   order.
+- Tiled pictures have no seams on a scaled screen (2026-12-04, krautchan.org/b at
+  125 %: a 1700 px picture tiled at 850 px showed a line where the tiles met).
+  WebRender gives a picture over 512 px mipmaps, and its repeat shader wraps the
+  picture's coordinate with `fract()`. Where the wrap fell inside a 2×2 block of
+  pixels, the GPU took the jump for a huge change of scale and sampled the smallest
+  level: two rows or columns of the picture's average colour. At scale 1 the tile
+  edges fell between blocks. The shader now samples with the gradients of the
+  coordinate before it wraps (`textureGrad`), the first change kweb makes to WebRender.
+  `kwebt/tileseam.py` renders `site/tileseam1.html` at 125 % and 150 % and looks for
+  pixel lines without any change in the tiled areas. Border images use another shader
+  and showed no seam.
 - The mouse's back and forward buttons go back and forward in the tab's history when
   they are let go, unless the page cancels that `mouseup` (as in Chromium and
   Firefox). Servo only told the page of them. `kwebt/mouseback.py kweb|qt` presses

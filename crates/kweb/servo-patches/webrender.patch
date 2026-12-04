@@ -1,0 +1,36 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/res/ps_quad_repeat.glsl b/webrender/res/ps_quad_repeat.glsl
+--- a/webrender/res/ps_quad_repeat.glsl
++++ b/webrender/res/ps_quad_repeat.glsl
+@@ -106,7 +106,9 @@
+         repeated_uv.y = v_uv_bounds.w;
+     }
+ 
+-    vec4 texel = TEX_SAMPLE(sColor0, repeated_uv);
++    // (kweb) The gradients of the coordinate before it wraps (see TEX_SAMPLE_GRAD).
++    vec2 grad_scale = uv_size / v_spacing_threshold;
++    vec4 texel = TEX_SAMPLE_GRAD(sColor0, repeated_uv, dFdx(v_uv) * grad_scale, dFdy(v_uv) * grad_scale);
+ 
+     return color * texel;
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/res/shared.glsl b/webrender/res/shared.glsl
+--- a/webrender/res/shared.glsl
++++ b/webrender/res/shared.glsl
+@@ -42,6 +42,18 @@
+ #define TEX_SAMPLE(sampler, tex_coord) texture(sampler, tex_coord.xy)
+ #endif
+ 
++// (kweb) Sampling with explicit gradients, for repeated images: their coordinates
++// wrap with fract(), and at the wrap the implicit gradients are huge, so a mipmapped
++// image (WebRender gives mipmaps to images over 512 px) was sampled at its smallest
++// level there, a line of the picture's average colour where two tiles met whenever
++// the edge fell inside a 2x2 pixel quad (krautchan.org's tiled background at 125 %).
++// External textures have no mipmaps, and ESSL has no textureGrad for them.
++#if defined(WR_FEATURE_TEXTURE_EXTERNAL_ESSL1) || defined(WR_FEATURE_TEXTURE_EXTERNAL_BT709) || defined(WR_FEATURE_TEXTURE_EXTERNAL)
++#define TEX_SAMPLE_GRAD(sampler, tex_coord, ddx, ddy) TEX_SAMPLE(sampler, tex_coord)
++#else
++#define TEX_SAMPLE_GRAD(sampler, tex_coord, ddx, ddy) textureGrad(sampler, tex_coord.xy, ddx, ddy)
++#endif
++
+ #if defined(WR_FEATURE_TEXTURE_EXTERNAL) && defined(PLATFORM_ANDROID)
+ // On some Mali GPUs we have encountered crashes in glDrawElements when using
+ // textureSize(samplerExternalOES) in a vertex shader without potentially
