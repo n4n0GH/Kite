@@ -574,13 +574,15 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   (also sounds a script made) and those in its tree. `kwebt/mediaclose.py` sends the
   sound to a file and closes such a tab, for a plain video and one through Media Source
   Extensions.
-- A link opened with a middle click goes in a tab behind the current one, unless
-  "tabs.switchToNewTabFromLink" says to switch to it, as with QtWebEngine (2026-12-04).
-  Servo's request for a new web view doesn't say whether the user or the page asked, and
-  kweb put every new tab in front. Servo's "open a link in a new web view" now marks its
-  request (`script::take_user_opened_link`), the engine passes the mark on with the
-  opened view, and the tab takes it. A page's `window.open` still comes in front.
-  `kwebt/midclick.py`. Servo does nothing special for Ctrl+click on a link yet.
+- A link opened with a middle click or a Ctrl+click goes in a tab behind the current
+  one, and with Shift as well in front, unless "tabs.switchToNewTabFromLink" says to
+  switch to it, as with QtWebEngine (2026-12-04). Servo's request for a new web view
+  doesn't say whether the user or the page asked, and kweb put every new tab in front;
+  a Ctrl+click Servo took for a plain click. Servo's "open a link in a new web view" now
+  marks its request (`script::take_user_opened_link`, with whether it is to come in
+  front), links and image map areas open in a new tab on Ctrl+click, the engine passes
+  the mark on with the opened view, and the tab takes it. A page's `window.open` still
+  comes in front. `kwebt/midclick.py`.
 - The link preview at the bottom left moves to the bottom right when the pointer is
   where it would be (2026-12-04). Kite watched the pointer over the QtWebEngine view only,
   which is hidden while kweb shows the tab, so with kweb the preview never moved; the

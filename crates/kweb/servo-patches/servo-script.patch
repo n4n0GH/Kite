@@ -10529,6 +10529,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              });
  
          self.visible_elements
+@@ -455,7 +486,7 @@
+                     return;
+                 };
+                 if let Some(url) = anchor_element.full_href_url_for_user_interface() {
+-                    document.event_handler().open_url_in_new_webview(cx, url);
++                    document.event_handler().open_url_in_new_webview(cx, url, false);
+                 };
+             },
+             ContextMenuAction::CopyImageLink => {
+@@ -474,7 +505,7 @@
+                     return;
+                 };
+                 if let Some(url) = image_element.full_image_url_for_user_interface() {
+-                    document.event_handler().open_url_in_new_webview(cx, url);
++                    document.event_handler().open_url_in_new_webview(cx, url, false);
+                 }
+             },
+             ContextMenuAction::Cut => {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document_event_handler.rs b/servo-script/dom/document/document_event_handler.rs
 --- a/servo-script/dom/document/document_event_handler.rs
 +++ b/servo-script/dom/document/document_event_handler.rs
@@ -10667,7 +10685,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
          }
      }
-@@ -2321,6 +2374,20 @@
+@@ -1327,7 +1380,9 @@
+                 if !event_flags.intersects(EventFlags::Canceled | EventFlags::Handled) &&
+                     event.button == MouseButton::Auxiliary
+                 {
+-                    self.maybe_activate_link_due_to_auxiliary_click(cx, element.upcast());
++                    // (kweb: with Shift, the new tab comes in front.)
++                    let in_front = input_event.active_keyboard_modifiers.contains(Modifiers::SHIFT);
++                    self.maybe_activate_link_due_to_auxiliary_click(cx, element.upcast(), in_front);
+                 }
+             },
+             _ => {},
+@@ -2321,6 +2376,20 @@
              if scrolling_box.is_viewport() {
                  break;
              }
@@ -10688,7 +10717,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parent = scrolling_box.parent().unwrap_or_else(|| {
                  document.viewport_scrolling_box(ScrollContainerQueryFlags::Inclusive)
              });
-@@ -2396,7 +2463,10 @@
+@@ -2396,7 +2465,10 @@
          }
  
          let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta();
@@ -10699,12 +10728,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Get or create a pointer ID for the given touch identifier.
-@@ -3070,6 +3140,8 @@
+@@ -3043,7 +3115,12 @@
+ 
+     /// Maybe activate a link in this node or one of its ancestors when it is the target
+     /// of an auxiliary click.
+-    fn maybe_activate_link_due_to_auxiliary_click(&self, cx: &mut JSContext, node: &Node) {
++    fn maybe_activate_link_due_to_auxiliary_click(
++        &self,
++        cx: &mut JSContext,
++        node: &Node,
++        in_front: bool,
++    ) {
+         let no_gc = cx.no_gc();
+         let Some(url) = node
+             .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::Yes)
+@@ -3059,17 +3136,21 @@
+         else {
+             return;
+         };
+-        self.open_url_in_new_webview(cx, url);
++        self.open_url_in_new_webview(cx, url, in_front);
+     }
+ 
+     /// Open the URL in a new WebView, if possible.
+     ///
+     /// TODO: This should be sending a referrer and not setting `noopener`.
+-    pub(crate) fn open_url_in_new_webview(&self, cx: &mut JSContext, url: ServoUrl) {
++    /// (kweb: it is the user's link, which the browser shows behind the current tab
++    /// unless `in_front`; see `links::user_opened`.)
++    pub(crate) fn open_url_in_new_webview(&self, cx: &mut JSContext, url: ServoUrl, in_front: bool) {
+         let Some(browsing_context) = self.window.document_unrooted(cx.no_gc()).browsing_context()
          else {
              return;
          };
 +        // (kweb) The user's own link, for the browser to open behind the current tab.
-+        crate::dom::html::links::user_opened::mark_user_opened();
++        crate::dom::html::links::user_opened::mark_user_opened(in_front);
          let (browsing_context, new) = browsing_context.choose_a_navigable(
              cx,
              DOMString::from_static("_blank"),
@@ -13612,6 +13670,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#attr-hyperlink-target
      make_getter!(Target, "target");
  
+@@ -539,9 +551,18 @@
+     fn activation_behavior(
+         &self,
+         cx: &mut js::context::JSContext,
+-        _event: &Event,
++        event: &Event,
+         _target: &EventTarget,
+     ) {
++        // (kweb) Ctrl+click: in a new tab.
++        if crate::dom::html::links::user_opened::open_in_new_tab_on_ctrl_click(
++            cx,
++            self.as_element(),
++            self.full_href_url_for_user_interface(),
++            event,
++        ) {
++            return;
++        }
+         follow_hyperlink(cx, self.as_element(), self.relations.get(), None);
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlembedelement.rs b/servo-script/dom/html/embedded_content/htmlembedelement.rs
 --- a/servo-script/dom/html/embedded_content/htmlembedelement.rs
 +++ b/servo-script/dom/html/embedded_content/htmlembedelement.rs
@@ -15755,24 +15833,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/links/user_opened.rs b/servo-script/dom/html/links/user_opened.rs
 --- a/servo-script/dom/html/links/user_opened.rs
 +++ b/servo-script/dom/html/links/user_opened.rs
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,76 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
 +//! (kweb) Whether a new web view is the user's own "open this link in a new tab" (a
-+//! middle click on a link) rather than the page's (`window.open`, `target=_blank`).
-+//! Servo's request to the embedder for a new web view doesn't say, and the browser
-+//! opens the user's links in a tab in the background (as other browsers do), the
-+//! page's in front. The script thread marks it here just before it asks for the view;
-+//! the embedder takes the mark when the request reaches it, which is within moments.
++//! middle click or a Ctrl+click on a link) rather than the page's (`window.open`,
++//! `target=_blank`). Servo's request to the embedder for a new web view doesn't say,
++//! and the browser opens the user's links in a tab in the background (as other
++//! browsers do; with Shift as well, in front), the page's in front. The script thread
++//! marks it here just before it asks for the view; the embedder takes the mark when the
++//! request reaches it, which is within moments.
 +
-+use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 +use std::time::{SystemTime, UNIX_EPOCH};
++
++use script_bindings::codegen::GenericBindings::MouseEventBinding::MouseEventMethods;
++use servo_url::ServoUrl;
++
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::element::Element;
++use crate::dom::event::Event;
++use crate::dom::mouseevent::MouseEvent;
++use crate::dom::node::NodeTraits;
 +
 +/// When the user last opened a link in a new web view (milliseconds since the epoch),
 +/// or 0 once that has been taken.
 +static USER_OPENED_AT: AtomicU64 = AtomicU64::new(0);
++/// Whether that link is to be shown in front (Shift was held).
++static USER_OPENED_IN_FRONT: AtomicBool = AtomicBool::new(false);
 +
 +/// A request that comes later than this after the mark is not the one it was for.
 +const FRESH_MS: u64 = 3000;
@@ -15783,15 +15873,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        .map_or(0, |time| time.as_millis() as u64)
 +}
 +
-+pub(crate) fn mark_user_opened() {
++pub(crate) fn mark_user_opened(in_front: bool) {
++    USER_OPENED_IN_FRONT.store(in_front, Ordering::Relaxed);
 +    USER_OPENED_AT.store(now_ms().max(1), Ordering::Relaxed);
 +}
 +
-+/// Whether the new web view being asked for now is a link the user opened, and forgets
-+/// the mark either way.
-+pub fn take_user_opened_link() -> bool {
++/// Whether the new web view being asked for now is a link the user opened: `None` if
++/// not, else whether it is to be shown in front. Forgets the mark either way.
++pub fn take_user_opened_link() -> Option<bool> {
 +    let at = USER_OPENED_AT.swap(0, Ordering::Relaxed);
-+    at != 0 && now_ms().saturating_sub(at) <= FRESH_MS
++    (at != 0 && now_ms().saturating_sub(at) <= FRESH_MS)
++        .then(|| USER_OPENED_IN_FRONT.load(Ordering::Relaxed))
++}
++
++/// A click with Ctrl on a link (`url`, of `element`) opens it in a new tab, behind the
++/// current one, or in front with Shift as well, instead of following it here. Whether
++/// it did.
++pub(crate) fn open_in_new_tab_on_ctrl_click(
++    cx: &mut js::context::JSContext,
++    element: &Element,
++    url: Option<ServoUrl>,
++    event: &Event,
++) -> bool {
++    let Some(mouse_event) = event.downcast::<MouseEvent>() else {
++        return false;
++    };
++    if !mouse_event.CtrlKey() {
++        return false;
++    }
++    let Some(url) = url else {
++        return false;
++    };
++    element
++        .owner_document()
++        .event_handler()
++        .open_url_in_new_webview(cx, url, mouse_event.ShiftKey());
++    true
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/links/visited.rs b/servo-script/dom/html/links/visited.rs
 --- a/servo-script/dom/html/links/visited.rs
@@ -16115,7 +16232,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#the-a-element:activation-behaviour>
-@@ -351,6 +364,12 @@
+@@ -351,7 +364,22 @@
          event: &Event,
          target: &EventTarget,
      ) {
@@ -16126,8 +16243,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            return;
 +        }
          let element = self.as_element();
++        // (kweb) Ctrl+click: in a new tab.
++        if crate::dom::html::links::user_opened::open_in_new_tab_on_ctrl_click(
++            cx,
++            element,
++            self.full_href_url_for_user_interface(),
++            event,
++        ) {
++            return;
++        }
          let mouse_event = event.downcast::<MouseEvent>().unwrap();
          let mut ismap_suffix = None;
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/textual/htmlbrelement.rs b/servo-script/dom/html/textual/htmlbrelement.rs
 --- a/servo-script/dom/html/textual/htmlbrelement.rs
 +++ b/servo-script/dom/html/textual/htmlbrelement.rs

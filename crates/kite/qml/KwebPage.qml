@@ -274,9 +274,9 @@ KwebView {
     onCrashedChanged: if (crashed) { wt.crashed = true; dropContexts() }
     // What a page opens is a tab shown by kweb too. One nobody looks at opens its
     // tab in the background, as with QtWebEngine; so does a link the user opened in a
-    // new tab (a middle click), unless the settings say to switch to it
-    // ("tabs.switchToNewTabFromLink").
-    onNewViewRequested: (token, userLink) => wt.window.openTab("", {kwebAdopt: token, background: !wt.shownInPane || (userLink && !wt.app.setting("tabs.switchToNewTabFromLink")), index: wt.window.linkTabIndex(wt), openerTabId: wt.tabId, fromLink: true})
+    // new tab (a middle click or a Ctrl+click), unless Shift was held or the settings
+    // say to switch to it ("tabs.switchToNewTabFromLink").
+    onNewViewRequested: (token, userLink, inFront) => wt.window.openTab("", {kwebAdopt: token, background: !wt.shownInPane || (userLink && !inFront && !wt.app.setting("tabs.switchToNewTabFromLink")), index: wt.window.linkTabIndex(wt), openerTabId: wt.tabId, fromLink: true})
     onWindowCloseRequested: wt.close()
     onFullScreenRequested: on => {
         if (on && !wt.shownInPane) { exitFullScreen(); return }

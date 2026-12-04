@@ -411,7 +411,7 @@ void KwebView::pump()
         } else if (t == QLatin1String("opened")) {
             const QString token = e.value(QLatin1String("token")).toString();
             if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::newViewRequested)))
-                Q_EMIT newViewRequested(token, e.value(QLatin1String("userLink")).toBool());
+                Q_EMIT newViewRequested(token, e.value(QLatin1String("userLink")).toBool(), e.value(QLatin1String("inFront")).toBool());
             else refuse(token);
         } else if (t == QLatin1String("close")) {
             Q_EMIT windowCloseRequested();

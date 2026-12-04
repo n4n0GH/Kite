@@ -658,7 +658,11 @@ impl WebViewDelegate for Delegate {
         let id = crate::next_id();
         self.core.pages.borrow_mut().insert(id, Page { webview, context, shared: shared.clone(), controls });
         let user_link = script::take_user_opened_link();
-        self.shared.push(Event::Opened { view: View { id, shared, tx: self.core.tx.clone() }, user_link });
+        self.shared.push(Event::Opened {
+            view: View { id, shared, tx: self.core.tx.clone() },
+            user_link: user_link.is_some(),
+            in_front: user_link == Some(true),
+        });
     }
 
     fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {

@@ -122,9 +122,10 @@ Q_SIGNALS:
     void loadFinished(const QUrl &url);
     void linkHovered(const QUrl &hoveredUrl);
     // The page opened another page: make a KwebView with `adopt: token`, or refuse(token).
-    // `userLink`: the user opened a link in a new view (a middle click on it), which goes
-    // in a tab behind this one unless the settings say otherwise.
-    void newViewRequested(const QString &token, bool userLink);
+    // `userLink`: the user opened a link in a new view (a middle click or a Ctrl+click on
+    // it), which goes in a tab behind this one unless `inFront` (Shift was held) or the
+    // settings say otherwise.
+    void newViewRequested(const QString &token, bool userLink, bool inFront);
     void windowCloseRequested();
     // A right click: {id, x, y (in the item), link, image, editable, selection}. To be
     // answered with answerContextMenu.
