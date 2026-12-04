@@ -31,9 +31,10 @@ Item {
     property bool pinned: false
     property string hoveredLink: ""
     // Where the pointer is over the page (view coordinates), for the link
-    // preview to keep out of its way.
-    readonly property point pointer: pointerWatch.point.position
-    readonly property bool pointerInside: pointerWatch.hovered
+    // preview to keep out of its way: of the view that shows the page (the
+    // QtWebEngine view is hidden while kweb shows the tab, and its watch saw nothing).
+    readonly property point pointer: kwebLoader.item ? kwebLoader.item.pointer : pointerWatch.point.position
+    readonly property bool pointerInside: kwebLoader.item ? kwebLoader.item.pointerInside : pointerWatch.hovered
     // (Reader view: the page the article is from, for everything but the view
     // itself: the address bar, bookmarks, the saved session, extensions.)
     property string url: heldUrl !== "" ? heldUrl : pendingUrl !== "" ? pendingUrl : sourceOf(view.url.toString())

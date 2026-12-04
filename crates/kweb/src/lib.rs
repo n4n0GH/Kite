@@ -130,9 +130,11 @@ pub enum Event {
     /// The page took back a menu or list it asked for (it went elsewhere, say): what is
     /// shown for it should close. No answer is wanted any more.
     ControlClosed(u64),
-    /// A page opened another one (`window.open`, a link with a target). The view is
-    /// already loading; dropping it closes it.
-    Opened(View),
+    /// A page opened another one (`window.open`, a link with a target), or the user
+    /// opened a link in a new view (a middle click on it: `user_link`, which browsers put
+    /// in a tab behind the current one). The view is already loading; dropping it closes
+    /// it.
+    Opened { view: View, user_link: bool },
     /// The page asked for its view to be closed.
     CloseRequested,
     /// The page asked for something from the network (also what the request filter then

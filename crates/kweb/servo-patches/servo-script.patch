@@ -10699,6 +10699,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Get or create a pointer ID for the given touch identifier.
+@@ -3070,6 +3140,8 @@
+         else {
+             return;
+         };
++        // (kweb) The user's own link, for the browser to open behind the current tab.
++        crate::dom::html::links::user_opened::mark_user_opened();
+         let (browsing_context, new) = browsing_context.choose_a_navigable(
+             cx,
+             DOMString::from_static("_blank"),
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document.rs b/servo-script/dom/document/document.rs
 --- a/servo-script/dom/document/document.rs
 +++ b/servo-script/dom/document/document.rs
@@ -15737,11 +15746,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/links/mod.rs b/servo-script/dom/html/links/mod.rs
 --- a/servo-script/dom/html/links/mod.rs
 +++ b/servo-script/dom/html/links/mod.rs
-@@ -4,3 +4,4 @@
+@@ -4,3 +4,5 @@
  
  pub(crate) mod htmlhyperlinkelementutils;
  pub(crate) mod relations;
++pub(crate) mod user_opened;
 +pub(crate) mod visited;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/links/user_opened.rs b/servo-script/dom/html/links/user_opened.rs
+--- a/servo-script/dom/html/links/user_opened.rs
++++ b/servo-script/dom/html/links/user_opened.rs
+@@ -0,0 +1,37 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Whether a new web view is the user's own "open this link in a new tab" (a
++//! middle click on a link) rather than the page's (`window.open`, `target=_blank`).
++//! Servo's request to the embedder for a new web view doesn't say, and the browser
++//! opens the user's links in a tab in the background (as other browsers do), the
++//! page's in front. The script thread marks it here just before it asks for the view;
++//! the embedder takes the mark when the request reaches it, which is within moments.
++
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::time::{SystemTime, UNIX_EPOCH};
++
++/// When the user last opened a link in a new web view (milliseconds since the epoch),
++/// or 0 once that has been taken.
++static USER_OPENED_AT: AtomicU64 = AtomicU64::new(0);
++
++/// A request that comes later than this after the mark is not the one it was for.
++const FRESH_MS: u64 = 3000;
++
++fn now_ms() -> u64 {
++    SystemTime::now()
++        .duration_since(UNIX_EPOCH)
++        .map_or(0, |time| time.as_millis() as u64)
++}
++
++pub(crate) fn mark_user_opened() {
++    USER_OPENED_AT.store(now_ms().max(1), Ordering::Relaxed);
++}
++
++/// Whether the new web view being asked for now is a link the user opened, and forgets
++/// the mark either way.
++pub fn take_user_opened_link() -> bool {
++    let at = USER_OPENED_AT.swap(0, Ordering::Relaxed);
++    at != 0 && now_ms().saturating_sub(at) <= FRESH_MS
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/links/visited.rs b/servo-script/dom/html/links/visited.rs
 --- a/servo-script/dom/html/links/visited.rs
 +++ b/servo-script/dom/html/links/visited.rs
@@ -28473,13 +28524,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/lib.rs b/servo-script/lib.rs
 --- a/servo-script/lib.rs
 +++ b/servo-script/lib.rs
-@@ -49,6 +49,10 @@
+@@ -49,6 +49,11 @@
  mod window_named_properties;
  mod xpath;
  
 +pub use dom::bindings::domname::set_acid3_rules;
 +pub use dom::window::window::set_smooth_scrolling;
 +pub use dom::html::links::visited::{add_visited_link, clear_visited_links};
++pub use dom::html::links::user_opened::take_user_opened_link;
 +pub use dom::worlds::{WorldScript, set_world_scripts, world_message_prefix};
  pub use event_loop::script_thread::ScriptThread;
  pub(crate) use script_bindings::DomTypes;

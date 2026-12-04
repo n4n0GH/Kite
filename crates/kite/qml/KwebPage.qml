@@ -24,6 +24,12 @@ KwebView {
     // A notch of the wheel moves the page in a glide, as in QtWebEngine's pages.
     smoothScrolling: !!wt.app.liveSettings["web.smoothScrolling"]
 
+    // Where the pointer is over the page (WebTab.pointer), for the link preview to keep
+    // out of its way. Passive: the page still gets every hover event.
+    HoverHandler { id: pointerWatch }
+    readonly property point pointer: pointerWatch.point.position
+    readonly property bool pointerInside: pointerWatch.hovered
+
     // ---- what a WebEngineView has and kweb doesn't yet ----
     readonly property bool recentlyAudible: false
     property bool audioMuted: false
@@ -267,8 +273,10 @@ KwebView {
     onLinkHovered: hoveredUrl => wt.hoveredLink = hoveredUrl.toString()
     onCrashedChanged: if (crashed) { wt.crashed = true; dropContexts() }
     // What a page opens is a tab shown by kweb too. One nobody looks at opens its
-    // tab in the background, as with QtWebEngine.
-    onNewViewRequested: token => wt.window.openTab("", {kwebAdopt: token, background: !wt.shownInPane, index: wt.window.linkTabIndex(wt), openerTabId: wt.tabId, fromLink: true})
+    // tab in the background, as with QtWebEngine; so does a link the user opened in a
+    // new tab (a middle click), unless the settings say to switch to it
+    // ("tabs.switchToNewTabFromLink").
+    onNewViewRequested: (token, userLink) => wt.window.openTab("", {kwebAdopt: token, background: !wt.shownInPane || (userLink && !wt.app.setting("tabs.switchToNewTabFromLink")), index: wt.window.linkTabIndex(wt), openerTabId: wt.tabId, fromLink: true})
     onWindowCloseRequested: wt.close()
     onFullScreenRequested: on => {
         if (on && !wt.shownInPane) { exitFullScreen(); return }
