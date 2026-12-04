@@ -10854,7 +10854,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn image_cache(&self) -> StdArc<dyn ImageCache> {
          self.image_cache.clone()
      }
-@@ -1789,15 +1871,25 @@
+@@ -940,6 +1022,22 @@
+         }
+     }
+ 
++    /// (kweb) Stops every media element of this document: those that play (also ones a
++    /// script made and never put in the document) and those in its tree. For the exit of
++    /// its pipeline (a closed tab, a removed frame), which runs no unloading steps: the
++    /// players play on threads of their own, and a closed YouTube tab went on sounding.
++    pub(crate) fn stop_media_elements(&self, no_gc: &NoGC) {
++        self.clean_up_media_elements(no_gc);
++        let in_tree: Vec<DomRoot<HTMLMediaElement>> = self
++            .upcast::<Node>()
++            .traverse_preorder(ShadowIncluding::Yes)
++            .filter_map(DomRoot::downcast::<HTMLMediaElement>)
++            .collect();
++        for element in &in_tree {
++            element.clean_up_on_document_unload(self, no_gc);
++        }
++    }
++
+     fn document_element_changed(&self) {
+         if self.GetDocumentElement().is_some() {
+             // This ensures that if the document element is removed in the future, it
+@@ -1789,15 +1887,25 @@
              // let doc be the VisualViewport’s associated document and target be the
              // VisualViewport. Otherwise, box belongs to an element and let doc be the
              // element’s node document and target be the element.
@@ -10884,7 +10907,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 1.3: If (target, "scrollend") is already in doc’s pending scroll
              // events, abort these steps.
              let mut pending_scroll_events = document.pending_scroll_events.borrow_mut();
-@@ -1813,6 +1905,8 @@
+@@ -1813,6 +1921,8 @@
              pending_scroll_events.push(PendingScrollEvent {
                  target: target.as_traced(),
                  event: "scrollend".into(),
@@ -10893,7 +10916,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              });
          }
  
-@@ -1823,16 +1917,29 @@
+@@ -1823,16 +1933,29 @@
              // Step 2.1: If target is a Document, and type is "scroll" or "scrollend",
              // fire an event named type that bubbles at target.
              let event = pending_event.event.clone();
@@ -10931,7 +10954,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1886,9 +1993,112 @@
+@@ -1886,9 +2009,112 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
@@ -11044,7 +11067,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
      pub(crate) fn node_from_nodes_and_strings(
          &self,
-@@ -2832,7 +3042,11 @@
+@@ -2832,7 +3058,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -11056,7 +11079,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,6 +3604,15 @@
+@@ -3390,6 +3620,15 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -11072,7 +11095,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 22: For each doc of docs, update the rendering or user interface of
          // doc and its node navigable to reflect the current state.
          let mut phases = ReflowPhasesRun::empty();
-@@ -3428,8 +3651,61 @@
+@@ -3428,8 +3667,61 @@
              );
          }
  
@@ -11136,7 +11159,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -4087,6 +4363,16 @@
+@@ -4087,6 +4379,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -11153,7 +11176,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4275,6 +4561,7 @@
+@@ -4275,6 +4577,7 @@
              links: Default::default(),
              forms: Default::default(),
              scripts: Default::default(),
@@ -11161,7 +11184,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              anchors: Default::default(),
              applets: Default::default(),
              iframes: IFrameCollection::new(),
-@@ -4318,6 +4605,11 @@
+@@ -4318,6 +4621,11 @@
              tti_window: DomRefCell::new(InteractiveWindow::default()),
              throw_on_dynamic_markup_insertion_counter: Cell::new(0),
              page_showing: Cell::new(false),
@@ -11173,7 +11196,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              salvageable: Cell::new(true),
              active_parser_was_aborted: Cell::new(false),
              fired_unload: Cell::new(false),
-@@ -4357,6 +4649,7 @@
+@@ -4357,6 +4665,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -11181,7 +11204,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4659,8 @@
+@@ -4366,6 +4675,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -11190,7 +11213,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4386,6 +4681,7 @@
+@@ -4386,6 +4697,7 @@
              )),
              image_cache,
              history: Default::default(),
@@ -11198,7 +11221,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              theme: Default::default(),
              theme_override: Default::default(),
              default_language: Default::default(),
-@@ -4665,6 +4961,43 @@
+@@ -4665,6 +4977,43 @@
                      "responseEnd" => resource_fetch_timing.response_end,
                      _ => None,
                  }),
@@ -11242,7 +11265,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  return Err(Error::Operation(Some(format!(
                      "{name} hasn't been implemented."
-@@ -4807,6 +5140,25 @@
+@@ -4807,6 +5156,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -11268,7 +11291,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5177,9 @@
+@@ -4825,6 +5193,9 @@
              return;
          }
  
@@ -11278,7 +11301,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5507,14 @@
+@@ -5152,6 +5523,14 @@
              .current_time_in_seconds()
      }
  
@@ -11293,7 +11316,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5578,9 @@
+@@ -5215,6 +5594,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -11303,7 +11326,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +5856,149 @@
+@@ -5490,6 +5872,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -11453,7 +11476,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6554,9 @@
+@@ -6045,7 +6570,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -11464,7 +11487,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -6682,6 +7193,12 @@
+@@ -6682,6 +7209,12 @@
          })
      }
  
@@ -11477,7 +11500,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -7019,6 +7536,39 @@
+@@ -7019,6 +7552,39 @@
          )
      }
  
@@ -11517,7 +11540,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7469,6 +8019,60 @@
+@@ -7469,6 +8035,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -13987,7 +14010,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Queues a task to run the [dedicated media source failure steps][steps].
      ///
      /// [steps]: https://html.spec.whatwg.org/multipage/#dedicated-media-source-failure-steps
-@@ -2262,12 +2385,14 @@
+@@ -2207,6 +2330,11 @@
+ 
+         self.current_seek_position.set(time);
+ 
++        // (kweb) The player counts as paused at the end of its stream (see the player's
++        // `at_end`): a seek from there, as a loop makes, leaves it paused, so it is set
++        // going again if the element plays.
++        self.update_media_state();
++
+         // Step 12. Wait until the user agent has established whether or not the media data for the
+         // new playback position is available, and, if it is, until it has decoded enough data to
+         // play back that position.
+@@ -2262,12 +2390,14 @@
                  if let Some(ref src_object) = *self.src_object.borrow() {
                      match src_object {
                          SrcObject::MediaStream(_) => StreamType::Stream,
@@ -14002,7 +14037,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => StreamType::Seekable,
          };
  
-@@ -2389,6 +2514,13 @@
+@@ -2389,6 +2519,13 @@
          self.video_renderer.lock().unwrap().reset();
          *self.event_handler.borrow_mut() = None;
  
@@ -14016,7 +14051,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(video_element) = self.downcast::<HTMLVideoElement>() {
              video_element.set_natural_dimensions(no_gc, None, None);
          }
-@@ -2722,11 +2854,16 @@
+@@ -2722,11 +2859,16 @@
          // in principle infinite), update the duration attribute to the value positive Infinity.
          // Note: The user agent will queue a media element task given the media element to fire an
          // event named durationchange at the element at this point.
@@ -14038,7 +14073,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.queue_media_element_task_to_fire_event(atom!("durationchange"));
  
          // Step 5. For video elements, set the videoWidth and videoHeight attributes, and queue a
-@@ -2744,6 +2881,14 @@
+@@ -2744,6 +2886,14 @@
          // Step 6. Set the readyState attribute to HAVE_METADATA.
          self.change_ready_state(cx, ReadyState::HaveMetadata);
  
@@ -14053,7 +14088,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 7. Let jumped be false.
          let mut jumped = false;
  
-@@ -2797,6 +2942,12 @@
+@@ -2797,6 +2947,12 @@
      }
  
      fn playback_duration_changed(&self, duration: Option<Duration>) {
@@ -14066,7 +14101,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let duration = duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64());
  
          if self.duration.get() == duration {
-@@ -2961,13 +3112,23 @@
+@@ -2961,13 +3117,23 @@
          match *state {
              PlaybackState::Paused => {
                  media_session_playback_state = MediaSessionPlaybackState::Paused;
@@ -14092,7 +14127,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      self.change_ready_state(cx, ReadyState::HaveEnoughData);
                  }
              },
-@@ -3374,19 +3535,24 @@
+@@ -3374,19 +3540,24 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
@@ -14121,7 +14156,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          *self.src_object.borrow_mut() = value.map(|value| value.into());
          self.media_element_load_algorithm(cx);
      }
-@@ -3885,6 +4051,8 @@
+@@ -3885,6 +4056,8 @@
  enum Resource {
      Object,
      Url(ServoUrl),
@@ -14130,7 +14165,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  #[derive(Debug, MallocSizeOf, PartialEq)]
-@@ -4426,6 +4594,20 @@
+@@ -4426,6 +4599,20 @@
              PlayerEvent::SeekDone(position) => element.playback_seek_done(cx, position),
              PlayerEvent::StateChanged(ref state) => element.playback_state_changed(cx, state),
              PlayerEvent::VideoFrameUpdated => element.playback_video_frame_updated(cx.no_gc()),
@@ -27991,7 +28026,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          window
              .Document()
              .event_handler()
-@@ -3638,6 +3670,14 @@
+@@ -3269,6 +3301,9 @@
+                 parser.abort(cx, AbortReason::PipelineExited);
+             }
+ 
++            // (kweb) Stop its sound and pictures.
++            document.stop_media_elements(cx.no_gc());
++
+             if !document.window_detached() {
+                 debug!("{pipeline_id}: Shutting down layout");
+                 document.window().layout_mut().exit_now();
+@@ -3638,6 +3673,14 @@
              Some(final_url.clone()),
          );
  
@@ -28006,7 +28051,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +3696,12 @@
+@@ -3656,6 +3699,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -28019,7 +28064,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -4616,18 +4662,53 @@
+@@ -4616,18 +4665,53 @@
              return;
          };
  

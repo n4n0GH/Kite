@@ -563,7 +563,17 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   no longer ended and nothing fed the restarted pipeline. The player now counts as paused
   at its end, a seek from there pauses GStreamer first, and the ready state rises again
   once it plays. `kwebt/mediactl.py` drags and clicks it all in Kite, with Replay, the
-  `<audio>`, a range in a page's shadow tree and a `.webm` opened by itself.
+  `<audio>`, a range in a page's shadow tree and a `.webm` opened by itself. A seek
+  sets the player going again if the element plays, or a looping video stood still at
+  its start.
+- Closing a tab stops its sound (2026-12-04: a YouTube tab's sound played on after it
+  was closed). A page's pipeline exit runs no unloading steps, and the players play on
+  threads of their own; they stopped only when the element was collected with the
+  page's script runtime, which a tab opened from another page of the same site shares
+  with its opener. The exit now stops the document's media elements: those that play
+  (also sounds a script made) and those in its tree. `kwebt/mediaclose.py` sends the
+  sound to a file and closes such a tab, for a plain video and one through Media Source
+  Extensions.
 - The mouse's back and forward buttons go back and forward in the tab's history when
   they are let go, unless the page cancels that `mouseup` (as in Chromium and
   Firefox). Servo only told the page of them. `kwebt/mouseback.py kweb|qt` presses
