@@ -10942,7 +10942,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#playing-the-media-resource>
      /// Active media elements that are kept alive while playing or eligible for autoplay.
      active_media_elements: DomRefCell<FxHashSet<Dom<HTMLMediaElement>>>,
-@@ -791,6 +858,10 @@
+@@ -791,6 +858,17 @@
  
      /// <https://html.spec.whatwg.org/multipage/#doc-history>
      history: MutNullableDom<History>,
@@ -10950,10 +10950,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    navigation: MutNullableDom<crate::dom::navigation::Navigation>,
 +    /// (kweb) See [`Document::is_image_document`].
 +    image_document: Cell<bool>,
++    /// (kweb) SVG files that a `<use>` in this document refers to, by their address
++    /// without the fragment: see `SVGSVGElement::embed_external_use`.
++    #[no_trace]
++    #[ignore_malloc_size_of = "text of a few files"]
++    external_svgs: DomRefCell<
++        std::collections::HashMap<ServoUrl, crate::dom::svg::svgsvgelement::ExternalSvgFile>,
++    >,
  
      /// Theme specific for this document, set by a meta element
      #[no_trace]
-@@ -836,6 +907,29 @@
+@@ -836,6 +914,38 @@
          self.history.or_init(|| History::new(cx, &self.window))
      }
  
@@ -10965,6 +10972,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    pub(crate) fn set_image_document(&self) {
 +        self.image_document.set(true);
++    }
++
++    /// (kweb) See `external_svgs`.
++    pub(crate) fn external_svgs(
++        &self,
++    ) -> &DomRefCell<
++        std::collections::HashMap<ServoUrl, crate::dom::svg::svgsvgelement::ExternalSvgFile>,
++    > {
++        &self.external_svgs
 +    }
 +
 +    /// (kweb) The document's Navigation API object, made when first needed.
@@ -10983,7 +10999,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn image_cache(&self) -> StdArc<dyn ImageCache> {
          self.image_cache.clone()
      }
-@@ -940,6 +1034,22 @@
+@@ -940,6 +1050,22 @@
          }
      }
  
@@ -11006,7 +11022,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn document_element_changed(&self) {
          if self.GetDocumentElement().is_some() {
              // This ensures that if the document element is removed in the future, it
-@@ -1392,7 +1502,13 @@
+@@ -1392,7 +1518,13 @@
      pub(crate) fn set_quirks_mode(&self, new_mode: QuirksMode) {
          let old_mode = self.quirks_mode.replace(new_mode);
  
@@ -11021,7 +11037,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.window.layout_mut().set_quirks_mode(new_mode);
          }
      }
-@@ -1789,15 +1905,25 @@
+@@ -1789,15 +1921,25 @@
              // let doc be the VisualViewport’s associated document and target be the
              // VisualViewport. Otherwise, box belongs to an element and let doc be the
              // element’s node document and target be the element.
@@ -11051,7 +11067,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 1.3: If (target, "scrollend") is already in doc’s pending scroll
              // events, abort these steps.
              let mut pending_scroll_events = document.pending_scroll_events.borrow_mut();
-@@ -1813,6 +1939,8 @@
+@@ -1813,6 +1955,8 @@
              pending_scroll_events.push(PendingScrollEvent {
                  target: target.as_traced(),
                  event: "scrollend".into(),
@@ -11060,7 +11076,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              });
          }
  
-@@ -1823,16 +1951,29 @@
+@@ -1823,16 +1967,29 @@
              // Step 2.1: If target is a Document, and type is "scroll" or "scrollend",
              // fire an event named type that bubbles at target.
              let event = pending_event.event.clone();
@@ -11098,7 +11114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1886,7 +2027,110 @@
+@@ -1886,7 +2043,110 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
@@ -11209,7 +11225,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
-@@ -2832,7 +3076,11 @@
+@@ -2832,7 +3092,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -11221,7 +11237,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,6 +3638,15 @@
+@@ -3390,6 +3654,15 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -11237,7 +11253,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 22: For each doc of docs, update the rendering or user interface of
          // doc and its node navigable to reflect the current state.
          let mut phases = ReflowPhasesRun::empty();
-@@ -3428,8 +3685,61 @@
+@@ -3428,8 +3701,61 @@
              );
          }
  
@@ -11301,7 +11317,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -3517,6 +3827,12 @@
+@@ -3517,6 +3843,12 @@
          cx: &mut JSContext,
          depth: &ResizeObservationDepth,
      ) -> bool {
@@ -11314,7 +11330,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // As the interior of the loop can trigger garbage collection, we must clone the resize observers
          // before iterating them.
          let mut has_active_resize_observations = false;
-@@ -4087,6 +4403,16 @@
+@@ -4087,6 +4419,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -11331,7 +11347,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4275,6 +4601,7 @@
+@@ -4275,6 +4617,7 @@
              links: Default::default(),
              forms: Default::default(),
              scripts: Default::default(),
@@ -11339,7 +11355,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              anchors: Default::default(),
              applets: Default::default(),
              iframes: IFrameCollection::new(),
-@@ -4318,6 +4645,11 @@
+@@ -4318,6 +4661,11 @@
              tti_window: DomRefCell::new(InteractiveWindow::default()),
              throw_on_dynamic_markup_insertion_counter: Cell::new(0),
              page_showing: Cell::new(false),
@@ -11351,7 +11367,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              salvageable: Cell::new(true),
              active_parser_was_aborted: Cell::new(false),
              fired_unload: Cell::new(false),
-@@ -4357,6 +4689,7 @@
+@@ -4357,6 +4705,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -11359,7 +11375,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4699,8 @@
+@@ -4366,6 +4715,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -11368,16 +11384,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4386,6 +4721,8 @@
+@@ -4386,6 +4737,9 @@
              )),
              image_cache,
              history: Default::default(),
 +            navigation: Default::default(),
 +            image_document: Cell::new(false),
++            external_svgs: Default::default(),
              theme: Default::default(),
              theme_override: Default::default(),
              default_language: Default::default(),
-@@ -4665,6 +5002,43 @@
+@@ -4665,6 +5019,43 @@
                      "responseEnd" => resource_fetch_timing.response_end,
                      _ => None,
                  }),
@@ -11421,7 +11438,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  return Err(Error::Operation(Some(format!(
                      "{name} hasn't been implemented."
-@@ -4807,6 +5181,25 @@
+@@ -4807,6 +5198,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -11447,7 +11464,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5218,9 @@
+@@ -4825,6 +5235,9 @@
              return;
          }
  
@@ -11457,7 +11474,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5548,14 @@
+@@ -5152,6 +5565,14 @@
              .current_time_in_seconds()
      }
  
@@ -11472,7 +11489,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5619,9 @@
+@@ -5215,6 +5636,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -11482,7 +11499,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +5897,149 @@
+@@ -5490,6 +5914,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -11632,7 +11649,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6595,9 @@
+@@ -6045,7 +6612,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -11643,7 +11660,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -6682,6 +7234,12 @@
+@@ -6682,6 +7251,12 @@
          })
      }
  
@@ -11656,7 +11673,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -7019,6 +7577,39 @@
+@@ -7019,6 +7594,39 @@
          )
      }
  
@@ -11696,7 +11713,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7469,6 +8060,60 @@
+@@ -7469,6 +8077,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -11842,6 +11859,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  document
              },
              Text_xml | Application_xml | Application_xhtml_xml | Image_svg_xml => {
+@@ -160,3 +190,41 @@
+         Ok(document)
+     }
+ }
++
++/// (kweb) An SVG document parsed from text, as `DOMParser` makes one for
++/// `image/svg+xml` (without the page's Trusted Types, which are for what script parses):
++/// for a `<use>` of an element in another file (see `SVGSVGElement`).
++pub(crate) fn parse_svg_document(
++    cx: &mut js::context::JSContext,
++    window: &Window,
++    text: DOMString,
++    url: servo_url::ServoUrl,
++) -> DomRoot<Document> {
++    let doc = window.Document();
++    let loader = DocumentLoader::new(&doc.loader());
++    let document = Document::new(
++        cx,
++        window,
++        HasBrowsingContext::No,
++        Some(url.clone()),
++        None,
++        doc.origin().clone(),
++        IsHTMLDocument::NonHTMLDocument,
++        Some("image/svg+xml".parse().expect("a MIME type")),
++        None,
++        DocumentActivity::Inactive,
++        loader,
++        None,
++        None,
++        false,
++        false,
++        Some(doc.insecure_requests_policy()),
++        doc.has_trustworthy_ancestor_or_current_origin(),
++        doc.custom_element_reaction_stack(),
++        doc.creation_sandboxing_flag_set(),
++        doc.pipeline_id(),
++        doc.image_cache(),
++    );
++    ServoParser::parse_xml_document(cx, &document, Some(text), url, None);
++    document
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/element/create.rs b/servo-script/dom/element/create.rs
 --- a/servo-script/dom/element/create.rs
 +++ b/servo-script/dom/element/create.rs
@@ -23696,7 +23755,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgsvgelement.rs b/servo-script/dom/svg/svgsvgelement.rs
 --- a/servo-script/dom/svg/svgsvgelement.rs
 +++ b/servo-script/dom/svg/svgsvgelement.rs
-@@ -10,6 +10,7 @@
+@@ -6,10 +6,11 @@
+ use base64::Engine as _;
+ use cssparser::Parser;
+ use dom_struct::dom_struct;
+-use html5ever::{LocalName, Prefix, local_name, ns};
++use html5ever::{LocalName, Prefix, QualName, local_name, ns};
  use js::context::{JSContext, NoGC};
  use js::rust::HandleObject;
  use layout_api::SVGElementData;
@@ -23704,18 +23768,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use servo_url::ServoUrl;
  use style::attr::AttrValue;
  use style::parser::ParserContext;
-@@ -21,8 +22,9 @@
+@@ -21,8 +22,11 @@
  
  use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
  use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 +use crate::dom::bindings::codegen::Bindings::SVGSVGElementBinding::SVGSVGElementMethods;
  use crate::dom::bindings::inheritance::Castable;
 -use crate::dom::bindings::root::{DomRoot, LayoutDom};
++use crate::dom::bindings::refcounted::Trusted;
++use crate::dom::element::{CustomElementCreationMode, ElementCreator};
 +use crate::dom::bindings::root::{DomRoot, LayoutDom, MutNullableDom};
  use crate::dom::bindings::str::DOMString;
  use crate::dom::document::Document;
  use crate::dom::element::attributes::storage::AttrRef;
-@@ -32,7 +34,9 @@
+@@ -32,7 +36,9 @@
  use crate::dom::node::{
      ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
  };
@@ -23725,7 +23791,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  #[dom_struct]
  pub(crate) struct SVGSVGElement {
-@@ -44,6 +48,16 @@
+@@ -44,6 +50,16 @@
      // on each layout and must be invalidated when the subtree changes.
      #[no_trace]
      cached_serialized_data_url: AtomicRefCell<Option<Result<ServoUrl, ()>>>,
@@ -23742,7 +23808,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl SVGSVGElement {
-@@ -56,6 +70,9 @@
+@@ -56,6 +72,9 @@
              svggraphicselement: SVGGraphicsElement::new_inherited(local_name, prefix, document),
              uuid: Uuid::new_v4(),
              cached_serialized_data_url: Default::default(),
@@ -23752,7 +23818,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -75,7 +92,9 @@
+@@ -75,7 +94,9 @@
          )
      }
  
@@ -23763,7 +23829,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document_fragment = self.owner_document().CreateDocumentFragment(cx);
          let cloned_node = Node::clone(
              cx,
-@@ -91,23 +110,779 @@
+@@ -91,35 +112,887 @@
          {
              error!("Unable to clone SVG tree");
              *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
@@ -23852,8 +23918,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Err(error) => error!("Unable to parse serialized SVG data url: {error}"),
          };
 +        true
-+    }
-+
+     }
+ 
+-    fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
+-        for node in root_node.traverse_preorder(ShadowIncluding::No) {
+-            if let Some(element) = node.downcast::<Element>() &&
+-                element.local_name() == &local_name!("use")
 +    /// (kweb) Writes what the page's style sheets say of this element's content into
 +    /// the copy it is drawn from, as `style` attributes: the paint and stroke
 +    /// properties, markers, the colours of gradient stops and filters, opacity,
@@ -24321,7 +24391,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            if href.is_empty() &&
 +                let Some(attribute) =
 +                    image.get_attribute_with_namespace(cx, &ns!(xlink), &local_name!("href"))
-+            {
+             {
+-                self.process_single_use_element(cx, element, root_node)
 +                href = (**attribute.value()).to_owned();
 +            }
 +            let href = href.trim();
@@ -24410,10 +24481,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            if let Some(data) = data {
 +                image.remove_attribute(cx, &ns!(xlink), &local_name!("href"));
 +                image.set_string_attribute(cx, &local_name!("href"), DOMString::from(data));
-+            }
-+        }
-+    }
-+
+             }
+         }
+     }
+ 
 +    /// (kweb) What `transform`, `translate`, `rotate` and `scale` of CSS do to an
 +    /// element in this `<svg>`, as the value of a `transform` attribute; `None` where
 +    /// CSS sets none of them (what the markup has then stands), and for a transform in
@@ -24547,10 +24618,118 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            matrix.m11, matrix.m12, matrix.m21, matrix.m22, matrix.m41, matrix.m42, -origin_x, -origin_y
 +        ));
 +        Some(text)
-     }
- 
-     fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
-@@ -182,6 +957,42 @@
++    }
++
++    fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
++        // (kweb) Gathered first: what is added for them is added to the same tree.
++        let uses: Vec<DomRoot<Element>> = root_node
++            .traverse_preorder(ShadowIncluding::No)
++            .filter_map(DomRoot::downcast::<Element>)
++            .filter(|element| element.local_name() == &local_name!("use"))
++            .collect();
++        for (index, element) in uses.iter().enumerate() {
++            let href = element.get_string_attribute(&local_name!("href"));
++            if !href.is_empty() && !href.str().starts_with('#') {
++                self.embed_external_use(cx, element, root_node, &href.str(), index);
++                continue;
++            }
++            self.process_single_use_element(cx, element, root_node)
++        }
++    }
++
++    /// (kweb) A `<use>` of an element in another SVG file (`href="icons/x.svg#x"`, the
++    /// cross of a failed feature on browserscore.dev): the renderer is given the drawing
++    /// as text and loads nothing, and drew nothing for it. The file is fetched once for
++    /// the document (from the same origin, as `<use>` may only refer to); when it has
++    /// come, the element is copied into the drawing, inside a `<defs>` under an id of its
++    /// own, and the `<use>` refers to that. Until then the drawing is made without it,
++    /// and made again when the file has come.
++    fn embed_external_use(
++        &self,
++        cx: &mut JSContext,
++        use_element: &Element,
++        root_node: &Node,
++        href: &str,
++        index: usize,
++    ) {
++        use crate::dom::document::domparser::parse_svg_document;
++
++        let document = self.owner_document();
++        let Ok(url) = document.base_url().join(href) else {
++            return;
++        };
++        let Some(fragment) = url.fragment().map(str::to_owned) else {
++            return;
++        };
++        let mut file = url.clone();
++        file.set_fragment(None);
++
++        let text = {
++            let mut files = document.external_svgs().borrow_mut();
++            match files.get_mut(&file) {
++                Some(ExternalSvgFile::Loaded(text)) => Some(text.clone()),
++                Some(ExternalSvgFile::Failed) => return,
++                Some(ExternalSvgFile::Loading(waiting)) => {
++                    if !waiting.iter().any(|svg| *svg.root() == *self) {
++                        waiting.push(Trusted::new(self));
++                    }
++                    None
++                },
++                None => {
++                    files.insert(file.clone(), ExternalSvgFile::Loading(vec![Trusted::new(self)]));
++                    drop(files);
++                    fetch_external_svg(&document, file.clone());
++                    None
++                },
++            }
++        };
++        let Some(text) = text else {
++            return;
++        };
++
++        let window = self.owner_window();
++        let parsed = parse_svg_document(cx, &window, DOMString::from(&*text), file);
++        let Some(found) = parsed.GetElementById(cx, DOMString::from(fragment.as_str())) else {
++            return;
++        };
++        let copy = Node::clone(
++            cx,
++            found.upcast(),
++            Some(&document),
++            CloneChildrenFlag::CloneChildren,
++            None,
++        );
++        let id = format!("kweb-use-{index}-{fragment}");
++        if let Some(copy) = copy.downcast::<Element>() {
++            // (An id is kept as an atom.)
++            copy.set_attribute(
++                cx,
++                &local_name!("id"),
++                AttrValue::from_atomic(id.clone()),
++            );
++        }
++        let defs = Element::create(
++            cx,
++            QualName::new(None, ns!(svg), local_name!("defs")),
++            None,
++            &document,
++            ElementCreator::ScriptCreated,
++            CustomElementCreationMode::Asynchronous,
++            None,
++        );
++        if defs.upcast::<Node>().AppendChild(cx, &copy).is_err() ||
++            root_node.AppendChild(cx, defs.upcast()).is_err()
++        {
++            return;
++        }
++        use_element.remove_attribute(cx, &ns!(xlink), &local_name!("href"));
++        use_element.set_string_attribute(cx, &local_name!("href"), DOMString::from(format!("#{id}")));
++    }
++
+     fn process_single_use_element(
+         &self,
+         cx: &mut JSContext,
+@@ -182,6 +1055,49 @@
      }
  }
  
@@ -24585,6 +24764,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if NOT_READ.iter().any(|function| lower.contains(function)) {
 +            continue;
 +        }
++        // A custom property (`--progress: 69.21`, browserscore.dev's rings): the
++        // renderer's CSS gave up on the whole attribute for it, and with it on the
++        // `fill: none` written after it, and the ring was filled black. What custom
++        // properties do is in the computed values anyway.
++        if lower.starts_with("--") {
++            continue;
++        }
 +        kept.push(declaration);
 +    }
 +    kept.join(";")
@@ -24593,7 +24779,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl<'dom> LayoutDom<'dom, SVGSVGElement> {
      pub(crate) fn data(self) -> SVGElementData<'dom> {
          let svg_id = self.unsafe_get().uuid;
-@@ -203,6 +1014,15 @@
+@@ -203,6 +1119,15 @@
      }
  }
  
@@ -24609,6 +24795,142 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl VirtualMethods for SVGSVGElement {
      fn super_type(&self) -> Option<&dyn VirtualMethods> {
          Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
+@@ -279,3 +1204,135 @@
+         self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
+     }
+ }
++
++/// (kweb) An SVG file that a `<use>` in a document refers to (see
++/// `SVGSVGElement::embed_external_use`).
++pub(crate) enum ExternalSvgFile {
++    /// Fetched now; these drawings are made again when it has come.
++    Loading(Vec<Trusted<SVGSVGElement>>),
++    Loaded(std::rc::Rc<str>),
++    Failed,
++}
++
++/// (kweb) Fetches an SVG file for the `<use>` elements of a document.
++fn fetch_external_svg(document: &Document, url: ServoUrl) {
++    use net_traits::blob_url_store::UrlWithBlobClaim;
++    use net_traits::request::{Destination, RequestBuilder, RequestMode};
++
++    use crate::fetch::fetch::RequestWithGlobalScope;
++
++    let global = document.owner_global();
++    let request = RequestBuilder::new(
++        Some(document.webview_id()),
++        UrlWithBlobClaim::from_url_without_having_claimed_blob(url.clone()),
++        global.get_referrer(),
++    )
++    .destination(Destination::Image)
++    .mode(RequestMode::SameOrigin)
++    .with_global_scope(&global);
++    document.fetch_background(
++        request,
++        ExternalSvgContext {
++            document: Trusted::new(document),
++            url,
++            bytes: vec![],
++            ok: false,
++        },
++    );
++}
++
++struct ExternalSvgContext {
++    document: Trusted<Document>,
++    url: ServoUrl,
++    bytes: Vec<u8>,
++    ok: bool,
++}
++
++impl crate::fetch::network_listener::FetchResponseListener for ExternalSvgContext {
++    fn process_request_body(
++        &mut self,
++        _: &crate::dom::globalscope::GlobalScope,
++        _: net_traits::request::RequestId,
++    ) {
++    }
++
++    fn process_response(
++        &mut self,
++        _: &mut JSContext,
++        _: &crate::dom::globalscope::GlobalScope,
++        _: net_traits::request::RequestId,
++        metadata: Result<net_traits::FetchMetadata, net_traits::NetworkError>,
++    ) {
++        self.ok = match metadata {
++            Ok(net_traits::FetchMetadata::Unfiltered(metadata)) |
++            Ok(net_traits::FetchMetadata::Filtered {
++                unsafe_: metadata, ..
++            }) => metadata.status.is_success(),
++            Err(_) => false,
++        };
++    }
++
++    fn process_response_chunk(
++        &mut self,
++        _: &mut JSContext,
++        _: &crate::dom::globalscope::GlobalScope,
++        _: net_traits::request::RequestId,
++        payload: bytes::Bytes,
++    ) {
++        if self.bytes.len() < 4 * 1024 * 1024 {
++            self.bytes.extend_from_slice(&payload);
++        }
++    }
++
++    fn process_response_eof(
++        self,
++        cx: &mut JSContext,
++        global: &crate::dom::globalscope::GlobalScope,
++        _: net_traits::request::RequestId,
++        response: Result<(), net_traits::NetworkError>,
++        timing: net_traits::ResourceFetchTiming,
++    ) {
++        crate::fetch::network_listener::submit_timing(cx, global, &self, &response, &timing);
++        let document = self.document.root();
++        let state = if self.ok && response.is_ok() {
++            ExternalSvgFile::Loaded(String::from_utf8_lossy(&self.bytes).into())
++        } else {
++            ExternalSvgFile::Failed
++        };
++        let before = document
++            .external_svgs()
++            .borrow_mut()
++            .insert(self.url.clone(), state);
++        if let Some(ExternalSvgFile::Loading(waiting)) = before {
++            for svg in waiting {
++                svg.root()
++                    .invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
++            }
++        }
++    }
++
++    fn process_csp_violations(
++        &mut self,
++        cx: &mut JSContext,
++        global: &crate::dom::globalscope::GlobalScope,
++        _: net_traits::request::RequestId,
++        violations: Vec<crate::dom::csp::Violation>,
++    ) {
++        use crate::dom::security::csp::GlobalCspReporting;
++        global.report_csp_violations(cx, violations, None, None);
++    }
++}
++
++impl crate::fetch::network_listener::ResourceTimingListener for ExternalSvgContext {
++    fn resource_timing_information(
++        &self,
++    ) -> (
++        crate::dom::performance::performanceresourcetiming::InitiatorType,
++        ServoUrl,
++    ) {
++        (
++            crate::dom::performance::performanceresourcetiming::InitiatorType::Other,
++            self.url.clone(),
++        )
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgsymbolelement.rs b/servo-script/dom/svg/svgsymbolelement.rs
 --- a/servo-script/dom/svg/svgsymbolelement.rs
 +++ b/servo-script/dom/svg/svgsymbolelement.rs

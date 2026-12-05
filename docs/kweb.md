@@ -650,6 +650,14 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   intersection observers work out the containers that their targets share once per
   update. The longest frame of a fast sweep over the results went from 29 ms to 8 ms, the
   style work from 540 to 70 ms in two seconds (a debug build).
+- browserscore.dev's rings are drawn as in other browsers (2026-12-05: filled black, and
+  no red cross for a feature that fails). An inline SVG is drawn from a copy given to
+  the SVG renderer as text: a custom property in the inline style of the `<svg>`
+  (`--progress: 69.21`) made the renderer's CSS drop the whole attribute, with the
+  `fill: none` after it, and it loads no other file for a `<use href="x.svg#x">`. Custom
+  properties are left out of the copy now; the file of such a `<use>` is fetched once
+  for the document (same origin only), and the element is copied into the drawing.
+  `kwebt/svgring.py` (over HTTP: a page from a file fetches nothing for a `<use>`).
 - A link opened with a middle click or a Ctrl+click goes in a tab behind the current
   one, and with Shift as well in front, unless "tabs.switchToNewTabFromLink" says to
   switch to it, as with QtWebEngine (2026-12-04). Servo's request for a new web view
