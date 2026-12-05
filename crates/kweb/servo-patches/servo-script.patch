@@ -10052,7 +10052,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl AnimationManager {
-@@ -96,7 +113,322 @@
+@@ -96,9 +113,324 @@
              pending_events: Default::default(),
              timeline_value_at_last_dirty: Cell::new(0.0),
              image_callback_timer_id: Default::default(),
@@ -10167,7 +10167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    ));
 +                }
 +            }
-         }
++        }
 +
 +        let is_object_of = |object: &ScriptAnimation, node: OpaqueNode, source: &CssSource| {
 +            object.css_source().is_some_and(|(target, other)| {
@@ -10284,9 +10284,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            } else {
 +                object.css_finished(cx);
 +            }
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// (kweb) An animation a script made has started, stopped or changed.
 +    pub(crate) fn note_script_animation(&self, animation: &ScriptAnimation, relevant: bool) {
 +        let mut animations = self.script_animations.borrow_mut();
@@ -10372,9 +10372,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            }
 +        }
 +        changed
-     }
- 
++    }
++
      pub(crate) fn animating_images(&self) -> Arc<RwLock<AnimatingImages>> {
+         self.animating_images.clone()
+     }
 @@ -141,11 +473,29 @@
          true
      }
@@ -10405,7 +10407,43 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.start_pending_animations(key, set, now, pipeline_id);
  
              // When necessary, iterate our running animations to the next iteration.
-@@ -407,6 +757,14 @@
+@@ -247,12 +597,15 @@
+         }
+     }
+ 
+-    pub(crate) fn update_active_image_animation_frames(&self, window: &Window, now: f64) {
++    /// Returns whether a picture that a display list draws got a new frame (kweb: a
++    /// frame of a picture out of sight, an animated GIF on a hidden page, is given to
++    /// the renderer but asks for no new picture of the page).
++    pub(crate) fn update_active_image_animation_frames(&self, window: &Window, now: f64) -> bool {
+         if self.animating_images.read().is_empty() {
+-            return;
++            return false;
+         }
+ 
+-        let updates = self
++        let updates: smallvec::SmallVec<[ImageUpdate; 1]> = self
+             .animating_images
+             .write()
+             .node_to_state_map
+@@ -281,11 +634,16 @@
+                 }
+             })
+             .collect();
++        let drawn = updates.iter().any(|update| match update {
++            ImageUpdate::UpdateImageForAnimation(key, _) => pixels::discard::drawn_anywhere(*key),
++            _ => true,
++        });
+         window
+             .paint_api()
+             .update_images(window.webview_id().into(), updates);
+ 
+         self.maybe_schedule_image_animation_update(window, now);
++        drawn
+     }
+ 
+     fn root_nodes_with_newly_animating_images(&self) {
+@@ -407,6 +765,14 @@
          for animation in set.animations.iter_mut() {
              if animation.state == AnimationState::Running && animation.has_ended(now) {
                  animation.state = AnimationState::Finished;
@@ -10420,7 +10458,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_animation_event(
                      key,
                      animation,
-@@ -420,6 +778,15 @@
+@@ -420,6 +786,15 @@
          for transition in set.transitions.iter_mut() {
              if transition.state == AnimationState::Running && transition.has_ended(now) {
                  transition.state = AnimationState::Finished;
@@ -10436,7 +10474,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_transition_event(
                      key,
                      transition,
-@@ -443,6 +810,15 @@
+@@ -443,6 +818,15 @@
      ) {
          for transition in &set.transitions {
              if transition.state == AnimationState::Canceled {
@@ -10452,7 +10490,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_transition_event(
                      key,
                      transition,
-@@ -454,7 +830,16 @@
+@@ -454,7 +838,16 @@
          }
  
          for animation in &set.animations {
@@ -10470,7 +10508,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_animation_event(
                      key,
                      animation,
-@@ -571,6 +956,10 @@
+@@ -571,6 +964,10 @@
          now: f64,
          pipeline_id: PipelineId,
      ) {
@@ -10481,7 +10519,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let iteration_index = match animation.iteration_state {
              KeyframesIterationState::Finite(current, _) |
              KeyframesIterationState::Infinite(current) => current,
-@@ -620,6 +1009,9 @@
+@@ -620,6 +1017,9 @@
          //
          // Take all of the events here, in case sending one of these events
          // triggers adding new events by forcing a layout.
@@ -11114,15 +11152,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1886,7 +2043,110 @@
+@@ -1886,9 +2043,112 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
 +                snap_target_block: None,
 +                snap_target_inline: None,
-+            });
-+    }
-+
+             });
+     }
+ 
 +    /// (kweb) A box that snaps is about to be scrolled, from `position`. If this is
 +    /// the first scroll of it that is seen, the position is kept: what the box rests
 +    /// at there is what the snap events of the scroll are measured against.
@@ -11220,11 +11258,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                event,
 +                snap_target_block: noted(&block),
 +                snap_target_inline: noted(&inline),
-             });
++            });
 +        }
-     }
- 
++    }
++
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
+     pub(crate) fn node_from_nodes_and_strings(
+         &self,
 @@ -2832,7 +3092,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
@@ -11237,7 +11277,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,6 +3654,15 @@
+@@ -3390,16 +3654,27 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -11253,7 +11293,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 22: For each doc of docs, update the rendering or user interface of
          // doc and its node navigable to reflect the current state.
          let mut phases = ReflowPhasesRun::empty();
-@@ -3428,8 +3701,61 @@
+         if self.has_pending_animated_image_update.get() {
+-            self.animation_manager.update_active_image_animation_frames(
++            let drawn = self.animation_manager.update_active_image_animation_frames(
+                 &self.window,
+                 self.current_animation_timeline_value(),
+             );
+             self.has_pending_animated_image_update.set(false);
+-            phases.insert(ReflowPhasesRun::UpdatedImageData);
++            if drawn {
++                phases.insert(ReflowPhasesRun::UpdatedImageData);
++            }
+         }
+ 
+         self.current_rendering_epoch
+@@ -3428,8 +3703,61 @@
              );
          }
  
@@ -11317,7 +11371,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -3517,6 +3843,12 @@
+@@ -3517,6 +3845,12 @@
          cx: &mut JSContext,
          depth: &ResizeObservationDepth,
      ) -> bool {
@@ -11330,7 +11384,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // As the interior of the loop can trigger garbage collection, we must clone the resize observers
          // before iterating them.
          let mut has_active_resize_observations = false;
-@@ -4087,6 +4419,16 @@
+@@ -4087,6 +4421,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -11347,7 +11401,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4275,6 +4617,7 @@
+@@ -4275,6 +4619,7 @@
              links: Default::default(),
              forms: Default::default(),
              scripts: Default::default(),
@@ -11355,7 +11409,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              anchors: Default::default(),
              applets: Default::default(),
              iframes: IFrameCollection::new(),
-@@ -4318,6 +4661,11 @@
+@@ -4318,6 +4663,11 @@
              tti_window: DomRefCell::new(InteractiveWindow::default()),
              throw_on_dynamic_markup_insertion_counter: Cell::new(0),
              page_showing: Cell::new(false),
@@ -11367,7 +11421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              salvageable: Cell::new(true),
              active_parser_was_aborted: Cell::new(false),
              fired_unload: Cell::new(false),
-@@ -4357,6 +4705,7 @@
+@@ -4357,6 +4707,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -11375,7 +11429,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4715,8 @@
+@@ -4366,6 +4717,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -11384,7 +11438,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4386,6 +4737,9 @@
+@@ -4386,6 +4739,9 @@
              )),
              image_cache,
              history: Default::default(),
@@ -11394,7 +11448,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              theme: Default::default(),
              theme_override: Default::default(),
              default_language: Default::default(),
-@@ -4665,6 +5019,43 @@
+@@ -4665,6 +5021,43 @@
                      "responseEnd" => resource_fetch_timing.response_end,
                      _ => None,
                  }),
@@ -11438,7 +11492,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  return Err(Error::Operation(Some(format!(
                      "{name} hasn't been implemented."
-@@ -4807,6 +5198,25 @@
+@@ -4807,6 +5200,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -11464,7 +11518,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5235,9 @@
+@@ -4825,6 +5237,9 @@
              return;
          }
  
@@ -11474,7 +11528,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5565,14 @@
+@@ -5152,6 +5567,14 @@
              .current_time_in_seconds()
      }
  
@@ -11489,7 +11543,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5636,9 @@
+@@ -5215,6 +5638,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -11499,7 +11553,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +5914,149 @@
+@@ -5490,6 +5916,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -11649,7 +11703,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6612,9 @@
+@@ -6045,7 +6614,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -11660,7 +11714,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -6682,6 +7251,12 @@
+@@ -6682,6 +7253,12 @@
          })
      }
  
@@ -11673,7 +11727,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -7019,6 +7594,39 @@
+@@ -7019,6 +7596,39 @@
          )
      }
  
@@ -11713,7 +11767,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7469,6 +8077,60 @@
+@@ -7469,6 +8079,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }

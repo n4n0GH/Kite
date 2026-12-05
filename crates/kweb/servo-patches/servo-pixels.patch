@@ -22,7 +22,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/discard.rs b/servo-pixels/discard.rs
 --- a/servo-pixels/discard.rs
 +++ b/servo-pixels/discard.rs
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,224 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -188,6 +188,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +/// Whether a display list draws the picture now (for [`Hook`]s putting it back).
 +pub fn is_drawn(key: ImageKey) -> bool {
 +    registry().entries.get(&key).is_some_and(|entry| entry.drawn_by > 0)
++}
++
++/// Whether any display list draws the picture now, registered here or not (a video's
++/// frames, say).
++pub fn drawn_anywhere(key: ImageKey) -> bool {
++    registry().drawn.values().any(|keys| keys.contains(&key))
 +}
 +
 +/// A picture that was to be put back but is no longer drawn: WebRender does not have it.

@@ -118,6 +118,10 @@ fn main() {
                 kweb::Event::Frame => {
                     if let Some(frame) = view.take_frame() {
                         frames += 1;
+                        // (KWEB_FRAMES: each painted frame's time, to see the frame rate.)
+                        if std::env::var_os("KWEB_FRAMES").is_some() {
+                            println!("{at:>6} ms  frame");
+                        }
                         last = Some(frame);
                     }
                 },

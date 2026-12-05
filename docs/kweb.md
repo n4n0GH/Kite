@@ -692,6 +692,14 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   those of circles, ellipses, rects and lines, whose box is in their attributes). The
   copy is measured by the SVG renderer once for them. Text is not measured yet.
   `kwebt/svgbox.py`; `kwebt/svgspin.py` turns a `<g>`.
+- A video or an animated picture out of sight no longer has the page painted for its
+  frames (2026-12-05: thelibre.news's page turn stuttered). The issue keeps a 1080p loop
+  and GIFs on hidden sheets; each of their frames had the whole page painted anew, in
+  software, and sent to the window, some 60 times a second while nothing moved. Now only
+  a picture that is drawn asks for a new one. A turn measured in Kite: 28 frames with gaps
+  up to 49 ms before, 35 frames 16 ms apart after. Still costly: each frame is painted on
+  the CPU and copied to the window (stage 3 below), and a video out of sight is still
+  decoded. `kwebt/idleframes.py`; `shot` prints each frame's time with `KWEB_FRAMES`.
 - A link opened with a middle click or a Ctrl+click goes in a tab behind the current
   one, and with Shift as well in front, unless "tabs.switchToNewTabFromLink" says to
   switch to it, as with QtWebEngine (2026-12-04). Servo's request for a new web view
