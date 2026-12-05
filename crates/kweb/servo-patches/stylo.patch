@@ -4896,7 +4896,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/restyled_svg.rs b/stylo/servo/restyled_svg.rs
 --- a/stylo/servo/restyled_svg.rs
 +++ b/stylo/servo/restyled_svg.rs
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,96 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -4953,8 +4953,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +    {
 +        return;
 +    }
++    // Of what is in it, only what is written into the copy (its paint, geometry,
++    // transforms, opacity, visibility, text): a new style that draws the same (each
++    // step of an animation that holds a value, a change of the cursor) makes no new
++    // copy, which costs a picture.
++    if svg != element && draws_the_same(old, new) {
++        return;
++    }
 +    let document = svg.as_node().owner_doc().as_node().opaque();
 +    RESTYLED.lock().insert((document, svg.as_node().opaque()));
++}
++
++/// Whether an element in an `<svg>` is drawn the same with either style.
++fn draws_the_same(old: &ComputedValues, new: &ComputedValues) -> bool {
++    fn same<T: PartialEq>(a: &T, b: &T) -> bool {
++        std::ptr::eq(a, b) || a == b
++    }
++    same(old.get_inherited_svg(), new.get_inherited_svg()) &&
++        same(old.get_svg(), new.get_svg()) &&
++        same(old.get_effects(), new.get_effects()) &&
++        same(old.get_box(), new.get_box()) &&
++        same(old.get_inherited_box(), new.get_inherited_box()) &&
++        same(old.get_inherited_text(), new.get_inherited_text()) &&
++        same(old.get_font(), new.get_font()) &&
++        same(old.get_position(), new.get_position())
 +}
 +
 +/// The `<svg>` elements of a document that were noted, which are then forgotten.

@@ -414,7 +414,75 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              self.paint_api.update_images(
                  self.webview_id.into(),
                  vec![ImageUpdate::DeleteImage(id)].into(),
-@@ -1130,10 +1367,31 @@
+@@ -739,6 +976,23 @@
+         }
+     }
+ 
++    /// (kweb) An image of an SVGElement that is no longer drawn, with all its
++    /// rasterizations.
++    fn remove_vector_image_and_rasterizations(&mut self, image_id: PendingImageId) {
++        self.pending_loads.remove(&image_id);
++        self.vector_images.remove(&image_id);
++        let sizes: Vec<_> = self
++            .rasterized_vector_images
++            .keys()
++            .filter(|(id, _)| *id == image_id)
++            .cloned()
++            .collect();
++        for (id, size) in sizes {
++            self.remove_rasterized_vector_image(&id, &size);
++        }
++        self.svg_rasterization_task_store.remove_all_for_id(image_id);
++    }
++
+     fn remove_rasterized_vector_image(
+         &mut self,
+         image_id: &PendingImageId,
+@@ -867,6 +1121,7 @@
+                 svg_rasterization_task_store: SvgRasterizationTaskStore::default(),
+             })),
+             svg_id_image_id_map: Arc::new(Mutex::new(FxHashMap::default())),
++            svg_id_previous_image_id_map: Arc::new(Mutex::new(FxHashMap::default())),
+             broken_image_icon_data: self.broken_image_icon_data.clone(),
+             thread_pool: self.thread_pool.clone(),
+             usvg_options: Arc::new(opt),
+@@ -880,6 +1135,10 @@
+     store: Arc<Mutex<ImageCacheStore>>,
+     /// Maps an SVGElement uuid to a pending image id in the store
+     svg_id_image_id_map: Arc<Mutex<FxHashMap<Uuid, PendingImageId>>>,
++    /// (kweb) The image an SVGElement had before the one in `svg_id_image_id_map`,
++    /// kept with its rasterizations: layout draws it while the new one is made (a
++    /// step of a CSS animation in the `<svg>`), and it goes when a third one comes.
++    svg_id_previous_image_id_map: Arc<Mutex<FxHashMap<Uuid, PendingImageId>>>,
+     /// The data to use for the broken image icon used when images cannot load.
+     broken_image_icon_data: Arc<Vec<u8>>,
+     /// Thread pool for image decoding. This is shared with other [`ImageCache`]s in the
+@@ -1080,13 +1339,17 @@
+                 self.svg_id_image_id_map.lock().insert(svg_id, image_id) &&
+             old_mapped_image_id != image_id
+         {
+-            store.vector_images.remove(&old_mapped_image_id);
+-            store
+-                .rasterized_vector_images
+-                .remove(&(old_mapped_image_id, requested_size));
+-            store
+-                .svg_rasterization_task_store
+-                .remove_all_for_id(old_mapped_image_id);
++            // (kweb) The old one is kept while this one is made (layout draws it
++            // meanwhile); the one before it goes.
++            if let Some(before) = self
++                .svg_id_previous_image_id_map
++                .lock()
++                .insert(svg_id, old_mapped_image_id) &&
++                before != image_id &&
++                before != old_mapped_image_id
++            {
++                store.remove_vector_image_and_rasterizations(before);
++            }
+         }
+ 
+         let natural_size = vector_image.svg_tree.size().to_int_size();
+@@ -1130,10 +1393,31 @@
  
          let store = self.store.clone();
          self.thread_pool.spawn(move || {
@@ -449,7 +517,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              let mut pixmap = tiny_skia::Pixmap::new(
                  tinyskia_requested_size.width(),
                  tinyskia_requested_size.height(),
-@@ -1171,7 +1429,7 @@
+@@ -1171,7 +1455,7 @@
                      },
                      format: PixelFormat::RGBA8,
                      frames: vec![frame],
@@ -458,7 +526,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      id: None,
                      cors_status: vector_image.cors_status,
                      load_time: None,
-@@ -1334,6 +1592,15 @@
+@@ -1232,6 +1516,9 @@
+ 
+     fn evict_rasterized_image(&self, svg_id: &Uuid) {
+         let mut store = self.store.lock();
++        if let Some(previous) = self.svg_id_previous_image_id_map.lock().remove(svg_id) {
++            store.remove_vector_image_and_rasterizations(previous);
++        }
+         if let Some(mapped_image_id) = self.svg_id_image_id_map.lock().remove(svg_id) {
+             store.pending_loads.remove(&mapped_image_id);
+             store.vector_images.remove(&mapped_image_id);
+@@ -1334,6 +1621,15 @@
                                  content_type,
                                  usvg_options,
                              );
@@ -474,6 +552,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                              local_store.lock().handle_decoder(msg);
                          });
                      },
+@@ -1371,6 +1667,7 @@
+     fn clear(&self) {
+         self.store.lock().clear();
+         *self.svg_id_image_id_map.lock() = Default::default();
++        *self.svg_id_previous_image_id_map.lock() = Default::default();
+     }
+ 
+     fn get_broken_image_icon(&self) -> Option<Arc<RasterImage>> {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/kweb_observer.rs b/servo-net/kweb_observer.rs
 --- a/servo-net/kweb_observer.rs
 +++ b/servo-net/kweb_observer.rs

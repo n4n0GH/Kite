@@ -735,7 +735,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  impl LayoutContext<'_> {
-@@ -129,6 +155,10 @@
+@@ -108,10 +134,28 @@
+     LoadError,
+ }
+ 
++/// (kweb) The picture an inline `<svg>` was last drawn with (`ImageResolver::svg_pictures`).
++#[derive(Clone)]
++pub(crate) struct ShownSvgPicture {
++    /// The `data:` URL of the copy it was made from.
++    pub url: Option<ServoUrl>,
++    pub key: ImageKey,
++    pub drawn_beyond: crate::geom::PhysicalSize<app_units::Au>,
++}
++
++/// (kweb) By the `<svg>`'s id, kept from layout to layout.
++pub(crate) type ShownSvgPictures = Arc<Mutex<rustc_hash::FxHashMap<Uuid, ShownSvgPicture>>>;
++
+ pub(crate) struct ImageResolver {
+     /// The origin of the `Document` that this [`ImageResolver`] resolves images for.
+     pub origin: ImmutableOrigin,
+ 
++    /// (kweb) The picture each inline `<svg>` was last drawn with. While a new one is
++    /// made (a style in it changed: a step of a CSS animation in it), that is drawn,
++    /// and script makes no newer one until the new one has been drawn: an animated
++    /// `<svg>` was blank, each picture given up for the next before it was done.
++    pub svg_pictures: ShownSvgPictures,
++
+     /// Reference to the script thread image cache.
+     pub image_cache: Arc<dyn ImageCache>,
+ 
+@@ -129,6 +173,10 @@
      /// background images).
      pub pending_svg_elements_for_serialization: Mutex<Vec<UntrustedNodeAddress>>,
  
@@ -746,7 +775,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// A shared reference to script's map of DOM nodes with animated images. This is used
      /// to manage image animations in script and inform the script about newly animating
      /// nodes.
-@@ -295,6 +325,11 @@
+@@ -295,6 +343,11 @@
          }
      }
  
@@ -9977,7 +10006,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
      /// Whether or not the existing stacking context tree is dirty and needs to be
      /// rebuilt. This happens after a relayout or overflow update. The reason that we
-@@ -211,6 +241,10 @@
+@@ -208,9 +238,16 @@
+     // image data, or an error if the image cache failed to load/decode the image.
+     resolved_images_cache: Arc<RwLock<HashMap<ServoUrl, CachedImageOrError>>>,
+ 
++    /// (kweb) See `ImageResolver::svg_pictures`.
++    svg_pictures: crate::context::ShownSvgPictures,
++
      /// The executors for paint worklets.
      registered_painters: RegisteredPaintersImpl,
  
@@ -9988,7 +10023,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Cross-process access to the `Paint` API.
      paint_api: CrossProcessPaintApi,
  
-@@ -223,6 +257,24 @@
+@@ -223,6 +260,24 @@
      /// If this changed, then we need to create a new display list.
      previously_highlighted_dom_node: Cell<Option<OpaqueNode>>,
  
@@ -10013,7 +10048,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Handler for all Paint Timings
      paint_timing_handler: RefCell<Option<PaintTimingHandler>>,
  
-@@ -263,6 +315,8 @@
+@@ -263,6 +318,8 @@
  
  impl Drop for LayoutThread {
      fn drop(&mut self) {
@@ -10022,7 +10057,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let (keys, instance_keys) = self
              .font_context
              .collect_unused_webrender_resources(true /* all */);
-@@ -427,44 +481,94 @@
+@@ -361,7 +418,14 @@
+             let Some(node) = node else {
+                 return NodeRenderingType::NotRendered;
+             };
+-            node.rendering_type()
++            let rendering = node.rendering_type();
++            if pseudo.is_none() &&
++                matches!(rendering, NodeRenderingType::NotRendered) &&
++                let Some(rendering) = svg_content_rendering_type(node)
++            {
++                return rendering;
++            }
++            rendering
+         })
+     }
+ 
+@@ -427,44 +491,94 @@
              }
  
              let node = unsafe { ServoLayoutNode::new(&node) };
@@ -10127,7 +10178,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[servo_tracing::instrument(skip_all)]
      fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel> {
          with_layout_state(|| {
-@@ -492,9 +596,33 @@
+@@ -492,9 +606,33 @@
      fn query_offset_parent(&self, node: TrustedNodeAddress) -> OffsetParentResponse {
          with_layout_state(|| {
              let node = unsafe { ServoLayoutNode::new(&node) };
@@ -10163,7 +10214,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          })
          .unwrap_or_default()
      }
-@@ -563,6 +691,114 @@
+@@ -563,6 +701,121 @@
          })
      }
  
@@ -10197,6 +10248,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                nodes.iter().map(|node| unsafe { ServoLayoutNode::new(node) }),
 +            )
 +        })
++    }
++
++    fn svg_picture_shown(&self, svg_id: uuid::Uuid) -> Option<ServoUrl> {
++        self.svg_pictures
++            .lock()
++            .get(&svg_id)
++            .and_then(|picture| picture.url.clone())
 +    }
 +
 +    fn query_standalone_svg_styles(
@@ -10278,7 +10336,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[servo_tracing::instrument(skip_all)]
      fn query_resolved_font_style(
          &self,
-@@ -765,6 +1001,21 @@
+@@ -765,6 +1018,21 @@
              .scroll_tree
              .set_all_scroll_offsets(scroll_states);
  
@@ -10300,7 +10358,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Accessibility node bounds are relative to the viewport origin, so a renderer scroll
          // makes every one of them stale without any reflow occurring. Requesting an accessibility
          // update schedules a rendering update and prevents that update's reflow from being skipped,
-@@ -795,6 +1046,200 @@
+@@ -795,6 +1063,200 @@
          self.need_new_display_list.set(true);
      }
  
@@ -10501,7 +10559,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// <https://drafts.css-houdini.org/css-properties-values-api-1/#the-registerproperty-function>
      fn stylist_mut(&mut self) -> &mut Stylist {
          &mut self.stylist
-@@ -896,6 +1341,7 @@
+@@ -896,6 +1358,7 @@
              time_profiler_chan: config.time_profiler_chan,
              embedder_chan: config.embedder_chan.clone(),
              registered_painters: RegisteredPaintersImpl(Default::default()),
@@ -10509,7 +10567,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              image_cache: config.image_cache,
              font_context: config.font_context,
              have_added_user_agent_stylesheets: false,
-@@ -903,7 +1349,17 @@
+@@ -903,7 +1366,17 @@
              last_display_list_was_empty: Cell::new(true),
              device_has_changed: false,
              need_containing_block_calculation: Cell::new(false),
@@ -10527,8 +10585,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              need_new_stacking_context_tree: Cell::new(false),
              box_tree: Default::default(),
              fragment_tree: Default::default(),
-@@ -913,6 +1369,13 @@
+@@ -911,8 +1384,16 @@
+             paint_api: config.paint_api,
+             stylist: Stylist::new(device, QuirksMode::NoQuirks),
              resolved_images_cache: Default::default(),
++            svg_pictures: Default::default(),
              debug: opts::get().debug.clone(),
              previously_highlighted_dom_node: Cell::new(None),
 +            container_nodes: Default::default(),
@@ -10541,7 +10602,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              paint_timing_handler: Default::default(),
              pending_container_timing_records: Default::default(),
              user_stylesheets: config.user_stylesheets,
-@@ -937,7 +1400,8 @@
+@@ -937,7 +1418,8 @@
              stylist: &self.stylist,
              options: GLOBAL_STYLE_DATA.options.clone(),
              guards,
@@ -10551,7 +10612,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
-@@ -1098,6 +1562,8 @@
+@@ -1098,6 +1580,8 @@
      )]
      fn handle_reflow(&mut self, mut reflow_request: ReflowRequest) -> Option<ReflowResult> {
          self.maybe_print_reflow_event(&reflow_request);
@@ -10560,7 +10621,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if self.can_skip_reflow_request_entirely(&reflow_request) {
              // We can skip layout, but we might need to update a scroll node.
-@@ -1125,6 +1591,7 @@
+@@ -1122,9 +1606,11 @@
+             origin: reflow_request.origin.clone(),
+             image_cache: self.image_cache.clone(),
+             resolved_images_cache: self.resolved_images_cache.clone(),
++            svg_pictures: self.svg_pictures.clone(),
              pending_images: Mutex::default(),
              pending_rasterization_images: Mutex::default(),
              pending_svg_elements_for_serialization: Mutex::default(),
@@ -10568,7 +10633,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animating_images: reflow_request.animating_images.clone(),
              animation_timeline_value: reflow_request.animation_timeline_value,
          });
-@@ -1146,11 +1613,52 @@
+@@ -1146,11 +1632,52 @@
                  accessibility_damage.as_mut(),
              );
  
@@ -10581,9 +10646,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                .pending_svg_elements_for_serialization
 +                .lock()
 +                .push(svg.into());
-         }
--        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
--            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
++        }
 +
 +        // (kweb) Container queries: if this layout found containers of another size
 +        // than the styles were worked out with, script styles and lays out again right
@@ -10603,7 +10666,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        // shape that is another now moves its boxes anew.
 +        if crate::motion_path::find_shapes_for_urls(root_element.as_node(), self.url.as_url()) {
 +            self.need_new_stacking_context_tree.set(true);
-+        }
+         }
+-        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
+-            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
 +        // And `filter: url()`: the `<filter>` elements that boxes are drawn through.
 +        if crate::svg_filter::find_filters_for_urls(root_element.as_node(), self.url.as_url()) {
 +            self.need_new_stacking_context_tree.set(true);
@@ -10625,7 +10690,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          if self.handle_update_scroll_node_request(&reflow_request) {
              reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
-@@ -1178,6 +1686,7 @@
+@@ -1178,6 +1705,7 @@
              std::mem::take(&mut *image_resolver.pending_rasterization_images.lock());
          let pending_svg_elements_for_serialization =
              std::mem::take(&mut *image_resolver.pending_svg_elements_for_serialization.lock());
@@ -10633,7 +10698,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let lcp_candidate = self
              .paint_timing_handler
-@@ -1187,10 +1696,13 @@
+@@ -1187,10 +1715,13 @@
              .unwrap_or_default();
  
          Some(ReflowResult {
@@ -10647,7 +10712,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              iframe_sizes: Some(iframe_sizes),
              reflow_statistics,
              changed_web_fonts,
-@@ -1203,6 +1715,48 @@
+@@ -1203,6 +1734,48 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -10696,7 +10761,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
-@@ -1245,6 +1799,33 @@
+@@ -1245,6 +1818,33 @@
              self.have_added_user_agent_stylesheets = true;
          }
  
@@ -10730,7 +10795,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if reflow_request.stylesheets_changed() {
              self.stylist
                  .force_stylesheet_origins_dirty(Origin::Author.into());
-@@ -1326,12 +1907,48 @@
+@@ -1326,12 +1926,48 @@
              .invalidation_set
              .process_style(dangerous_root_element, Some(&snapshot_map));
  
@@ -10779,7 +10844,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let layout_context = LayoutContext {
              style_context: self.build_shared_style_context(
                  guards,
-@@ -1351,6 +1968,13 @@
+@@ -1351,6 +1987,13 @@
              parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
              parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
              device_size: reflow_request.viewport_details.device_size.cast_unit(),
@@ -10793,7 +10858,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let restyle = reflow_request
-@@ -1387,7 +2011,8 @@
+@@ -1387,7 +2030,8 @@
          }
  
          let root_node = root_element.as_node();
@@ -10803,7 +10868,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              LayoutDamage::Relayout
          } else {
              LayoutDamage::empty()
-@@ -1415,12 +2040,47 @@
+@@ -1415,12 +2059,47 @@
              }
          };
  
@@ -10851,7 +10916,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut insert_accessibility_damage_if_necessary = |node: ServoLayoutNode<'dom>| {
              if let Some(map) = accessibility_damage.as_mut() {
-@@ -1618,6 +2278,17 @@
+@@ -1618,6 +2297,17 @@
          // ensuring that the Epoch is passed to any method that can creates `StackingContextTree`.
          stacking_context_tree.paint_info.epoch = reflow_request.epoch;
  
@@ -10869,7 +10934,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut paint_timing_handler = self.paint_timing_handler.borrow_mut();
          // This ensures that we only create the PaintTimingHandler once per layout thread.
          let paint_timing_handler = match paint_timing_handler.as_mut() {
-@@ -1643,6 +2314,10 @@
+@@ -1643,6 +2333,10 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
@@ -10880,7 +10945,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
-@@ -1713,6 +2388,20 @@
+@@ -1713,6 +2407,20 @@
                  external_scroll_id,
              );
  
@@ -10901,7 +10966,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -1728,6 +2417,26 @@
+@@ -1728,6 +2436,26 @@
          }
      }
  
@@ -10928,7 +10993,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Returns profiling information which is passed to the time profiler.
      fn profiler_metadata(&self) -> Option<TimerMetadata> {
          Some(TimerMetadata {
-@@ -1788,6 +2497,80 @@
+@@ -1788,6 +2516,80 @@
          })
      }
  
@@ -11009,7 +11074,52 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn ensure_containing_block_calculation(&self) {
          if !self.need_containing_block_calculation.get() {
              return;
-@@ -1854,6 +2637,7 @@
+@@ -1816,6 +2618,44 @@
+     })
+ }
+ 
++/// (kweb) Whether what is inside an inline `<svg>` is being rendered: it has no boxes of
++/// its own (the `<svg>` is drawn as one picture), and was taken as not rendered, so
++/// script cancelled its CSS animations and transitions after each layout (Cloudflare
++/// Turnstile's check mark, drawn by one, never showed). It is rendered when the
++/// outermost `<svg>` it is in is, and neither it nor an element between is
++/// `display: none`. `None` for what is not inside an `<svg>`.
++#[expect(unsafe_code)]
++fn svg_content_rendering_type(node: ServoLayoutNode<'_>) -> Option<NodeRenderingType> {
++    let element = node.as_element()?;
++    let mut current = unsafe { element.dangerous_style_element() };
++    if current.namespace() != &web_atoms::ns!(svg) {
++        return None;
++    }
++    loop {
++        let display_none = current
++            .borrow_data()
++            .is_none_or(|data| data.styles.is_display_none());
++        if display_none {
++            return Some(NodeRenderingType::NotRendered);
++        }
++        match current.traversal_parent() {
++            Some(parent) if parent.namespace() == &web_atoms::ns!(svg) => current = parent,
++            _ => break,
++        }
++    }
++    if current.local_name() != &web_atoms::local_name!("svg") {
++        return None;
++    }
++    let outermost = layout_api::DangerousStyleElement::layout_element(&current).as_node();
++    if outermost == node {
++        return None;
++    }
++    Some(match outermost.rendering_type() {
++        NodeRenderingType::NotRendered => NodeRenderingType::NotRendered,
++        _ => NodeRenderingType::Rendered,
++    })
++}
++
+ fn get_ua_stylesheets(shared_lock: &SharedRwLock) -> Rc<UserAgentStylesheets> {
+     // There is an assumption here that there is only a single ScriptThread per thread, which
+     // is currently the case in Servo. If this were to change, these user agent stylesheets
+@@ -1854,6 +2694,7 @@
                  let user_agent_stylesheets = vec![
                      parse_ua_stylesheet(shared_lock, "user-agent.css", USER_AGENT_CSS),
                      parse_ua_stylesheet(shared_lock, "servo.css", SERVO_CSS),
@@ -11017,7 +11127,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      parse_ua_stylesheet(
                          shared_lock,
                          "presentational-hints.css",
-@@ -1951,7 +2735,7 @@
+@@ -1951,7 +2792,7 @@
          _vertical: bool,
          font: &Font,
          base_size: CSSPixelLength,
@@ -11026,7 +11136,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> FontMetrics {
          let font_context = &self.0;
          let font_group = self
-@@ -1991,17 +2775,46 @@
+@@ -1991,17 +2832,46 @@
              })
              .map(CSSPixelLength::from);
  
@@ -11075,7 +11185,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length {
          Length::new(match generic {
              GenericFontFamily::Monospace => pref!(fonts_default_monospace_size),
-@@ -2117,12 +2930,14 @@
+@@ -2117,12 +2987,14 @@
                  QueryMsg::NodesFromPointQuery => {
                      Self::StackingContextTreeConstruction | Self::DisplayListConstruction
                  },
@@ -15791,7 +15901,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  /// The natural dimensions of a replaced element, including a height, width, and
-@@ -198,6 +204,16 @@
+@@ -161,6 +167,11 @@
+     SVGElement {
+         vector_image: Option<VectorImage>,
+         has_viewbox: bool,
++        /// (kweb) The `<svg>`'s id and the `data:` URL of its copy, by which the
++        /// picture last drawn is kept (`ImageResolver::svg_pictures`).
++        #[ignore_malloc_size_of = "an id"]
++        svg_id: uuid::Uuid,
++        source: Option<ServoUrl>,
+     },
+     Audio,
+ }
+@@ -198,6 +209,16 @@
                      natural_size_in_dots
                          .map_or_else(NaturalSizes::empty, NaturalSizes::from_natural_size_in_dots),
                  )
@@ -15808,7 +15930,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              } else if let Some(svg_data) = node.as_svg() {
                  Self::svg_kind_size(svg_data, context, node)
              } else if node
-@@ -227,6 +243,26 @@
+@@ -227,6 +248,26 @@
                  .handle_animated_image(node.opaque(), image.clone());
          }
  
@@ -15835,7 +15957,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          Some(Self {
              base_fragment_info: node.into(),
              kind,
-@@ -234,9 +270,41 @@
+@@ -234,9 +275,41 @@
              selected: Arc::new(AtomicBool::new(node.replaced_is_selected())),
              selected_style: SharedStyle::new(node.selected_style(&context.style_context)),
              natural_size,
@@ -15877,7 +15999,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn svg_kind_size(
          svg_data: SVGElementData,
          context: &LayoutContext,
-@@ -398,6 +466,7 @@
+@@ -295,6 +368,7 @@
+             ratio,
+         };
+ 
++        let source_url = svg_data.source.clone().and_then(Result::ok);
+         let svg_source = match svg_data.source {
+             None => {
+                 // The SVGSVGElement is not yet serialized, so we add it to a list
+@@ -333,6 +407,8 @@
+             ReplacedContentKind::SVGElement {
+                 vector_image,
+                 has_viewbox: svg_data.view_box.is_some(),
++                svg_id: svg_data.svg_id,
++                source: source_url,
+             },
+             natural_size,
+         )
+@@ -398,6 +474,7 @@
              selected: Arc::new(AtomicBool::new(node.replaced_is_selected())),
              selected_style: SharedStyle::new(node.selected_style(&context.style_context)),
              natural_size: NaturalSizes::from_width_and_height(width, height),
@@ -15885,7 +16024,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          })
      }
  
-@@ -428,6 +497,7 @@
+@@ -428,6 +505,7 @@
              selected: Default::default(),
              selected_style: SharedStyle::new(node.selected_style(&context.style_context)),
              natural_size: NaturalSizes::from_width_and_height(0., 0.),
@@ -15893,7 +16032,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  
-@@ -526,6 +596,24 @@
+@@ -526,6 +604,24 @@
      ) -> Vec<Fragment> {
          let (object_fit_size, rect) = self.calculate_fragment_rect(style, size);
          let clip = PhysicalRect::new(PhysicalPoint::origin(), size);
@@ -15918,7 +16057,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let base = BaseFragment::new(self.base_fragment_info, rect);
          match &self.kind {
-@@ -550,6 +638,7 @@
+@@ -550,6 +646,7 @@
                          style: style.clone().into(),
                          selected_style: self.selected_style.clone(),
                          clip,
@@ -15926,7 +16065,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          image_key: Some(image_key),
                          showing_broken_image_icon: image_info.showing_broken_image_icon,
                          url: image_info.url.clone(),
-@@ -567,6 +656,7 @@
+@@ -567,6 +664,7 @@
                      style: style.clone().into(),
                      selected_style: self.selected_style.clone(),
                      clip,
@@ -15934,7 +16073,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      image_key: video_info.image_key,
                      showing_broken_image_icon: false,
                      url: video_info.poster_or_src_url.clone(),
-@@ -614,6 +704,7 @@
+@@ -614,6 +712,7 @@
                      style: style.clone().into(),
                      selected_style: self.selected_style.clone(),
                      clip,
@@ -15942,7 +16081,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      image_key: Some(image_key),
                      showing_broken_image_icon: false,
                      url: None,
-@@ -665,13 +756,30 @@
+@@ -626,9 +725,39 @@
+             ReplacedContentKind::SVGElement {
+                 vector_image,
+                 has_viewbox,
++                svg_id,
++                source,
+             } => {
++                // (kweb) The picture last drawn, while the one of the copy as it is now
++                // is still being made.
++                let last_drawn = || {
++                    layout_context
++                        .image_resolver
++                        .svg_pictures
++                        .lock()
++                        .get(svg_id)
++                        .map(|picture| (picture.key, picture.drawn_beyond))
++                };
+                 let Some(vector_image) = vector_image else {
+-                    return vec![];
++                    return last_drawn()
++                        .map(|(image_key, drawn_beyond)| {
++                            Fragment::Image(Arc::new(ImageFragment {
++                                base,
++                                style: style.clone().into(),
++                                selected_style: self.selected_style.clone(),
++                                clip,
++                                drawn_beyond,
++                                image_key: Some(image_key),
++                                showing_broken_image_icon: false,
++                                url: None,
++                                load_time: None,
++                                natural_width: self.natural_size.width,
++                                natural_height: self.natural_size.height,
++                                selected: self.selected.clone(),
++                            }))
++                        })
++                        .into_iter()
++                        .collect();
+                 };
+ 
+                 if !has_viewbox {
+@@ -665,13 +794,47 @@
                          tag.node,
                          vector_image.svg_id,
                      )
@@ -15965,6 +16145,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                        );
 +                        image.id.map(|image_key| (image_key, drawn_beyond))
 +                    })
++                    .inspect(|(image_key, drawn_beyond)| {
++                        let mut pictures = layout_context.image_resolver.svg_pictures.lock();
++                        // (Ids of `<svg>` elements gone stay: a page that keeps making
++                        // new ones starts over now and then.)
++                        if pictures.len() > 4096 {
++                            pictures.clear();
++                        }
++                        pictures.insert(
++                            *svg_id,
++                            crate::context::ShownSvgPicture {
++                                url: source.clone(),
++                                key: *image_key,
++                                drawn_beyond: *drawn_beyond,
++                            },
++                        );
++                    })
++                    .or_else(last_drawn)
 +                    .map(|(image_key, drawn_beyond)| {
                          Fragment::Image(Arc::new(ImageFragment {
                              base,

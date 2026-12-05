@@ -679,8 +679,14 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   sheet anew after the first styling; a changed `<style>` in a shadow root never reached
   layout, so the widget was drawn without its style. Now a sheet coming into or leaving
   a shadow root restyles it. `site/shadowstyle1.html`; for a look at the widget itself,
-  `site/ts/turnstile1.html` over HTTP (Cloudflare's test keys). Not yet: CSS animations
-  of what is inside an inline `<svg>` (the widget's check mark) do not run.
+  `site/ts/turnstile1.html` over HTTP (Cloudflare's test keys).
+- CSS animations and transitions of what is inside an inline `<svg>` run (2026-12-05:
+  Turnstile's check mark never showed). They were cancelled after each layout, as the
+  elements of an `<svg>` have no boxes of their own. Each step makes a new picture of
+  the `<svg>`; the last one is drawn until the new one is done, and no newer one is
+  started before then, so a spinner turns without blank frames and one off the screen
+  costs little. `kwebt/svganim.py` (computed values and pixels), `kwebt/svgspin.py`
+  (screenshots of a spinner, and the processor time).
 - A link opened with a middle click or a Ctrl+click goes in a tab behind the current
   one, and with Shift as well in front, unless "tabs.switchToNewTabFromLink" says to
   switch to it, as with QtWebEngine (2026-12-04). Servo's request for a new web view
