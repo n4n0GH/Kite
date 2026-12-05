@@ -100,14 +100,19 @@ fn engine() -> &'static kweb::Engine {
             let kind = resource_type(request.destination, request.main_frame);
             matches!(app().adblock.check(request.url, request.referrer.unwrap_or(""), kind), kite_core::adblock::Verdict::Block)
         });
+        // (Each read on its own: the settings are behind a mutex, and a guard taken in
+        // the call below would be held to its end.)
+        let acid3_rules = a.shared.settings().get_bool("engine.kwebAcid3Rules");
+        let back_forward_pages = a.shared.settings().get_i64("engine.kwebBackForwardPages").clamp(0, 20) as usize;
         kweb::Engine::start(kweb::Config {
             profile_dir: Some(a.shared.profile.root.join("kweb")),
             user_agent: None,
             request_filter: Some(filter),
             clipboard: Some(Arc::new(DesktopClipboard)),
-            acid3_rules: a.shared.settings().get_bool("engine.kwebAcid3Rules"),
+            acid3_rules,
             schemes: vec![("moz-extension".to_owned(), Arc::new(extension_file))],
             enable: Vec::new(),
+            back_forward_pages: Some(back_forward_pages),
         })
     })
 }

@@ -574,6 +574,18 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   (also sounds a script made) and those in its tree. `kwebt/mediaclose.py` sends the
   sound to a file and closes such a tab, for a plain video and one through Media Source
   Extensions.
+- A closed tab's memory goes back to the system (2026-12-05). A page opened from
+  another page of the same site shares its script thread, and its window stayed until
+  the garbage collector next ran, which waits for script to allocate enough: an idle
+  opener never let that happen, and a closed page holding 300 MB of script data kept
+  about 440 MB. Five seconds after the last page on a thread exits (not a frame: ads
+  come and go), the thread now collects and has glibc give back the free memory of its
+  heap; a thread that ends with its last page does the same, or the memory the page
+  freed stayed in the process. Servo kept 20 pages back and forward per tab alive for
+  Back, each with all its memory; Kite keeps 3 ("engine.kwebBackForwardPages", Settings
+  → Browsing, read when Kite starts), and going further back loads the page again.
+  `kwebt/closemem.py`: a tab of the same site closed, one of another site closed, and
+  the page left with none kept, each back to within a few MB of before.
 - A link opened with a middle click or a Ctrl+click goes in a tab behind the current
   one, and with Shift as well in front, unless "tabs.switchToNewTabFromLink" says to
   switch to it, as with QtWebEngine (2026-12-04). Servo's request for a new web view

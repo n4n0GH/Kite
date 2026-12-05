@@ -82,6 +82,10 @@ pub struct Config {
     /// Engine features that are off unless asked for, by their names in Servo's
     /// preferences (such as "dom_indexeddb_enabled").
     pub enable: Vec<String>,
+    /// How many pages back (and forward) each view keeps alive, so that going back to
+    /// them is instant; the others are loaded again. Each such page keeps all its memory
+    /// (its script heap, document and layout). None: Servo's 20.
+    pub back_forward_pages: Option<usize>,
 }
 
 /// A rendered picture of a view: `width` × `height` pixels, four bytes each (red, green,

@@ -162,6 +162,10 @@ pub fn defaults() -> Map<String, Value> {
         // keeps such scripts in a world apart from the page, but not behind a wall as
         // QtWebEngine does (docs/kweb.md).
         "engine.kwebExtensions": true,
+        // How many pages back (and forward) a kweb tab keeps alive, for an instant Back;
+        // the others load again. Each keeps all of its memory (Servo's own default, 20,
+        // let one tab hold gigabytes). Read when the engine starts.
+        "engine.kwebBackForwardPages": 3,
         "downloads.saveAsFolder": "",
         "downloads.saveAsFormat": "complete",
         "downloads.notifications": true,       // "Download complete" (and Plasma's download jobs)

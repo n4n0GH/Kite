@@ -1005,6 +1005,13 @@ ManagerWindow {
             Check { text: "In kweb, follow the older rules that the Acid3 test checks"; key: "engine.kwebAcid3Rules"; visible: Browser.kwebAvailable() }
             Check { text: "In kweb, let extensions run their scripts in pages"; key: "engine.kwebExtensions"; visible: Browser.kwebAvailable() }
             Hint { text: "kweb keeps an extension's script apart from the page's own, but not as firmly as QtWebEngine does: a page built to do so could reach into it. Turn this off for extensions that handle secrets, such as password managers."; visible: Browser.kwebAvailable() }
+            RowLayout {
+                visible: Browser.kwebAvailable()
+                QQC2.Label { text: "In kweb, keep" }
+                QQC2.SpinBox { from: 0; to: 20; editable: true; value: w.get("engine.kwebBackForwardPages"); onValueModified: w.set("engine.kwebBackForwardPages", value) }
+                QQC2.Label { text: "pages per tab ready for Back" }
+            }
+            Hint { visible: Browser.kwebAvailable(); text: "Going back to one of these is instant; going further back loads the page again. Each kept page holds all of its memory, often a hundred MB or more. Applies when Kite is next started." }
             Hint { visible: Browser.kwebAvailable(); text: "Four things Acid3 tests have since been changed in the standards: which names a script may give an element or a doctype, which error a malformed name gives, and whether a page's root element counts as a first child. On: kweb scores 100 on Acid3. Off: kweb follows today's standards, as Chrome and Firefox do, and scores 96. Applies when Kite is next started." }
             Hint { visible: Browser.kwebAvailable(); text: "kweb is Kite's own engine, built on Servo. Many sites don't work in it yet, and extensions, content scripts, downloads, find and printing don't either. Applies to tabs opened from now on; a single tab is switched with “Switch this tab's engine” in the command palette or the “kweb” mark in the address bar. Private windows and container tabs always use QtWebEngine." }
             // (Its lists and rules are on the Content Blocking page, listed while this is on.)

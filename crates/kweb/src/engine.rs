@@ -114,6 +114,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             }
         }
     }
+    if let Some(pages) = config.back_forward_pages {
+        preferences.session_history_max_length = pages as i64;
+    }
     preferences.dom_intersection_observer_enabled = true;
     preferences.dom_adoptedstylesheet_enabled = true;
     preferences.dom_indexeddb_enabled = true;

@@ -29209,10 +29209,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::mime::{APPLICATION, CHARSET, MimeExt, TEXT, XML};
  use crate::navigation::{InProgressLoad, NavigationListener};
  use crate::realms::enter_auto_realm;
-@@ -410,6 +411,13 @@
-     /// also do this when animating. Renderer-based calls always take precedence.
+@@ -174,6 +175,20 @@
+ use crate::scripting::script_execution::{RethrowErrors, ScriptOptions};
+ use crate::tasks::task_queue::TaskQueue;
+ 
++/// (kweb) Gives the heap's free memory back to the system. glibc returns only the top of
++/// a heap it grew: the freed blocks of a closed page (hundreds of MB) stay in the process
++/// until trimmed.
++#[expect(unsafe_code)]
++fn release_freed_memory() {
++    #[cfg(all(target_os = "linux", target_env = "gnu"))]
++    {
++        unsafe extern "C" {
++            fn malloc_trim(pad: usize) -> std::ffi::c_int;
++        }
++        unsafe { malloc_trim(0) };
++    }
++}
++
+ thread_local!(static SCRIPT_THREAD_ROOT: Cell<Option<*const ScriptThread>> = const { Cell::new(None) });
+ 
+ fn with_optional_script_thread<R>(f: impl FnOnce(Option<&ScriptThread>) -> R) -> R {
+@@ -411,6 +426,21 @@
      #[no_trace]
      scheduled_update_the_rendering: RefCell<Option<TimerId>>,
+ 
++    /// (kweb) Set by a timer a moment after the last pipeline exit: the exited pages are to
++    /// be collected (`collect_exited_pages`).
++    collect_after_exit: Arc<AtomicBool>,
++
++    /// (kweb) That timer, restarted by each exit.
++    #[no_trace]
++    scheduled_collect_after_exit: Cell<Option<TimerId>>,
 +    /// (kweb) Long Tasks: the tasks longer than 50 ms since these were last reported, by
 +    /// the document they ran for, with when they began and how long they took.
 +    #[no_trace]
@@ -29220,19 +29248,98 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (kweb) Long Animation Frames: the frame under way.
 +    #[no_trace]
 +    long_frame: RefCell<LongFrame>,
- 
++
      /// Whether an animation tick or ScriptThread-triggered rendering update is pending. This might
      /// either be because the Servo renderer is managing animations and the [`ScriptThread`] has
-@@ -1003,6 +1011,8 @@
+     /// received a [`ScriptThreadMessage::TickAllAnimations`] message, because the [`ScriptThread`]
+@@ -500,39 +530,44 @@
+             .name(format!("Script#{script_thread_id}"))
+             .stack_size(8 * 1024 * 1024) // 8 MiB stack to be consistent with other browsers.
+             .spawn(move || {
+-                profile_traits::debug_event!(
+-                    "ScriptThread::spawned",
+-                    script_thread_id = script_thread_id.to_string()
+-                );
+-                thread_state::initialize(ThreadState::SCRIPT);
+-                PipelineNamespace::install(state.pipeline_namespace_id);
+-                ScriptEventLoopId::install(state.id);
+-                let memory_profiler_sender = state.memory_profiler_sender.clone();
+-                let reporter_name = format!("script-reporter-{script_thread_id:?}");
+-                let (script_thread, mut cx) = ScriptThread::new(
+-                    state,
+-                    layout_factory,
+-                    image_cache_factory,
+-                    background_hang_monitor_register,
+-                );
+-                SCRIPT_THREAD_ROOT.with(|root| {
+-                    root.set(Some(Rc::as_ptr(&script_thread)));
+-                });
+-                servo_base::threadboost::boost_thread(
+-                    ThreadPriority::Critical,
+-                    BoostAffinity::Boost,
+-                );
+-                let mut failsafe = ScriptMemoryFailsafe::new(&script_thread);
++                {
++                    profile_traits::debug_event!(
++                        "ScriptThread::spawned",
++                        script_thread_id = script_thread_id.to_string()
++                    );
++                    thread_state::initialize(ThreadState::SCRIPT);
++                    PipelineNamespace::install(state.pipeline_namespace_id);
++                    ScriptEventLoopId::install(state.id);
++                    let memory_profiler_sender = state.memory_profiler_sender.clone();
++                    let reporter_name = format!("script-reporter-{script_thread_id:?}");
++                    let (script_thread, mut cx) = ScriptThread::new(
++                        state,
++                        layout_factory,
++                        image_cache_factory,
++                        background_hang_monitor_register,
++                    );
++                    SCRIPT_THREAD_ROOT.with(|root| {
++                        root.set(Some(Rc::as_ptr(&script_thread)));
++                    });
++                    servo_base::threadboost::boost_thread(
++                        ThreadPriority::Critical,
++                        BoostAffinity::Boost,
++                    );
++                    let mut failsafe = ScriptMemoryFailsafe::new(&script_thread);
+ 
+-                memory_profiler_sender.run_with_memory_reporting(
+-                    || script_thread.start(&mut cx),
+-                    reporter_name,
+-                    ScriptEventLoopSender::MainThread(script_thread.senders.self_sender.clone()),
+-                    CommonScriptMsg::CollectReports,
+-                );
++                    memory_profiler_sender.run_with_memory_reporting(
++                        || script_thread.start(&mut cx),
++                        reporter_name,
++                        ScriptEventLoopSender::MainThread(script_thread.senders.self_sender.clone()),
++                        CommonScriptMsg::CollectReports,
++                    );
+ 
+-                // This must always be the very last operation performed before the thread completes
+-                failsafe.neuter();
++                    // This must always be the very last operation performed before the thread completes
++                    failsafe.neuter();
++                }
++                // (kweb) The thread's pages, script heap and layout are gone: give the
++                // memory back to the system.
++                release_freed_memory();
+             })
+             .expect("Thread spawning failed")
+     }
+@@ -1003,6 +1038,10 @@
                      gpu_id_hub,
                      layout_factory,
                      scheduled_update_the_rendering: Default::default(),
++                    collect_after_exit: Default::default(),
++                    scheduled_collect_after_exit: Default::default(),
 +                    pending_long_tasks: Default::default(),
 +                    long_frame: Default::default(),
                      needs_rendering_update: Arc::new(AtomicBool::new(false)),
                      #[cfg(feature = "devtools")]
                      debugger_global: debugger_global.as_traced(),
-@@ -1153,7 +1163,8 @@
+@@ -1153,7 +1192,8 @@
              // documents aren't currently correctly set to the visible state when navigating
  
              // doc's rendering is suppressed for view transitions; or
@@ -29242,7 +29349,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // doc's node navigable doesn't currently have a rendering opportunity.
              //
-@@ -1166,7 +1177,15 @@
+@@ -1166,7 +1206,15 @@
              // trigger new reasons for updating the rendering don't get lost.
              document.clear_rendering_update_reasons();
  
@@ -29259,7 +29366,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // `process_pending_input_events` handles the focusing steps as well as other events
              // from `Paint`.
  
-@@ -1242,8 +1261,8 @@
+@@ -1242,8 +1290,8 @@
              // > focus changed during ongoing navigation to false.
              document.focus_handler().perform_focus_fixup_rule(cx);
  
@@ -29270,7 +29377,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // > 19. For each doc of docs, run the update intersection observations steps for doc,
              // > passing in the relative high resolution time given now and
-@@ -1268,6 +1287,22 @@
+@@ -1268,6 +1316,22 @@
                  painters_generating_frames.insert(document.webview_id().into());
              }
  
@@ -29293,17 +29400,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // TODO: Process top layer removals according to
              // https://drafts.csswg.org/css-position-4/#process-top-layer-removals.
          }
-@@ -1451,6 +1486,9 @@
+@@ -1451,6 +1515,14 @@
          }
          debug!("Done processing messages");
  
 +        // (kweb) Long Tasks.
 +        self.report_long_tasks(cx);
 +
++        // (kweb) Collect the pages that exited a moment ago.
++        if self.collect_after_exit.swap(false, Ordering::Relaxed) {
++            self.collect_exited_pages(cx);
++        }
++
          for (_, doc) in self.documents.borrow().iter() {
              let window = doc.window();
              window
-@@ -1458,8 +1496,21 @@
+@@ -1458,8 +1530,21 @@
                  .perform_a_dom_garbage_collection_checkpoint();
          }
  
@@ -29327,7 +29439,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.maybe_fulfill_font_ready_promises(cx);
          self.maybe_resolve_pending_screenshot_readiness_requests(cx);
-@@ -1533,6 +1584,108 @@
+@@ -1533,6 +1618,108 @@
          result
      }
  
@@ -29436,7 +29548,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn categorize_msg(&self, msg: &MixedMessage) -> ScriptThreadEventCategory {
          match *msg {
              MixedMessage::FromConstellation(ref inner_msg) => match *inner_msg {
-@@ -1567,6 +1720,7 @@
+@@ -1567,6 +1754,7 @@
          self.background_hang_monitor
              .notify_activity(HangAnnotation::Script(category.into()));
          let start = Instant::now();
@@ -29444,7 +29556,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value = if self.profile_script_events {
              let profiler_chan = self.senders.time_profiler_sender.clone();
              match category {
-@@ -1720,6 +1874,22 @@
+@@ -1720,6 +1908,22 @@
              f()
          };
          let task_duration = start.elapsed();
@@ -29467,7 +29579,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          for (doc_id, doc) in self.documents.borrow().iter() {
              if let Some(pipeline_id) = pipeline_id &&
                  pipeline_id == doc_id &&
-@@ -2022,6 +2192,14 @@
+@@ -2022,6 +2226,14 @@
              return;
          };
  
@@ -29482,7 +29594,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.profile_event(
              ScriptThreadEventCategory::SetScrollState,
              Some(pipeline_id),
-@@ -2032,6 +2210,15 @@
+@@ -2032,6 +2244,15 @@
              },
          );
  
@@ -29498,7 +29610,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          window
              .Document()
              .event_handler()
-@@ -3269,6 +3456,9 @@
+@@ -3255,6 +3476,10 @@
+         // Abort the parser, if any,
+         // to prevent any further incoming networking messages from being handled.
+         let document = self.documents.borrow_mut().remove(pipeline_id);
++        // (kweb) A page (not a frame) goes: see `schedule_collect_after_exit`.
++        let page_exited = document
++            .as_ref()
++            .is_some_and(|document| document.window().is_top_level());
+         if let Some(document) = document {
+             // We should never have a pipeline that's still an incomplete load, but also has a Document.
+             debug_assert!(
+@@ -3269,6 +3494,9 @@
                  parser.abort(cx, AbortReason::PipelineExited);
              }
  
@@ -29508,7 +29631,49 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if !document.window_detached() {
                  debug!("{pipeline_id}: Shutting down layout");
                  document.window().layout_mut().exit_now();
-@@ -3638,6 +3828,14 @@
+@@ -3326,9 +3554,41 @@
+         // or that have been dropped on other threads.
+         LivePromiseReferences::expensive_prune_dropped_promises();
+ 
++        // (kweb) Nothing else would collect the page soon: the garbage collector runs when
++        // script allocates enough, and the pages left on this thread may be idle.
++        if page_exited {
++            self.schedule_collect_after_exit();
++        }
++
+         debug!("{pipeline_id}: Finished pipeline exit");
+     }
+ 
++    /// (kweb) Collect exited pages five seconds after the last exit: closing several tabs
++    /// at once costs one collection, and one that follows a page dropped from the
++    /// back-forward cache comes after the new page's load. Pages only: frames come and
++    /// go too often (ads), and what they leave is small and collected in time anyway.
++    fn schedule_collect_after_exit(&self) {
++        if let Some(timer_id) = self.scheduled_collect_after_exit.take() {
++            self.timer_scheduler.borrow_mut().cancel_timer(timer_id);
++        }
++        let collect = self.collect_after_exit.clone();
++        let timer_id = self.schedule_timer(TimerEventRequest {
++            callback: Box::new(move || collect.store(true, Ordering::Relaxed)),
++            duration: Duration::from_secs(5),
++        });
++        self.scheduled_collect_after_exit.set(Some(timer_id));
++    }
++
++    /// (kweb) A full garbage collection after pipelines exited, so that their windows go
++    /// (a closed tab opened from a page on this thread, or a page dropped from the
++    /// back-forward cache), then the freed memory is given back to the system.
++    #[expect(unsafe_code)]
++    fn collect_exited_pages(&self, cx: &mut JSContext) {
++        self.scheduled_collect_after_exit.set(None);
++        unsafe { JS_GC(cx, GCReason::API) };
++        release_freed_memory();
++    }
++
+     /// Handles a request to exit the script thread and shut down layout.
+     fn handle_exit_script_thread_msg(&self, cx: &mut JSContext) {
+         debug!("Exiting script thread.");
+@@ -3638,6 +3898,14 @@
              Some(final_url.clone()),
          );
  
@@ -29523,7 +29688,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +3854,12 @@
+@@ -3656,6 +3924,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -29536,7 +29701,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -4616,18 +4820,53 @@
+@@ -4616,18 +4890,53 @@
              return;
          };
  
@@ -29597,7 +29762,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
-@@ -4805,3 +5044,47 @@
+@@ -4805,3 +5114,47 @@
      // TODO
      Some(browsing_context)
  }
