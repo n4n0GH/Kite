@@ -104,6 +104,14 @@ fn engine() -> &'static kweb::Engine {
         // the call below would be held to its end.)
         let acid3_rules = a.shared.settings().get_bool("engine.kwebAcid3Rules");
         let back_forward_pages = a.shared.settings().get_i64("engine.kwebBackForwardPages").clamp(0, 20) as usize;
+        let painting = if a.shared.settings().get_bool("engine.kwebGpu") {
+            match *GPU_SHARE.lock().unwrap() {
+                Some(share) => kweb::Painting::GpuShared(share),
+                None => kweb::Painting::Gpu,
+            }
+        } else {
+            kweb::Painting::Software
+        };
         kweb::Engine::start(kweb::Config {
             profile_dir: Some(a.shared.profile.root.join("kweb")),
             user_agent: None,
@@ -113,8 +121,54 @@ fn engine() -> &'static kweb::Engine {
             schemes: vec![("moz-extension".to_owned(), Arc::new(extension_file))],
             enable: Vec::new(),
             back_forward_pages: Some(back_forward_pages),
+            painting,
         })
     })
+}
+
+/// Kite's EGL display and Qt's global share context, when Kite's windows draw with
+/// OpenGL on EGL: kweb then paints into textures that the window draws (`kweb::Painting`).
+static GPU_SHARE: Mutex<Option<kweb::QtShare>> = Mutex::new(None);
+
+/// (C++, at start, before any kweb view) See `GPU_SHARE`.
+#[no_mangle]
+pub extern "C" fn kweb_set_gpu_share(egl_display: *mut c_void, egl_context: *mut c_void) {
+    if egl_display.is_null() || egl_context.is_null() {
+        return;
+    }
+    *GPU_SHARE.lock().unwrap() = Some(kweb::QtShare { egl_display: egl_display as usize, egl_context: egl_context as usize });
+}
+
+/// A picture of a view as a texture of the window's OpenGL share group.
+#[repr(C)]
+pub struct KwebGpuFrame {
+    pub texture: u32,
+    pub width: u32,
+    pub height: u32,
+    /// A `GLsync` to wait for (`glWaitSync`) and delete before drawing the texture.
+    pub fence: *mut c_void,
+}
+
+/// Whether the view's pictures come as textures (`kweb_view_take_gpu_frame`) rather
+/// than as pixels (`kweb_view_frame`).
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_paints_shared(h: *mut KwebHandle) -> bool {
+    (*h).view.paints_shared()
+}
+
+/// (On the window's render thread, its context current) The newest picture into
+/// `frame`, if there's one not taken. `release_fence`: a `GLsync` made now, null when no
+/// texture of this view is drawn yet; the one drawn until now is given back with it.
+/// When false is returned, the fence was not taken and is the caller's to delete.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_take_gpu_frame(h: *mut KwebHandle, release_fence: *mut c_void, frame: *mut KwebGpuFrame) -> bool {
+    match (*h).view.take_gpu_frame(release_fence as usize) {
+        Some(taken) => {
+            *frame = KwebGpuFrame { texture: taken.texture, width: taken.width, height: taken.height, fence: taken.fence as *mut c_void };
+            true
+        },
+        None => false,
+    }
 }
 
 /// An extension's file for a page kweb shows: what a content script put into the page

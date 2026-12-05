@@ -156,6 +156,7 @@ protected:
     void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
     void itemChange(ItemChange change, const ItemChangeData &value) override;
     QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;
+    QSGNode *updateGpuNode(class QSGSimpleTextureNode *node);
     void mousePressEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
@@ -196,6 +197,11 @@ private:
     // The newest picture and whether the scene graph has it yet.
     QImage m_frame;
     bool m_frameNew = false;
+    // When kweb paints into textures of the window's own OpenGL share group: the size of
+    // the one drawn (none yet: empty).
+    bool m_gpu = false;
+    quint32 m_gpuTexture = 0;
+    QSize m_gpuSize;
     QHash<quint64, QJSValue> m_callbacks;
     // What of the wheel's notches the page has not been moved by yet (in its own
     // pixels), where the pointer was, and what hands it over bit by bit.

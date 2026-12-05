@@ -24,6 +24,9 @@
 #include <QQuickWindow>
 #include <QSGSimpleTextureNode>
 #include <QSGTexture>
+#include <QOpenGLContext>
+#include <QOpenGLExtraFunctions>
+#include <QSGRendererInterface>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -39,6 +42,10 @@ void kweb_view_refuse(quint64 token);
 void kweb_view_free(KwebHandle *view);
 KiteBuf kweb_view_events(KwebHandle *view);
 KiteBuf kweb_view_frame(KwebHandle *view, quint32 *width, quint32 *height);
+void kweb_set_gpu_share(void *eglDisplay, void *eglContext);
+bool kweb_view_paints_shared(KwebHandle *view);
+struct KwebGpuFrame { quint32 texture; quint32 width; quint32 height; void *fence; };
+bool kweb_view_take_gpu_frame(KwebHandle *view, void *releaseFence, KwebGpuFrame *frame);
 KiteBuf kweb_view_favicon(KwebHandle *view, quint32 *width, quint32 *height);
 void kweb_view_load(KwebHandle *view, const char *url);
 void kweb_view_do(KwebHandle *view, int what);
@@ -318,9 +325,25 @@ void KwebView::componentComplete()
     start();
 }
 
+// kweb paints into textures that the window draws, when the window draws with OpenGL on
+// EGL (Wayland): it is told Kite's EGL display and Qt's global share context (made since
+// Kite sets Qt::AA_ShareOpenGLContexts) before its engine starts, at the first view.
+static void shareGpuWithKweb()
+{
+    if (QQuickWindow::graphicsApi() != QSGRendererInterface::OpenGL) return;
+    if (!QGuiApplication::platformName().startsWith(QLatin1String("wayland"))) return;
+    QOpenGLContext *share = QOpenGLContext::globalShareContext();
+    if (!share) return;
+    auto *egl = share->nativeInterface<QNativeInterface::QEGLContext>();
+    if (!egl) return;
+    kweb_set_gpu_share(egl->display(), egl->nativeContext());
+}
+
 void KwebView::start()
 {
     if (m_view || !isComponentComplete() || !available()) return;
+    static const bool shared = (shareGpuWithKweb(), true);
+    Q_UNUSED(shared);
     // (Not before it has a size: the engine lays the page out for the view's width.)
     if (width() < 1 || height() < 1) return;
     if (m_adopt.isEmpty() && m_url.isEmpty()) return;
@@ -587,7 +610,12 @@ void KwebView::pump()
             if (m_loading) { m_loading = false; Q_EMIT loadingChanged(); }
         }
     }
-    if (frame) {
+    if (frame && (m_gpu || kweb_view_paints_shared(m_view))) {
+        // (The texture is taken on the render thread, in updatePaintNode.)
+        m_gpu = true;
+        m_frameNew = true;
+        update();
+    } else if (frame) {
         quint32 w = 0, h = 0;
         // (The page paints every pixel: what the alpha bytes hold doesn't matter.)
         const KiteBuf pixels = kweb_view_frame(m_view, &w, &h);
@@ -602,6 +630,7 @@ void KwebView::pump()
 
 QSGNode *KwebView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
 {
+    if (m_gpu) return updateGpuNode(static_cast<QSGSimpleTextureNode *>(old));
     auto *node = static_cast<QSGSimpleTextureNode *>(old);
     if (m_frame.isNull() || !window()) {
         delete node;
@@ -619,6 +648,51 @@ QSGNode *KwebView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     }
     const qreal s = scale();
     node->setRect(0, 0, m_frame.width() / s, m_frame.height() / s);
+    return node;
+}
+
+// The picture as a texture of the window's share group (kweb paints there itself): taken
+// when there's a new one, after the graphics card is done drawing it (its fence); the one
+// shown until now goes back to kweb with a fence of its own, made now, after the frames
+// that drew it. GL's rows go up, the scene graph's down: the texture is turned over.
+QSGNode *KwebView::updateGpuNode(QSGSimpleTextureNode *node)
+{
+    QOpenGLContext *context = QOpenGLContext::currentContext();
+    if (!window() || !m_view || !context) {
+        delete node;
+        return nullptr;
+    }
+    if (m_frameNew) {
+        m_frameNew = false;
+        QOpenGLExtraFunctions *gl = context->extraFunctions();
+        GLsync release = m_gpuTexture ? gl->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) : nullptr;
+        KwebGpuFrame frame{};
+        if (kweb_view_take_gpu_frame(m_view, release, &frame)) {
+            if (frame.fence) {
+                gl->glWaitSync(GLsync(frame.fence), 0, GL_TIMEOUT_IGNORED);
+                gl->glDeleteSync(GLsync(frame.fence));
+            }
+            m_gpuTexture = frame.texture;
+            m_gpuSize = QSize(int(frame.width), int(frame.height));
+            delete node;   // (made anew below, with the new texture)
+            node = nullptr;
+        } else if (release) {
+            gl->glDeleteSync(release);
+        }
+    }
+    if (!m_gpuTexture) {
+        delete node;
+        return nullptr;
+    }
+    if (!node) {
+        node = new QSGSimpleTextureNode;
+        node->setOwnsTexture(true);
+        node->setFiltering(QSGTexture::Linear);
+        node->setTextureCoordinatesTransform(QSGSimpleTextureNode::MirrorVertically);
+        node->setTexture(QNativeInterface::QSGOpenGLTexture::fromNative(m_gpuTexture, window(), m_gpuSize, QQuickWindow::TextureIsOpaque));
+    }
+    const qreal s = scale();
+    node->setRect(0, 0, m_gpuSize.width() / s, m_gpuSize.height() / s);
     return node;
 }
 

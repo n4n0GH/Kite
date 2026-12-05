@@ -23,6 +23,8 @@
 //! ```
 
 mod engine;
+mod gpu;
+pub use gpu::{QtShare, SharedFrame};
 mod userscripts;
 
 use std::collections::VecDeque;
@@ -86,6 +88,23 @@ pub struct Config {
     /// them is instant; the others are loaded again. Each such page keeps all its memory
     /// (its script heap, document and layout). None: Servo's 20.
     pub back_forward_pages: Option<usize>,
+    /// What pages are painted with (see `Painting`).
+    pub painting: Painting,
+}
+
+/// What pages are painted with.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Painting {
+    /// The CPU (Mesa's software renderer); each picture is read back. The same pixels
+    /// everywhere: the test tools use it.
+    #[default]
+    Software,
+    /// The graphics card; each picture is read back.
+    Gpu,
+    /// The graphics card, sharing textures with the window's OpenGL context: no copy.
+    /// A view's pictures are then taken with [`View::take_gpu_frame`], and
+    /// [`View::take_frame`] has none.
+    GpuShared(QtShare),
 }
 
 /// A rendered picture of a view: `width` × `height` pixels, four bytes each (red, green,
@@ -244,6 +263,8 @@ pub(crate) struct Shared {
     pub frame: Mutex<Option<Frame>>,
     pub favicon: Mutex<Option<Frame>>,
     pub notify: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// The exchange of pictures with the window, when painting shared (`gpu.rs`).
+    pub gpu: Mutex<Option<Arc<gpu::Handoff>>>,
 }
 
 impl Shared {
@@ -253,6 +274,7 @@ impl Shared {
             frame: Mutex::new(None),
             favicon: Mutex::new(None),
             notify: Mutex::new(None),
+            gpu: Mutex::new(None),
         })
     }
 
@@ -504,6 +526,23 @@ impl View {
     /// The newest picture, if there is one that was not taken yet.
     pub fn take_frame(&self) -> Option<Frame> {
         self.shared.frame.lock().unwrap().take()
+    }
+
+    /// Whether this view's pictures are textures shared with the window
+    /// ([`Painting::GpuShared`]), taken with [`View::take_gpu_frame`].
+    pub fn paints_shared(&self) -> bool {
+        self.shared.gpu.lock().unwrap().is_some()
+    }
+
+    /// (On the window's render thread, its OpenGL context current) The newest picture,
+    /// after [`Event::Frame`], when painting shared. `release_fence` is a `GLsync` made
+    /// now on that context (0 if it draws no picture of this view yet): the picture
+    /// drawn until now is given back to be drawn into once that fence is signalled.
+    /// The returned picture's fence is to be waited for (`glWaitSync`) and deleted before
+    /// its texture is drawn; its rows go up, as GL's do.
+    pub fn take_gpu_frame(&self, release_fence: usize) -> Option<SharedFrame> {
+        let handoff = self.shared.gpu.lock().unwrap().clone()?;
+        handoff.take(release_fence)
     }
 
     /// The page's icon, after [`Event::Favicon`].

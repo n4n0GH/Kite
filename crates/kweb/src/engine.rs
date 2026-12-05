@@ -22,8 +22,7 @@ use url::Url;
 
 use crate::{
     Button, Clipboard, Cmd, Config, Edit, Event, Frame, Load, MenuAction, MenuRequest, Request,
-    SelectRequest, SelectRow, Shared, View, ViewCmd,
-};
+    SelectRequest, SelectRow, Shared, View, ViewCmd, Painting};
 
 /// The menus and lists a page waits for an answer to, by the number kweb gave them.
 type Controls = Rc<RefCell<HashMap<u64, EmbedderControl>>>;
@@ -54,7 +53,7 @@ impl EventLoopWaker for Waker {
 /// What the engine keeps of one view.
 struct Page {
     webview: WebView,
-    context: Rc<SoftwareRenderingContext>,
+    context: Rc<dyn RenderingContext>,
     shared: Arc<Shared>,
     controls: Controls,
 }
@@ -343,12 +342,13 @@ impl Core {
         url: &str,
         dark: Option<bool>,
     ) {
-        let Some(context) = new_context(width, height) else {
+        let Some((context, handoff)) = new_context(width, height, self.config.painting) else {
             shared.push(Event::Crashed("kweb could not make a surface to paint on".into()));
             return;
         };
+        *shared.gpu.lock().unwrap() = handoff.clone();
         let controls = Controls::default();
-        let delegate = Rc::new(Delegate { core: self.clone(), shared: shared.clone(), context: context.clone(), wanted: Cell::new(true), controls: controls.clone() });
+        let delegate = Rc::new(Delegate { core: self.clone(), shared: shared.clone(), context: context.clone(), handoff, wanted: Cell::new(true), controls: controls.clone() });
         let mut builder = WebViewBuilder::new(servo, context.clone())
             .hidpi_scale_factor(Scale::new(scale))
             .delegate(delegate)
@@ -367,11 +367,46 @@ impl Core {
     }
 }
 
-fn new_context(width: u32, height: u32) -> Option<Rc<SoftwareRenderingContext>> {
-    match SoftwareRenderingContext::new(PhysicalSize::new(width.max(1), height.max(1))) {
+/// A view's rendering context, as `painting` asks if it can be had: on the graphics card
+/// sharing textures with the window, on the graphics card alone, or on the CPU. A way
+/// that failed once is not tried again (each view would wait for it to fail).
+fn new_context(width: u32, height: u32, painting: Painting) -> Option<(Rc<dyn RenderingContext>, Option<Arc<crate::gpu::Handoff>>)> {
+    thread_local! {
+        static FAILED_SHARED: Cell<bool> = const { Cell::new(false) };
+        static FAILED_GPU: Cell<bool> = const { Cell::new(false) };
+    }
+    let size = PhysicalSize::new(width.max(1), height.max(1));
+    if let Painting::GpuShared(share) = painting {
+        if !FAILED_SHARED.get() {
+            match crate::gpu::GpuContext::new(size, Some(share)) {
+                Ok(context) => {
+                    let _ = context.make_current();
+                    let handoff = context.handoff();
+                    return Some((Rc::new(context), handoff));
+                },
+                Err(error) => {
+                    log::warn!("kweb: no painting shared with the window ({error:?}); painting on the graphics card alone");
+                    FAILED_SHARED.set(true);
+                },
+            }
+        }
+    }
+    if matches!(painting, Painting::Gpu | Painting::GpuShared(_)) && !FAILED_GPU.get() {
+        match crate::gpu::GpuContext::new(size, None) {
+            Ok(context) => {
+                let _ = context.make_current();
+                return Some((Rc::new(context), None));
+            },
+            Err(error) => {
+                log::warn!("kweb: no painting on the graphics card ({error:?}); painting in software");
+                FAILED_GPU.set(true);
+            },
+        }
+    }
+    match SoftwareRenderingContext::new(size) {
         Ok(context) => {
             let _ = context.make_current();
-            Some(Rc::new(context))
+            Some((Rc::new(context), None))
         },
         Err(error) => {
             log::error!("kweb: no rendering context: {error:?}");
@@ -380,7 +415,7 @@ fn new_context(width: u32, height: u32) -> Option<Rc<SoftwareRenderingContext>> 
     }
 }
 
-fn view_command(webview: &WebView, context: &Rc<SoftwareRenderingContext>, shared: &Arc<Shared>, controls: &Controls, cmd: ViewCmd) {
+fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &Arc<Shared>, controls: &Controls, cmd: ViewCmd) {
     let at = |x: f32, y: f32| DevicePoint::new(x, y).into();
     match cmd {
         ViewCmd::Load(url) => match Url::parse(&url) {
@@ -568,7 +603,9 @@ fn json(value: &JSValue) -> String {
 struct Delegate {
     core: Rc<Core>,
     shared: Arc<Shared>,
-    context: Rc<SoftwareRenderingContext>,
+    context: Rc<dyn RenderingContext>,
+    /// When painting shared with the window: the picture goes there as a texture.
+    handoff: Option<Arc<crate::gpu::Handoff>>,
     /// False once the page asked to be closed.
     wanted: Cell<bool>,
     controls: Controls,
@@ -578,6 +615,11 @@ impl WebViewDelegate for Delegate {
     fn notify_new_frame_ready(&self, webview: WebView) {
         let _ = self.context.make_current();
         webview.paint();
+        if self.handoff.is_some() {
+            self.context.present();
+            self.shared.push(Event::Frame);
+            return;
+        }
         let size = self.context.size2d().to_i32();
         let Some(image) = self.context.read_to_image(DeviceIntRect::from_origin_and_size(Point2D::origin(), size)) else {
             return;
@@ -665,10 +707,11 @@ impl WebViewDelegate for Delegate {
 
     fn request_create_new(&self, parent: WebView, request: CreateNewWebViewRequest) {
         let size = parent.rendering_context().size();
-        let Some(context) = new_context(size.width, size.height) else { return };
+        let Some((context, handoff)) = new_context(size.width, size.height, self.core.config.painting) else { return };
         let shared = Shared::new();
+        *shared.gpu.lock().unwrap() = handoff.clone();
         let controls = Controls::default();
-        let delegate = Rc::new(Delegate { core: self.core.clone(), shared: shared.clone(), context: context.clone(), wanted: Cell::new(true), controls: controls.clone() });
+        let delegate = Rc::new(Delegate { core: self.core.clone(), shared: shared.clone(), context: context.clone(), handoff, wanted: Cell::new(true), controls: controls.clone() });
         let webview = request
             .builder(context.clone())
             .hidpi_scale_factor(parent.hidpi_scale_factor())

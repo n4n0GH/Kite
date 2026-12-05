@@ -29,6 +29,8 @@ fn main() {
     // (KWEB_ACID3_RULES=1: with the older rules Acid3 tests, see `Config::acid3_rules`.)
     let engine = kweb::Engine::start(kweb::Config {
         acid3_rules: std::env::var_os("KWEB_ACID3_RULES").is_some(),
+        // (KWEB_GPU=1: painted on the graphics card, read back; else in software.)
+        painting: if std::env::var_os("KWEB_GPU").is_some() { kweb::Painting::Gpu } else { kweb::Painting::Software },
         // (KWEB_UA: another user agent.)
         user_agent: std::env::var("KWEB_UA").ok(),
         ..Default::default()

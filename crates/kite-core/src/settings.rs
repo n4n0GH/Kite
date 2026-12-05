@@ -166,6 +166,10 @@ pub fn defaults() -> Map<String, Value> {
         // the others load again. Each keeps all of its memory (Servo's own default, 20,
         // let one tab hold gigabytes). Read when the engine starts.
         "engine.kwebBackForwardPages": 3,
+        // kweb paints on the graphics card (and, where Kite's window draws with OpenGL on
+        // EGL, hands it the pictures without a copy); off: on the CPU, as at first. Read
+        // when the engine starts.
+        "engine.kwebGpu": true,
         "downloads.saveAsFolder": "",
         "downloads.saveAsFormat": "complete",
         "downloads.notifications": true,       // "Download complete" (and Plasma's download jobs)

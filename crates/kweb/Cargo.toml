@@ -31,6 +31,11 @@ servo-net-traits = "0.8.0"
 # (For what the network says of a request, for developer tools: its `kweb_observer`.)
 servo-net = "0.8.0"
 http = "1"
+# (For painting on the graphics card: a rendering context of kweb's own, `gpu.rs`. The
+# versions are Servo's, so that the types are the ones its interface takes.)
+surfman = { version = "0.14", features = ["sm-x11"] }
+gleam = "0.15"
+glow = "0.17"
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

@@ -700,6 +700,24 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   up to 49 ms before, 35 frames 16 ms apart after. Still costly: each frame is painted on
   the CPU and copied to the window (stage 3 below), and a video out of sight is still
   decoded. `kwebt/idleframes.py`; `shot` prints each frame's time with `KWEB_FRAMES`.
+- kweb paints on the graphics card, and on Wayland hands Kite's window the pictures
+  without a copy (2026-12-05). `crates/kweb/src/gpu.rs` is a rendering context of kweb's
+  own: WebRender draws into framebuffers of its own, a texture each, taken in turn.
+  Where Kite's window draws with OpenGL on EGL (Wayland), the context is made on Kite's
+  EGL display and shares its objects with Qt's global share context (Kite sets
+  `Qt::AA_ShareOpenGLContexts` for QtWebEngine already): the view draws the texture
+  itself (`KwebView::updateGpuNode`), after the engine's fence, and gives the one before
+  back with a fence of its own. Elsewhere (X11, a failure to share) the context is on a
+  display of its own and each picture is read back as before; where no graphics card
+  can be had (it would be llvmpipe), kweb paints in software. Preferences: "In kweb,
+  paint pages with the graphics card" (`engine.kwebGpu`, on). A spinner at 2560×1440
+  took 16 % of a processor this way against 25 % with the copy (debug build). The test
+  tools paint in software unless `KWEB_GPU=1` (`shot`).
+  Found on the way: surfman, under Servo's software context, sets
+  `LIBGL_ALWAYS_SOFTWARE` for the whole process (the GPU context puts it back as it was).
+  By its code, on Wayland the first view's software context drew on the graphics card
+  after all (its display was set up before the variable was set), and later views on
+  the CPU; measured: one view in the Wayland harness painted as fast either way.
 - A link opened with a middle click or a Ctrl+click goes in a tab behind the current
   one, and with Shift as well in front, unless "tabs.switchToNewTabFromLink" says to
   switch to it, as with QtWebEngine (2026-12-04). Servo's request for a new web view
@@ -805,7 +823,7 @@ walk through `WebTab.qml`):
 | Unloading tabs, picture-in-picture, tabs moving between windows | Not done. |
 | Proxy settings, DNS over HTTPS, User-Agent and language settings | Not passed on. Servo has HTTP proxies only. |
 | Passwords, form fill, wake lock, MIDI, the element picker | They talk to Kite through QtWebEngine's web channel, which a kweb page doesn't have. See below. |
-| GPU painting | kweb paints on the CPU and copies each picture to the window. |
+| GPU painting | Done on Wayland (textures shared with the window); on X11 the graphics card paints and each picture is copied to the window. |
 | A sandbox | Servo's is unmaintained. Pages run inside Kite's own process. |
 
 ### Script worlds: extensions, plugins and Kite's own page scripts
@@ -1333,7 +1351,7 @@ KWEB_ACID3_RULES=1 cargo run -p kweb --example shot -- http://acid3.acidtests.or
    sign-in and permission prompts, file pickers, input methods, proxy and language
    settings, an engine per profile for private windows. All of it is kweb's and Kite's own work on top of what
    Servo already reports.
-3. **Painting on the GPU:** a rendering context of kweb's own that shares a texture
+3. **Painting on the GPU (done on Wayland, 2026-12-05):** a rendering context of kweb's own that shares a texture
    with Qt's scene graph, instead of the copy.
 4. **Kite's addresses and requests:** `kite:` and `moz-extension:` through Servo's
    protocol registry; redirects and header changes; extensions' say on requests.
