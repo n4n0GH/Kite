@@ -24122,7 +24122,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document_fragment = self.owner_document().CreateDocumentFragment(cx);
          let cloned_node = Node::clone(
              cx,
-@@ -91,35 +146,898 @@
+@@ -91,33 +146,1015 @@
          {
              error!("Unable to clone SVG tree");
              *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
@@ -24344,6 +24344,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            "display",
 +        ];
 +
++        let mut to_measure: Vec<usize> = vec![];
 +        for (index, ((original, copy), style)) in
 +            originals.iter().zip(copies.iter()).zip(styles.iter()).enumerate()
 +        {
@@ -24587,7 +24588,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    kept.push_str(value);
 +                    kept.push(';');
 +                }
-             }
++            }
 +            drop(parent);
 +            declared[index] = Some(text);
 +            let text = kept;
@@ -24634,10 +24635,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +            // A transform that CSS gives something in the picture, as the attribute
 +            // the renderer reads. (The `<svg>` itself is turned as a box of the page.)
-+            if !is_root &&
-+                let Some(transform) = Self::transform_for_the_renderer(drawing, original, style)
-+            {
-+                copy.set_string_attribute(cx, &local_name!("transform"), DOMString::from(transform));
++            if !is_root {
++                match Self::transform_for_the_renderer(drawing, original, style, None) {
++                    Some(transform) => copy.set_string_attribute(
++                        cx,
++                        &local_name!("transform"),
++                        DOMString::from(transform),
++                    ),
++                    // (kweb) Its box is to be measured first: see below.
++                    None if Self::wants_a_measured_box(original, style) => {
++                        to_measure.push(index)
++                    },
++                    None => {},
++                }
 +            }
 +
 +            // After what the markup has, so that this is what counts.
@@ -24657,9 +24667,113 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                &LocalName::from(STYLE_FOR_THE_RENDERER),
 +                DOMString::from(whole),
 +            );
-         }
-     }
- 
++        }
++
++        if !to_measure.is_empty() {
++            Self::write_measured_transforms(cx, drawing, originals, copies, styles, &to_measure);
++        }
++    }
++
++    /// (kweb) Whether an element's CSS transform is about its own box (`transform-box:
++    /// fill-box`, `content-box`) and that box cannot be read off its attributes: a
++    /// `<g>`, a `<path>`, a `<polygon>`, a `<use>` (`transform_for_the_renderer`).
++    fn wants_a_measured_box(element: &Element, style: &style::properties::ComputedValues) -> bool {
++        use style::values::computed::TransformBox;
++        use style::values::generics::transform::{GenericRotate, GenericScale, GenericTranslate};
++        let box_style = style.get_box();
++        let transformed = !box_style.transform.0.is_empty() ||
++            !matches!(style.get_rotate(), GenericRotate::None) ||
++            !matches!(style.get_scale(), GenericScale::None) ||
++            !matches!(style.get_translate(), GenericTranslate::None);
++        transformed &&
++            matches!(box_style.transform_box, TransformBox::FillBox | TransformBox::ContentBox) &&
++            !matches!(&**element.local_name(), "circle" | "ellipse" | "rect" | "line" | "text" | "tspan")
++    }
++
++    /// (kweb) The transforms of the elements at `indices` whose box is to be measured
++    /// (`wants_a_measured_box`), written into the copy: the copy as it is is read by
++    /// the SVG renderer once, which gives each element's box in its own coordinates.
++    /// (A `<g>` turned about its own centre, a spinner, was not turned at all.) An
++    /// element without an id is given one for the lookup, and has it taken off again.
++    /// Text is not measured: the renderer would want the page's fonts.
++    fn write_measured_transforms(
++        cx: &mut JSContext,
++        drawing: &Element,
++        originals: &[DomRoot<Node>],
++        copies: &[DomRoot<Node>],
++        styles: &[Option<ServoArc<style::properties::ComputedValues>>],
++        indices: &[usize],
++    ) {
++        let Some(root) = copies.first() else {
++            return;
++        };
++        let mut ids: Vec<Option<String>> = vec![];
++        let mut given: Vec<usize> = vec![];
++        for &index in indices {
++            let Some(copy) = copies[index].downcast::<Element>() else {
++                ids.push(None);
++                continue;
++            };
++            let id = String::from(copy.get_string_attribute(&local_name!("id")));
++            if id.is_empty() {
++                let id = format!("kweb-measured-{index}");
++                copy.set_attribute(cx, &local_name!("id"), AttrValue::from_atomic(id.clone()));
++                given.push(index);
++                ids.push(Some(id));
++            } else {
++                ids.push(Some(id));
++            }
++        }
++
++        let tree = root
++            .xml_serialize(TraversalScope::IncludeNode)
++            .ok()
++            .and_then(|xml| {
++                let mut xml = String::from(xml).replace(
++                    concat!(" ", "kweb-style-for-the-renderer", "=\""),
++                    " style=\"",
++                );
++                // (Without the `<style>`s, whose rules are in the styles written: the
++                // renderer's CSS misreads nested ones, `display: none` among them.)
++                while let Some(start) = xml.find("<style") {
++                    let Some(end) = xml[start..].find("</style>") else {
++                        break;
++                    };
++                    xml.replace_range(start..start + end + "</style>".len(), "");
++                }
++                resvg::usvg::Tree::from_str(&xml, &resvg::usvg::Options::default()).ok()
++            });
++
++        for (&index, id) in indices.iter().zip(ids) {
++            let measured = tree
++                .as_ref()
++                .zip(id.as_deref())
++                .and_then(|(tree, id)| tree.node_by_id(id))
++                .map(|node| {
++                    let rect = node.bounding_box();
++                    [rect.x(), rect.y(), rect.width(), rect.height()]
++                });
++            let (Some(measured), Some(original), Some(copy), Some(style)) = (
++                measured,
++                originals[index].downcast::<Element>(),
++                copies[index].downcast::<Element>(),
++                styles[index].as_ref(),
++            ) else {
++                continue;
++            };
++            if let Some(transform) =
++                Self::transform_for_the_renderer(drawing, original, style, Some(measured))
++            {
++                copy.set_string_attribute(cx, &local_name!("transform"), DOMString::from(transform));
++            }
++        }
++        for index in given {
++            if let Some(copy) = copies[index].downcast::<Element>() {
++                copy.remove_attribute(cx, &ns!(), &local_name!("id"));
++            }
++        }
++    }
++
 +    /// (kweb) The pictures that `<image>` elements in the drawing show, written into
 +    /// the copy as `data:` URLs.
 +    ///
@@ -24798,12 +24912,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// The origin and percentages are of the box `transform-box` names: the view box
 +    /// of this `<svg>` (`view-box`, the initial value, and `border-box`, `stroke-box`),
 +    /// or the shape's own box (`fill-box`, `content-box`), which is known here for
-+    /// `<circle>`, `<ellipse>`, `<rect>` and `<line>` with plain numbers; for another
-+    /// element with `fill-box` nothing is written.
++    /// `<circle>`, `<ellipse>`, `<rect>` and `<line>` with plain numbers, and for
++    /// another element when it was measured (`measured_box`); else nothing is written.
 +    fn transform_for_the_renderer(
 +        svg: &Element,
 +        element: &Element,
 +        style: &style::properties::ComputedValues,
++        measured_box: Option<[f32; 4]>,
 +    ) -> Option<String> {
 +        use app_units::Au;
 +        use euclid::default::{Point2D, Rect, Size2D};
@@ -24863,7 +24978,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    let (x2, y2) = (number(element, local_name!("x2")), number(element, local_name!("y2")));
 +                    (x1.min(x2), y1.min(y2), (x1 - x2).abs(), (y1 - y2).abs())
 +                },
-+                _ => return None,
++                // (kweb) Measured by the renderer (`write_measured_transforms`).
++                _ => match measured_box {
++                    Some([x, y, width, height]) => (x, y, width, height),
++                    None => return None,
++                },
 +            },
 +            _ => {
 +                match svg
@@ -24936,7 +25055,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            if !href.is_empty() && !href.str().starts_with('#') {
 +                self.embed_external_use(cx, element, root_node, &href.str(), index);
 +                continue;
-+            }
+             }
 +            self.process_single_use_element(cx, element, root_node)
 +        }
 +    }
@@ -25011,7 +25130,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                &local_name!("id"),
 +                AttrValue::from_atomic(id.clone()),
 +            );
-+        }
+         }
 +        let defs = Element::create(
 +            cx,
 +            QualName::new(None, ns!(svg), local_name!("defs")),
@@ -25028,12 +25147,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +        use_element.remove_attribute(cx, &ns!(xlink), &local_name!("href"));
 +        use_element.set_string_attribute(cx, &local_name!("href"), DOMString::from(format!("#{id}")));
-+    }
-+
+     }
+ 
      fn process_single_use_element(
-         &self,
-         cx: &mut JSContext,
-@@ -182,6 +1100,240 @@
+@@ -182,6 +1219,240 @@
      }
  }
  
@@ -25274,7 +25391,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl<'dom> LayoutDom<'dom, SVGSVGElement> {
      pub(crate) fn data(self) -> SVGElementData<'dom> {
          let svg_id = self.unsafe_get().uuid;
-@@ -203,6 +1355,15 @@
+@@ -203,6 +1474,15 @@
      }
  }
  
@@ -25290,7 +25407,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl VirtualMethods for SVGSVGElement {
      fn super_type(&self) -> Option<&dyn VirtualMethods> {
          Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
-@@ -279,3 +1440,135 @@
+@@ -279,3 +1559,135 @@
          self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
      }
  }

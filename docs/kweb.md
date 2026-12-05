@@ -687,6 +687,11 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   started before then, so a spinner turns without blank frames and one off the screen
   costs little. `kwebt/svganim.py` (computed values and pixels), `kwebt/svgspin.py`
   (screenshots of a spinner, and the processor time).
+- A `<g>`, `<path>`, `<polygon>` or `<use>` in an inline `<svg>` turns about its own box
+  (`transform-box: fill-box`) (2026-12-05: such a transform was not drawn at all, only
+  those of circles, ellipses, rects and lines, whose box is in their attributes). The
+  copy is measured by the SVG renderer once for them. Text is not measured yet.
+  `kwebt/svgbox.py`; `kwebt/svgspin.py` turns a `<g>`.
 - A link opened with a middle click or a Ctrl+click goes in a tab behind the current
   one, and with Shift as well in front, unless "tabs.switchToNewTabFromLink" says to
   switch to it, as with QtWebEngine (2026-12-04). Servo's request for a new web view
