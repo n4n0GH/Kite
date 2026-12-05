@@ -139,7 +139,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Update an existing image registration.
      UpdateImage(
          ImageKey,
-@@ -735,6 +759,13 @@
+@@ -723,6 +747,9 @@
+     /// Update an [`ImageDescriptor`] for an existing image. This is used primarily
+     /// to modify the data offset for image animations.
+     UpdateImageForAnimation(ImageKey, ImageDescriptor),
++    /// (kweb) Register a picture again that was taken out while nothing drew it
++    /// (`pixels::discard`), and draw a frame: a display list draws it now.
++    PutBackImage(ImageKey, ImageDescriptor, SerializableImageData),
+ }
+ 
+ impl Debug for ImageUpdate {
+@@ -735,6 +762,13 @@
                  .field(is_animated_image)
                  .finish(),
              Self::DeleteImage(image_key) => f.debug_tuple("DeleteImage").field(image_key).finish(),
@@ -153,6 +163,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              Self::UpdateImage(image_key, image_desc, _, epoch) => f
                  .debug_tuple("UpdateImage")
                  .field(image_key)
+@@ -746,6 +780,11 @@
+                 .field(image_key)
+                 .field(image_desc)
+                 .finish(),
++            Self::PutBackImage(image_key, image_desc, _) => f
++                .debug_tuple("PutBackImage")
++                .field(image_key)
++                .field(image_desc)
++                .finish(),
+         }
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint-api/tests/compositor.rs b/servo-paint-api/tests/compositor.rs
 --- a/servo-paint-api/tests/compositor.rs
 +++ b/servo-paint-api/tests/compositor.rs

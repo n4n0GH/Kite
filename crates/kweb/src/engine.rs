@@ -114,6 +114,10 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             }
         }
     }
+    // The responses kept in memory, by count (Servo's 5000 held a long session's
+    // pictures and scripts in memory however large); those that go out of it are kept
+    // in the cache on disk.
+    preferences.network_http_cache_size = 512;
     if let Some(pages) = config.back_forward_pages {
         preferences.session_history_max_length = pages as i64;
     }

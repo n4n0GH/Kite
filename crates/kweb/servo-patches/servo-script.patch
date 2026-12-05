@@ -10167,7 +10167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    ));
 +                }
 +            }
-+        }
+         }
 +
 +        let is_object_of = |object: &ScriptAnimation, node: OpaqueNode, source: &CssSource| {
 +            object.css_source().is_some_and(|(target, other)| {
@@ -10334,7 +10334,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    ));
 +                }
 +            }
-         }
++        }
 +        found
 +    }
 +
@@ -10375,7 +10375,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn animating_images(&self) -> Arc<RwLock<AnimatingImages>> {
-@@ -407,6 +739,14 @@
+@@ -141,11 +473,29 @@
+         true
+     }
+ 
++    /// (kweb) A frame at 60 Hz, in seconds.
++    const ONE_FRAME: f64 = 1. / 60.;
++
+     pub(crate) fn update_for_new_timeline_value(&self, window: &Window, now: f64) {
+         let pipeline_id = window.pipeline_id();
+         let mut sets = self.sets.sets.write();
+ 
+         for (key, set) in sets.iter_mut() {
++            // (kweb) Transitions and animations made since the last frame start a frame
++            // before this one (see `Transition::pending_since`): a frame that took long to
++            // make no longer swallows them, and this frame already moves them on (one that
++            // changed nothing would draw nothing, and then the painter, which ticks after
++            // drawing, would stop ticking until the script thread's own timer).
++            for transition in set.transitions.iter_mut() {
++                if let Some(since) = transition.pending_since.take() {
++                    transition.start_time += (now - since - Self::ONE_FRAME).max(0.);
++                }
++            }
++            for animation in set.animations.iter_mut() {
++                if let Some(since) = animation.pending_since.take() {
++                    animation.started_at += (now - since - Self::ONE_FRAME).max(0.);
++                }
++            }
+             self.start_pending_animations(key, set, now, pipeline_id);
+ 
+             // When necessary, iterate our running animations to the next iteration.
+@@ -407,6 +757,14 @@
          for animation in set.animations.iter_mut() {
              if animation.state == AnimationState::Running && animation.has_ended(now) {
                  animation.state = AnimationState::Finished;
@@ -10390,7 +10420,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_animation_event(
                      key,
                      animation,
-@@ -420,6 +760,15 @@
+@@ -420,6 +778,15 @@
          for transition in set.transitions.iter_mut() {
              if transition.state == AnimationState::Running && transition.has_ended(now) {
                  transition.state = AnimationState::Finished;
@@ -10406,7 +10436,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_transition_event(
                      key,
                      transition,
-@@ -443,6 +792,15 @@
+@@ -443,6 +810,15 @@
      ) {
          for transition in &set.transitions {
              if transition.state == AnimationState::Canceled {
@@ -10422,7 +10452,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_transition_event(
                      key,
                      transition,
-@@ -454,7 +812,16 @@
+@@ -454,7 +830,16 @@
          }
  
          for animation in &set.animations {
@@ -10440,7 +10470,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_animation_event(
                      key,
                      animation,
-@@ -571,6 +938,10 @@
+@@ -571,6 +956,10 @@
          now: f64,
          pipeline_id: PipelineId,
      ) {
@@ -10451,7 +10481,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let iteration_index = match animation.iteration_state {
              KeyframesIterationState::Finite(current, _) |
              KeyframesIterationState::Infinite(current) => current,
-@@ -620,6 +991,9 @@
+@@ -620,6 +1009,9 @@
          //
          // Take all of the events here, in case sending one of these events
          // triggers adding new events by forcing a layout.
@@ -13666,6 +13696,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        layout.set_highlights(segments)
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/document_metadata/htmllinkelement.rs b/servo-script/dom/html/document_metadata/htmllinkelement.rs
+--- a/servo-script/dom/html/document_metadata/htmllinkelement.rs
++++ b/servo-script/dom/html/document_metadata/htmllinkelement.rs
+@@ -894,7 +894,7 @@
+                 frame.width,
+                 frame.height,
+                 std::sync::Arc::new(GenericSharedMemory::from_arc_vec(
+-                    raster_image.bytes.clone(),
++                    raster_image.bytes.get(),
+                 )),
+                 raster_image.frames[0].byte_range.clone(),
+                 format,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/document_structure/htmlbodyelement.rs b/servo-script/dom/html/document_structure/htmlbodyelement.rs
 --- a/servo-script/dom/html/document_structure/htmlbodyelement.rs
 +++ b/servo-script/dom/html/document_structure/htmlbodyelement.rs

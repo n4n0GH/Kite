@@ -337,7 +337,84 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  impl std::fmt::Debug for VectorImageData {
-@@ -1130,10 +1313,31 @@
+@@ -671,6 +854,57 @@
+         }
+     }
+ 
++    /// (kweb) Lets `pixels::discard` let go of a picture's pixels while nothing draws it:
++    /// it is taken out of WebRender then, and decoded again and put back when a display
++    /// list draws it again.
++    fn register_discardable(&self, image: &Arc<RasterImage>) {
++        let Some(key) = image.id else {
++            return;
++        };
++        // (The hooks are called from any thread: the paint API, which is not `Sync`,
++        // behind a lock.)
++        let take_out: pixels::discard::Hook = {
++            let paint_api = std::sync::Mutex::new(self.paint_api.clone());
++            let webview_id = self.webview_id;
++            Arc::new(move || {
++                paint_api
++                    .lock()
++                    .unwrap_or_else(|e| e.into_inner())
++                    .update_images(webview_id.into(), [ImageUpdate::DeleteImage(key)].into());
++            })
++        };
++        let put_back: pixels::discard::Hook = {
++            let paint_api = std::sync::Mutex::new(self.paint_api.clone());
++            let webview_id = self.webview_id;
++            let image = Arc::downgrade(image);
++            let thread_pool = ThreadPool::global();
++            Arc::new(move || {
++                let paint_api = paint_api.lock().unwrap_or_else(|e| e.into_inner()).clone();
++                let image = image.clone();
++                thread_pool.spawn(move || {
++                    let Some(image) = image.upgrade() else {
++                        return;
++                    };
++                    if !pixels::discard::is_drawn(key) {
++                        pixels::discard::not_put_back(key);
++                        return;
++                    }
++                    let (descriptor, data, _) = image.webrender_image_descriptor_and_data_for_frame(0);
++                    paint_api.update_images(
++                        webview_id.into(),
++                        [ImageUpdate::PutBackImage(
++                            key,
++                            descriptor,
++                            SerializableImageData::Raw(data),
++                        )]
++                        .into(),
++                    );
++                });
++            })
++        };
++        pixels::discard::register(key, &image.bytes, take_out, put_back);
++    }
++
+     /// The rest of complete load. This requires that images have a valid `WebRenderImageKey`.
+     fn complete_load(&mut self, key: LoadKey, load_result: LoadResult) {
+         debug!("Completed decoding for {:?}", load_result);
+@@ -683,7 +917,9 @@
+             LoadResult::LoadedRasterImage(mut raster_image) => {
+                 assert!(raster_image.id.is_some());
+                 raster_image.load_time = pending_load.response_end;
+-                ImageResponse::Loaded(Image::Raster(Arc::new(raster_image)), url.unwrap())
++                let raster_image = Arc::new(raster_image);
++                self.register_discardable(&raster_image);
++                ImageResponse::Loaded(Image::Raster(raster_image), url.unwrap())
+             },
+             LoadResult::LoadedVectorImage(vector_image) => {
+                 self.vector_images.insert(key, vector_image.clone());
+@@ -732,6 +968,7 @@
+             let ImageResponse::Loaded(Image::Raster(image), _) = loaded_image.image_response &&
+             let Some(id) = image.id
+         {
++            pixels::discard::unregister(id);
+             self.paint_api.update_images(
+                 self.webview_id.into(),
+                 vec![ImageUpdate::DeleteImage(id)].into(),
+@@ -1130,10 +1367,31 @@
  
          let store = self.store.clone();
          self.thread_pool.spawn(move || {
@@ -372,6 +449,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              let mut pixmap = tiny_skia::Pixmap::new(
                  tinyskia_requested_size.width(),
                  tinyskia_requested_size.height(),
+@@ -1171,7 +1429,7 @@
+                     },
+                     format: PixelFormat::RGBA8,
+                     frames: vec![frame],
+-                    bytes: Arc::new(bytes),
++                    bytes: pixels::ImagePixels::new(Arc::new(bytes)),
+                     id: None,
+                     cors_status: vector_image.cors_status,
+                     load_time: None,
+@@ -1334,6 +1592,15 @@
+                                 content_type,
+                                 usvg_options,
+                             );
++                            // (kweb) A large still picture keeps its file, so that its
++                            // pixels can be let go of while nothing draws it
++                            // (`pixels::discard`).
++                            if let Some(DecodedImage::Raster(image)) = &msg.image &&
++                                !image.should_animate() &&
++                                image.bytes.len() >= pixels::discard::SMALLEST
++                            {
++                                image.bytes.set_encoded(bytes.clone());
++                            }
+                             local_store.lock().handle_decoder(msg);
+                         });
+                     },
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/kweb_observer.rs b/servo-net/kweb_observer.rs
 --- a/servo-net/kweb_observer.rs
 +++ b/servo-net/kweb_observer.rs

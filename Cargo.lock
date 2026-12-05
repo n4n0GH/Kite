@@ -7195,6 +7195,7 @@ dependencies = [
  "servo-malloc-size-of",
  "servo-media-thread",
  "servo-paint-api",
+ "servo-pixels",
  "servo-profile-traits",
  "servo-timers",
  "servo-tracing",
@@ -7242,8 +7243,6 @@ dependencies = [
 [[package]]
 name = "servo-pixels"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "abc53b5df22e4936a88b4e7b4bc973d9e8f9ec03fb4552a5f0f294e17fc12eb9"
 dependencies = [
  "euclid",
  "image",

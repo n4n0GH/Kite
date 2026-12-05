@@ -1,0 +1,458 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/decoding.rs b/servo-pixels/decoding.rs
+--- a/servo-pixels/decoding.rs
++++ b/servo-pixels/decoding.rs
+@@ -288,7 +288,7 @@
+         },
+         format: PixelFormat::RGBA8,
+         frames: vec![frame],
+-        bytes: Arc::new(rgba.into_vec()),
++        bytes: crate::ImagePixels::new(Arc::new(rgba.into_vec())),
+         id: None,
+         cors_status,
+         load_time: None,
+@@ -373,7 +373,7 @@
+         frames,
+         id: None,
+         format: PixelFormat::RGBA8,
+-        bytes: Arc::new(bytes),
++        bytes: crate::ImagePixels::new(Arc::new(bytes)),
+         is_opaque,
+         loop_count: Some(loop_count),
+     })
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/discard.rs b/servo-pixels/discard.rs
+--- a/servo-pixels/discard.rs
++++ b/servo-pixels/discard.rs
+@@ -0,0 +1,218 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Letting go of the decoded pixels of pictures that nothing shows.
++//!
++//! A page's pictures were all kept decoded for as long as the page was open: scrolling
++//! through a page of search results held every one of them (2 MB for a photo of
++//! 800x600), in the image cache and in WebRender, which shares the same pixels. Other
++//! browsers keep the file and decode a picture again when it is shown.
++//!
++//! The image cache registers each large still picture, with the file it was decoded
++//! from, its WebRender key and two hooks: one that takes the picture out of WebRender,
++//! one that decodes it again and puts it back. The painter says which keys each
++//! pipeline's display list draws (with culling, what is on the screen or near it). A
++//! picture no display list draws is idle; while the idle pictures' pixels come to more
++//! than [`IDLE_BUDGET`], the oldest idle ones are let go of and taken out of WebRender.
++//! A picture let go of comes back when a display list draws it again (decoded on the
++//! image cache's threads, so it shows a moment later) or when its pixels are asked for
++//! (decoded at once: a canvas drawing it, say).
++
++use std::collections::{HashMap, HashSet};
++use std::sync::{Arc, LazyLock, Mutex, Weak};
++
++use webrender_api::ImageKey;
++
++use crate::{ImagePixels, PixelsInner};
++
++/// How much the decoded pixels of pictures that nothing shows may come to, in all.
++pub const IDLE_BUDGET: usize = 96 * 1024 * 1024;
++
++/// Pictures smaller than this, decoded, are kept: letting go saves little.
++pub const SMALLEST: usize = 256 * 1024;
++
++pub type Hook = Arc<dyn Fn() + Send + Sync>;
++
++struct Entry {
++    pixels: Weak<PixelsInner>,
++    /// The number of display lists that draw this picture.
++    drawn_by: usize,
++    /// When this picture was last drawn or made (a count), for the oldest to go first.
++    last_drawn: u64,
++    /// Whether WebRender has the picture now.
++    in_webrender: bool,
++    /// Takes the picture out of WebRender.
++    take_out: Hook,
++    /// Decodes the picture again and puts it back into WebRender, then calls
++    /// [`put_back`].
++    put_back: Hook,
++}
++
++#[derive(Default)]
++struct Registry {
++    entries: HashMap<ImageKey, Entry>,
++    /// The keys each display list's owner (a pipeline) draws.
++    drawn: HashMap<u64, HashSet<ImageKey>>,
++    clock: u64,
++}
++
++static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
++
++fn registry() -> std::sync::MutexGuard<'static, Registry> {
++    REGISTRY.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// Registers a picture in WebRender under `key` whose pixels can be let go of.
++pub fn register(key: ImageKey, pixels: &ImagePixels, take_out: Hook, put_back: Hook) {
++    if pixels.len() < SMALLEST || !pixels.inner().can_let_go() {
++        return;
++    }
++    let hooks = {
++        let mut registry = registry();
++        registry.clock += 1;
++        let drawn_by = registry.drawn.values().filter(|keys| keys.contains(&key)).count();
++        let clock = registry.clock;
++        registry.entries.insert(
++            key,
++            Entry {
++                pixels: Arc::downgrade(pixels.inner()),
++                drawn_by,
++                last_drawn: clock,
++                in_webrender: true,
++                take_out,
++                put_back,
++            },
++        );
++        registry.keep_to_budget()
++    };
++    let let_go = !hooks.is_empty();
++    hooks.into_iter().for_each(|hook| hook());
++    if let_go {
++        give_back_soon();
++    }
++}
++
++/// The keys that a display list owner (a pipeline) draws now; none when it is gone.
++pub fn set_drawn(owner: u64, keys: HashSet<ImageKey>) {
++    let hooks = {
++        let mut registry = registry();
++        let registry = &mut *registry;
++        registry.clock += 1;
++        let clock = registry.clock;
++        let old = if keys.is_empty() {
++            registry.drawn.remove(&owner).unwrap_or_default()
++        } else {
++            registry.drawn.insert(owner, keys.clone()).unwrap_or_default()
++        };
++        let mut hooks = Vec::new();
++        for key in old.difference(&keys) {
++            if let Some(entry) = registry.entries.get_mut(key) {
++                entry.drawn_by = entry.drawn_by.saturating_sub(1);
++                entry.last_drawn = clock;
++            }
++        }
++        for key in keys.difference(&old) {
++            if let Some(entry) = registry.entries.get_mut(key) {
++                entry.drawn_by += 1;
++                entry.last_drawn = clock;
++                if !entry.in_webrender {
++                    // Marked now, so that it is put back once.
++                    entry.in_webrender = true;
++                    hooks.push(entry.put_back.clone());
++                }
++            }
++        }
++        hooks.extend(registry.keep_to_budget());
++        hooks
++    };
++    let let_go = !hooks.is_empty();
++    hooks.into_iter().for_each(|hook| hook());
++    if let_go {
++        give_back_soon();
++    }
++}
++
++/// Gives the freed memory back to the system a moment from now, once WebRender has let
++/// go of the pictures too: glibc keeps freed blocks of the heap it grew (decoded pictures
++/// come from there once a few have been freed), and the memory would stay with Kite.
++fn give_back_soon() {
++    use std::sync::atomic::{AtomicBool, Ordering};
++    static PENDING: AtomicBool = AtomicBool::new(false);
++    if PENDING.swap(true, Ordering::AcqRel) {
++        return;
++    }
++    let _ = std::thread::Builder::new()
++        .name("ImageTrim".into())
++        .spawn(|| {
++            std::thread::sleep(std::time::Duration::from_secs(2));
++            PENDING.store(false, Ordering::Release);
++            #[cfg(all(target_os = "linux", target_env = "gnu"))]
++            {
++                unsafe extern "C" {
++                    fn malloc_trim(pad: usize) -> std::ffi::c_int;
++                }
++                #[allow(unsafe_code)]
++                unsafe {
++                    malloc_trim(0)
++                };
++            }
++        });
++}
++
++/// Whether a display list draws the picture now (for [`Hook`]s putting it back).
++pub fn is_drawn(key: ImageKey) -> bool {
++    registry().entries.get(&key).is_some_and(|entry| entry.drawn_by > 0)
++}
++
++/// A picture that was to be put back but is no longer drawn: WebRender does not have it.
++pub fn not_put_back(key: ImageKey) {
++    if let Some(entry) = registry().entries.get_mut(&key) {
++        entry.in_webrender = false;
++    }
++}
++
++/// The picture is gone from the image cache (and WebRender).
++pub fn unregister(key: ImageKey) {
++    registry().entries.remove(&key);
++}
++
++impl Registry {
++    /// Lets the oldest idle pictures go while their pixels come to more than the budget,
++    /// returning the hooks that take them out of WebRender.
++    fn keep_to_budget(&mut self) -> Vec<Hook> {
++        self.entries
++            .retain(|_, entry| entry.pixels.strong_count() > 0);
++        let mut idle: Vec<(u64, ImageKey, usize)> = self
++            .entries
++            .iter()
++            .filter(|(_, entry)| entry.drawn_by == 0)
++            .filter_map(|(key, entry)| {
++                let pixels = entry.pixels.upgrade()?;
++                pixels.is_present().then(|| (entry.last_drawn, *key, pixels.len()))
++            })
++            .collect();
++        let mut total: usize = idle.iter().map(|(_, _, len)| len).sum();
++        if total <= IDLE_BUDGET {
++            return Vec::new();
++        }
++        idle.sort_unstable_by_key(|(last_drawn, _, _)| *last_drawn);
++        let mut hooks = Vec::new();
++        for (_, key, len) in idle {
++            if total <= IDLE_BUDGET {
++                break;
++            }
++            let Some(entry) = self.entries.get_mut(&key) else {
++                continue;
++            };
++            if entry.pixels.upgrade().is_some_and(|pixels| pixels.let_go()) {
++                total -= len;
++                if entry.in_webrender {
++                    entry.in_webrender = false;
++                    hooks.push(entry.take_out.clone());
++                }
++            }
++        }
++        hooks
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/lib.rs b/servo-pixels/lib.rs
+--- a/servo-pixels/lib.rs
++++ b/servo-pixels/lib.rs
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ mod decoding;
++pub mod discard;
+ mod snapshot;
+ 
+ use std::borrow::Cow;
+@@ -297,6 +298,121 @@
+     pub is_opaque: bool,
+ }
+ 
++/// (kweb) The decoded pixels of an image, shared by all clones of its [`RasterImage`].
++/// Given the file they were decoded from ([`ImagePixels::set_encoded`]), they can be let go
++/// of while nothing shows the image ([`discard`]) and are decoded again when asked for:
++/// a page of pictures kept every one decoded, 2 MB for a photo of 800x600, for as long
++/// as the page was open.
++#[derive(Clone)]
++pub struct ImagePixels(Arc<PixelsInner>);
++
++pub(crate) struct PixelsInner {
++    pixels: std::sync::Mutex<Option<Arc<Vec<u8>>>>,
++    encoded: std::sync::Mutex<Option<Arc<Vec<u8>>>>,
++    /// The size of the pixels, decoded.
++    len: usize,
++}
++
++impl ImagePixels {
++    pub fn new(pixels: Arc<Vec<u8>>) -> Self {
++        let len = pixels.len();
++        ImagePixels(Arc::new(PixelsInner {
++            pixels: std::sync::Mutex::new(Some(pixels)),
++            encoded: Default::default(),
++            len,
++        }))
++    }
++
++    /// The pixels, decoded again if they had been let go of.
++    pub fn get(&self) -> Arc<Vec<u8>> {
++        self.0.get()
++    }
++
++    pub fn len(&self) -> usize {
++        self.0.len
++    }
++
++    pub fn is_empty(&self) -> bool {
++        self.0.len == 0
++    }
++
++    /// Whether the pixels are decoded now.
++    pub fn is_present(&self) -> bool {
++        self.0.pixels.lock().unwrap_or_else(|e| e.into_inner()).is_some()
++    }
++
++    /// The file the pixels were decoded from, which lets them be let go of.
++    pub fn set_encoded(&self, encoded: Arc<Vec<u8>>) {
++        *self.0.encoded.lock().unwrap_or_else(|e| e.into_inner()) = Some(encoded);
++    }
++
++    pub(crate) fn inner(&self) -> &Arc<PixelsInner> {
++        &self.0
++    }
++}
++
++impl PixelsInner {
++    pub(crate) fn get(&self) -> Arc<Vec<u8>> {
++        let mut pixels = self.pixels.lock().unwrap_or_else(|e| e.into_inner());
++        if let Some(pixels) = &*pixels {
++            return pixels.clone();
++        }
++        let encoded = self.encoded.lock().unwrap_or_else(|e| e.into_inner()).clone();
++        let decoded = encoded
++            .and_then(|encoded| load_from_memory(&encoded, CorsStatus::Safe))
++            .map(|image| image.bytes.get())
++            .filter(|decoded| decoded.len() == self.len)
++            .unwrap_or_else(|| {
++                error!("Could not decode an image again");
++                Arc::new(vec![0; self.len])
++            });
++        *pixels = Some(decoded.clone());
++        decoded
++    }
++
++    pub(crate) fn is_present(&self) -> bool {
++        self.pixels.lock().unwrap_or_else(|e| e.into_inner()).is_some()
++    }
++
++    /// Lets the pixels go, if they can be decoded again.
++    pub(crate) fn let_go(&self) -> bool {
++        if self.encoded.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
++            return false;
++        }
++        self.pixels.lock().unwrap_or_else(|e| e.into_inner()).take();
++        true
++    }
++
++    pub(crate) fn can_let_go(&self) -> bool {
++        self.encoded.lock().unwrap_or_else(|e| e.into_inner()).is_some()
++    }
++
++    pub(crate) fn len(&self) -> usize {
++        self.len
++    }
++}
++
++impl malloc_size_of::MallocSizeOf for ImagePixels {
++    fn size_of(&self, _ops: &mut malloc_size_of::MallocSizeOfOps) -> usize {
++        let pixels = if self.is_present() { self.0.len } else { 0 };
++        let encoded = self.0.encoded.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |e| e.len());
++        pixels + encoded
++    }
++}
++
++/// The bytes of one frame of an image (see [`ImageFrameView`]).
++pub struct FrameBytes {
++    data: Arc<Vec<u8>>,
++    range: Range<usize>,
++}
++
++impl std::ops::Deref for FrameBytes {
++    type Target = [u8];
++    fn deref(&self) -> &[u8] {
++        &self.data[self.range.clone()]
++    }
++}
++
+ #[derive(Clone, MallocSizeOf)]
+ pub struct RasterImage {
+     pub metadata: ImageMetadata,
+@@ -304,8 +420,8 @@
+     pub id: Option<ImageKey>,
+     pub cors_status: CorsStatus,
+     pub load_time: Option<CrossProcessInstant>,
+-    #[conditional_malloc_size_of]
+-    pub bytes: Arc<Vec<u8>>,
++    /// (kweb) See [`ImagePixels`].
++    pub bytes: ImagePixels,
+     pub frames: Vec<ImageFrame>,
+     /// Whether or not all of the frames of this image are opaque.
+     pub is_opaque: bool,
+@@ -344,12 +460,14 @@
+     }
+ }
+ 
+-/// A non-owning reference to the data of an [ImageFrame]
++/// The data of an [ImageFrame]. (kweb: holding the pixels, which may have been decoded
++/// again for it; see [`ImagePixels`].)
+ pub struct ImageFrameView<'a> {
+     pub delay: Option<Duration>,
+-    pub bytes: &'a [u8],
++    pub bytes: FrameBytes,
+     pub width: u32,
+     pub height: u32,
++    pub _image: std::marker::PhantomData<&'a ()>,
+ }
+ 
+ impl ImageFrameView<'_> {
+@@ -366,9 +484,13 @@
+     fn frame_view<'image>(&'image self, frame: &ImageFrame) -> ImageFrameView<'image> {
+         ImageFrameView {
+             delay: frame.delay,
+-            bytes: self.bytes.get(frame.byte_range.clone()).unwrap(),
++            bytes: FrameBytes {
++                data: self.bytes.get(),
++                range: frame.byte_range.clone(),
++            },
+             width: frame.width,
+             height: frame.height,
++            _image: std::marker::PhantomData,
+         }
+     }
+ 
+@@ -399,7 +521,7 @@
+             size.cast(),
+             format,
+             alpha_mode,
+-            self.bytes.clone(),
++            self.bytes.get(),
+             self.frames[0].byte_range.clone(),
+         )
+     }
+@@ -424,16 +546,17 @@
+         let (format, data, should_animate) = match self.format {
+             PixelFormat::BGRA8 => (
+                 WebRenderImageFormat::BGRA8,
+-                GenericSharedMemory::from_arc_vec(self.bytes.clone()),
++                GenericSharedMemory::from_arc_vec(self.bytes.get()),
+                 self.should_animate(),
+             ),
+             PixelFormat::RGBA8 => (
+                 WebRenderImageFormat::RGBA8,
+-                GenericSharedMemory::from_arc_vec(self.bytes.clone()),
++                GenericSharedMemory::from_arc_vec(self.bytes.get()),
+                 self.should_animate(),
+             ),
+             PixelFormat::RGB8 => {
+-                let frame_bytes = &self.bytes[frame.byte_range.clone()];
++                let all_bytes = self.bytes.get();
++                let frame_bytes = &all_bytes[frame.byte_range.clone()];
+                 let mut bytes = Vec::with_capacity(frame_bytes.len() / 3 * 4);
+                 for rgb in frame_bytes.chunks(3) {
+                     bytes.extend_from_slice(&[rgb[2], rgb[1], rgb[0], 0xff]);
+@@ -503,7 +626,7 @@
+             format: self.format,
+             id: self.id,
+             cors_status: self.cors_status,
+-            bytes: Arc::new(GenericSharedMemory::from_arc_vec(self.bytes.clone())),
++            bytes: Arc::new(GenericSharedMemory::from_arc_vec(self.bytes.get())),
+             frames: self.frames.clone(),
+             is_opaque: self.is_opaque,
+         })

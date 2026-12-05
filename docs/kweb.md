@@ -602,6 +602,31 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   breeze_cursors), following the themes it inherits from, at the screen's scale. With
   no theme to have one, a zoom cursor is the pointing hand. `kwebt/imagedoc.py` reads
   the cursor shown.
+- A short transition starts with its first frame (2026-12-05: DuckDuckGo's image results
+  grow by 5 % in 100 ms on hover, and in kweb jumped from the start to the end). The
+  frame in which the hover restyle made the transition took 70 ms, and a transition
+  started at the time of the style change was mostly over by the next frame. A
+  transition or a style sheet's animation that runs by time is pending until the next
+  animation frame and starts a frame before it, as in other browsers (which start one
+  when its first frame is shown). `kwebt/hovertrans.py [slow]` samples the transform at
+  every frame; `slow` makes the hover's frame 70 ms longer. Left: the first hover on a
+  page that draws a shadow for the first time in the harness's software GL, where the
+  painter takes 200 ms for that frame (its shader is made then).
+- Pictures a page shows no more let go of their pixels (2026-12-05). A page kept every
+  picture it had shown decoded until it closed, and WebRender shares those pixels:
+  scrolling through 300 photos of 800×600 (`site/imgmem1.html`) grew Kite by about
+  800 MB, QtWebEngine by 390 MB. Now a still picture of 256 KB or more, decoded, keeps
+  the file it came from; the painter reports which pictures each page's display list
+  draws (what is on the screen or near it, with culling), and while the pictures that
+  nothing draws come to more than 96 MB the oldest are let go of and taken out of
+  WebRender; the heap is trimmed after. A picture drawn again is decoded again in the
+  background and shows a moment later; a canvas drawing one decodes it at once. The same
+  scroll grows Kite by about 330 MB; DuckDuckGo's image results, scrolled through, by
+  430 MB (QtWebEngine 570 MB). The responses kept in memory by the HTTP cache are 512
+  (Servo: 5000), the others go to the cache on disk. `kwebt/imgmem.py [lazy] [qt]`
+  prints the memory and checks that a picture let go of draws the same into a canvas.
+  Not done: a page in a tab not shown keeps its pictures (its display list draws them);
+  pictures are still decoded as soon as they load, though a page may never show them.
 - A link opened with a middle click or a Ctrl+click goes in a tab behind the current
   one, and with Shift as well in front, unless "tabs.switchToNewTabFromLink" says to
   switch to it, as with QtWebEngine (2026-12-04). Servo's request for a new web view
