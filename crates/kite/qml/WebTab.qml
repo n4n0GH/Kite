@@ -192,7 +192,7 @@ Item {
     // ---- the content blocker (Main.prepareAdblock) ----
     // (`tick`: for a binding to ask again.)
     function canBlockElements(tick) {
-        return !shownByKweb && /^https?:/i.test(url) && app.setting("adblock.enabled") && Browser.contentBlocker(window.privateMode) === "" && !Browser.adblockAllowed(Browser.hostOf(url))
+        return /^https?:/i.test(url) && app.setting("adblock.enabled") && Browser.contentBlocker(window.privateMode) === "" && !Browser.adblockAllowed(Browser.hostOf(url))
     }
     function blockElement(x, y) {
         if (!_elementPicker) _elementPicker = elementPickerComponent.createObject(viewHolder, {tab: wt})

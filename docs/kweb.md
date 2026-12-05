@@ -718,6 +718,11 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   By its code, on Wayland the first view's software context drew on the graphics card
   after all (its display was set up before the variable was set), and later views on
   the CPU; measured: one view in the Wayland harness painted as fast either way.
+- The blocker's "Block Element…" is in the context menu of kweb pages too (2026-12-05).
+  It had been left out with kweb's first context menu; the picker only runs its script
+  in a world of its own (`runJavaScript(code, 1, …)`), which kweb's views have, and the
+  rule it adds reaches kweb's pages with the blocker's other site rules.
+  `kwebt/kwebblock.py`.
 - A link opened with a middle click or a Ctrl+click goes in a tab behind the current
   one, and with Shift as well in front, unless "tabs.switchToNewTabFromLink" says to
   switch to it, as with QtWebEngine (2026-12-04). Servo's request for a new web view
@@ -808,7 +813,7 @@ walk through `WebTab.qml`):
 | Kite uses | In kweb |
 |---|---|
 | Colour and file pickers, `alert`/`confirm`/`prompt` | Servo asks for them; kweb dismisses them (`show_embedder_control` in `engine.rs`). To be shown with Kite's own dialogs, as the context menu and drop-down lists are. |
-| Context menu entries | Cut, copy, paste, select all, the link and picture addresses, opening in tabs and windows, searching for the selection work. Undo, saving a link or picture, copying a picture and Block Element do not. Servo says that text is selected somewhere in the page, not whether the click was on it. |
+| Context menu entries | Cut, copy, paste, select all, the link and picture addresses, opening in tabs and windows, searching for the selection work. Block Element too. Undo, saving a link or picture and copying a picture do not. Servo says that text is selected somewhere in the page, not whether the click was on it. |
 | Downloads, Save Page | Servo has neither. |
 | Find in page | Servo has none (asked for upstream in November 2026). |
 | Print, PDF | Servo has neither. Kite's PDF viewer is QtWebEngine's. |
@@ -822,7 +827,7 @@ walk through `WebTab.qml`):
 | Input methods, dead keys | Not passed on. |
 | Unloading tabs, picture-in-picture, tabs moving between windows | Not done. |
 | Proxy settings, DNS over HTTPS, User-Agent and language settings | Not passed on. Servo has HTTP proxies only. |
-| Passwords, form fill, wake lock, MIDI, the element picker | They talk to Kite through QtWebEngine's web channel, which a kweb page doesn't have. See below. |
+| Passwords, form fill, wake lock, MIDI | They talk to Kite through QtWebEngine's web channel, which a kweb page doesn't have. See below. |
 | GPU painting | Done on Wayland (textures shared with the window); on X11 the graphics card paints and each picture is copied to the window. |
 | A sandbox | Servo's is unmaintained. Pages run inside Kite's own process. |
 
@@ -890,7 +895,6 @@ kweb through a world.
 - Frames from another site are not reached by code Kite runs later (`runInFrames`);
   user scripts do run in them.
 - Vim keys' hints for links inside frames. Picture-in-picture.
-- The blocker's element picker.
 
 ## Sound and video
 
