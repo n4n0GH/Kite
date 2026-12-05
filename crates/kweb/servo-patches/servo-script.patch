@@ -11006,7 +11006,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn document_element_changed(&self) {
          if self.GetDocumentElement().is_some() {
              // This ensures that if the document element is removed in the future, it
-@@ -1789,15 +1899,25 @@
+@@ -1392,7 +1502,13 @@
+     pub(crate) fn set_quirks_mode(&self, new_mode: QuirksMode) {
+         let old_mode = self.quirks_mode.replace(new_mode);
+ 
+-        if old_mode != new_mode {
++        // (kweb) Only the window's own document sets the mode of the window's layout. A
++        // document made by `DOMParser`, `createHTMLDocument()` or for parsing a fragment
++        // shares the window, and one parsed from markup without a doctype is in quirks
++        // mode: the page shown was then laid out in quirks mode, where a percentage height
++        // passes by ancestors of auto height (DuckDuckGo's filter bar took the window's
++        // height, and the image results began below the window).
++        if old_mode != new_mode && self.has_browsing_context() {
+             self.window.layout_mut().set_quirks_mode(new_mode);
+         }
+     }
+@@ -1789,15 +1905,25 @@
              // let doc be the VisualViewport’s associated document and target be the
              // VisualViewport. Otherwise, box belongs to an element and let doc be the
              // element’s node document and target be the element.
@@ -11036,7 +11051,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 1.3: If (target, "scrollend") is already in doc’s pending scroll
              // events, abort these steps.
              let mut pending_scroll_events = document.pending_scroll_events.borrow_mut();
-@@ -1813,6 +1933,8 @@
+@@ -1813,6 +1939,8 @@
              pending_scroll_events.push(PendingScrollEvent {
                  target: target.as_traced(),
                  event: "scrollend".into(),
@@ -11045,7 +11060,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              });
          }
  
-@@ -1823,16 +1945,29 @@
+@@ -1823,16 +1951,29 @@
              // Step 2.1: If target is a Document, and type is "scroll" or "scrollend",
              // fire an event named type that bubbles at target.
              let event = pending_event.event.clone();
@@ -11083,15 +11098,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1886,9 +2021,112 @@
+@@ -1886,7 +2027,110 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
 +                snap_target_block: None,
 +                snap_target_inline: None,
-             });
-     }
- 
++            });
++    }
++
 +    /// (kweb) A box that snaps is about to be scrolled, from `position`. If this is
 +    /// the first scroll of it that is seen, the position is kept: what the box rests
 +    /// at there is what the snap events of the scroll are measured against.
@@ -11189,14 +11204,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                event,
 +                snap_target_block: noted(&block),
 +                snap_target_inline: noted(&inline),
-+            });
+             });
 +        }
-+    }
-+
+     }
+ 
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
-     pub(crate) fn node_from_nodes_and_strings(
-         &self,
-@@ -2832,7 +3070,11 @@
+@@ -2832,7 +3076,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -11208,7 +11221,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,6 +3632,15 @@
+@@ -3390,6 +3638,15 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -11224,7 +11237,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 22: For each doc of docs, update the rendering or user interface of
          // doc and its node navigable to reflect the current state.
          let mut phases = ReflowPhasesRun::empty();
-@@ -3428,8 +3679,61 @@
+@@ -3428,8 +3685,61 @@
              );
          }
  
@@ -11288,7 +11301,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -4087,6 +4391,16 @@
+@@ -3517,6 +3827,12 @@
+         cx: &mut JSContext,
+         depth: &ResizeObservationDepth,
+     ) -> bool {
++        // (kweb) Laid out first, so that the layout generation is that of what the
++        // observations measure (see `ResizeObservation::is_active`).
++        if !self.resize_observers.borrow().is_empty() {
++            self.window()
++                .reflow_for_non_flushing_update_the_rendering_queries(cx);
++        }
+         // As the interior of the loop can trigger garbage collection, we must clone the resize observers
+         // before iterating them.
+         let mut has_active_resize_observations = false;
+@@ -4087,6 +4403,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -11305,7 +11331,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4275,6 +4589,7 @@
+@@ -4275,6 +4601,7 @@
              links: Default::default(),
              forms: Default::default(),
              scripts: Default::default(),
@@ -11313,7 +11339,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              anchors: Default::default(),
              applets: Default::default(),
              iframes: IFrameCollection::new(),
-@@ -4318,6 +4633,11 @@
+@@ -4318,6 +4645,11 @@
              tti_window: DomRefCell::new(InteractiveWindow::default()),
              throw_on_dynamic_markup_insertion_counter: Cell::new(0),
              page_showing: Cell::new(false),
@@ -11325,7 +11351,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              salvageable: Cell::new(true),
              active_parser_was_aborted: Cell::new(false),
              fired_unload: Cell::new(false),
-@@ -4357,6 +4677,7 @@
+@@ -4357,6 +4689,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -11333,7 +11359,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4687,8 @@
+@@ -4366,6 +4699,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -11342,7 +11368,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4386,6 +4709,8 @@
+@@ -4386,6 +4721,8 @@
              )),
              image_cache,
              history: Default::default(),
@@ -11351,7 +11377,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              theme: Default::default(),
              theme_override: Default::default(),
              default_language: Default::default(),
-@@ -4665,6 +4990,43 @@
+@@ -4665,6 +5002,43 @@
                      "responseEnd" => resource_fetch_timing.response_end,
                      _ => None,
                  }),
@@ -11395,7 +11421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  return Err(Error::Operation(Some(format!(
                      "{name} hasn't been implemented."
-@@ -4807,6 +5169,25 @@
+@@ -4807,6 +5181,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -11421,7 +11447,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5206,9 @@
+@@ -4825,6 +5218,9 @@
              return;
          }
  
@@ -11431,7 +11457,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5536,14 @@
+@@ -5152,6 +5548,14 @@
              .current_time_in_seconds()
      }
  
@@ -11446,7 +11472,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5607,9 @@
+@@ -5215,6 +5619,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -11456,7 +11482,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +5885,149 @@
+@@ -5490,6 +5897,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -11606,7 +11632,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6583,9 @@
+@@ -6045,7 +6595,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -11617,7 +11643,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -6682,6 +7222,12 @@
+@@ -6682,6 +7234,12 @@
          })
      }
  
@@ -11630,7 +11656,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -7019,6 +7565,39 @@
+@@ -7019,6 +7577,39 @@
          )
      }
  
@@ -11670,7 +11696,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7469,6 +8048,60 @@
+@@ -7469,6 +8060,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -11884,7 +11910,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[dom_struct]
  pub struct Element {
      node: Node,
-@@ -410,6 +421,76 @@
+@@ -410,6 +421,86 @@
          }
      }
  
@@ -11917,6 +11943,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// element and before those above it are looked at as well, where matching has
 +    /// marked that one of them looked this way.
 +    pub(crate) fn relative_selectors_changed(&self) {
++        self.relative_selectors_changed_by(false);
++    }
++
++    /// (kweb) Like `relative_selectors_changed`, for a change of this element's state:
++    /// only anchors of a `:has()` with a pseudo-class in it are restyled
++    /// (`ANCHORS_STATEFUL_RELATIVE_SELECTOR`).
++    pub(crate) fn relative_selectors_changed_by(&self, state: bool) {
 +        if !RELATIVE_SELECTOR_ANCHORS_SEEN.load(Ordering::Relaxed) ||
 +            !self.upcast::<Node>().is_connected()
 +        {
@@ -11926,6 +11959,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let restyle = |element: &Element| {
 +            let flags = element.get_selector_flags();
 +            if !flags.intersects(RELATIVE_SELECTOR_ANCHOR) {
++                return;
++            }
++            if state && !flags.contains(ElementSelectorFlags::ANCHORS_STATEFUL_RELATIVE_SELECTOR) {
 +                return;
 +            }
 +            let mut entry = document.ensure_pending_restyle(element);
@@ -11961,7 +11997,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn has_dirty_descendants(&self) -> bool {
          self.upcast::<Node>()
              .get_flag(NodeFlags::HAS_DIRTY_DESCENDANTS)
-@@ -916,7 +997,18 @@
+@@ -916,7 +1007,18 @@
          inner_target_rect: Option<Rect<Au, CSSPixel>>,
      ) {
          let get_target_rect = |cx: &mut JSContext| match inner_target_rect {
@@ -11981,7 +12017,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(inner_target_rect) => inner_target_rect.translate(
                  self.upcast::<Node>()
                      .content_box(cx)
-@@ -1364,25 +1456,63 @@
+@@ -1364,25 +1466,63 @@
          //
          // <https://html.spec.whatwg.org/multipage/#the-input-element-as-a-text-entry-widget>
          // <https://html.spec.whatwg.org/multipage/#the-input-element-as-domain-specific-widgets>
@@ -12052,7 +12088,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  specified::Size::LengthPercentage(NonNegative(
                      specified::LengthPercentage::Length(value),
                  )),
-@@ -1523,13 +1653,10 @@
+@@ -1523,13 +1663,10 @@
          if let Some(cols) = cols {
              let cols = cols as i32;
              if cols > 0 {
@@ -12069,7 +12105,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      specified::Size::LengthPercentage(NonNegative(
                          specified::LengthPercentage::Length(value),
                      )),
-@@ -1543,11 +1670,15 @@
+@@ -1543,11 +1680,15 @@
          if let Some(rows) = rows {
              let rows = rows as i32;
              if rows > 0 {
@@ -12089,7 +12125,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      specified::Size::LengthPercentage(NonNegative(
                          specified::LengthPercentage::Length(value),
                      )),
-@@ -2618,6 +2749,11 @@
+@@ -2618,6 +2759,11 @@
          {
              return;
          }
@@ -12101,7 +12137,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let global = self.owner_global();
          // Step 1: Let CSP list be element's shadow-including root's policy container's CSP list.
          let csp_list = match global.get_csp_list() {
-@@ -2795,6 +2931,12 @@
+@@ -2795,6 +2941,12 @@
          markup: DOMString,
          cx: &mut JSContext,
      ) -> Fallible<DomRoot<DocumentFragment>> {
@@ -12114,7 +12150,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Steps 1-2.
          // TODO(#11995): XML case.
          let new_children = ServoParser::parse_html_fragment(cx, self, markup, false);
-@@ -2942,6 +3084,10 @@
+@@ -2942,6 +3094,10 @@
      fn insert_selector_flags(&self, flags: ElementSelectorFlags) {
          self.selector_flags
              .fetch_or(flags.bits(), Ordering::Relaxed);
@@ -12125,7 +12161,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -3441,19 +3587,26 @@
+@@ -3441,19 +3597,26 @@
          let delta_top = options.top.unwrap_or(0.0f64);
          let left = self.ScrollLeft();
          let top = self.ScrollTop();
@@ -12152,7 +12188,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-scrolltop>
-@@ -4745,6 +4898,21 @@
+@@ -4745,6 +4908,21 @@
          part
      }
  
@@ -12174,7 +12210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4780,11 +4948,19 @@
+@@ -4780,11 +4958,19 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -12194,7 +12230,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent)
              },
          };
-@@ -4802,14 +4978,53 @@
+@@ -4802,14 +4988,53 @@
              Some(Some(&timeline)),
          );
  
@@ -12250,7 +12286,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +5053,18 @@
+@@ -4838,6 +5063,18 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -12269,7 +12305,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -5075,17 +5302,66 @@
+@@ -5075,17 +5312,66 @@
              s.children_changed(cx, mutation);
          }
  
@@ -12337,7 +12373,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5369,9 @@
+@@ -5093,6 +5379,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -12347,7 +12383,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +5487,11 @@
+@@ -5208,6 +5497,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -12359,17 +12395,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +5604,9 @@
+@@ -5320,6 +5614,9 @@
              return;
          }
  
 +        // (kweb) `:has()` with a state in it (`:has(:checked)`, `:has(:hover)`).
-+        self.relative_selectors_changed();
++        self.relative_selectors_changed_by(true);
 +
          // Add a pending restyle for this node which captures a snapshot of the state
          // before the change.
          {
-@@ -5648,3 +5935,25 @@
+@@ -5648,3 +5945,25 @@
          Some(NodeTraits::owner_window(self))
      }
  }
@@ -14328,7 +14364,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let duration = duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64());
  
          if self.duration.get() == duration {
-@@ -2961,13 +3117,23 @@
+@@ -2837,16 +2993,22 @@
+             return;
+         }
+ 
+-        if let Some(frame) = self.video_renderer.lock().unwrap().current_frame() {
++        let (frame, needs_layout) = {
++            let mut renderer = self.video_renderer.lock().unwrap();
++            (renderer.current_frame(), renderer.take_needs_layout())
++        };
++        if let Some(frame) = frame {
+             if video_element.set_natural_dimensions(
+                 no_gc,
+                 Some(frame.width as u32),
+                 Some(frame.height as u32),
+             ) {
+                 self.queue_media_element_task_to_fire_event(atom!("resize"));
+-            } else {
++            } else if needs_layout {
+                 // If the natural dimensions have not been changed, the node should be marked as
+-                // damaged to force a repaint with the new frame contents.
++                // damaged to force a repaint with the new frame contents. (kweb: only when the
++                // frame has a new image key or is a GL texture; the painter draws others at
++                // once.)
+                 self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
+             }
+         }
+@@ -2961,13 +3123,23 @@
          match *state {
              PlaybackState::Paused => {
                  media_session_playback_state = MediaSessionPlaybackState::Paused;
@@ -14354,7 +14416,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      self.change_ready_state(cx, ReadyState::HaveEnoughData);
                  }
              },
-@@ -3374,19 +3540,24 @@
+@@ -3374,19 +3546,24 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
@@ -14383,7 +14445,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          *self.src_object.borrow_mut() = value.map(|value| value.into());
          self.media_element_load_algorithm(cx);
      }
-@@ -3885,6 +4056,8 @@
+@@ -3885,6 +4062,8 @@
  enum Resource {
      Object,
      Url(ServoUrl),
@@ -14392,7 +14454,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  #[derive(Debug, MallocSizeOf, PartialEq)]
-@@ -4426,6 +4599,20 @@
+@@ -4426,6 +4605,20 @@
              PlayerEvent::SeekDone(position) => element.playback_seek_done(cx, position),
              PlayerEvent::StateChanged(ref state) => element.playback_state_changed(cx, state),
              PlayerEvent::VideoFrameUpdated => element.playback_video_frame_updated(cx.no_gc()),
@@ -14932,6 +14994,73 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    make_getter!(ValueType, "valuetype");
 +    make_setter!(SetValueType, "valuetype");
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/media_elements/media_frame_renderer.rs b/servo-script/dom/html/embedded_content/media_elements/media_frame_renderer.rs
+--- a/servo-script/dom/html/embedded_content/media_elements/media_frame_renderer.rs
++++ b/servo-script/dom/html/embedded_content/media_elements/media_frame_renderer.rs
+@@ -82,6 +82,10 @@
+     current_frame_holder: Option<FrameHolder>,
+     /// <https://html.spec.whatwg.org/multipage/#poster-frame>
+     poster_frame: Option<MediaFrame>,
++    /// (kweb) Whether a frame since the element last looked needs the page laid out
++    /// again: one with a new image key (the first, one of another size) or a GL texture.
++    /// Other frames are drawn by the painter at once (`ImageUpdate::UpdateVideoFrame`).
++    needs_layout: bool,
+ }
+ 
+ impl MediaFrameRenderer {
+@@ -101,9 +105,16 @@
+             very_old_frame: None,
+             current_frame_holder: None,
+             poster_frame: None,
++            needs_layout: false,
+         }
+     }
+ 
++    /// (kweb) Whether a frame since the last call needs the page laid out again (see
++    /// `needs_layout`).
++    pub(crate) fn take_needs_layout(&mut self) -> bool {
++        std::mem::take(&mut self.needs_layout)
++    }
++
+     pub(crate) fn current_frame(&self) -> Option<MediaFrame> {
+         self.current_frame
+     }
+@@ -249,14 +260,17 @@
+                     current_frame.height == frame.get_height() =>
+             {
+                 if !frame.is_gl_texture() {
+-                    updates.push(ImageUpdate::UpdateImage(
++                    // (kweb) Drawn by the painter at once, not after the page's next
++                    // layout.
++                    updates.push(ImageUpdate::UpdateVideoFrame(
+                         current_frame.image_key,
+                         descriptor,
+                         SerializableImageData::Raw(GenericSharedMemory::from_arc_vec(
+                             frame.get_data(),
+                         )),
+-                        None,
+                     ));
++                } else {
++                    self.needs_layout = true;
+                 }
+ 
+                 self.current_frame_holder
+@@ -268,6 +282,7 @@
+                 }
+             },
+             Some(current_frame) => {
++                self.needs_layout = true;
+                 self.old_frame = Some(current_frame.image_key);
+ 
+                 let Some(new_image_key) =
+@@ -323,6 +338,7 @@
+                 else {
+                     return;
+                 };
++                self.needs_layout = true;
+ 
+                 self.current_frame = Some(MediaFrame {
+                     image_key,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmlbuttonelement.rs b/servo-script/dom/html/form_controls/htmlbuttonelement.rs
 --- a/servo-script/dom/html/form_controls/htmlbuttonelement.rs
 +++ b/servo-script/dom/html/form_controls/htmlbuttonelement.rs
@@ -16459,6 +16588,128 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    make_getter!(Align, "align");
 +    make_setter!(SetAlign, "align");
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/intersectionobserver/intersectionobserver.rs b/servo-script/dom/intersectionobserver/intersectionobserver.rs
+--- a/servo-script/dom/intersectionobserver/intersectionobserver.rs
++++ b/servo-script/dom/intersectionobserver/intersectionobserver.rs
+@@ -524,6 +524,7 @@
+         cx: &mut JSContext,
+         target: &Element,
+         maybe_root_bounds: Option<Rect<Au, CSSPixel>>,
++        containers: &mut ContainerCache,
+     ) -> IntersectionObservationOutput {
+         // Step 5
+         // > If the intersection root is not the implicit root, and target is not in
+@@ -581,6 +582,7 @@
+             root_bounds,
+             target_rect,
+             &self.scroll_margin.borrow(),
++            containers,
+         );
+         let intersection_rect = maybe_intersection_rect.unwrap_or_default();
+ 
+@@ -659,6 +661,9 @@
+         time: CrossProcessInstant,
+         root_bounds: Option<Rect<Au, CSSPixel>>,
+     ) {
++        // (kweb) What each container on the way up clips to, and which container is
++        // next, worked out once for all the targets of this update (see `ContainerCache`).
++        let mut containers = ContainerCache::default();
+         for target in &*self.observation_targets.borrow() {
+             // Step 1
+             // > Let registration be the IntersectionObserverRegistration record in target’s internal
+@@ -670,7 +675,8 @@
+             if time - registration.last_update_time.get() <
+                 Duration::from_millis(self.delay.get().max(0) as u64)
+             {
+-                return;
++                // (kweb: was `return`, which skipped the targets after this one too.)
++                continue;
+             }
+ 
+             // Step 3
+@@ -679,7 +685,7 @@
+ 
+             // step 4-14
+             let intersection_output =
+-                self.maybe_compute_intersection_output(cx, target, root_bounds);
++                self.maybe_compute_intersection_output(cx, target, root_bounds, &mut containers);
+ 
+             // Step 15-17
+             // > 15. Let previousThresholdIndex be the registration’s previousThresholdIndex property.
+@@ -930,6 +936,7 @@
+     root_bounds: Rect<Au, CSSPixel>,
+     mut intersection_rect: Rect<Au, CSSPixel>,
+     scroll_margin: &IntersectionObserverMargin,
++    containers: &mut ContainerCache,
+ ) -> Option<Rect<Au, CSSPixel>> {
+     // > 1. Let intersectionRect be the result of getting the bounding box for target.
+     // We had delegated the computation of this to the caller of the function.
+@@ -984,6 +991,16 @@
+             ElementOrDocument::Element(ref root) => root.clone(),
+         };
+ 
++        // (kweb) Worked out before for another target?
++        let key = &*containing_element as *const Element;
++        if let Some((clip, next)) = containers.0.get(&key) {
++            if let Some(clip) = clip {
++                intersection_rect = intersect_rectangle(&intersection_rect, clip)?;
++            }
++            container = next.clone();
++            continue;
++        }
++
+         // > 3.2. Map intersectionRect to the coordinate space of container.
+         // TODO(#35767): We don't map the coordinate space per each iteration yet, instead all the rectangles are
+         // in the viewport coordinate space. But this would cause the scroll margin calculation to be inaccurate
+@@ -995,7 +1012,7 @@
+         // >      by applying container’s clip.
+         // TODO(#35767): handle `overflow: clip` and resolve clipping for x-axis and y-axis independently.
+         // Additionally, handle css `clip-path` as well.
+-        if IntersectionObserver::has_content_clip(&containing_element) &&
++        let clip = if IntersectionObserver::has_content_clip(&containing_element) &&
+             let Some(container_padding_box) = containing_element
+                 .upcast::<Node>()
+                 .padding_box_without_reflow()
+@@ -1010,9 +1027,10 @@
+                 } else {
+                     container_padding_box
+                 };
+-
+-            intersection_rect = intersect_rectangle(&intersection_rect, &container_padding_box)?;
+-        }
++            Some(container_padding_box)
++        } else {
++            None
++        };
+ 
+         // > 3.5. If container is the root element of a browsing context, update container to be the
+         // >      browsing context’s document; otherwise, update container to be the containing block
+@@ -1027,6 +1045,10 @@
+             Some(element) => ElementOrDocument::Element(element),
+             None => ElementOrDocument::Document(containing_element.owner_document()),
+         };
++        containers.0.insert(key, (clip, container.clone()));
++        if let Some(clip) = clip {
++            intersection_rect = intersect_rectangle(&intersection_rect, &clip)?;
++        }
+     }
+ 
+     // Step 4
+@@ -1110,3 +1132,14 @@
+ }
+ 
+ impl script_bindings::callback::OwnerWindow<crate::DomTypeHolder> for IntersectionObserver {}
++
++/// (kweb) For one update of an observer's observations: per container element met on the
++/// way up from a target, the rectangle it clips to (if any) and the container after it.
++/// Targets share most of their containers, and each took four layout queries per
++/// container at every rendering update (DuckDuckGo's image results: 140 targets, some
++/// fifteen containers deep).
++#[derive(Default)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++struct ContainerCache(
++    std::collections::HashMap<*const Element, (Option<Rect<Au, CSSPixel>>, ElementOrDocument)>,
++);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/macros.rs b/servo-script/dom/macros.rs
 --- a/servo-script/dom/macros.rs
 +++ b/servo-script/dom/macros.rs
@@ -21296,10 +21547,79 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  #[derive(Default, JSTraceable, MallocSizeOf)]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/resizeobserver/resizeobserver.rs b/servo-script/dom/resizeobserver/resizeobserver.rs
+--- a/servo-script/dom/resizeobserver/resizeobserver.rs
++++ b/servo-script/dom/resizeobserver/resizeobserver.rs
+@@ -344,6 +344,11 @@
+     /// State machine mimicking the "active" and "skipped" targets slots of the observer.
+     #[no_trace]
+     state: Cell<ObservationState>,
++    /// (kweb) The window's layout generation when the target was last measured and found
++    /// of the size last reported: while no reflow has laid boxes out since, it is still.
++    /// Each observation was measured at every rendering update, with a layout query each
++    /// (DuckDuckGo's image results: some 15 a frame, while a hover transition ran).
++    unchanged_at: Cell<Option<u64>>,
+ }
+ 
+ impl ResizeObservation {
+@@ -353,6 +358,7 @@
+             observed_box,
+             last_reported_sizes: DomRefCell::new(vec![]),
+             state: Default::default(),
++            unchanged_at: Default::default(),
+         }
+     }
+ 
+@@ -361,9 +367,16 @@
+         let Some(last_reported_size) = self.last_reported_sizes.borrow().first().copied() else {
+             return true;
+         };
++        let generation = target.owner_window().layout_generation();
++        if self.unchanged_at.get() == Some(generation) {
++            return false;
++        }
+         let box_size = calculate_box_size(cx, target, &self.observed_box);
+-        box_size.width() != last_reported_size.inline_size() ||
+-            box_size.height() != last_reported_size.block_size()
++        let active = box_size.width() != last_reported_size.inline_size() ||
++            box_size.height() != last_reported_size.block_size();
++        // (The size query may have laid out: the generation after it.)
++        self.unchanged_at.set((!active).then(|| target.owner_window().layout_generation()));
++        active
+     }
+ }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/security/csp.rs b/servo-script/dom/security/csp.rs
 --- a/servo-script/dom/security/csp.rs
 +++ b/servo-script/dom/security/csp.rs
-@@ -261,6 +261,16 @@
+@@ -201,14 +201,13 @@
+             // Same-origin parents can go via their own script-thread (fast-path)
+             if let Some(container_element) = window_proxy.frame_element() {
+                 let container_document = container_element.owner_document();
+-                let parent_origin = Url::parse(
++                let parent_origin = ancestor_origin_url(
+                     container_document
+                         .origin()
+                         .immutable()
+                         .ascii_serialization()
+                         .as_ref(),
+-                )
+-                .expect("Must always be able to parse document origin");
++                );
+                 parent_navigable_origins.push(parent_origin);
+                 window_proxy = container_document.window().window_proxy();
+                 continue;
+@@ -221,8 +220,7 @@
+                     break;
+                 };
+                 let parent_origin = parent_origin.immutable().ascii_serialization();
+-                let parent_origin = Url::parse(&parent_origin)
+-                    .expect("Must always be able to parse document origin");
++                let parent_origin = ancestor_origin_url(&parent_origin);
+                 parent_navigable_origins.push(parent_origin);
+                 window_proxy = DomRoot::from_ref(parent_proxy);
+                 continue;
+@@ -261,6 +259,16 @@
          let Some(csp_list) = self else {
              return false;
          };
@@ -21316,6 +21636,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let element = CspElement {
              nonce: if el.is_nonceable() {
                  Some(Cow::Owned(el.nonce_value().trim().to_owned()))
+@@ -555,3 +563,11 @@
+         PolicyDisposition::Report,
+     )
+ }
++
++/// (kweb) An ancestor's origin for `frame-ancestors`. An opaque origin ("null": a page
++/// from a file, a `data:` page, a sandboxed frame) is no URL: Servo panicked on it, which
++/// took the script thread down when such a page had a frame. As a `data:` URL it matches
++/// no source of the list, as an opaque origin matches nothing.
++fn ancestor_origin_url(origin: &str) -> Url {
++    Url::parse(origin).unwrap_or_else(|_| Url::parse("data:,").expect("a valid URL"))
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/selection.rs b/servo-script/dom/selection.rs
 --- a/servo-script/dom/selection.rs
 +++ b/servo-script/dom/selection.rs
@@ -27779,7 +28111,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[dom_struct]
  pub(crate) struct Window {
      globalscope: GlobalScope,
-@@ -412,6 +439,60 @@
+@@ -412,6 +439,63 @@
      /// layout, they also add an etry to [`Self::pending_layout_images`].
      #[no_trace]
      pending_image_callbacks: DomRefCell<FxHashMap<PendingImageId, Vec<PendingImageCallback>>>,
@@ -27795,6 +28127,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    #[ignore_malloc_size_of = "small, and gone within the second"]
 +    smooth_scrolls: RefCell<Vec<SmoothScroll>>,
 +    smooth_scroll_count: Cell<u32>,
++    /// (kweb) How many reflows have laid boxes out (`ReflowPhasesRun::RanLayout`): box
++    /// sizes are the same while it is (see `ResizeObservation::is_active`).
++    layout_generation: Cell<u64>,
 +    /// (kweb) The scrolls by the user that have not come to rest, see `scroll_snap.rs`.
 +    #[no_trace]
 +    #[ignore_malloc_size_of = "small, and gone within the second"]
@@ -27840,7 +28175,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      /// All of the elements that have an outstanding image request that was
      /// initiated by layout during a reflow. They are stored in the [`ScriptThread`]
-@@ -428,6 +509,10 @@
+@@ -428,6 +512,10 @@
          HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
      >,
  
@@ -27851,7 +28186,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -440,6 +525,14 @@
+@@ -440,6 +528,14 @@
      /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
      paint_worklet: MutNullableDom<Worklet>,
  
@@ -27866,7 +28201,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Flag to identify whether mutation observers are present(true)/absent(false)
      exists_mut_observer: Cell<bool>,
  
-@@ -453,6 +546,16 @@
+@@ -453,6 +549,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -27883,7 +28218,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -492,6 +595,9 @@
+@@ -492,6 +598,9 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -27893,7 +28228,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -524,6 +630,11 @@
+@@ -524,6 +633,11 @@
  }
  
  impl Window {
@@ -27905,7 +28240,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
          Weak::upgrade(&self.weak_script_thread)
              .expect("Weak reference should always be upgradable when a ScriptThread is running")
-@@ -863,6 +974,23 @@
+@@ -863,6 +977,23 @@
          &self.paint_api
      }
  
@@ -27929,7 +28264,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -1579,6 +1707,11 @@
+@@ -1579,6 +1710,11 @@
          self.Document().history(cx)
      }
  
@@ -27941,7 +28276,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1692,7 +1825,15 @@
+@@ -1692,7 +1828,15 @@
              return None;
          }
          // Step 7.
@@ -27958,7 +28293,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1897,6 +2038,12 @@
+@@ -1897,6 +2041,12 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -27971,7 +28306,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2180,61 @@
+@@ -2033,10 +2183,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -28033,7 +28368,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2242,14 @@
+@@ -2044,6 +2245,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -28048,7 +28383,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2387,10 @@
+@@ -2181,7 +2390,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -28060,7 +28395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2534,6 +2743,21 @@
+@@ -2534,6 +2746,21 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -28082,7 +28417,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +2855,380 @@
+@@ -2631,11 +2858,385 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -28176,6 +28511,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (kweb) For `scroll_snap.rs`: the scrolls by the user that are not at rest.
 +    pub(crate) fn user_scrolls(&self) -> &RefCell<Vec<crate::dom::window::scroll_snap::UserScroll>> {
 +        &self.user_scrolls
++    }
++
++    /// (kweb) See `layout_generation`.
++    pub(crate) fn layout_generation(&self) -> u64 {
++        self.layout_generation.get()
 +    }
 +
 +    /// (kweb) A number for the next smooth scroll or scroll by the user.
@@ -28465,7 +28805,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3254,8 @@
+@@ -2661,6 +3262,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -28474,7 +28814,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2827,6 +3422,7 @@
+@@ -2827,6 +3430,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -28482,12 +28822,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2848,7 +3444,12 @@
+@@ -2848,7 +3452,18 @@
              accessibility,
          };
  
 -        let Some(reflow_result) = self.layout.borrow_mut().reflow(reflow) else {
 +        let reflow_result = self.layout.borrow_mut().reflow(reflow);
++        if reflow_result
++            .as_ref()
++            .is_some_and(|result| result.reflow_phases_run.contains(ReflowPhasesRun::RanLayout))
++        {
++            self.layout_generation.set(self.layout_generation.get() + 1);
++        }
 +        let updates_the_rendering = goal_for_container_queries == ReflowGoal::UpdateTheRendering;
 +        let Some(reflow_result) = reflow_result else {
 +            if updates_the_rendering {
@@ -28496,7 +28842,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +3464,35 @@
+@@ -2863,11 +3478,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -28534,7 +28880,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +3513,51 @@
+@@ -2888,6 +3527,51 @@
  
          document.update_animations_post_reflow();
  
@@ -28586,7 +28932,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3737,25 @@
+@@ -3067,6 +3751,25 @@
          );
      }
  
@@ -28612,7 +28958,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3130,8 +3819,8 @@
+@@ -3130,8 +3833,8 @@
          area: BoxAreaType,
          exclude_transform_and_inline: bool,
      ) -> Option<Rect<Au, CSSPixel>> {
@@ -28622,7 +28968,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +3851,41 @@
+@@ -3162,6 +3865,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -28664,7 +29010,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3924,10 +4648,8 @@
+@@ -3924,10 +4662,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -28675,7 +29021,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,11 +4711,32 @@
+@@ -3989,11 +4725,32 @@
              }
          }
  
@@ -28713,13 +29059,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -4211,8 +4954,26 @@
+@@ -4211,8 +4968,27 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
 +            svgs_awaiting_serialization: Default::default(),
 +            smooth_scrolls: Default::default(),
 +            smooth_scroll_count: Default::default(),
++            layout_generation: Default::default(),
 +            user_scrolls: Default::default(),
 +            scroll_has_direction: Default::default(),
 +            scroll_is_relative: Default::default(),
@@ -28740,7 +29087,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,9 +4982,15 @@
+@@ -4221,9 +4997,15 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -28756,7 +29103,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              player_context,
              throttled: Cell::new(false),
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
-@@ -4235,6 +5002,7 @@
+@@ -4235,6 +5017,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -29462,7 +29809,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // `process_pending_input_events` handles the focusing steps as well as other events
              // from `Paint`.
  
-@@ -1242,8 +1290,8 @@
+@@ -1226,7 +1274,6 @@
+                 // Note: this will reflow the doc.
+                 depth = document.broadcast_active_resize_observations(cx);
+             }
+-
+             if document.has_skipped_resize_observations() {
+                 document.deliver_resize_loop_error_notification(cx);
+                 // Ensure that another turn of the event loop occurs to process
+@@ -1242,8 +1289,8 @@
              // > focus changed during ongoing navigation to false.
              document.focus_handler().perform_focus_fixup_rule(cx);
  
@@ -29473,7 +29828,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // > 19. For each doc of docs, run the update intersection observations steps for doc,
              // > passing in the relative high resolution time given now and
-@@ -1268,6 +1316,22 @@
+@@ -1268,6 +1315,22 @@
                  painters_generating_frames.insert(document.webview_id().into());
              }
  
@@ -29496,7 +29851,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // TODO: Process top layer removals according to
              // https://drafts.csswg.org/css-position-4/#process-top-layer-removals.
          }
-@@ -1451,6 +1515,14 @@
+@@ -1451,6 +1514,14 @@
          }
          debug!("Done processing messages");
  
@@ -29511,7 +29866,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          for (_, doc) in self.documents.borrow().iter() {
              let window = doc.window();
              window
-@@ -1458,8 +1530,21 @@
+@@ -1458,8 +1529,21 @@
                  .perform_a_dom_garbage_collection_checkpoint();
          }
  
@@ -29535,7 +29890,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.maybe_fulfill_font_ready_promises(cx);
          self.maybe_resolve_pending_screenshot_readiness_requests(cx);
-@@ -1533,6 +1618,108 @@
+@@ -1533,6 +1617,108 @@
          result
      }
  
@@ -29644,7 +29999,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn categorize_msg(&self, msg: &MixedMessage) -> ScriptThreadEventCategory {
          match *msg {
              MixedMessage::FromConstellation(ref inner_msg) => match *inner_msg {
-@@ -1567,6 +1754,7 @@
+@@ -1567,6 +1753,7 @@
          self.background_hang_monitor
              .notify_activity(HangAnnotation::Script(category.into()));
          let start = Instant::now();
@@ -29652,7 +30007,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value = if self.profile_script_events {
              let profiler_chan = self.senders.time_profiler_sender.clone();
              match category {
-@@ -1720,6 +1908,22 @@
+@@ -1720,6 +1907,22 @@
              f()
          };
          let task_duration = start.elapsed();
@@ -29675,7 +30030,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          for (doc_id, doc) in self.documents.borrow().iter() {
              if let Some(pipeline_id) = pipeline_id &&
                  pipeline_id == doc_id &&
-@@ -2022,6 +2226,14 @@
+@@ -2022,6 +2225,14 @@
              return;
          };
  
@@ -29690,7 +30045,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.profile_event(
              ScriptThreadEventCategory::SetScrollState,
              Some(pipeline_id),
-@@ -2032,6 +2244,15 @@
+@@ -2032,6 +2243,15 @@
              },
          );
  
@@ -29706,7 +30061,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          window
              .Document()
              .event_handler()
-@@ -3255,6 +3476,10 @@
+@@ -3255,6 +3475,10 @@
          // Abort the parser, if any,
          // to prevent any further incoming networking messages from being handled.
          let document = self.documents.borrow_mut().remove(pipeline_id);
@@ -29717,7 +30072,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(document) = document {
              // We should never have a pipeline that's still an incomplete load, but also has a Document.
              debug_assert!(
-@@ -3269,6 +3494,9 @@
+@@ -3269,6 +3493,9 @@
                  parser.abort(cx, AbortReason::PipelineExited);
              }
  
@@ -29727,7 +30082,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if !document.window_detached() {
                  debug!("{pipeline_id}: Shutting down layout");
                  document.window().layout_mut().exit_now();
-@@ -3326,9 +3554,41 @@
+@@ -3326,9 +3553,41 @@
          // or that have been dropped on other threads.
          LivePromiseReferences::expensive_prune_dropped_promises();
  
@@ -29769,7 +30124,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Handles a request to exit the script thread and shut down layout.
      fn handle_exit_script_thread_msg(&self, cx: &mut JSContext) {
          debug!("Exiting script thread.");
-@@ -3638,6 +3898,14 @@
+@@ -3638,6 +3897,14 @@
              Some(final_url.clone()),
          );
  
@@ -29784,7 +30139,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +3924,12 @@
+@@ -3656,6 +3923,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -29797,7 +30152,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -4616,18 +4890,53 @@
+@@ -4616,18 +4889,53 @@
              return;
          };
  
@@ -29858,7 +30213,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
-@@ -4805,3 +5114,47 @@
+@@ -4805,3 +5113,47 @@
      // TODO
      Some(browsing_context)
  }

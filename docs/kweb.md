@@ -627,6 +627,29 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   prints the memory and checks that a picture let go of draws the same into a canvas.
   Not done: a page in a tab not shown keeps its pictures (its display list draws them);
   pictures are still decoded as soon as they load, though a page may never show them.
+- DuckDuckGo's image results are drawn at once (2026-12-05: only after a scroll). Its
+  filter bar had a box of `height: 100%` as high as the window, and the results were
+  below it: the page was laid out in quirks mode, set by a document that `DOMParser` made
+  from markup without a doctype, which shares the window. Only the window's own document
+  sets the mode now. `site/quirksleak1.html`.
+- A page from a file or a `data:` page, or a sandboxed frame, with a frame in it no longer
+  takes its script down: the frame's check of `frame-ancestors` panicked on the opaque
+  origin.
+- A video plays smoothly while its page's script is busy (2026-12-05: a YouTube video
+  stuttered for its first seconds, while the page loaded). Each frame was drawn only
+  after the page's next layout; now a frame of the size of the one before goes to the
+  painter, which draws it at once, and no layout is needed for it at all.
+  `kwebt/busyvideo.py` plays a video while the script is busy 900 ms of every second.
+- Moving the pointer over DuckDuckGo's image results is light (2026-12-05: much of a
+  processor, and lagging). Every change of `:hover` restyled the whole page, 2083
+  elements: kweb's `:has()` restyled every element a `:has()` hangs on when any state
+  changed, and the page has `body:has(.anomaly-modal__mask) …`. Only an element whose
+  `:has()` has a pseudo-class in it is restyled for a change of state now (the
+  `selectors` crate, patched, marks them). The resize observers no longer measure a target
+  again while no reflow has laid boxes out since it was last of its size, and the
+  intersection observers work out the containers that their targets share once per
+  update. The longest frame of a fast sweep over the results went from 29 ms to 8 ms, the
+  style work from 540 to 70 ms in two seconds (a debug build).
 - A link opened with a middle click or a Ctrl+click goes in a tab behind the current
   one, and with Shift as well in front, unless "tabs.switchToNewTabFromLink" says to
   switch to it, as with QtWebEngine (2026-12-04). Servo's request for a new web view

@@ -680,7 +680,13 @@ impl WebViewDelegate for Delegate {
             if let Ok(body) = std::fs::read(&file) {
                 let url = load.request().url.clone().into_url();
                 let mut response = WebResourceResponse::new(url);
-                let kind = if file.ends_with(".js") { "text/javascript" } else { "text/html" };
+                let kind = if file.ends_with(".js") {
+                    "text/javascript"
+                } else if file.ends_with(".css") {
+                    "text/css"
+                } else {
+                    "text/html"
+                };
                 response.headers.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static(kind));
                 let mut intercepted = load.intercept(response);
                 intercepted.send_body_data(body);

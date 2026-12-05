@@ -1,0 +1,69 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/selectors/matching.rs b/selectors/matching.rs
+--- a/selectors/matching.rs
++++ b/selectors/matching.rs
+@@ -88,6 +88,12 @@
+         /// A child of this element may be using sibling-index() or sibling-count(),
+         /// and must be recascaded if other children are added or removed.
+         const MAY_HAVE_TREE_COUNTING_FUNCTION = 1 << 11;
++
++        /// (kweb) The element may anchor a relative selector with a pseudo-class in
++        /// it (`:has(:hover)`, `:has(:checked)`): only such anchors are restyled when
++        /// the state of an element changes. A page with `body:has(.dialog) …` and
++        /// `:hover` rules was restyled whole at every move of the pointer otherwise.
++        const ANCHORS_STATEFUL_RELATIVE_SELECTOR = 1 << 12;
+     }
+ }
+ 
+@@ -646,6 +652,23 @@
+         .into()
+ }
+ 
++/// (kweb) Whether a selector has a pseudo-class anywhere in it (in `:is()`, `:not()` and
++/// the like too): one that may depend on the state of an element. See
++/// `ElementSelectorFlags::ANCHORS_STATEFUL_RELATIVE_SELECTOR`.
++fn has_pseudo_class<Impl: SelectorImpl>(selector: &Selector<Impl>) -> bool {
++    selector.iter_raw_match_order().any(|component| match component {
++        Component::NonTSPseudoClass(..) => true,
++        Component::Is(list) | Component::Where(list) | Component::Negation(list) => {
++            list.slice().iter().any(has_pseudo_class)
++        },
++        Component::Has(relative) => relative
++            .iter()
++            .any(|relative| has_pseudo_class(&relative.selector)),
++        Component::NthOf(data) => data.selectors().iter().any(has_pseudo_class),
++        _ => false,
++    })
++}
++
+ /// Matches a relative selector in a list of relative selectors.
+ fn do_match_relative_selectors<E: Element>(
+     selectors: &[RelativeSelector<E::Impl>],
+@@ -656,15 +679,20 @@
+     // Due to style sharing implications (See style sharing code), we mark the current styling context
+     // to mark elements considered for :has matching. Additionally, we want to mark the elements themselves,
+     // since we don't want to indiscriminately invalidate every element as a potential anchor.
+-    if rightmost == SubjectOrPseudoElement::Yes {
+-        if context.needs_selector_flags() {
+-            element.apply_selector_flags(ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR);
+-        }
+-    } else {
+-        if context.needs_selector_flags() {
+-            element
+-                .apply_selector_flags(ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT);
++    if context.needs_selector_flags() {
++        let mut flags = if rightmost == SubjectOrPseudoElement::Yes {
++            ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR
++        } else {
++            ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT
++        };
++        // (kweb)
++        if selectors
++            .iter()
++            .any(|relative| has_pseudo_class(&relative.selector))
++        {
++            flags |= ElementSelectorFlags::ANCHORS_STATEFUL_RELATIVE_SELECTOR;
+         }
++        element.apply_selector_flags(flags);
+     }
+ 
+     for relative_selector in selectors.iter() {

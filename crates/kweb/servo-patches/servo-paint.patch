@@ -144,7 +144,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          let old_scale = webview_renderer.device_pixels_per_page_pixel();
          let pipeline_id = display_list_info.pipeline_id;
          let details = webview_renderer.ensure_pipeline_details(pipeline_id.into());
-@@ -1153,8 +1212,19 @@
+@@ -1153,8 +1212,24 @@
  
      pub(crate) fn update_images(&mut self, updates: SmallVec<[ImageUpdate; 1]>) {
          let mut txn = Transaction::new();
@@ -161,10 +161,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +                    );
 +                    put_back = true;
 +                },
++                // (kweb)
++                ImageUpdate::UpdateVideoFrame(key, description, data) => {
++                    txn.update_image(key, description, data.into(), &DirtyRect::All);
++                    put_back = true;
++                },
                  ImageUpdate::AddImage(key, description, data, is_animated_image) => {
                      txn.add_image(
                          key,
-@@ -1172,6 +1242,13 @@
+@@ -1172,6 +1247,13 @@
                      self.frame_delayer.delete_image(key);
                      self.animation_image_cache.remove(&key);
                  },
@@ -178,7 +183,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
                  ImageUpdate::UpdateImage(key, desc, data, epoch) => {
                      if let Some(epoch) = epoch {
                          self.frame_delayer.update_image(key, epoch);
-@@ -1206,6 +1283,8 @@
+@@ -1206,6 +1288,8 @@
  
              self.screenshot_taker
                  .prepare_screenshot_requests_for_render(&*self);
@@ -187,7 +192,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          }
  
          self.send_transaction(txn);
-@@ -1255,8 +1334,17 @@
+@@ -1255,8 +1339,17 @@
  
          let mut transaction = Transaction::new();
  
@@ -205,7 +210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              ..Default::default()
          };
          transaction.add_font_instance(
-@@ -1712,3 +1800,38 @@
+@@ -1712,3 +1805,38 @@
  
      fn deregister(&self) {}
  }
