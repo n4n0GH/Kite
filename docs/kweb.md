@@ -658,6 +658,12 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   properties are left out of the copy now; the file of such a `<use>` is fetched once
   for the document (same origin only), and the element is copied into the drawing.
   `kwebt/svgring.py` (over HTTP: a page from a file fetches nothing for a `<use>`).
+- Text in an inline SVG drawn after another one's keeps its fonts (2026-12-05:
+  browserscore.dev's "67 ﹪" showed a box for the percent sign, and the rings further
+  down no percentage at all). The renderer starts each picture with a font database of
+  its own, and the font IDs looked up for one picture were kept and handed to the
+  next, where they were no font or another one. The pictures of a page now share one
+  database that only grows. `kwebt/svgpct.py`.
 - A link opened with a middle click or a Ctrl+click goes in a tab behind the current
   one, and with Shift as well in front, unless "tabs.switchToNewTabFromLink" says to
   switch to it, as with QtWebEngine (2026-12-04). Servo's request for a new web view

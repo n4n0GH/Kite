@@ -30586,7 +30586,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/svg_font.rs b/servo-script/event_loop/svg_font.rs
 --- a/servo-script/event_loop/svg_font.rs
 +++ b/servo-script/event_loop/svg_font.rs
-@@ -125,6 +125,10 @@
+@@ -28,6 +28,14 @@
+     /// Cache for Font to ID
+     font_id_cache: Mutex<FxHashMap<Font, fontdb::ID>>,
+     fallback_id_cache: Mutex<FxHashMap<char, Vec<fontdb::ID>>>,
++    /// (kweb) The database the IDs above are of. usvg starts each picture with a copy
++    /// of the empty database of its options and adds to that copy: an ID kept from one
++    /// picture was no font in the next (its text was not drawn: browserscore.dev's
++    /// rings past the first had no percentage) or another font (a box for a character
++    /// from a fallback font, "67 ﹪"). Each picture is given this one instead, which
++    /// only grows, so every ID kept stays the same font.
++    #[ignore_malloc_size_of = "font data is shared with the font context"]
++    database: Mutex<Arc<fontdb::Database>>,
+     #[conditional_malloc_size_of]
+     context: Arc<FontContext>,
+ }
+@@ -37,6 +45,7 @@
+         Self {
+             font_id_cache: Mutex::new(FxHashMap::default()),
+             fallback_id_cache: Mutex::new(FxHashMap::default()),
++            database: Mutex::new(Arc::new(fontdb::Database::new())),
+             context,
+         }
+     }
+@@ -125,6 +134,10 @@
          variation_settings,
          synthesis_weight: FontSynthesis::Auto,
          optical_sizing: FontOpticalSizing::Auto,
@@ -30597,7 +30620,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  }
  
-@@ -138,6 +142,10 @@
+@@ -138,6 +151,10 @@
          variation_settings: vec![],
          synthesis_weight: FontSynthesis::Auto,
          optical_sizing: FontOpticalSizing::Auto,
@@ -30608,6 +30631,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  }
  
+@@ -157,6 +174,30 @@
+ 
+ impl FontResolver for SvgFontResolver {
+     fn resolve(&self, font: &Font, database: &mut Arc<fontdb::Database>) -> Option<fontdb::ID> {
++        // (kweb) Looked up and added to in the shared database, which the picture then
++        // goes on with (see `database`). Held for the whole lookup: pictures are made
++        // on several threads, and two adding at once would give one ID twice.
++        let mut shared = self.database.lock().unwrap();
++        let found = self.resolve_in(font, &mut shared);
++        *database = shared.clone();
++        found
++    }
++
++    fn resolve_fallback(
++        &self,
++        character: char,
++        excluded: &[fontdb::ID],
++        database: &mut Arc<fontdb::Database>,
++    ) -> Option<fontdb::ID> {
++        let mut shared = self.database.lock().unwrap();
++        let found = self.resolve_fallback_in(character, excluded, &mut shared);
++        *database = shared.clone();
++        found
++    }
++}
++
++impl SvgFontResolver {
++    fn resolve_in(&self, font: &Font, database: &mut Arc<fontdb::Database>) -> Option<fontdb::ID> {
+         {
+             let id_cache = self.font_id_cache.lock().unwrap();
+             if let Some(font_id) = id_cache.get(font) {
+@@ -166,7 +207,7 @@
+         self.insert_into_database(font, database)
+     }
+ 
+-    fn resolve_fallback(
++    fn resolve_fallback_in(
+         &self,
+         character: char,
+         excluded: &[fontdb::ID],
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/timers.rs b/servo-script/event_loop/timers.rs
 --- a/servo-script/event_loop/timers.rs
 +++ b/servo-script/event_loop/timers.rs
