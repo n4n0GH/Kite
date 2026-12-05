@@ -674,6 +674,13 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   page's icon is handed to Kite with plain colours now (Servo's are multiplied by
   alpha, and what was half see-through came out darker, PNG icons too).
   `kwebt/svgicon.py`; `shot` writes the page's icon to the file in `KWEB_FAVICON`.
+- Cloudflare Turnstile's "Verify you are human" box is drawn (2026-12-05: on Ecosia
+  nothing was there to click). The widget lives in a shadow root and writes its style
+  sheet anew after the first styling; a changed `<style>` in a shadow root never reached
+  layout, so the widget was drawn without its style. Now a sheet coming into or leaving
+  a shadow root restyles it. `site/shadowstyle1.html`; for a look at the widget itself,
+  `site/ts/turnstile1.html` over HTTP (Cloudflare's test keys). Not yet: CSS animations
+  of what is inside an inline `<svg>` (the widget's check mark) do not run.
 - A link opened with a middle click or a Ctrl+click goes in a tab behind the current
   one, and with Shift as well in front, unless "tabs.switchToNewTabFromLink" says to
   switch to it, as with QtWebEngine (2026-12-04). Servo's request for a new web view
