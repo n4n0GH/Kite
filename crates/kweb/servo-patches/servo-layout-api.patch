@@ -186,7 +186,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel>;
      fn query_current_css_zoom(&self, node: TrustedNodeAddress) -> f32;
      fn query_element_inner_outer_text(&self, node: TrustedNodeAddress) -> String;
-@@ -411,6 +540,16 @@
+@@ -411,6 +540,31 @@
          animation_timeline_value: f64,
      ) -> String;
  
@@ -200,10 +200,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        animation_timeline_value: f64,
 +    ) -> Vec<Option<ServoArc<ComputedValues>>>;
 +
++    /// (kweb) The computed style of each of these elements of an SVG document that is
++    /// a picture (`<img src=x.svg>`, a favicon), by that document's own style sheets
++    /// (`css`, the text of its `<style>` elements in order) and the user agent's, in a
++    /// viewport of the picture's size. Not the page's sheets: the document is one of its
++    /// own, whose root is the `<svg>`. For the copy that the SVG renderer is given,
++    /// which reads no nested rules, `var()`, `calc()` or `@media`.
++    fn query_standalone_svg_styles(
++        &self,
++        nodes: &[TrustedNodeAddress],
++        css: &[String],
++        url: ServoUrl,
++        viewport_width: f32,
++        viewport_height: f32,
++    ) -> Vec<Option<ServoArc<ComputedValues>>>;
++
      fn query_accesskit_node(&self, node: TrustedNodeAddress) -> Option<accesskit::Node>;
  
      fn query_resolved_font_style(
-@@ -584,7 +723,8 @@
+@@ -584,7 +738,8 @@
      Element(UntrustedNodeAddress, AxesOverflow),
  }
  
@@ -213,7 +228,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum QueryMsg {
      BoxArea,
      BoxAreas,
-@@ -614,7 +754,8 @@
+@@ -614,7 +769,8 @@
  /// Please do not add any other types of reflows. In general, all reflow should
  /// go through the *update the rendering* step of the HTML specification. Exceptions
  /// should have careful review.
@@ -223,7 +238,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum ReflowGoal {
      /// A reflow has been requesting by the *update the rendering* step of the HTML
      /// event loop. This nominally driven by the display's VSync.
-@@ -662,9 +803,166 @@
+@@ -662,9 +818,166 @@
      }
  }
  

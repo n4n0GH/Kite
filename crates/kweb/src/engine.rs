@@ -618,9 +618,22 @@ impl WebViewDelegate for Delegate {
 
     fn notify_favicon_changed(&self, webview: WebView) {
         let Some(icon) = webview.favicon() else { return };
+        // (Servo's pictures have their colours multiplied by their alpha, as WebRender
+        // takes them; the icon is given on with plain colours, as `Frame`s are read.
+        // Taken as plain, what is half see-through came out darker: a light ring was
+        // grey.)
+        let unpremultiply = |p: [u8; 4]| -> [u8; 4] {
+            match p[3] {
+                0 | 255 => p,
+                a => {
+                    let plain = |c: u8| ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
+                    [plain(p[0]), plain(p[1]), plain(p[2]), a]
+                },
+            }
+        };
         let pixels: Vec<u8> = match icon.format {
-            PixelFormat::RGBA8 => icon.data().to_vec(),
-            PixelFormat::BGRA8 => icon.data().chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect(),
+            PixelFormat::RGBA8 => icon.data().chunks_exact(4).flat_map(|p| unpremultiply([p[0], p[1], p[2], p[3]])).collect(),
+            PixelFormat::BGRA8 => icon.data().chunks_exact(4).flat_map(|p| unpremultiply([p[2], p[1], p[0], p[3]])).collect(),
             PixelFormat::RGB8 => icon.data().chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
             PixelFormat::KA8 => icon.data().chunks_exact(2).flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
             PixelFormat::K8 => icon.data().iter().flat_map(|&k| [k, k, k, 255]).collect(),

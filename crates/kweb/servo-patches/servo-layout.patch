@@ -10163,7 +10163,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          })
          .unwrap_or_default()
      }
-@@ -563,6 +691,38 @@
+@@ -563,6 +691,114 @@
          })
      }
  
@@ -10199,10 +10199,86 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        })
 +    }
 +
++    fn query_standalone_svg_styles(
++        &self,
++        nodes: &[TrustedNodeAddress],
++        css: &[String],
++        url: ServoUrl,
++        viewport_width: f32,
++        viewport_height: f32,
++    ) -> Vec<Option<ServoArc<ComputedValues>>> {
++        let Some(first) = nodes.first() else {
++            return vec![];
++        };
++        with_layout_state(|| {
++            let first = unsafe { ServoLayoutNode::new(first) };
++            let document = unsafe { first.dangerous_style_node() }.owner_doc();
++            let shared_locks = document.shared_style_locks();
++
++            // A device like the page's, of the picture's size.
++            let mut media_data = self.device().media_data().clone();
++            media_data.viewport_size = Size2D::new(viewport_width, viewport_height);
++            media_data.device_size = Size2D::new(viewport_width, viewport_height);
++            let device = Device::new(
++                self.device().default_computed_values_arc().clone(),
++                Box::new(LayoutFontMetricsProvider(self.font_context.clone())),
++                media_data,
++            );
++            let mut stylist = Stylist::new(device, QuirksMode::NoQuirks);
++            {
++                let guards = StylesheetGuards {
++                    author: &shared_locks.author.read(),
++                    ua_or_user: &shared_locks.ua_or_user.read(),
++                };
++                let user_agent_stylesheets = get_ua_stylesheets(&shared_locks.ua_or_user);
++                for stylesheet in &user_agent_stylesheets.user_agent_stylesheets {
++                    stylist.append_stylesheet(stylesheet.clone(), guards.ua_or_user);
++                }
++                for text in css {
++                    let stylesheet = DocumentStyleSheet(ServoArc::new(Stylesheet::from_bytes(
++                        text.as_bytes(),
++                        url.clone().into_url().into(),
++                        None,
++                        None,
++                        Origin::Author,
++                        ServoArc::new(shared_locks.author.wrap(MediaList::empty())),
++                        shared_locks.author.clone(),
++                        None,
++                        None,
++                        QuirksMode::NoQuirks,
++                    )));
++                    stylist.append_stylesheet(stylesheet, guards.author);
++                }
++                let _ = stylist.flush(&guards);
++            }
++
++            let guards = StylesheetGuards {
++                author: &shared_locks.author.read(),
++                ua_or_user: &shared_locks.ua_or_user.read(),
++            };
++            let snapshot_map = SnapshotMap::new();
++            let shared_style_context = SharedStyleContext {
++                stylist: &stylist,
++                options: GLOBAL_STYLE_DATA.options.clone(),
++                guards,
++                visited_styles_enabled: false,
++                animations: Default::default(),
++                registered_speculative_painters: &self.registered_painters,
++                current_time_for_animations: 0.,
++                traversal_flags: TraversalFlags::empty(),
++                snapshot_map: &snapshot_map,
++            };
++            crate::query::process_element_styles_query(
++                &shared_style_context,
++                nodes.iter().map(|node| unsafe { ServoLayoutNode::new(node) }),
++            )
++        })
++    }
++
      #[servo_tracing::instrument(skip_all)]
      fn query_resolved_font_style(
          &self,
-@@ -765,6 +925,21 @@
+@@ -765,6 +1001,21 @@
              .scroll_tree
              .set_all_scroll_offsets(scroll_states);
  
@@ -10224,7 +10300,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Accessibility node bounds are relative to the viewport origin, so a renderer scroll
          // makes every one of them stale without any reflow occurring. Requesting an accessibility
          // update schedules a rendering update and prevents that update's reflow from being skipped,
-@@ -795,6 +970,200 @@
+@@ -795,6 +1046,200 @@
          self.need_new_display_list.set(true);
      }
  
@@ -10425,7 +10501,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// <https://drafts.css-houdini.org/css-properties-values-api-1/#the-registerproperty-function>
      fn stylist_mut(&mut self) -> &mut Stylist {
          &mut self.stylist
-@@ -896,6 +1265,7 @@
+@@ -896,6 +1341,7 @@
              time_profiler_chan: config.time_profiler_chan,
              embedder_chan: config.embedder_chan.clone(),
              registered_painters: RegisteredPaintersImpl(Default::default()),
@@ -10433,7 +10509,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              image_cache: config.image_cache,
              font_context: config.font_context,
              have_added_user_agent_stylesheets: false,
-@@ -903,7 +1273,17 @@
+@@ -903,7 +1349,17 @@
              last_display_list_was_empty: Cell::new(true),
              device_has_changed: false,
              need_containing_block_calculation: Cell::new(false),
@@ -10451,7 +10527,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              need_new_stacking_context_tree: Cell::new(false),
              box_tree: Default::default(),
              fragment_tree: Default::default(),
-@@ -913,6 +1293,13 @@
+@@ -913,6 +1369,13 @@
              resolved_images_cache: Default::default(),
              debug: opts::get().debug.clone(),
              previously_highlighted_dom_node: Cell::new(None),
@@ -10465,7 +10541,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              paint_timing_handler: Default::default(),
              pending_container_timing_records: Default::default(),
              user_stylesheets: config.user_stylesheets,
-@@ -937,7 +1324,8 @@
+@@ -937,7 +1400,8 @@
              stylist: &self.stylist,
              options: GLOBAL_STYLE_DATA.options.clone(),
              guards,
@@ -10475,7 +10551,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
-@@ -1098,6 +1486,8 @@
+@@ -1098,6 +1562,8 @@
      )]
      fn handle_reflow(&mut self, mut reflow_request: ReflowRequest) -> Option<ReflowResult> {
          self.maybe_print_reflow_event(&reflow_request);
@@ -10484,7 +10560,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if self.can_skip_reflow_request_entirely(&reflow_request) {
              // We can skip layout, but we might need to update a scroll node.
-@@ -1125,6 +1515,7 @@
+@@ -1125,6 +1591,7 @@
              pending_images: Mutex::default(),
              pending_rasterization_images: Mutex::default(),
              pending_svg_elements_for_serialization: Mutex::default(),
@@ -10492,7 +10568,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animating_images: reflow_request.animating_images.clone(),
              animation_timeline_value: reflow_request.animation_timeline_value,
          });
-@@ -1146,11 +1537,52 @@
+@@ -1146,11 +1613,52 @@
                  accessibility_damage.as_mut(),
              );
  
@@ -10549,7 +10625,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          if self.handle_update_scroll_node_request(&reflow_request) {
              reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
-@@ -1178,6 +1610,7 @@
+@@ -1178,6 +1686,7 @@
              std::mem::take(&mut *image_resolver.pending_rasterization_images.lock());
          let pending_svg_elements_for_serialization =
              std::mem::take(&mut *image_resolver.pending_svg_elements_for_serialization.lock());
@@ -10557,7 +10633,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let lcp_candidate = self
              .paint_timing_handler
-@@ -1187,10 +1620,13 @@
+@@ -1187,10 +1696,13 @@
              .unwrap_or_default();
  
          Some(ReflowResult {
@@ -10571,7 +10647,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              iframe_sizes: Some(iframe_sizes),
              reflow_statistics,
              changed_web_fonts,
-@@ -1203,6 +1639,48 @@
+@@ -1203,6 +1715,48 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -10620,7 +10696,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
-@@ -1245,6 +1723,33 @@
+@@ -1245,6 +1799,33 @@
              self.have_added_user_agent_stylesheets = true;
          }
  
@@ -10654,7 +10730,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if reflow_request.stylesheets_changed() {
              self.stylist
                  .force_stylesheet_origins_dirty(Origin::Author.into());
-@@ -1326,12 +1831,48 @@
+@@ -1326,12 +1907,48 @@
              .invalidation_set
              .process_style(dangerous_root_element, Some(&snapshot_map));
  
@@ -10703,7 +10779,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let layout_context = LayoutContext {
              style_context: self.build_shared_style_context(
                  guards,
-@@ -1351,6 +1892,13 @@
+@@ -1351,6 +1968,13 @@
              parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
              parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
              device_size: reflow_request.viewport_details.device_size.cast_unit(),
@@ -10717,7 +10793,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let restyle = reflow_request
-@@ -1387,7 +1935,8 @@
+@@ -1387,7 +2011,8 @@
          }
  
          let root_node = root_element.as_node();
@@ -10727,7 +10803,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              LayoutDamage::Relayout
          } else {
              LayoutDamage::empty()
-@@ -1415,12 +1964,47 @@
+@@ -1415,12 +2040,47 @@
              }
          };
  
@@ -10775,7 +10851,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut insert_accessibility_damage_if_necessary = |node: ServoLayoutNode<'dom>| {
              if let Some(map) = accessibility_damage.as_mut() {
-@@ -1618,6 +2202,17 @@
+@@ -1618,6 +2278,17 @@
          // ensuring that the Epoch is passed to any method that can creates `StackingContextTree`.
          stacking_context_tree.paint_info.epoch = reflow_request.epoch;
  
@@ -10793,7 +10869,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut paint_timing_handler = self.paint_timing_handler.borrow_mut();
          // This ensures that we only create the PaintTimingHandler once per layout thread.
          let paint_timing_handler = match paint_timing_handler.as_mut() {
-@@ -1643,6 +2238,10 @@
+@@ -1643,6 +2314,10 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
@@ -10804,7 +10880,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
-@@ -1713,6 +2312,20 @@
+@@ -1713,6 +2388,20 @@
                  external_scroll_id,
              );
  
@@ -10825,7 +10901,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -1728,6 +2341,26 @@
+@@ -1728,6 +2417,26 @@
          }
      }
  
@@ -10852,7 +10928,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Returns profiling information which is passed to the time profiler.
      fn profiler_metadata(&self) -> Option<TimerMetadata> {
          Some(TimerMetadata {
-@@ -1788,6 +2421,80 @@
+@@ -1788,6 +2497,80 @@
          })
      }
  
@@ -10933,7 +11009,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn ensure_containing_block_calculation(&self) {
          if !self.need_containing_block_calculation.get() {
              return;
-@@ -1854,6 +2561,7 @@
+@@ -1854,6 +2637,7 @@
                  let user_agent_stylesheets = vec![
                      parse_ua_stylesheet(shared_lock, "user-agent.css", USER_AGENT_CSS),
                      parse_ua_stylesheet(shared_lock, "servo.css", SERVO_CSS),
@@ -10941,7 +11017,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      parse_ua_stylesheet(
                          shared_lock,
                          "presentational-hints.css",
-@@ -1951,7 +2659,7 @@
+@@ -1951,7 +2735,7 @@
          _vertical: bool,
          font: &Font,
          base_size: CSSPixelLength,
@@ -10950,7 +11026,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> FontMetrics {
          let font_context = &self.0;
          let font_group = self
-@@ -1991,17 +2699,46 @@
+@@ -1991,17 +2775,46 @@
              })
              .map(CSSPixelLength::from);
  
@@ -10999,7 +11075,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length {
          Length::new(match generic {
              GenericFontFamily::Monospace => pref!(fonts_default_monospace_size),
-@@ -2117,12 +2854,14 @@
+@@ -2117,12 +2930,14 @@
                  QueryMsg::NodesFromPointQuery => {
                      Self::StackingContextTreeConstruction | Self::DisplayListConstruction
                  },

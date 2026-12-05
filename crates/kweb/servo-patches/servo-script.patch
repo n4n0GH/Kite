@@ -13794,7 +13794,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/document_metadata/htmllinkelement.rs b/servo-script/dom/html/document_metadata/htmllinkelement.rs
 --- a/servo-script/dom/html/document_metadata/htmllinkelement.rs
 +++ b/servo-script/dom/html/document_metadata/htmllinkelement.rs
-@@ -894,7 +894,7 @@
+@@ -783,7 +783,7 @@
+         if !window.is_top_level() {
+             return;
+         }
+-        let Ok(href) = self.Href().parse() else {
++        let Ok(href) = self.Href().parse::<ServoUrl>() else {
+             return;
+         };
+ 
+@@ -792,7 +792,7 @@
+             .set(self.request_generation_id.get().increment());
+ 
+         let cache_result = window.image_cache().get_cached_image_status(
+-            href,
++            href.clone(),
+             window.origin().immutable(),
+             cors_setting_for_element(self.upcast()),
+         );
+@@ -829,6 +829,8 @@
+                     url: self.owner_document().base_url(),
+                     image_cache: window.image_cache(),
+                     id,
++                    icon_url: href.clone(),
++                    svg: Default::default(),
+                 };
+                 document.fetch_background(request, fetch_context);
+             },
+@@ -894,7 +896,7 @@
                  frame.width,
                  frame.height,
                  std::sync::Arc::new(GenericSharedMemory::from_arc_vec(
@@ -13803,6 +13830,90 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  )),
                  raster_image.frames[0].byte_range.clone(),
                  format,
+@@ -914,16 +916,19 @@
+                         send_rasterized_favicon_to_embedder(&raster_image);
+                     },
+                     RasterizationResult::PendingRasterization => {
+-                        // The rasterization callback will end up calling "process_favicon_response" again,
+-                        // but this time with a raster image.
+-                        let image_cache_sender =
+-                            self.register_image_cache_callback(vector_image.id);
+-                        image_cache.add_rasterization_complete_listener(
+-                            window.pipeline_id(),
+-                            vector_image.id,
+-                            size,
+-                            image_cache_sender,
+-                        );
++                        // (kweb) Once rasterized, the image is processed again and is
++                        // there in the cache then. (A callback of a loaded image was
++                        // registered for this, which the end of a rasterization does
++                        // not call: an SVG favicon never came.)
++                        let element = Trusted::new(self);
++                        let generation = self.get_request_generation_id();
++                        let image = Image::Vector(vector_image.clone());
++                        window.when_rasterized(vector_image.id, size, move || {
++                            let element = element.root();
++                            if element.get_request_generation_id() == generation {
++                                element.process_favicon_response(image);
++                            }
++                        });
+                     },
+                     RasterizationResult::InvalidSvgParameters => {},
+                 }
+@@ -1313,6 +1318,10 @@
+ 
+     /// The base url of the document that the `<link>` element belongs to.
+     url: ServoUrl,
++    /// (kweb) The icon's address, and its file while that is an SVG file not yet
++    /// all come (`SvgPictureHold`).
++    icon_url: ServoUrl,
++    svg: crate::dom::svg::svgsvgelement::SvgPictureHold,
+ }
+ 
+ impl FetchResponseListener for FaviconFetchContext {
+@@ -1325,6 +1334,7 @@
+         request_id: RequestId,
+         metadata: Result<FetchMetadata, NetworkError>,
+     ) {
++        self.svg.note_response(&metadata);
+         self.image_cache.notify_pending_response(
+             self.id,
+             FetchResponseMsg::ProcessResponse(request_id, metadata),
+@@ -1338,6 +1348,9 @@
+         request_id: RequestId,
+         chunk: Bytes,
+     ) {
++        let Some(chunk) = self.svg.chunk(chunk) else {
++            return;
++        };
+         self.image_cache.notify_pending_response(
+             self.id,
+             FetchResponseMsg::ProcessResponseChunk(request_id, chunk),
+@@ -1345,13 +1358,23 @@
+     }
+ 
+     fn process_response_eof(
+-        self,
++        mut self,
+         cx: &mut js::context::JSContext,
+         global: &GlobalScope,
+         request_id: RequestId,
+         response: Result<(), NetworkError>,
+         timing: ResourceFetchTiming,
+     ) {
++        // (kweb) An SVG icon is styled as one drawn at the size of a tab's icon: what
++        // its style shows only in a larger picture (`@media (min-width: 30px)`) is
++        // not shown, as in other browsers.
++        let icon_url = self.icon_url.clone();
++        if let Some(file) = self.svg.finish(cx, global, &icon_url, Some((16., 16.))) {
++            self.image_cache.notify_pending_response(
++                self.id,
++                FetchResponseMsg::ProcessResponseChunk(request_id, file),
++            );
++        }
+         self.image_cache.notify_pending_response(
+             self.id,
+             FetchResponseMsg::ProcessResponseEOF(request_id, response.clone(), timing.clone()),
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/document_structure/htmlbodyelement.rs b/servo-script/dom/html/document_structure/htmlbodyelement.rs
 --- a/servo-script/dom/html/document_structure/htmlbodyelement.rs
 +++ b/servo-script/dom/html/document_structure/htmlbodyelement.rs
@@ -14027,7 +14138,67 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlimageelement.rs b/servo-script/dom/html/embedded_content/htmlimageelement.rs
 --- a/servo-script/dom/html/embedded_content/htmlimageelement.rs
 +++ b/servo-script/dom/html/embedded_content/htmlimageelement.rs
-@@ -393,6 +393,15 @@
+@@ -182,6 +182,8 @@
+     aborted: bool,
+     url: ServoUrl,
+     element: Trusted<HTMLImageElement>,
++    /// (kweb) An SVG file, held until it has all come (`SvgPictureHold`).
++    svg: crate::dom::svg::svgsvgelement::SvgPictureHold,
+ }
+ 
+ impl FetchResponseListener for ImageContext {
+@@ -199,6 +201,7 @@
+         metadata: Result<FetchMetadata, NetworkError>,
+     ) {
+         debug!("got {:?} for {:?}", metadata.as_ref().map(|_| ()), self.url);
++        self.svg.note_response(&metadata);
+         self.image_cache.notify_pending_response(
+             self.id,
+             FetchResponseMsg::ProcessResponse(request_id, metadata.clone()),
+@@ -233,7 +236,9 @@
+         request_id: RequestId,
+         payload: Bytes,
+     ) {
+-        if self.status.is_ok() {
++        if self.status.is_ok() &&
++            let Some(payload) = self.svg.chunk(payload)
++        {
+             self.image_cache.notify_pending_response(
+                 self.id,
+                 FetchResponseMsg::ProcessResponseChunk(request_id, payload),
+@@ -242,13 +247,22 @@
+     }
+ 
+     fn process_response_eof(
+-        self,
++        mut self,
+         cx: &mut JSContext,
+         global: &GlobalScope,
+         request_id: RequestId,
+         response: Result<(), NetworkError>,
+         timing: ResourceFetchTiming,
+     ) {
++        let url = self.url.clone();
++        if self.status.is_ok() &&
++            let Some(file) = self.svg.finish(cx, global, &url, None)
++        {
++            self.image_cache.notify_pending_response(
++                self.id,
++                FetchResponseMsg::ProcessResponseChunk(request_id, file),
++            );
++        }
+         self.image_cache.notify_pending_response(
+             self.id,
+             FetchResponseMsg::ProcessResponseEOF(request_id, response.clone(), timing.clone()),
+@@ -373,6 +387,7 @@
+             aborted: false,
+             element: Trusted::new(self),
+             url: img_url.clone(),
++            svg: Default::default(),
+         };
+ 
+         // https://html.spec.whatwg.org/multipage/#update-the-image-data steps 17-20
+@@ -393,6 +408,15 @@
              request = request.initiator(Initiator::ImageSet);
          }
  
@@ -14043,7 +14214,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // This is a background load because the load blocker already fulfills the
          // purpose of delaying the document's load event.
          document.fetch_background(request, context);
-@@ -1613,6 +1622,10 @@
+@@ -1613,6 +1637,10 @@
  }
  
  impl HTMLImageElementMethods<crate::DomTypeHolder> for HTMLImageElement {
@@ -14054,7 +14225,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-image>
      fn Image(
          cx: &mut JSContext,
-@@ -1704,6 +1717,19 @@
+@@ -1704,6 +1732,19 @@
      // <https://html.spec.whatwg.org/multipage/#dom-img-width>
      make_dimension_uint_setter!(SetWidth, "width");
  
@@ -23755,7 +23926,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgsvgelement.rs b/servo-script/dom/svg/svgsvgelement.rs
 --- a/servo-script/dom/svg/svgsvgelement.rs
 +++ b/servo-script/dom/svg/svgsvgelement.rs
-@@ -6,10 +6,11 @@
+@@ -6,10 +6,12 @@
  use base64::Engine as _;
  use cssparser::Parser;
  use dom_struct::dom_struct;
@@ -23765,10 +23936,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use js::rust::HandleObject;
  use layout_api::SVGElementData;
 +use net_traits::image_cache::PendingImageId;
++use servo_arc::Arc as ServoArc;
  use servo_url::ServoUrl;
  use style::attr::AttrValue;
  use style::parser::ParserContext;
-@@ -21,8 +22,11 @@
+@@ -21,8 +23,11 @@
  
  use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
  use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
@@ -23781,7 +23953,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::bindings::str::DOMString;
  use crate::dom::document::Document;
  use crate::dom::element::attributes::storage::AttrRef;
-@@ -32,7 +36,9 @@
+@@ -32,7 +37,9 @@
  use crate::dom::node::{
      ChildrenMutation, CloneChildrenFlag, Node, NodeDamage, NodeTraits, UnbindContext,
  };
@@ -23791,7 +23963,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  #[dom_struct]
  pub(crate) struct SVGSVGElement {
-@@ -44,6 +50,16 @@
+@@ -44,6 +51,16 @@
      // on each layout and must be invalidated when the subtree changes.
      #[no_trace]
      cached_serialized_data_url: AtomicRefCell<Option<Result<ServoUrl, ()>>>,
@@ -23808,7 +23980,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl SVGSVGElement {
-@@ -56,6 +72,9 @@
+@@ -56,6 +73,9 @@
              svggraphicselement: SVGGraphicsElement::new_inherited(local_name, prefix, document),
              uuid: Uuid::new_v4(),
              cached_serialized_data_url: Default::default(),
@@ -23818,7 +23990,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -75,7 +94,9 @@
+@@ -75,7 +95,9 @@
          )
      }
  
@@ -23829,7 +24001,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document_fragment = self.owner_document().CreateDocumentFragment(cx);
          let cloned_node = Node::clone(
              cx,
-@@ -91,35 +112,887 @@
+@@ -91,33 +113,896 @@
          {
              error!("Unable to clone SVG tree");
              *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
@@ -23937,17 +24109,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    ///
 +    /// Not carried: a paint or a marker that is a `url()` to another document.
 +    fn write_styles_into_copy(&self, cx: &mut JSContext, copy: &Node) {
-+        #[expect(non_snake_case)]
-+        let STYLE_FOR_THE_RENDERER = "kweb-style-for-the-renderer";
-+        use std::fmt::Write;
-+
-+        use style::color::ColorSpace;
-+        use style::properties::ComputedValues;
-+        use style::values::computed::Color;
-+        use style::values::computed::url::{ComputedUrl, UrlOrNone};
-+        use style::values::generics::svg::{SVGLength, SVGOpacity, SVGPaintKind, SVGStrokeDashArray};
-+        use style_traits::ToCss;
-+
 +        let originals: Vec<DomRoot<Node>> = self
 +            .upcast::<Node>()
 +            .traverse_preorder(ShadowIncluding::No)
@@ -23960,6 +24121,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if styles.len() != originals.len() {
 +            return;
 +        }
++        Self::write_styles(cx, self.upcast(), &originals, &copies, &styles);
++    }
++
++    /// (kweb) What `write_styles_into_copy` writes: the computed style of each of
++    /// `originals` (`styles`, in the same order) into the element at the same place of
++    /// `copies`, which may be the originals themselves. `drawing` is its `<svg>`.
++    fn write_styles(
++        cx: &mut JSContext,
++        drawing: &Element,
++        originals: &[DomRoot<Node>],
++        copies: &[DomRoot<Node>],
++        styles: &[Option<ServoArc<style::properties::ComputedValues>>],
++    ) {
++        #[expect(non_snake_case)]
++        let STYLE_FOR_THE_RENDERER = "kweb-style-for-the-renderer";
++        use std::fmt::Write;
++
++        use style::color::ColorSpace;
++        use style::properties::ComputedValues;
++        use style::values::computed::Color;
++        use style::values::computed::url::{ComputedUrl, UrlOrNone};
++        use style::values::generics::svg::{SVGLength, SVGOpacity, SVGPaintKind, SVGStrokeDashArray};
++        use style_traits::ToCss;
 +
 +        // What a `url()` points at when that is something of this document: `url(#id)`.
 +        fn local_reference(url: &ComputedUrl) -> Option<String> {
@@ -24329,7 +24513,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            // A transform that CSS gives something in the picture, as the attribute
 +            // the renderer reads. (The `<svg>` itself is turned as a box of the page.)
 +            if !is_root &&
-+                let Some(transform) = self.transform_for_the_renderer(original, style)
++                let Some(transform) = Self::transform_for_the_renderer(drawing, original, style)
 +            {
 +                copy.set_string_attribute(cx, &local_name!("transform"), DOMString::from(transform));
 +            }
@@ -24481,10 +24665,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            if let Some(data) = data {
 +                image.remove_attribute(cx, &ns!(xlink), &local_name!("href"));
 +                image.set_string_attribute(cx, &local_name!("href"), DOMString::from(data));
-             }
-         }
-     }
- 
++            }
++        }
++    }
++
 +    /// (kweb) What `transform`, `translate`, `rotate` and `scale` of CSS do to an
 +    /// element in this `<svg>`, as the value of a `transform` attribute; `None` where
 +    /// CSS sets none of them (what the markup has then stands), and for a transform in
@@ -24496,7 +24680,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// `<circle>`, `<ellipse>`, `<rect>` and `<line>` with plain numbers; for another
 +    /// element with `fill-box` nothing is written.
 +    fn transform_for_the_renderer(
-+        &self,
++        svg: &Element,
 +        element: &Element,
 +        style: &style::properties::ComputedValues,
 +    ) -> Option<String> {
@@ -24561,7 +24745,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                _ => return None,
 +            },
 +            _ => {
-+                let svg = self.upcast::<Element>();
 +                match svg
 +                    .get_attribute_string_value_with_namespace(&ns!(), &local_name!("viewBox"))
 +                    .and_then(|text| parse_view_box(&text))
@@ -24681,7 +24864,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    fetch_external_svg(&document, file.clone());
 +                    None
 +                },
-+            }
+             }
 +        };
 +        let Some(text) = text else {
 +            return;
@@ -24707,7 +24890,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                &local_name!("id"),
 +                AttrValue::from_atomic(id.clone()),
 +            );
-+        }
+         }
 +        let defs = Element::create(
 +            cx,
 +            QualName::new(None, ns!(svg), local_name!("defs")),
@@ -24724,15 +24907,204 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +        use_element.remove_attribute(cx, &ns!(xlink), &local_name!("href"));
 +        use_element.set_string_attribute(cx, &local_name!("href"), DOMString::from(format!("#{id}")));
-+    }
-+
+     }
+ 
      fn process_single_use_element(
-         &self,
-         cx: &mut JSContext,
-@@ -182,6 +1055,49 @@
+@@ -182,6 +1067,240 @@
      }
  }
  
++/// (kweb) Whether an SVG file has CSS that the SVG renderer cannot read: nested rules
++/// or at-rules (a `{` inside a `{`), `var()`, `calc()`, `color-mix()` and the like. A
++/// file without is given to the renderer as it is.
++fn has_css_the_renderer_cannot_read(text: &str) -> bool {
++    const FUNCTIONS: [&str; 7] = ["var(", "calc(", "color-mix(", "light-dark(", "clamp(", "min(", "max("];
++    if FUNCTIONS.iter().any(|function| text.contains(function)) {
++        return true;
++    }
++    // Inside each `<style>`: a block within a block.
++    let mut rest = text;
++    while let Some(start) = rest.find("<style") {
++        let after = &rest[start..];
++        let end = after.find("</style").unwrap_or(after.len());
++        let (mut depth, mut deepest) = (0usize, 0usize);
++        for character in after[..end].chars() {
++            match character {
++                '{' => {
++                    depth += 1;
++                    deepest = deepest.max(depth);
++                },
++                '}' => depth = depth.saturating_sub(1),
++                _ => {},
++            }
++        }
++        if deepest > 1 {
++            return true;
++        }
++        rest = &after[end..];
++    }
++    false
++}
++
++/// (kweb) An SVG file that is a picture (`<img src=x.svg>`, a CSS background, a
++/// favicon) with its style worked out by the page's style engine and written in, as
++/// for an `<svg>` in a page (`SVGSVGElement::write_styles`); `None` where the file is
++/// best left as it is.
++///
++/// The SVG renderer reads CSS of its own, which knows no nested rules, `var()`,
++/// `calc()`, `color-mix()` or `@media`: where a file's `<style>` has them, what they
++/// say was lost, and a shape that the style gave `fill: none` was filled black
++/// (browserscore.dev's favicon, a ring, was a black disc). The file is parsed as a
++/// document of its own, styled by its own style sheets in a viewport of `viewport`
++/// (CSS pixels) or else of the size the file gives itself, and written out again.
++pub(crate) fn restyle_svg_picture(
++    cx: &mut JSContext,
++    window: &crate::dom::window::Window,
++    bytes: &[u8],
++    url: &ServoUrl,
++    viewport: Option<(f32, f32)>,
++) -> Option<Vec<u8>> {
++    // (Large files are left alone: this is for icons and small drawings.)
++    if bytes.len() > 512 * 1024 {
++        return None;
++    }
++    let text = std::str::from_utf8(bytes).ok()?;
++    if !has_css_the_renderer_cannot_read(text) {
++        return None;
++    }
++    let document = crate::dom::document::domparser::parse_svg_document(
++        cx,
++        window,
++        DOMString::from(text),
++        url.clone(),
++    );
++    let root = document.GetDocumentElement()?;
++    if root.namespace() != &ns!(svg) || &**root.local_name() != "svg" {
++        return None;
++    }
++
++    // The viewport: as asked, or the size of the file's `width` and `height` in
++    // pixels, or of its `viewBox`.
++    let viewport = viewport.or_else(|| {
++        let number = |name: LocalName| -> Option<f32> {
++            let text = root.get_attribute_string_value_with_namespace(&ns!(), &name)?;
++            let text = text.trim();
++            let text = text.strip_suffix("px").unwrap_or(text);
++            text.parse::<f32>().ok().filter(|value| *value > 0.)
++        };
++        let view_box = root
++            .get_attribute_string_value_with_namespace(&ns!(), &local_name!("viewBox"))
++            .and_then(|text| parse_view_box(&text))
++            .filter(|[_, _, width, height]| *width > 0. && *height > 0.);
++        match (number(local_name!("width")), number(local_name!("height")), view_box) {
++            (Some(width), Some(height), _) => Some((width, height)),
++            (Some(width), None, Some([_, _, w, h])) => Some((width, width * (h / w) as f32)),
++            (None, Some(height), Some([_, _, w, h])) => Some((height * (w / h) as f32, height)),
++            (_, _, Some([_, _, w, h])) => Some((w as f32, h as f32)),
++            _ => None,
++        }
++    });
++    let (width, height) = viewport.unwrap_or((300., 150.));
++
++    let nodes: Vec<DomRoot<Node>> = root
++        .upcast::<Node>()
++        .traverse_preorder(ShadowIncluding::No)
++        .collect();
++    let style_elements: Vec<DomRoot<Node>> = nodes
++        .iter()
++        .filter(|node| {
++            node.downcast::<Element>()
++                .is_some_and(|element| &**element.local_name() == "style")
++        })
++        .cloned()
++        .collect();
++    let css: Vec<String> = style_elements
++        .iter()
++        .map(|node| String::from(node.child_text_content()))
++        .collect();
++    let addresses: Vec<_> = nodes
++        .iter()
++        .map(|node| node.to_trusted_node_address())
++        .collect();
++    let styles = window.layout().query_standalone_svg_styles(
++        &addresses,
++        &css,
++        url.clone(),
++        width,
++        height,
++    );
++    if styles.len() != nodes.len() {
++        return None;
++    }
++    SVGSVGElement::write_styles(cx, &root, &nodes, &nodes, &styles);
++    for style_element in style_elements {
++        style_element.remove_self(cx);
++    }
++    let xml = root
++        .upcast::<Node>()
++        .xml_serialize(TraversalScope::IncludeNode)
++        .ok()?;
++    let xml = String::from(xml).replace(
++        concat!(" ", "kweb-style-for-the-renderer", "=\""),
++        " style=\"",
++    );
++    Some(xml.into_bytes())
++}
++
++/// (kweb) For the fetch of a picture: the body of an SVG file is held back until it
++/// has all come, and then given to the image cache in one, through
++/// [`restyle_svg_picture`]. Any other body goes on as it comes.
++#[derive(Default)]
++pub(crate) struct SvgPictureHold {
++    held: Option<Vec<u8>>,
++}
++
++impl SvgPictureHold {
++    /// With the response's metadata: whether its body is to be held.
++    pub(crate) fn note_response(
++        &mut self,
++        metadata: &Result<net_traits::FetchMetadata, net_traits::NetworkError>,
++    ) {
++        let is_svg = metadata.as_ref().ok().is_some_and(|metadata| {
++            metadata.metadata().content_type.as_ref().is_some_and(|content_type| {
++                let mime: mime::Mime = content_type.clone().into_inner().into();
++                mime.type_() == mime::IMAGE && mime.subtype() == mime::SVG
++            })
++        });
++        self.held = is_svg.then(Vec::new);
++    }
++
++    /// A part of the body: given back to be passed on, or held.
++    pub(crate) fn chunk(&mut self, chunk: bytes::Bytes) -> Option<bytes::Bytes> {
++        match &mut self.held {
++            Some(held) => {
++                held.extend_from_slice(&chunk);
++                None
++            },
++            None => Some(chunk),
++        }
++    }
++
++    /// At the end of the body: what was held, restyled if it needs to be, to be passed
++    /// on before the end.
++    pub(crate) fn finish(
++        &mut self,
++        cx: &mut JSContext,
++        global: &crate::dom::globalscope::GlobalScope,
++        url: &ServoUrl,
++        viewport: Option<(f32, f32)>,
++    ) -> Option<bytes::Bytes> {
++        let held = self.held.take()?;
++        if held.is_empty() {
++            return None;
++        }
++        let restyled = global
++            .downcast::<crate::dom::window::Window>()
++            .and_then(|window| restyle_svg_picture(cx, window, &held, url, viewport));
++        Some(bytes::Bytes::from(restyled.unwrap_or(held)))
++    }
++}
++
 +/// (kweb) The declarations of a `style` attribute without those that have a function
 +/// of CSS that the SVG renderer does not know (`var()`, `calc()` and the like): what
 +/// those say is in the computed values that are written after them anyway.
@@ -24779,7 +25151,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl<'dom> LayoutDom<'dom, SVGSVGElement> {
      pub(crate) fn data(self) -> SVGElementData<'dom> {
          let svg_id = self.unsafe_get().uuid;
-@@ -203,6 +1119,15 @@
+@@ -203,6 +1322,15 @@
      }
  }
  
@@ -24795,7 +25167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl VirtualMethods for SVGSVGElement {
      fn super_type(&self) -> Option<&dyn VirtualMethods> {
          Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
-@@ -279,3 +1204,135 @@
+@@ -279,3 +1407,135 @@
          self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
      }
  }
@@ -26561,6 +26933,66 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 2. If targetURL and documentURL differ in their scheme, username,
          // password, host, or port components, then return false.
          if target_url.scheme() != document_url.scheme() ||
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/layout_image.rs b/servo-script/dom/window/layout_image.rs
+--- a/servo-script/dom/window/layout_image.rs
++++ b/servo-script/dom/window/layout_image.rs
+@@ -30,6 +30,8 @@
+     cache: Arc<dyn ImageCache>,
+     doc: Trusted<Document>,
+     url: ServoUrl,
++    /// (kweb) An SVG file, held until it has all come (`SvgPictureHold`).
++    svg: crate::dom::svg::svgsvgelement::SvgPictureHold,
+ }
+ 
+ impl FetchResponseListener for LayoutImageContext {
+@@ -41,6 +43,7 @@
+         request_id: RequestId,
+         metadata: Result<FetchMetadata, NetworkError>,
+     ) {
++        self.svg.note_response(&metadata);
+         self.cache.notify_pending_response(
+             self.id,
+             FetchResponseMsg::ProcessResponse(request_id, metadata),
+@@ -54,6 +57,9 @@
+         request_id: RequestId,
+         payload: Bytes,
+     ) {
++        let Some(payload) = self.svg.chunk(payload) else {
++            return;
++        };
+         self.cache.notify_pending_response(
+             self.id,
+             FetchResponseMsg::ProcessResponseChunk(request_id, payload),
+@@ -61,13 +67,20 @@
+     }
+ 
+     fn process_response_eof(
+-        self,
++        mut self,
+         cx: &mut js::context::JSContext,
+         global: &GlobalScope,
+         request_id: RequestId,
+         response: Result<(), NetworkError>,
+         timing: ResourceFetchTiming,
+     ) {
++        let url = self.url.clone();
++        if let Some(file) = self.svg.finish(cx, global, &url, None) {
++            self.cache.notify_pending_response(
++                self.id,
++                FetchResponseMsg::ProcessResponseChunk(request_id, file),
++            );
++        }
+         self.cache.notify_pending_response(
+             self.id,
+             FetchResponseMsg::ProcessResponseEOF(request_id, response.clone(), timing.clone()),
+@@ -113,6 +126,7 @@
+         cache,
+         doc: Trusted::new(&document),
+         url: url.clone(),
++        svg: Default::default(),
+     };
+ 
+     let global = node.owner_global();
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/mod.rs b/servo-script/dom/window/mod.rs
 --- a/servo-script/dom/window/mod.rs
 +++ b/servo-script/dom/window/mod.rs
@@ -28497,10 +28929,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      /// All of the elements that have an outstanding image request that was
      /// initiated by layout during a reflow. They are stored in the [`ScriptThread`]
-@@ -428,6 +512,10 @@
+@@ -428,6 +512,19 @@
          HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
      >,
  
++    /// (kweb) What is to be done when a vector image has been rasterized at a size
++    /// ([`Window::when_rasterized`]). The favicon waited for this with a callback of
++    /// a loaded image, which a finished rasterization never calls: an SVG favicon was
++    /// never shown.
++    #[no_trace]
++    #[ignore_malloc_size_of = "closures"]
++    rasterization_callbacks:
++        RefCell<FxHashMap<PendingImageRasterizationKey, Vec<Box<dyn FnOnce()>>>>,
++
 +    /// (kweb) The media sources `URL.createObjectURL` has given an address, by that
 +    /// address: how a media element with such an address as its `src` finds its source.
 +    media_source_urls: DomRefCell<HashMapTracedValues<String, Dom<MediaSource>, FxBuildHasher>>,
@@ -28508,7 +28949,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -440,6 +528,14 @@
+@@ -440,6 +537,14 @@
      /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
      paint_worklet: MutNullableDom<Worklet>,
  
@@ -28523,7 +28964,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Flag to identify whether mutation observers are present(true)/absent(false)
      exists_mut_observer: Cell<bool>,
  
-@@ -453,6 +549,16 @@
+@@ -453,6 +558,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -28540,7 +28981,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -492,6 +598,9 @@
+@@ -492,6 +607,9 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -28550,7 +28991,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -524,6 +633,11 @@
+@@ -524,6 +642,11 @@
  }
  
  impl Window {
@@ -28562,7 +29003,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
          Weak::upgrade(&self.weak_script_thread)
              .expect("Weak reference should always be upgradable when a ScriptThread is running")
-@@ -863,6 +977,23 @@
+@@ -818,6 +941,14 @@
+         no_gc: &NoGC,
+         response: RasterizationCompleteResponse,
+     ) {
++        let callbacks = self
++            .rasterization_callbacks
++            .borrow_mut()
++            .remove(&(response.image_id, response.requested_size));
++        for callback in callbacks.into_iter().flatten() {
++            callback();
++        }
++
+         let mut images = self.pending_images_for_rasterization.borrow_mut();
+         let nodes = images.entry((response.image_id, response.requested_size));
+         let nodes = match nodes {
+@@ -830,6 +961,30 @@
+         nodes.remove();
+     }
+ 
++    /// (kweb) Calls `callback` once the vector image `id` has been rasterized at
++    /// `size` (after `ImageCache::rasterize_vector_image` said it was pending).
++    pub(crate) fn when_rasterized(
++        &self,
++        id: PendingImageId,
++        size: DeviceIntSize,
++        callback: impl FnOnce() + 'static,
++    ) {
++        let mut callbacks = self.rasterization_callbacks.borrow_mut();
++        let waiting = callbacks.entry((id, size)).or_default();
++        if waiting.is_empty() {
++            let image_cache_sender = self.image_cache_sender.clone();
++            self.image_cache().add_rasterization_complete_listener(
++                self.pipeline_id(),
++                id,
++                size,
++                Box::new(move |response| {
++                    let _ = image_cache_sender.send(response);
++                }),
++            );
++        }
++        waiting.push(Box::new(callback));
++    }
++
+     pub(crate) fn pending_image_notification(
+         &self,
+         response: PendingImageResponse,
+@@ -863,6 +1018,23 @@
          &self.paint_api
      }
  
@@ -28586,7 +29073,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -1579,6 +1710,11 @@
+@@ -1579,6 +1751,11 @@
          self.Document().history(cx)
      }
  
@@ -28598,7 +29085,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1692,7 +1828,15 @@
+@@ -1692,7 +1869,15 @@
              return None;
          }
          // Step 7.
@@ -28615,7 +29102,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1897,6 +2041,12 @@
+@@ -1897,6 +2082,12 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -28628,7 +29115,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2183,61 @@
+@@ -2033,10 +2224,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -28690,7 +29177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2245,14 @@
+@@ -2044,6 +2286,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -28705,7 +29192,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2390,10 @@
+@@ -2181,7 +2431,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -28717,7 +29204,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2534,6 +2746,21 @@
+@@ -2534,6 +2787,21 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -28739,7 +29226,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +2858,385 @@
+@@ -2631,11 +2899,385 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -29127,7 +29614,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3262,8 @@
+@@ -2661,6 +3303,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -29136,7 +29623,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2827,6 +3430,7 @@
+@@ -2827,6 +3471,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -29144,7 +29631,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2848,7 +3452,18 @@
+@@ -2848,7 +3493,18 @@
              accessibility,
          };
  
@@ -29164,7 +29651,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +3478,35 @@
+@@ -2863,11 +3519,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -29202,7 +29689,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +3527,51 @@
+@@ -2888,6 +3568,51 @@
  
          document.update_animations_post_reflow();
  
@@ -29254,7 +29741,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3751,25 @@
+@@ -3067,6 +3792,25 @@
          );
      }
  
@@ -29280,7 +29767,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3130,8 +3833,8 @@
+@@ -3130,8 +3874,8 @@
          area: BoxAreaType,
          exclude_transform_and_inline: bool,
      ) -> Option<Rect<Au, CSSPixel>> {
@@ -29290,7 +29777,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +3865,41 @@
+@@ -3162,6 +3906,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -29332,7 +29819,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3924,10 +4662,8 @@
+@@ -3924,10 +4703,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -29343,7 +29830,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,11 +4725,32 @@
+@@ -3989,11 +4766,32 @@
              }
          }
  
@@ -29381,7 +29868,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -4211,8 +4968,27 @@
+@@ -4211,8 +5009,28 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -29405,11 +29892,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            scroll_marker_is_scrolling: Default::default(),
              pending_layout_images: Default::default(),
              pending_images_for_rasterization: Default::default(),
++            rasterization_callbacks: Default::default(),
 +            media_source_urls: Default::default(),
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,9 +4997,15 @@
+@@ -4221,9 +5039,15 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -29425,7 +29913,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              player_context,
              throttled: Cell::new(false),
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
-@@ -4235,6 +5017,7 @@
+@@ -4235,6 +5059,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),

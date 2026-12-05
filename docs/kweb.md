@@ -664,6 +664,16 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   its own, and the font IDs looked up for one picture were kept and handed to the
   next, where they were no font or another one. The pictures of a page now share one
   database that only grows. `kwebt/svgpct.py`.
+- An SVG picture whose style sheet the SVG renderer cannot read is styled by the
+  engine first (2026-12-05: browserscore.dev's favicon, a ring, was a black disc, and
+  SVG favicons did not show at all). The renderer's CSS reads no nested rules, `var()`,
+  `calc()`, `color-mix()` or `@media`. Such a file (as an `<img>`, a CSS background or a
+  favicon) is parsed as a document of its own, styled with its own sheets in a viewport
+  of its own size (16 px for a favicon, as other browsers draw a tab's icon), and given
+  to the renderer with the computed styles written in. Other files are not touched. The
+  page's icon is handed to Kite with plain colours now (Servo's are multiplied by
+  alpha, and what was half see-through came out darker, PNG icons too).
+  `kwebt/svgicon.py`; `shot` writes the page's icon to the file in `KWEB_FAVICON`.
 - A link opened with a middle click or a Ctrl+click goes in a tab behind the current
   one, and with Shift as well in front, unless "tabs.switchToNewTabFromLink" says to
   switch to it, as with QtWebEngine (2026-12-04). Servo's request for a new web view

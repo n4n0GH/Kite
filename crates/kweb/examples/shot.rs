@@ -138,7 +138,15 @@ fn main() {
                     println!("{at:>6} ms  world {world} ({}, {url})  {level}: {text}", if top { "top" } else { "frame" })
                 },
                 kweb::Event::Crashed(reason) => println!("{at:>6} ms  crashed  {reason}"),
-                kweb::Event::Favicon => println!("{at:>6} ms  favicon"),
+                kweb::Event::Favicon => {
+                    println!("{at:>6} ms  favicon");
+                    // (KWEB_FAVICON: a file to write the page's icon to, as a PNG.)
+                    if let (Ok(file), Some(icon)) = (std::env::var("KWEB_FAVICON"), view.take_favicon()) {
+                        image::save_buffer(&file, &icon.pixels, icon.width, icon.height, image::ColorType::Rgba8)
+                            .expect("write the icon");
+                        println!("{at:>6} ms  favicon  {}x{} written to {file}", icon.width, icon.height);
+                    }
+                },
                 kweb::Event::Evaluated { id, .. } if Some(id) == first_id => {},
                 kweb::Event::Evaluated { result, .. } => {
                     answered = true;
