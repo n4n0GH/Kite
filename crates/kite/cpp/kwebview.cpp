@@ -5,6 +5,15 @@
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QCursor>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QPixmap>
+#include <QSet>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QtEndian>
+#include <optional>
 #include <QGuiApplication>
 #include <QJSEngine>
 #include <QJsonArray>
@@ -109,6 +118,135 @@ Qt::CursorShape cursorShape(const QString &name)
         {QStringLiteral("zoom-out"), Qt::ArrowCursor},
     };
     return shapes.value(name, Qt::ArrowCursor);
+}
+
+// ---- cursors Qt has no shape for, from the cursor theme ----
+// CSS names a few cursors Qt's shapes lack: `zoom-in` and `zoom-out` (a picture that
+// opens larger, krautchan.org's thumbnails), `context-menu`, `cell`, `vertical-text`.
+// Cursor themes have them under the same names (the freedesktop cursor names), as
+// Xcursor files: read here and made into a cursor of the theme's size at the screen's
+// scale. Without the theme's, a zoom cursor is the pointing hand (it can be clicked)
+// and the others the nearest Qt shape.
+QStringList cursorDirs()
+{
+    QStringList dirs;
+    const QByteArray path = qgetenv("XCURSOR_PATH");
+    if (!path.isEmpty()) {
+        for (const QString &dir : QString::fromLocal8Bit(path).split(QLatin1Char(':'), Qt::SkipEmptyParts))
+            dirs << QDir::cleanPath(dir.startsWith(QLatin1Char('~')) ? QDir::homePath() + dir.mid(1) : dir);
+        return dirs;
+    }
+    const QByteArray dataHome = qgetenv("XDG_DATA_HOME");
+    dirs << (dataHome.isEmpty() ? QDir::homePath() + QLatin1String("/.local/share") : QString::fromLocal8Bit(dataHome)) + QLatin1String("/icons");
+    dirs << QDir::homePath() + QLatin1String("/.icons");
+    const QByteArray dataDirs = qgetenv("XDG_DATA_DIRS");
+    for (const QString &dir : QString::fromLocal8Bit(dataDirs.isEmpty() ? QByteArray("/usr/local/share:/usr/share") : dataDirs).split(QLatin1Char(':'), Qt::SkipEmptyParts))
+        dirs << dir + QLatin1String("/icons");
+    dirs << QStringLiteral("/usr/share/pixmaps");
+    return dirs;
+}
+
+// The theme and size: XCURSOR_THEME and XCURSOR_SIZE (Plasma sets them for its
+// programs), else Plasma's settings, else Plasma's own theme.
+QString cursorThemeName()
+{
+    const QByteArray env = qgetenv("XCURSOR_THEME");
+    if (!env.isEmpty()) return QString::fromLocal8Bit(env);
+    const QString name = QSettings(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QLatin1String("/kcminputrc"), QSettings::IniFormat)
+                             .value(QStringLiteral("Mouse/cursorTheme")).toString();
+    return name.isEmpty() ? QStringLiteral("breeze_cursors") : name;
+}
+
+int cursorThemeSize()
+{
+    bool ok = false;
+    int size = qEnvironmentVariableIntValue("XCURSOR_SIZE", &ok);
+    if (ok && size > 0) return size;
+    size = QSettings(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QLatin1String("/kcminputrc"), QSettings::IniFormat)
+               .value(QStringLiteral("Mouse/cursorSize")).toInt();
+    return size > 0 ? size : 24;
+}
+
+// The cursor's file in the theme or the themes it inherits from.
+QString cursorFile(const QStringList &dirs, const QString &theme, const QString &name, int depth = 0)
+{
+    for (const QString &dir : dirs) {
+        const QString file = dir + QLatin1Char('/') + theme + QLatin1String("/cursors/") + name;
+        if (QFileInfo::exists(file)) return file;
+    }
+    if (depth > 4) return {};
+    for (const QString &dir : dirs) {
+        const QString index = dir + QLatin1Char('/') + theme + QLatin1String("/index.theme");
+        if (!QFileInfo::exists(index)) continue;
+        QSettings settings(index, QSettings::IniFormat);
+        const QVariant inherits = settings.value(QStringLiteral("Icon Theme/Inherits"));
+        const QStringList parents = inherits.typeId() == QMetaType::QStringList ? inherits.toStringList() : inherits.toString().split(QLatin1Char(','), Qt::SkipEmptyParts);
+        for (const QString &parent : parents) {
+            const QString found = cursorFile(dirs, parent.trimmed(), name, depth + 1);
+            if (!found.isEmpty()) return found;
+        }
+        break;
+    }
+    return {};
+}
+
+// An Xcursor file's picture nearest `pixels` in size (the first, if it is animated).
+// The format: "Xcur", the header's length, a version, the number of entries, then for
+// each entry its type, size and place; a picture (type 0xfffd0002) has a header of nine
+// 32-bit numbers (length, type, size, version, width, height, hot spot x and y, delay)
+// and then its pixels, premultiplied ARGB, all little-endian.
+std::optional<QCursor> xcursor(const QString &file, int logical, qreal scale)
+{
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly) || f.size() > 16 * 1024 * 1024) return std::nullopt;
+    const QByteArray data = f.readAll();
+    const auto u32 = [&data](qsizetype at, quint32 *out) {
+        if (at < 0 || at + 4 > data.size()) return false;
+        *out = qFromLittleEndian<quint32>(data.constData() + at);
+        return true;
+    };
+    quint32 headerLength, entries;
+    if (!data.startsWith("Xcur") || !u32(4, &headerLength) || !u32(12, &entries) || entries > 4096) return std::nullopt;
+    const int wanted = qMax(1, qRound(logical * scale));
+    quint32 bestSize = 0, bestAt = 0;
+    for (quint32 i = 0; i < entries; i++) {
+        quint32 type, size, at;
+        if (!u32(headerLength + i * 12, &type) || !u32(headerLength + i * 12 + 4, &size) || !u32(headerLength + i * 12 + 8, &at)) return std::nullopt;
+        if (type != 0xfffd0002u) continue;
+        // The smallest at least as large as wanted, else the largest.
+        const bool better = !bestSize || (size >= quint32(wanted) ? (bestSize < quint32(wanted) || size < bestSize) : (bestSize < quint32(wanted) && size > bestSize));
+        if (better) { bestSize = size; bestAt = at; }
+    }
+    quint32 chunkLength, width, height, hotX, hotY;
+    if (!bestSize || !u32(bestAt, &chunkLength) || !u32(bestAt + 16, &width) || !u32(bestAt + 20, &height) || !u32(bestAt + 24, &hotX) || !u32(bestAt + 28, &hotY))
+        return std::nullopt;
+    if (!width || !height || width > 1024 || height > 1024 || qsizetype(bestAt) + chunkLength + qsizetype(width) * height * 4 > data.size()) return std::nullopt;
+    QImage image(int(width), int(height), QImage::Format_ARGB32_Premultiplied);
+    const char *pixels = data.constData() + bestAt + chunkLength;
+    for (quint32 y = 0; y < height; y++) {
+        auto *line = reinterpret_cast<quint32 *>(image.scanLine(int(y)));
+        for (quint32 x = 0; x < width; x++) line[x] = qFromLittleEndian<quint32>(pixels + (y * width + x) * 4);
+    }
+    // Shown at the theme's size: a picture made for a larger one is scaled down by Qt.
+    QPixmap pixmap = QPixmap::fromImage(image);
+    const qreal ratio = qreal(bestSize) / logical;
+    pixmap.setDevicePixelRatio(ratio);
+    return QCursor(pixmap, qRound(hotX / ratio), qRound(hotY / ratio));
+}
+
+QCursor cursorFor(const QString &name, qreal scale)
+{
+    static const QSet<QString> fromTheme = {QStringLiteral("zoom-in"), QStringLiteral("zoom-out"), QStringLiteral("context-menu"), QStringLiteral("cell"), QStringLiteral("vertical-text")};
+    if (!fromTheme.contains(name)) return QCursor(cursorShape(name));
+    static QHash<QString, std::optional<QCursor>> made;
+    const QString key = name + QLatin1Char('@') + QString::number(scale);
+    auto it = made.find(key);
+    if (it == made.end()) {
+        const QString file = cursorFile(cursorDirs(), cursorThemeName(), name);
+        it = made.insert(key, file.isEmpty() ? std::nullopt : xcursor(file, cursorThemeSize(), scale));
+    }
+    if (*it) return **it;
+    return QCursor(name.startsWith(QLatin1String("zoom-")) ? Qt::PointingHandCursor : cursorShape(name));
 }
 
 void freeBuf(void *info)
@@ -375,7 +513,7 @@ void KwebView::pump()
         } else if (t == QLatin1String("hover")) {
             Q_EMIT linkHovered(QUrl(e.value(QLatin1String("url")).toString()));
         } else if (t == QLatin1String("cursor")) {
-            setCursor(cursorShape(e.value(QLatin1String("name")).toString()));
+            setCursor(cursorFor(e.value(QLatin1String("name")).toString(), window() ? window()->effectiveDevicePixelRatio() : qApp->devicePixelRatio()));
         } else if (t == QLatin1String("history")) {
             const bool back = e.value(QLatin1String("back")).toBool();
             const bool forward = e.value(QLatin1String("forward")).toBool();

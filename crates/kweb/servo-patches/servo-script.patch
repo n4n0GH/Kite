@@ -10912,19 +10912,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#playing-the-media-resource>
      /// Active media elements that are kept alive while playing or eligible for autoplay.
      active_media_elements: DomRefCell<FxHashSet<Dom<HTMLMediaElement>>>,
-@@ -791,6 +858,8 @@
+@@ -791,6 +858,10 @@
  
      /// <https://html.spec.whatwg.org/multipage/#doc-history>
      history: MutNullableDom<History>,
 +    /// (kweb) <https://html.spec.whatwg.org/multipage/#window-navigation-api>
 +    navigation: MutNullableDom<crate::dom::navigation::Navigation>,
++    /// (kweb) See [`Document::is_image_document`].
++    image_document: Cell<bool>,
  
      /// Theme specific for this document, set by a meta element
      #[no_trace]
-@@ -836,6 +905,19 @@
+@@ -836,6 +907,29 @@
          self.history.or_init(|| History::new(cx, &self.window))
      }
  
++    /// (kweb) An image opened by itself: the page around it is the user agent's
++    /// (`ServoParser::load_media_document`).
++    pub(crate) fn is_image_document(&self) -> bool {
++        self.image_document.get()
++    }
++
++    pub(crate) fn set_image_document(&self) {
++        self.image_document.set(true);
++    }
++
 +    /// (kweb) The document's Navigation API object, made when first needed.
 +    pub(crate) fn navigation(
 +        &self,
@@ -10941,7 +10953,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn image_cache(&self) -> StdArc<dyn ImageCache> {
          self.image_cache.clone()
      }
-@@ -940,6 +1022,22 @@
+@@ -940,6 +1034,22 @@
          }
      }
  
@@ -10964,7 +10976,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn document_element_changed(&self) {
          if self.GetDocumentElement().is_some() {
              // This ensures that if the document element is removed in the future, it
-@@ -1789,15 +1887,25 @@
+@@ -1789,15 +1899,25 @@
              // let doc be the VisualViewport’s associated document and target be the
              // VisualViewport. Otherwise, box belongs to an element and let doc be the
              // element’s node document and target be the element.
@@ -10994,7 +11006,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 1.3: If (target, "scrollend") is already in doc’s pending scroll
              // events, abort these steps.
              let mut pending_scroll_events = document.pending_scroll_events.borrow_mut();
-@@ -1813,6 +1921,8 @@
+@@ -1813,6 +1933,8 @@
              pending_scroll_events.push(PendingScrollEvent {
                  target: target.as_traced(),
                  event: "scrollend".into(),
@@ -11003,7 +11015,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              });
          }
  
-@@ -1823,16 +1933,29 @@
+@@ -1823,16 +1945,29 @@
              // Step 2.1: If target is a Document, and type is "scroll" or "scrollend",
              // fire an event named type that bubbles at target.
              let event = pending_event.event.clone();
@@ -11041,7 +11053,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1886,9 +2009,112 @@
+@@ -1886,9 +2021,112 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
@@ -11154,7 +11166,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
      pub(crate) fn node_from_nodes_and_strings(
          &self,
-@@ -2832,7 +3058,11 @@
+@@ -2832,7 +3070,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -11166,7 +11178,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,6 +3620,15 @@
+@@ -3390,6 +3632,15 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -11182,7 +11194,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 22: For each doc of docs, update the rendering or user interface of
          // doc and its node navigable to reflect the current state.
          let mut phases = ReflowPhasesRun::empty();
-@@ -3428,8 +3667,61 @@
+@@ -3428,8 +3679,61 @@
              );
          }
  
@@ -11246,7 +11258,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -4087,6 +4379,16 @@
+@@ -4087,6 +4391,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -11263,7 +11275,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4275,6 +4577,7 @@
+@@ -4275,6 +4589,7 @@
              links: Default::default(),
              forms: Default::default(),
              scripts: Default::default(),
@@ -11271,7 +11283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              anchors: Default::default(),
              applets: Default::default(),
              iframes: IFrameCollection::new(),
-@@ -4318,6 +4621,11 @@
+@@ -4318,6 +4633,11 @@
              tti_window: DomRefCell::new(InteractiveWindow::default()),
              throw_on_dynamic_markup_insertion_counter: Cell::new(0),
              page_showing: Cell::new(false),
@@ -11283,7 +11295,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              salvageable: Cell::new(true),
              active_parser_was_aborted: Cell::new(false),
              fired_unload: Cell::new(false),
-@@ -4357,6 +4665,7 @@
+@@ -4357,6 +4677,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -11291,7 +11303,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4675,8 @@
+@@ -4366,6 +4687,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -11300,15 +11312,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4386,6 +4697,7 @@
+@@ -4386,6 +4709,8 @@
              )),
              image_cache,
              history: Default::default(),
 +            navigation: Default::default(),
++            image_document: Cell::new(false),
              theme: Default::default(),
              theme_override: Default::default(),
              default_language: Default::default(),
-@@ -4665,6 +4977,43 @@
+@@ -4665,6 +4990,43 @@
                      "responseEnd" => resource_fetch_timing.response_end,
                      _ => None,
                  }),
@@ -11352,7 +11365,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  return Err(Error::Operation(Some(format!(
                      "{name} hasn't been implemented."
-@@ -4807,6 +5156,25 @@
+@@ -4807,6 +5169,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -11378,7 +11391,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5193,9 @@
+@@ -4825,6 +5206,9 @@
              return;
          }
  
@@ -11388,7 +11401,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5523,14 @@
+@@ -5152,6 +5536,14 @@
              .current_time_in_seconds()
      }
  
@@ -11403,7 +11416,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5594,9 @@
+@@ -5215,6 +5607,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -11413,7 +11426,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +5872,149 @@
+@@ -5490,6 +5885,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -11563,7 +11576,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6570,9 @@
+@@ -6045,7 +6583,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -11574,7 +11587,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -6682,6 +7209,12 @@
+@@ -6682,6 +7222,12 @@
          })
      }
  
@@ -11587,7 +11600,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -7019,6 +7552,39 @@
+@@ -7019,6 +7565,39 @@
          )
      }
  
@@ -11627,7 +11640,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7469,6 +8035,60 @@
+@@ -7469,6 +8048,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -13877,7 +13890,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlimageelement.rs b/servo-script/dom/html/embedded_content/htmlimageelement.rs
 --- a/servo-script/dom/html/embedded_content/htmlimageelement.rs
 +++ b/servo-script/dom/html/embedded_content/htmlimageelement.rs
-@@ -1613,6 +1613,10 @@
+@@ -393,6 +393,15 @@
+             request = request.initiator(Initiator::ImageSet);
+         }
+ 
++        // (kweb) An image opened by itself is shown whatever its Content-Security-Policy
++        // says (`default-src 'none'`, as image hosts send): the policy is the page's,
++        // and the page is the user agent's, made to show this very image.
++        if document.is_image_document() && *img_url == document.url() {
++            let mut policy_container = (*global.policy_container()).clone();
++            policy_container.csp_list = None;
++            request = request.policy_container(std::sync::Arc::new(policy_container));
++        }
++
+         // This is a background load because the load blocker already fulfills the
+         // purpose of delaying the document's load event.
+         document.fetch_background(request, context);
+@@ -1613,6 +1622,10 @@
  }
  
  impl HTMLImageElementMethods<crate::DomTypeHolder> for HTMLImageElement {
@@ -13888,7 +13917,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-image>
      fn Image(
          cx: &mut JSContext,
-@@ -1704,6 +1708,19 @@
+@@ -1704,6 +1717,19 @@
      // <https://html.spec.whatwg.org/multipage/#dom-img-width>
      make_dimension_uint_setter!(SetWidth, "width");
  
@@ -21225,6 +21254,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  #[derive(Default, JSTraceable, MallocSizeOf)]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/security/csp.rs b/servo-script/dom/security/csp.rs
+--- a/servo-script/dom/security/csp.rs
++++ b/servo-script/dom/security/csp.rs
+@@ -261,6 +261,16 @@
+         let Some(csp_list) = self else {
+             return false;
+         };
++        // (kweb) What the user agent puts in a page is not the page's: the style and
++        // script of an image's own page, and those of a widget's tree (a media element's
++        // controls). The policy is the page's, for what the page brings.
++        if el.owner_document().is_image_document() ||
++            el.upcast::<Node>()
++                .containing_shadow_root()
++                .is_some_and(|root| root.is_user_agent_widget())
++        {
++            return false;
++        }
+         let element = CspElement {
+             nonce: if el.is_nonceable() {
+                 Some(Cow::Owned(el.nonce_value().trim().to_owned()))
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/selection.rs b/servo-script/dom/selection.rs
 --- a/servo-script/dom/selection.rs
 +++ b/servo-script/dom/selection.rs
@@ -21938,7 +21987,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Return the result of loading a text document given navigationParams and type.
              MediaType::JavaScript | MediaType::Text | MediaType::Css => {
                  self.load_text_document(cx, parser.expect("Must have a parser for text"))
-@@ -1262,7 +1295,20 @@
+@@ -1262,7 +1295,25 @@
          self.is_synthesized_document = true;
          parser.last_chunk_received.set(true);
          // Step 3. Populate with html/head/body given document.
@@ -21955,12 +22004,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +             </style></head><body></body></html>"
 +                .into()
 +        } else {
-+            "<html><body></body></html>".into()
++            // (kweb) An image is centred on a dark page and shrunk to fit the window; a
++            // click shows it at full size (`resources/image-document.html`). The page is
++            // the user agent's, so the image's Content-Security-Policy doesn't keep its
++            // style and script out (`Document::is_image_document`).
++            parser.document.set_image_document();
++            include_str!("../../resources/image-document.html").into()
 +        };
          parser.push_string_input_chunk(page);
          parser.parse_sync(cx);
          // Step 2. Set document's mode to "no-quirks".
-@@ -1606,6 +1652,7 @@
+@@ -1606,6 +1657,7 @@
                      return;
                  },
              };
@@ -21968,7 +22022,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parser = document
                  .get_current_parser()
                  .expect("Must have a parser for errors");
-@@ -1842,8 +1889,21 @@
+@@ -1842,8 +1894,21 @@
      parsing_algorithm: ParsingAlgorithm,
      #[conditional_malloc_size_of]
      custom_element_reaction_stack: Rc<CustomElementReactionStack>,
@@ -21990,7 +22044,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl Sink {
      fn same_tree(&self, x: &Dom<Node>, y: &Dom<Node>) -> bool {
          let x = x.downcast::<Element>().expect("Element node expected");
-@@ -1998,6 +2058,9 @@
+@@ -1998,6 +2063,9 @@
      #[expect(unsafe_code)]
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      fn append_before_sibling(&self, sibling: &Dom<Node>, new_node: NodeOrText<Dom<Node>>) {
@@ -22000,7 +22054,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: https://github.com/servo/servo/issues/42839
          let mut cx = unsafe { temp_cx() };
          let cx = &mut cx;
-@@ -2018,6 +2081,11 @@
+@@ -2018,6 +2086,11 @@
  
      fn parse_error(&self, msg: Cow<'static, str>) {
          debug!("Parse error: {}", msg);
@@ -22012,7 +22066,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn set_quirks_mode(&self, mode: QuirksMode) {
-@@ -2032,6 +2100,18 @@
+@@ -2032,6 +2105,18 @@
      #[expect(unsafe_code)]
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      fn append(&self, parent: &Dom<Node>, child: NodeOrText<Dom<Node>>) {
@@ -30277,6 +30331,57 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // Step 15. If navigable's parent is non-null, then set navigable's is delaying load events to true.
      let window_proxy = window.window_proxy();
      if window_proxy.parent().is_some() {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/resources/image-document.html b/servo-script/resources/image-document.html
+--- a/servo-script/resources/image-document.html
++++ b/servo-script/resources/image-document.html
+@@ -0,0 +1,47 @@
++<html><head><style>
++html { height: 100%; }
++body { margin: 0; min-height: 100%; display: flex; background: #0e0e0e; }
++body > img { display: block; margin: auto; user-select: none; background-color: hsl(0, 0%, 90%); }
++body > img:not(.full) { max-width: 100%; max-height: 100vh; }
++body > img.fit { cursor: zoom-in; }
++body > img.full { cursor: zoom-out; }
++</style><script>
++// (kweb) An image opened by itself: centred on a dark page and, when larger than the
++// window, shrunk to fit it; a click shows it at its full size, with the point clicked
++// kept under the pointer, and another fits it again. The title gives its size, as in
++// other browsers.
++(function () {
++  var full = false;
++  function update(img) {
++    if (!img.naturalWidth) return;
++    var larger = img.naturalWidth > innerWidth || img.naturalHeight > innerHeight;
++    if (!larger) full = false;
++    img.className = !larger ? "" : full ? "full" : "fit";
++  }
++  function image() { return document.querySelector("body > img"); }
++  document.addEventListener("load", function (event) {
++    var img = event.target;
++    if (img !== image()) return;
++    var name = location.pathname.split("/").pop();
++    try { name = decodeURIComponent(name); } catch (e) {}
++    document.title = (name || location.host) + " (" + img.naturalWidth + "×" + img.naturalHeight + ")";
++    update(img);
++  }, true);
++  addEventListener("resize", function () { var img = image(); if (img) update(img); });
++  document.addEventListener("click", function (event) {
++    var img = event.target;
++    if (img !== image() || event.button !== 0 || !img.className) return;
++    if (img.className === "fit") {
++      var before = img.getBoundingClientRect();
++      var x = (event.clientX - before.left) / before.width, y = (event.clientY - before.top) / before.height;
++      full = true;
++      update(img);
++      var after = img.getBoundingClientRect();
++      scrollTo(scrollX + after.left + x * after.width - event.clientX, scrollY + after.top + y * after.height - event.clientY);
++    } else {
++      full = false;
++      update(img);
++    }
++  });
++})();
++</script></head><body></body></html>
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/resources/media-controls.css b/servo-script/resources/media-controls.css
 --- a/servo-script/resources/media-controls.css
 +++ b/servo-script/resources/media-controls.css

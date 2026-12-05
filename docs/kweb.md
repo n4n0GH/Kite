@@ -586,6 +586,22 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   → Browsing, read when Kite starts), and going further back loads the page again.
   `kwebt/closemem.py`: a tab of the same site closed, one of another site closed, and
   the page left with none kept, each back to within a few MB of before.
+- An image opened by itself is centred on a dark page and shrunk to fit the window when
+  larger, with the zoom-in cursor; a click shows it at full size with the point clicked
+  kept under the pointer, another fits it again, and the title gives its size
+  ("name.png (3000×2000)"), as in other browsers (2026-12-05; it was shown at full size
+  from the top left). The page is the user agent's (`resources/image-document.html` in
+  `servo-script`), so neither its style and script nor the image itself are held to the
+  image's Content-Security-Policy, which image hosts often send as `default-src
+  'none'`; neither are the style and script of a widget's tree, such as a media
+  element's controls. `kwebt/imagedoc.py` serves its pictures with such a policy.
+- CSS cursors Qt has no shape for (`zoom-in`, `zoom-out`, `context-menu`, `cell`,
+  `vertical-text`) come from the cursor theme (2026-12-05: krautchan.org's thumbnails,
+  `cursor: zoom-in`, showed the arrow): Kite reads the theme's Xcursor file (theme and
+  size from XCURSOR_THEME and XCURSOR_SIZE, else Plasma's settings, else
+  breeze_cursors), following the themes it inherits from, at the screen's scale. With
+  no theme to have one, a zoom cursor is the pointing hand. `kwebt/imagedoc.py` reads
+  the cursor shown.
 - A link opened with a middle click or a Ctrl+click goes in a tab behind the current
   one, and with Shift as well in front, unless "tabs.switchToNewTabFromLink" says to
   switch to it, as with QtWebEngine (2026-12-04). Servo's request for a new web view
