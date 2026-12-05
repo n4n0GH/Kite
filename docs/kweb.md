@@ -582,7 +582,26 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   marks its request (`script::take_user_opened_link`, with whether it is to come in
   front), links and image map areas open in a new tab on Ctrl+click, the engine passes
   the mark on with the opened view, and the tab takes it. A page's `window.open` still
-  comes in front. `kwebt/midclick.py`.
+  comes in front. A Shift+click on a link opens a new window, as "Open Link in New
+  Window" does (a tab in front with "tabs.openPopupsInTabs"). `kwebt/midclick.py`.
+- Long Tasks, Long Animation Frames and Event Timing (2026-12-04; Reddit observed all
+  three, and the console said "No valid entry type provided to observe()" for each,
+  which now names the types it doesn't know). A task of the event loop longer than 50
+  ms is a "longtask" entry for the document it ran for, named "self", with one
+  attribution ("unknown", a window); a frame longer than 50 ms from its first task to
+  the end of its rendering update (or its last task, when none follows) is a
+  "long-animation-frame" entry, with its render start and blocking duration (each
+  task's time over 50 ms, the rendering's counted with the longest), but no scripts.
+  A trusted input event to a node is timed from just before its first listener to
+  just after its last; the next rendering update ends its duration (in steps of 8 ms),
+  and it is an "event" entry from 16 ms on (each observer's `durationThreshold`,
+  default 104), with an `interactionId` shared by a key's down, press and up and by a
+  pointer's down, up and click; the first input is also a "first-input" entry. The
+  buffer keeps at most 150, 1, 200 and 200 of them; long tasks and events are for
+  observers only, long animation frames also in the timeline (as in Chromium). Not
+  there: `performance.eventCounts`, `interactionCount`, the frames' scripts.
+  `kwebt/perfentries.py` (a task of 120 ms, a click whose handler takes 150 ms) gives
+  the same with kweb and QtWebEngine.
 - The link preview at the bottom left moves to the bottom right when the pointer is
   where it would be (2026-12-04). Kite watched the pointer over the QtWebEngine view only,
   which is hidden while kweb shows the tab, so with kweb the preview never moved; the

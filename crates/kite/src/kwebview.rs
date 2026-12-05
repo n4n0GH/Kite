@@ -327,11 +327,11 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
             kweb::Event::Message { world, top, url, level, text } => {
                 json!({"t": "message", "world": world, "top": top, "url": url, "level": level, "text": text})
             }
-            kweb::Event::Opened { view, user_link, in_front } => {
+            kweb::Event::Opened { view, user_link, in_front, new_window } => {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
                 let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 opened().lock().unwrap().insert(token, view);
-                json!({"t": "opened", "token": token.to_string(), "userLink": user_link, "inFront": in_front})
+                json!({"t": "opened", "token": token.to_string(), "userLink": user_link, "inFront": in_front, "newWindow": new_window})
             }
             kweb::Event::CloseRequested => json!({"t": "close"}),
             kweb::Event::ContextMenu(m) => json!({"t": "menu", "id": m.id.to_string(), "x": m.x, "y": m.y, "link": m.link.unwrap_or_default(),

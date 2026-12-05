@@ -133,8 +133,9 @@ pub enum Event {
     /// A page opened another one (`window.open`, a link with a target), or the user
     /// opened a link in a new view (a middle click or a Ctrl+click on it: `user_link`,
     /// which browsers put in a tab behind the current one, or in front with Shift:
-    /// `in_front`). The view is already loading; dropping it closes it.
-    Opened { view: View, user_link: bool, in_front: bool },
+    /// `in_front`; a Shift+click: `new_window`). The view is already loading; dropping
+    /// it closes it.
+    Opened { view: View, user_link: bool, in_front: bool, new_window: bool },
     /// The page asked for its view to be closed.
     CloseRequested,
     /// The page asked for something from the network (also what the request filter then

@@ -302,7 +302,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1071,6 +1250,10 @@
+@@ -1048,6 +1227,18 @@
+     'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
+ },
+ 
++'PerformanceEventTiming': {
++    'cx': ['ProcessingStart', 'ProcessingEnd'],
++},
++
++'PerformanceLongAnimationFrameTiming': {
++    'cx': ['RenderStart', 'StyleAndLayoutStart', 'FirstUIEventTimestamp', 'Scripts'],
++},
++
++'PerformanceLongTaskTiming': {
++    'cx': ['Attribution'],
++},
++
+ 'PerformancePaintTiming': {
+     'cx': ['PaintTime', 'GetPresentationTime'],
+ },
+@@ -1071,6 +1262,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -313,7 +332,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1204,8 +1387,12 @@
+@@ -1204,8 +1399,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -327,7 +346,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1458,6 +1645,7 @@
+@@ -1458,6 +1657,7 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -335,7 +354,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1660,7 @@
+@@ -1472,6 +1672,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -2471,6 +2490,82 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +dictionary PageRevealEventInit : EventInit {
 +  /* ViewTransition? */ any viewTransition = null;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PerformanceEventTiming.webidl b/servo-script-bindings/webidls/PerformanceEventTiming.webidl
+--- a/servo-script-bindings/webidls/PerformanceEventTiming.webidl
++++ b/servo-script-bindings/webidls/PerformanceEventTiming.webidl
+@@ -0,0 +1,18 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
++ * You can obtain one at https://mozilla.org/MPL/2.0/.
++ *
++ * The origin of this IDL file is
++ * https://w3c.github.io/event-timing/#sec-performance-event-timing
++ */
++
++// (kweb) Event Timing.
++[Exposed=Window]
++interface PerformanceEventTiming : PerformanceEntry {
++    readonly attribute DOMHighResTimeStamp processingStart;
++    readonly attribute DOMHighResTimeStamp processingEnd;
++    readonly attribute boolean cancelable;
++    readonly attribute Node? target;
++    readonly attribute unsigned long long interactionId;
++    [Default] object toJSON();
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PerformanceLongAnimationFrameTiming.webidl b/servo-script-bindings/webidls/PerformanceLongAnimationFrameTiming.webidl
+--- a/servo-script-bindings/webidls/PerformanceLongAnimationFrameTiming.webidl
++++ b/servo-script-bindings/webidls/PerformanceLongAnimationFrameTiming.webidl
+@@ -0,0 +1,19 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
++ * You can obtain one at https://mozilla.org/MPL/2.0/.
++ *
++ * The origin of this IDL file is
++ * https://w3c.github.io/long-animation-frames/#sec-PerformanceLongAnimationFrameTiming
++ */
++
++// (kweb) Long Animation Frames, without the scripts' attribution (`scripts` is empty).
++[Exposed=Window]
++interface PerformanceLongAnimationFrameTiming : PerformanceEntry {
++    readonly attribute DOMHighResTimeStamp renderStart;
++    readonly attribute DOMHighResTimeStamp styleAndLayoutStart;
++    readonly attribute DOMHighResTimeStamp blockingDuration;
++    readonly attribute DOMHighResTimeStamp firstUIEventTimestamp;
++    // codegen doesn't know FrozenArray
++    /*[SameObject]*/ readonly attribute /*FrozenArray<PerformanceScriptTiming>*/ any scripts;
++    [Default] object toJSON();
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PerformanceLongTaskTiming.webidl b/servo-script-bindings/webidls/PerformanceLongTaskTiming.webidl
+--- a/servo-script-bindings/webidls/PerformanceLongTaskTiming.webidl
++++ b/servo-script-bindings/webidls/PerformanceLongTaskTiming.webidl
+@@ -0,0 +1,15 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
++ * You can obtain one at https://mozilla.org/MPL/2.0/.
++ *
++ * The origin of this IDL file is
++ * https://w3c.github.io/longtasks/#sec-PerformanceLongTaskTiming
++ */
++
++// (kweb) Long Tasks.
++[Exposed=Window]
++interface PerformanceLongTaskTiming : PerformanceEntry {
++    // codegen doesn't know FrozenArray
++    /*[SameObject]*/ readonly attribute /*FrozenArray<TaskAttributionTiming>*/ any attribution;
++    [Default] object toJSON();
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PerformanceObserver.webidl b/servo-script-bindings/webidls/PerformanceObserver.webidl
+--- a/servo-script-bindings/webidls/PerformanceObserver.webidl
++++ b/servo-script-bindings/webidls/PerformanceObserver.webidl
+@@ -10,6 +10,8 @@
+   sequence<DOMString> entryTypes;
+   DOMString type;
+   boolean buffered;
++  // (kweb) <https://w3c.github.io/event-timing/#sec-modifications-perf-timeline>
++  DOMHighResTimeStamp durationThreshold;
+ };
+ 
+ callback PerformanceObserverCallback = undefined (PerformanceObserverEntryList entries, PerformanceObserver observer);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ScrollTimeline.webidl b/servo-script-bindings/webidls/ScrollTimeline.webidl
 --- a/servo-script-bindings/webidls/ScrollTimeline.webidl
 +++ b/servo-script-bindings/webidls/ScrollTimeline.webidl
@@ -2790,6 +2885,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    // float getComputedTextLength();
    // float getSubStringLength(unsigned long charnum, unsigned long nchars);
    // DOMPoint getStartPositionOfChar(unsigned long charnum);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/TaskAttributionTiming.webidl b/servo-script-bindings/webidls/TaskAttributionTiming.webidl
+--- a/servo-script-bindings/webidls/TaskAttributionTiming.webidl
++++ b/servo-script-bindings/webidls/TaskAttributionTiming.webidl
+@@ -0,0 +1,17 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this file,
++ * You can obtain one at https://mozilla.org/MPL/2.0/.
++ *
++ * The origin of this IDL file is
++ * https://w3c.github.io/longtasks/#sec-TaskAttributionTiming
++ */
++
++// (kweb) Long Tasks.
++[Exposed=Window]
++interface TaskAttributionTiming : PerformanceEntry {
++    readonly attribute DOMString containerType;
++    readonly attribute DOMString containerSrc;
++    readonly attribute DOMString containerId;
++    readonly attribute DOMString containerName;
++    [Default] object toJSON();
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/URL.webidl b/servo-script-bindings/webidls/URL.webidl
 --- a/servo-script-bindings/webidls/URL.webidl
 +++ b/servo-script-bindings/webidls/URL.webidl

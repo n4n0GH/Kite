@@ -275,8 +275,17 @@ KwebView {
     // What a page opens is a tab shown by kweb too. One nobody looks at opens its
     // tab in the background, as with QtWebEngine; so does a link the user opened in a
     // new tab (a middle click or a Ctrl+click), unless Shift was held or the settings
-    // say to switch to it ("tabs.switchToNewTabFromLink").
-    onNewViewRequested: (token, userLink, inFront) => wt.window.openTab("", {kwebAdopt: token, background: !wt.shownInPane || (userLink && !inFront && !wt.app.setting("tabs.switchToNewTabFromLink")), index: wt.window.linkTabIndex(wt), openerTabId: wt.tabId, fromLink: true})
+    // say to switch to it ("tabs.switchToNewTabFromLink"). A Shift+click opens a new
+    // window (as "Open Link in New Window" does), or a tab in front for those who have
+    // pop-ups open in tabs ("tabs.openPopupsInTabs").
+    onNewViewRequested: (token, userLink, inFront, newWindow) => {
+        if (newWindow && !wt.app.setting("tabs.openPopupsInTabs")) {
+            const w = wt.app.newWindow({empty: true, privateMode: wt.window.privateMode})
+            w.openTab("", {kwebAdopt: token, background: false, fromLink: true})
+            return
+        }
+        wt.window.openTab("", {kwebAdopt: token, background: !wt.shownInPane || (userLink && !inFront && !newWindow && !wt.app.setting("tabs.switchToNewTabFromLink")), index: wt.window.linkTabIndex(wt), openerTabId: wt.tabId, fromLink: true})
+    }
     onWindowCloseRequested: wt.close()
     onFullScreenRequested: on => {
         if (on && !wt.shownInPane) { exitFullScreen(); return }

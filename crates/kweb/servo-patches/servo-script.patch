@@ -10529,28 +10529,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              });
  
          self.visible_elements
-@@ -455,7 +486,7 @@
+@@ -455,7 +486,11 @@
                      return;
                  };
                  if let Some(url) = anchor_element.full_href_url_for_user_interface() {
 -                    document.event_handler().open_url_in_new_webview(cx, url);
-+                    document.event_handler().open_url_in_new_webview(cx, url, false);
++                    document.event_handler().open_url_in_new_webview(
++                        cx,
++                        url,
++                        crate::dom::html::links::user_opened::UserLink::Behind,
++                    );
                  };
              },
              ContextMenuAction::CopyImageLink => {
-@@ -474,7 +505,7 @@
+@@ -474,7 +509,11 @@
                      return;
                  };
                  if let Some(url) = image_element.full_image_url_for_user_interface() {
 -                    document.event_handler().open_url_in_new_webview(cx, url);
-+                    document.event_handler().open_url_in_new_webview(cx, url, false);
++                    document.event_handler().open_url_in_new_webview(
++                        cx,
++                        url,
++                        crate::dom::html::links::user_opened::UserLink::Behind,
++                    );
                  }
              },
              ContextMenuAction::Cut => {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document_event_handler.rs b/servo-script/dom/document/document_event_handler.rs
 --- a/servo-script/dom/document/document_event_handler.rs
 +++ b/servo-script/dom/document/document_event_handler.rs
-@@ -35,6 +35,7 @@
+@@ -20,6 +20,7 @@
+ };
+ use euclid::{Point2D, Vector2D};
+ use js::context::{JSContext, NoGC};
++use crate::dom::html::links::user_opened::UserLink;
+ use keyboard_types::{
+     Code, CompositionState, Key, KeyState, KeyboardEvent as KeyboardTypesEvent, Modifiers, NamedKey,
+ };
+@@ -35,6 +36,7 @@
  use script_bindings::codegen::GenericBindings::HTMLLabelElementBinding::HTMLLabelElementMethods;
  use script_bindings::codegen::GenericBindings::ShadowRootBinding::ShadowRootMethods;
  use script_bindings::codegen::GenericBindings::TouchBinding::TouchMethods;
@@ -10558,7 +10574,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use script_bindings::codegen::GenericBindings::WindowBinding::{ScrollBehavior, WindowMethods};
  use script_bindings::inheritance::Castable;
  use script_bindings::num::Finite;
-@@ -79,7 +80,9 @@
+@@ -79,7 +81,9 @@
      CompositionEvent, Element, Event, EventTarget, GlobalScope, HTMLAnchorElement, HTMLAreaElement,
      HTMLElement, HTMLLabelElement, MouseEvent, Touch, TouchEvent, TouchList, WheelEvent, Window,
  };
@@ -10569,7 +10585,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::drag::drag_gesture::DragGesture;
  use crate::navigation::navigate;
  use crate::realms::enter_auto_realm;
-@@ -589,19 +592,25 @@
+@@ -589,19 +593,25 @@
  
          let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
  
@@ -10602,7 +10618,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .collect();
  
          // The order for dispatching mouseenter/pointerenter events starts from the topmost
-@@ -686,6 +695,20 @@
+@@ -686,6 +696,20 @@
              }
          }
  
@@ -10623,7 +10639,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let old_mouse_move_point = self
              .most_recent_mousemove_point
              .replace(Some(hit_test_result.point_in_frame));
-@@ -698,7 +721,11 @@
+@@ -698,7 +722,11 @@
          }
  
          // Update the cursor when the mouse moves, if it has changed.
@@ -10636,7 +10652,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let Some(new_target) = hit_test_result
              .node
-@@ -1023,6 +1050,20 @@
+@@ -1023,6 +1051,20 @@
          let node = element.upcast::<Node>();
          debug!("{:?} on {:?}", mouse_button_event.action, node.debug_str());
  
@@ -10657,7 +10673,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // <https://html.spec.whatwg.org/multipage/#selector-active>
          // > If the element is being actively pointed at the element is being activated.
          // Disabled elements can also be activated, so this must happen before the
-@@ -1222,7 +1263,7 @@
+@@ -1222,7 +1264,7 @@
                  }
  
                  // Step 7. dispatch event at target.
@@ -10666,7 +10682,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      .upcast::<Event>()
                      .dispatch(cx, node.upcast(), false);
  
-@@ -1240,6 +1281,18 @@
+@@ -1240,6 +1282,18 @@
                      &hit_test_result,
                      &element,
                  );
@@ -10685,18 +10701,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
          }
      }
-@@ -1327,7 +1380,9 @@
+@@ -1327,7 +1381,13 @@
                  if !event_flags.intersects(EventFlags::Canceled | EventFlags::Handled) &&
                      event.button == MouseButton::Auxiliary
                  {
 -                    self.maybe_activate_link_due_to_auxiliary_click(cx, element.upcast());
 +                    // (kweb: with Shift, the new tab comes in front.)
-+                    let in_front = input_event.active_keyboard_modifiers.contains(Modifiers::SHIFT);
-+                    self.maybe_activate_link_due_to_auxiliary_click(cx, element.upcast(), in_front);
++                    let to = if input_event.active_keyboard_modifiers.contains(Modifiers::SHIFT) {
++                        UserLink::InFront
++                    } else {
++                        UserLink::Behind
++                    };
++                    self.maybe_activate_link_due_to_auxiliary_click(cx, element.upcast(), to);
                  }
              },
              _ => {},
-@@ -2321,6 +2376,20 @@
+@@ -2321,6 +2381,20 @@
              if scrolling_box.is_viewport() {
                  break;
              }
@@ -10717,7 +10737,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parent = scrolling_box.parent().unwrap_or_else(|| {
                  document.viewport_scrolling_box(ScrollContainerQueryFlags::Inclusive)
              });
-@@ -2396,7 +2465,10 @@
+@@ -2396,7 +2470,10 @@
          }
  
          let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta();
@@ -10728,7 +10748,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Get or create a pointer ID for the given touch identifier.
-@@ -3043,7 +3115,12 @@
+@@ -3043,7 +3120,12 @@
  
      /// Maybe activate a link in this node or one of its ancestors when it is the target
      /// of an auxiliary click.
@@ -10737,32 +10757,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        &self,
 +        cx: &mut JSContext,
 +        node: &Node,
-+        in_front: bool,
++        to: UserLink,
 +    ) {
          let no_gc = cx.no_gc();
          let Some(url) = node
              .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::Yes)
-@@ -3059,17 +3136,21 @@
+@@ -3059,17 +3141,21 @@
          else {
              return;
          };
 -        self.open_url_in_new_webview(cx, url);
-+        self.open_url_in_new_webview(cx, url, in_front);
++        self.open_url_in_new_webview(cx, url, to);
      }
  
      /// Open the URL in a new WebView, if possible.
      ///
      /// TODO: This should be sending a referrer and not setting `noopener`.
 -    pub(crate) fn open_url_in_new_webview(&self, cx: &mut JSContext, url: ServoUrl) {
-+    /// (kweb: it is the user's link, which the browser shows behind the current tab
-+    /// unless `in_front`; see `links::user_opened`.)
-+    pub(crate) fn open_url_in_new_webview(&self, cx: &mut JSContext, url: ServoUrl, in_front: bool) {
++    /// (kweb: it is the user's link, which the browser puts where `to` says; see
++    /// `links::user_opened`.)
++    pub(crate) fn open_url_in_new_webview(&self, cx: &mut JSContext, url: ServoUrl, to: UserLink) {
          let Some(browsing_context) = self.window.document_unrooted(cx.no_gc()).browsing_context()
          else {
              return;
          };
 +        // (kweb) The user's own link, for the browser to open behind the current tab.
-+        crate::dom::html::links::user_opened::mark_user_opened(in_front);
++        crate::dom::html::links::user_opened::mark_user_opened(to);
          let (browsing_context, new) = browsing_context.choose_a_navigable(
              cx,
              DOMString::from_static("_blank"),
@@ -12452,7 +12472,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl Event {
      pub(crate) fn new_inherited() -> Event {
          Event {
-@@ -706,10 +728,8 @@
+@@ -301,7 +323,27 @@
+         target: &EventTarget,
+         legacy_target_override: bool,
+     ) -> bool {
+-        self.dispatch_inner(cx, target, legacy_target_override, None)
++        // (kweb) Event Timing: how long a trusted input event to a node of a window's
++        // document takes to handle (`Performance::record_event_timing`).
++        let timed = self.is_trusted.get() &&
++            target.is::<Node>() &&
++            crate::dom::performance::performanceeventtiming::is_timed_event(&self.type_());
++        let processing_start = timed.then(CrossProcessInstant::now);
++        let result = self.dispatch_inner(cx, target, legacy_target_override, None);
++        if let Some(processing_start) = processing_start &&
++            let Some(node) = target.downcast::<Node>()
++        {
++            let processing_end = CrossProcessInstant::now();
++            let window = node.owner_window();
++            window.Performance(cx).record_event_timing(
++                cx,
++                self,
++                node,
++                processing_start,
++                processing_end,
++            );
++        }
++        result
+     }
+ 
+     /// <https://dom.spec.whatwg.org/#concept-event-dispatch>
+@@ -706,10 +748,8 @@
                      let vtable = vtable_for(node);
                      vtable.handle_event(cx, self);
                  }
@@ -12465,6 +12514,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  vtable.handle_event(cx, self);
              }
          }
+@@ -769,6 +809,11 @@
+     }
+ 
+     #[inline]
++    /// (kweb) When the event was made (its `timeStamp`).
++    pub(crate) fn time_stamp(&self) -> CrossProcessInstant {
++        self.time_stamp
++    }
++
+     pub(crate) fn type_(&self) -> Atom {
+         self.type_.borrow().clone()
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/eventtarget.rs b/servo-script/dom/event/eventtarget.rs
 --- a/servo-script/dom/event/eventtarget.rs
 +++ b/servo-script/dom/event/eventtarget.rs
@@ -13132,7 +13193,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/globalscope/globalscope.rs b/servo-script/dom/globalscope/globalscope.rs
 --- a/servo-script/dom/globalscope/globalscope.rs
 +++ b/servo-script/dom/globalscope/globalscope.rs
-@@ -3233,6 +3233,8 @@
+@@ -2867,6 +2867,7 @@
+             || {
+                 EntryType::VARIANTS
+                     .iter()
++                    .filter(|t| t.is_observable())
+                     .map(|t| DOMString::from(t.as_str()))
+                     .collect()
+             },
+@@ -3233,6 +3234,8 @@
  ) -> DomRoot<GlobalScope> {
      unsafe {
          assert!(!global.is_null());
@@ -13141,7 +13210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let clasp = get_object_class(global);
          assert_ne!(
              ((*clasp).flags & (JSCLASS_IS_DOMJSCLASS | JSCLASS_IS_GLOBAL)),
-@@ -3246,6 +3248,8 @@
+@@ -3246,6 +3249,8 @@
  #[expect(unsafe_code)]
  unsafe fn global_scope_from_global_static(global: *mut JSObject) -> DomRoot<GlobalScope> {
      assert!(!global.is_null());
@@ -13678,8 +13747,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        event: &Event,
          _target: &EventTarget,
      ) {
-+        // (kweb) Ctrl+click: in a new tab.
-+        if crate::dom::html::links::user_opened::open_in_new_tab_on_ctrl_click(
++        // (kweb) Ctrl+click: in a new tab; Shift+click: in a new window.
++        if crate::dom::html::links::user_opened::open_in_new_view_on_modified_click(
 +            cx,
 +            self.as_element(),
 +            self.full_href_url_for_user_interface(),
@@ -15833,20 +15902,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/links/user_opened.rs b/servo-script/dom/html/links/user_opened.rs
 --- a/servo-script/dom/html/links/user_opened.rs
 +++ b/servo-script/dom/html/links/user_opened.rs
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,96 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+//! (kweb) Whether a new web view is the user's own "open this link in a new tab" (a
-+//! middle click or a Ctrl+click on a link) rather than the page's (`window.open`,
-+//! `target=_blank`). Servo's request to the embedder for a new web view doesn't say,
-+//! and the browser opens the user's links in a tab in the background (as other
-+//! browsers do; with Shift as well, in front), the page's in front. The script thread
-+//! marks it here just before it asks for the view; the embedder takes the mark when the
-+//! request reaches it, which is within moments.
++//! (kweb) Whether a new web view is the user's own "open this link elsewhere" (a middle
++//! click, a Ctrl+click or a Shift+click on a link) rather than the page's
++//! (`window.open`, `target=_blank`). Servo's request to the embedder for a new web view
++//! doesn't say, and the browser opens the user's links in a tab in the background (as
++//! other browsers do; with Shift as well, in front; a Shift+click alone in a new
++//! window), the page's in front. The script thread marks it here just before it asks
++//! for the view; the embedder takes the mark when the request reaches it, which is
++//! within moments.
 +
-+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 +use std::time::{SystemTime, UNIX_EPOCH};
 +
 +use script_bindings::codegen::GenericBindings::MouseEventBinding::MouseEventMethods;
@@ -15861,8 +15931,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +/// When the user last opened a link in a new web view (milliseconds since the epoch),
 +/// or 0 once that has been taken.
 +static USER_OPENED_AT: AtomicU64 = AtomicU64::new(0);
-+/// Whether that link is to be shown in front (Shift was held).
-+static USER_OPENED_IN_FRONT: AtomicBool = AtomicBool::new(false);
++/// Where that link is to go (a `UserLink`).
++static USER_OPENED_TO: AtomicU8 = AtomicU8::new(0);
++
++/// Where the user asked for a link to be opened.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum UserLink {
++    /// A tab behind the current one (a middle click, a Ctrl+click).
++    Behind = 0,
++    /// A tab in front (the same with Shift).
++    InFront = 1,
++    /// A new window (a Shift+click).
++    NewWindow = 2,
++}
 +
 +/// A request that comes later than this after the mark is not the one it was for.
 +const FRESH_MS: u64 = 3000;
@@ -15873,23 +15954,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        .map_or(0, |time| time.as_millis() as u64)
 +}
 +
-+pub(crate) fn mark_user_opened(in_front: bool) {
-+    USER_OPENED_IN_FRONT.store(in_front, Ordering::Relaxed);
++pub(crate) fn mark_user_opened(to: UserLink) {
++    USER_OPENED_TO.store(to as u8, Ordering::Relaxed);
 +    USER_OPENED_AT.store(now_ms().max(1), Ordering::Relaxed);
 +}
 +
-+/// Whether the new web view being asked for now is a link the user opened: `None` if
-+/// not, else whether it is to be shown in front. Forgets the mark either way.
-+pub fn take_user_opened_link() -> Option<bool> {
++/// Whether the new web view being asked for now is a link the user opened, and where it
++/// is to go: `None` if it is the page's. Forgets the mark either way.
++pub fn take_user_opened_link() -> Option<UserLink> {
 +    let at = USER_OPENED_AT.swap(0, Ordering::Relaxed);
-+    (at != 0 && now_ms().saturating_sub(at) <= FRESH_MS)
-+        .then(|| USER_OPENED_IN_FRONT.load(Ordering::Relaxed))
++    (at != 0 && now_ms().saturating_sub(at) <= FRESH_MS).then(|| {
++        match USER_OPENED_TO.load(Ordering::Relaxed) {
++            1 => UserLink::InFront,
++            2 => UserLink::NewWindow,
++            _ => UserLink::Behind,
++        }
++    })
 +}
 +
 +/// A click with Ctrl on a link (`url`, of `element`) opens it in a new tab, behind the
-+/// current one, or in front with Shift as well, instead of following it here. Whether
-+/// it did.
-+pub(crate) fn open_in_new_tab_on_ctrl_click(
++/// current one, or in front with Shift as well; with Shift alone in a new window;
++/// instead of following it here. Whether it did.
++pub(crate) fn open_in_new_view_on_modified_click(
 +    cx: &mut js::context::JSContext,
 +    element: &Element,
 +    url: Option<ServoUrl>,
@@ -15898,16 +15984,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    let Some(mouse_event) = event.downcast::<MouseEvent>() else {
 +        return false;
 +    };
-+    if !mouse_event.CtrlKey() {
-+        return false;
-+    }
++    let to = match (mouse_event.CtrlKey(), mouse_event.ShiftKey()) {
++        (true, false) => UserLink::Behind,
++        (true, true) => UserLink::InFront,
++        (false, true) => UserLink::NewWindow,
++        (false, false) => return false,
++    };
 +    let Some(url) = url else {
 +        return false;
 +    };
 +    element
 +        .owner_document()
 +        .event_handler()
-+        .open_url_in_new_webview(cx, url, mouse_event.ShiftKey());
++        .open_url_in_new_webview(cx, url, to);
 +    true
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/links/visited.rs b/servo-script/dom/html/links/visited.rs
@@ -16243,8 +16332,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            return;
 +        }
          let element = self.as_element();
-+        // (kweb) Ctrl+click: in a new tab.
-+        if crate::dom::html::links::user_opened::open_in_new_tab_on_ctrl_click(
++        // (kweb) Ctrl+click: in a new tab; Shift+click: in a new window.
++        if crate::dom::html::links::user_opened::open_in_new_view_on_modified_click(
 +            cx,
 +            element,
 +            self.full_href_url_for_user_interface(),
@@ -19758,10 +19847,920 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          NodeTypeId::Element(ElementTypeId::SVGElement(SVGElementTypeId::SVGGraphicsElement(
              SVGGraphicsElementTypeId::SVGAElement,
          ))) => node.downcast::<SVGAElement>().unwrap() as &dyn VirtualMethods,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/mod.rs b/servo-script/dom/performance/mod.rs
+--- a/servo-script/dom/performance/mod.rs
++++ b/servo-script/dom/performance/mod.rs
+@@ -7,6 +7,9 @@
+ pub(crate) mod performance;
+ pub(crate) mod performancecontainertiming;
+ pub(crate) mod performanceentry;
++pub(crate) mod performanceeventtiming;
++pub(crate) mod performancelonganimationframetiming;
++pub(crate) mod performancelongtasktiming;
+ pub(crate) mod performancemark;
+ pub(crate) mod performancemeasure;
+ pub(crate) mod performancenavigation;
+@@ -16,6 +19,7 @@
+ pub(crate) mod performancepainttiming;
+ pub(crate) mod performanceresourcetiming;
+ pub(crate) mod performancetiming;
++pub(crate) mod taskattributiontiming;
+ pub(crate) use self::performance::Performance;
+ 
+ /// <https://w3c.github.io/navigation-timing/#the-performancetiming-interface>
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/performanceentry.rs b/servo-script/dom/performance/performanceentry.rs
+--- a/servo-script/dom/performance/performanceentry.rs
++++ b/servo-script/dom/performance/performanceentry.rs
+@@ -22,25 +22,71 @@
+ use crate::dom::bindings::codegen::Bindings::PerformanceResourceTimingBinding::PerformanceResourceTimingMethods;
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::str::DOMString;
++use crate::dom::performance::performanceeventtiming::PerformanceEventTiming;
+ use crate::dom::performance::performanceresourcetiming::PerformanceResourceTiming;
+ 
+ /// All supported entry types, in alphabetical order.
+ #[derive(Clone, Copy, JSTraceable, MallocSizeOf, PartialEq, VariantArray)]
+ pub(crate) enum EntryType {
+     ContainerTiming,
++    /// (kweb) Event Timing.
++    Event,
++    /// (kweb) Event Timing's first input.
++    FirstInput,
+     LargestContentfulPaint,
++    /// (kweb) Long Animation Frames.
++    LongAnimationFrame,
++    /// (kweb) Long Tasks.
++    LongTask,
+     Mark,
+     Measure,
+     Navigation,
+     Paint,
+     Resource,
++    /// (kweb) A long task's attribution: not a type to observe.
++    TaskAttribution,
+     VisibilityState,
+ }
+ 
+ impl EntryType {
++    /// (kweb) Whether `PerformanceObserver.supportedEntryTypes` lists it.
++    pub(crate) fn is_observable(&self) -> bool {
++        *self != EntryType::TaskAttribution
++    }
++
++    /// (kweb) Whether `performance.getEntries()` and its kin give entries of this type
++    /// (the registry's "availableFromTimeline"):
++    /// <https://w3c.github.io/timing-entrytypes-registry/#registry>. (Long animation
++    /// frames are given, as Chromium does.)
++    pub(crate) fn available_from_timeline(&self) -> bool {
++        !matches!(
++            self,
++            EntryType::Event | EntryType::LongTask | EntryType::TaskAttribution
++        )
++    }
++
++    /// (kweb) How many entries of this type the buffer keeps at most (the registry's
++    /// "maxBufferSize"), where that is limited: the others would gather without end on a
++    /// page that is open long.
++    pub(crate) fn max_buffer_size(&self) -> Option<usize> {
++        match self {
++            EntryType::Event => Some(150),
++            EntryType::FirstInput => Some(1),
++            EntryType::LongAnimationFrame => Some(200),
++            EntryType::LongTask => Some(200),
++            EntryType::TaskAttribution => Some(0),
++            _ => None,
++        }
++    }
++
+     pub(crate) fn as_str(&self) -> &'static str {
+         match self {
+             EntryType::ContainerTiming => "container",
++            EntryType::Event => "event",
++            EntryType::FirstInput => "first-input",
++            EntryType::LongAnimationFrame => "long-animation-frame",
++            EntryType::LongTask => "longtask",
++            EntryType::TaskAttribution => "taskattribution",
+             EntryType::Measure => "measure",
+             EntryType::Mark => "mark",
+             EntryType::LargestContentfulPaint => "largest-contentful-paint",
+@@ -58,6 +104,10 @@
+     fn try_from(value: &'a str) -> Result<EntryType, ()> {
+         Ok(match value {
+             "container" => EntryType::ContainerTiming,
++            "event" => EntryType::Event,
++            "first-input" => EntryType::FirstInput,
++            "long-animation-frame" => EntryType::LongAnimationFrame,
++            "longtask" => EntryType::LongTask,
+             "measure" => EntryType::Measure,
+             "mark" => EntryType::Mark,
+             "largest-contentful-paint" => EntryType::LargestContentfulPaint,
+@@ -191,6 +241,9 @@
+         if let Some(resource_timing) = self.downcast::<PerformanceResourceTiming>() {
+             Finite::new(*resource_timing.ResponseEnd(cx) - *self.StartTime(cx))
+                 .unwrap_or(Finite::default())
++        } else if let Some(event_timing) = self.downcast::<PerformanceEventTiming>() {
++            // (kweb: known only at the next rendering update after the event.)
++            event_timing.duration().to_dom_high_res_time_stamp()
+         } else {
+             self.duration.to_dom_high_res_time_stamp()
+         }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/performanceeventtiming.rs b/servo-script/dom/performance/performanceeventtiming.rs
+--- a/servo-script/dom/performance/performanceeventtiming.rs
++++ b/servo-script/dom/performance/performanceeventtiming.rs
+@@ -0,0 +1,210 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Event Timing: how long the page took to answer the user's input.
++//! <https://w3c.github.io/event-timing/>
++//!
++//! `Event::dispatch` times each trusted event of the kinds below that goes to a node of
++//! a window's document (`Performance::record_event_timing`). The entry waits for the
++//! next rendering update, whose time ends its duration (or, if no update follows the
++//! task, the end of its processing: `Performance::dispatch_pending_event_timings`).
++//! Then it is queued as an "event" entry if it took 16 ms or more, and the first input
++//! is also a "first-input" entry. Not here: `performance.eventCounts` and
++//! `interactionCount`.
++
++use std::cell::Cell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::reflect_dom_object;
++use servo_base::cross_process_instant::CrossProcessInstant;
++use time::Duration;
++
++use super::performanceentry::{EntryType, PerformanceEntry};
++use crate::dom::bindings::codegen::Bindings::PerformanceBinding::DOMHighResTimeStamp;
++use crate::dom::bindings::codegen::Bindings::PerformanceEventTimingBinding::PerformanceEventTimingMethods;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::node::Node;
++
++/// The kinds of events that are timed.
++/// <https://w3c.github.io/event-timing/#sec-events-exposed>
++pub(crate) fn is_timed_event(event_type: &str) -> bool {
++    matches!(
++        event_type,
++        "auxclick" |
++            "click" |
++            "contextmenu" |
++            "dblclick" |
++            "mousedown" |
++            "mouseenter" |
++            "mouseleave" |
++            "mouseout" |
++            "mouseover" |
++            "mouseup" |
++            "pointerover" |
++            "pointerenter" |
++            "pointerdown" |
++            "pointerup" |
++            "pointercancel" |
++            "pointerout" |
++            "pointerleave" |
++            "gotpointercapture" |
++            "lostpointercapture" |
++            "touchstart" |
++            "touchend" |
++            "touchcancel" |
++            "keydown" |
++            "keypress" |
++            "keyup" |
++            "beforeinput" |
++            "input" |
++            "compositionstart" |
++            "compositionupdate" |
++            "compositionend" |
++            "dragstart" |
++            "dragend" |
++            "dragenter" |
++            "dragleave" |
++            "dragover" |
++            "drop"
++    )
++}
++
++/// The kinds of events that can be the first input.
++pub(crate) fn is_first_input_event(event_type: &str) -> bool {
++    matches!(event_type, "pointerdown" | "keydown" | "mousedown" | "click")
++}
++
++/// Shorter than this, an event is not reported (the smallest `durationThreshold`).
++pub(crate) const MIN_DURATION_MS: f64 = 16.;
++
++/// The `durationThreshold` of an observer that gives none.
++pub(crate) const DEFAULT_DURATION_THRESHOLD_MS: f64 = 104.;
++
++#[dom_struct]
++pub(crate) struct PerformanceEventTiming {
++    entry: PerformanceEntry,
++    #[no_trace]
++    processing_start: CrossProcessInstant,
++    #[no_trace]
++    processing_end: CrossProcessInstant,
++    cancelable: bool,
++    target: Option<Dom<Node>>,
++    interaction_id: u64,
++    /// Known at the rendering update after the event.
++    #[no_trace]
++    duration: Cell<Duration>,
++}
++
++impl PerformanceEventTiming {
++    #[expect(clippy::too_many_arguments)]
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        entry_type: EntryType,
++        name: DOMString,
++        start: CrossProcessInstant,
++        processing_start: CrossProcessInstant,
++        processing_end: CrossProcessInstant,
++        cancelable: bool,
++        target: Option<&Node>,
++        interaction_id: u64,
++    ) -> DomRoot<PerformanceEventTiming> {
++        let entry = PerformanceEventTiming {
++            entry: PerformanceEntry::new_inherited(
++                name.into(),
++                entry_type,
++                Some(start),
++                Duration::ZERO,
++            ),
++            processing_start,
++            processing_end,
++            cancelable,
++            target: target.map(Dom::from_ref),
++            interaction_id,
++            duration: Cell::new(Duration::ZERO),
++        };
++        reflect_dom_object(cx, Box::new(entry), global)
++    }
++
++    /// The same event as the first input.
++    pub(crate) fn first_input(&self, cx: &mut JSContext) -> DomRoot<PerformanceEventTiming> {
++        use crate::dom::bindings::codegen::Bindings::PerformanceEntryBinding::PerformanceEntryMethods;
++        let copy = PerformanceEventTiming::new(
++            cx,
++            &self.global(),
++            EntryType::FirstInput,
++            self.entry.Name(),
++            self.start(),
++            self.processing_start,
++            self.processing_end,
++            self.cancelable,
++            self.target.as_deref(),
++            self.interaction_id,
++        );
++        copy.duration.set(self.duration.get());
++        copy
++    }
++
++    pub(crate) fn start(&self) -> CrossProcessInstant {
++        self.entry
++            .start_time()
++            .unwrap_or(self.processing_start)
++    }
++
++    pub(crate) fn processing_end(&self) -> CrossProcessInstant {
++        self.processing_end
++    }
++
++    pub(crate) fn duration(&self) -> Duration {
++        self.duration.get()
++    }
++
++    /// The duration from the event's time to `end` (the rendering update after it, or
++    /// the end of its processing), in steps of 8 ms as the standard has it.
++    pub(crate) fn set_end(&self, end: CrossProcessInstant) {
++        let end = end.max(self.processing_end);
++        let ms = (end - self.start()).as_seconds_f64() * 1000.;
++        let rounded = (ms / 8.).round() * 8.;
++        self.duration
++            .set(Duration::seconds_f64(rounded.max(0.) / 1000.));
++    }
++}
++
++impl PerformanceEventTimingMethods<crate::DomTypeHolder> for PerformanceEventTiming {
++    /// <https://w3c.github.io/event-timing/#dom-performanceeventtiming-processingstart>
++    fn ProcessingStart(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
++        self.global()
++            .performance(cx)
++            .to_dom_high_res_time_stamp(self.processing_start)
++    }
++
++    /// <https://w3c.github.io/event-timing/#dom-performanceeventtiming-processingend>
++    fn ProcessingEnd(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
++        self.global()
++            .performance(cx)
++            .to_dom_high_res_time_stamp(self.processing_end)
++    }
++
++    /// <https://w3c.github.io/event-timing/#dom-performanceeventtiming-cancelable>
++    fn Cancelable(&self) -> bool {
++        self.cancelable
++    }
++
++    /// <https://w3c.github.io/event-timing/#dom-performanceeventtiming-target>
++    /// (Not a node that left its document, nor one in a shadow tree.)
++    fn GetTarget(&self) -> Option<DomRoot<Node>> {
++        let target = self.target.as_deref()?;
++        (target.is_connected() && target.containing_shadow_root().is_none())
++            .then(|| DomRoot::from_ref(target))
++    }
++
++    /// <https://w3c.github.io/event-timing/#dom-performanceeventtiming-interactionid>
++    fn InteractionId(&self) -> u64 {
++        self.interaction_id
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/performancelonganimationframetiming.rs b/servo-script/dom/performance/performancelonganimationframetiming.rs
+--- a/servo-script/dom/performance/performancelonganimationframetiming.rs
++++ b/servo-script/dom/performance/performancelonganimationframetiming.rs
+@@ -0,0 +1,113 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Long Animation Frames: a frame that took longer than 50 ms from its first
++//! task to the end of its rendering update (or, if none came, its last task).
++//! <https://w3c.github.io/long-animation-frames/>
++//!
++//! The script thread keeps the frame (`ScriptThread::profile_event`, `LongFrame`) and
++//! reports it to the documents its tasks ran for. Not here: which scripts ran in it
++//! (`scripts` is empty), and the paint timing mixin.
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::MutableHandleValue;
++use script_bindings::reflector::reflect_dom_object;
++use servo_base::cross_process_instant::CrossProcessInstant;
++use time::Duration;
++
++use super::performance::ToDOMHighResTimeStamp;
++use super::performanceentry::{EntryType, PerformanceEntry};
++use crate::dom::bindings::codegen::Bindings::PerformanceBinding::DOMHighResTimeStamp;
++use crate::dom::bindings::codegen::Bindings::PerformanceLongAnimationFrameTimingBinding::PerformanceLongAnimationFrameTimingMethods;
++use crate::dom::bindings::frozenarray::CachedFrozenArray;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::globalscope::GlobalScope;
++
++/// Longer than this, a frame is a long animation frame.
++pub(crate) const LONG_FRAME: std::time::Duration = std::time::Duration::from_millis(50);
++
++#[dom_struct]
++pub(crate) struct PerformanceLongAnimationFrameTiming {
++    entry: PerformanceEntry,
++    #[no_trace]
++    render_start: Option<CrossProcessInstant>,
++    #[no_trace]
++    style_and_layout_start: Option<CrossProcessInstant>,
++    #[no_trace]
++    blocking_duration: Duration,
++    #[no_trace]
++    first_ui_event: Option<CrossProcessInstant>,
++    #[ignore_malloc_size_of = "mozjs"]
++    frozen_scripts: CachedFrozenArray,
++}
++
++impl PerformanceLongAnimationFrameTiming {
++    #[expect(clippy::too_many_arguments)]
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        start: CrossProcessInstant,
++        end: CrossProcessInstant,
++        render_start: Option<CrossProcessInstant>,
++        style_and_layout_start: Option<CrossProcessInstant>,
++        blocking_duration: std::time::Duration,
++        first_ui_event: Option<CrossProcessInstant>,
++    ) -> DomRoot<PerformanceLongAnimationFrameTiming> {
++        let entry = PerformanceLongAnimationFrameTiming {
++            entry: PerformanceEntry::new_inherited(
++                DOMString::from_static("long-animation-frame").into(),
++                EntryType::LongAnimationFrame,
++                Some(start),
++                end - start,
++            ),
++            render_start,
++            style_and_layout_start,
++            blocking_duration: Duration::try_from(blocking_duration).unwrap_or(Duration::ZERO),
++            first_ui_event,
++            frozen_scripts: CachedFrozenArray::new(),
++        };
++        reflect_dom_object(cx, Box::new(entry), global)
++    }
++
++    /// A time of the frame, or 0 if it has none.
++    fn time(&self, cx: &mut JSContext, instant: Option<CrossProcessInstant>) -> DOMHighResTimeStamp {
++        match instant {
++            Some(instant) => self.global().performance(cx).to_dom_high_res_time_stamp(instant),
++            None => Default::default(),
++        }
++    }
++}
++
++impl PerformanceLongAnimationFrameTimingMethods<crate::DomTypeHolder>
++    for PerformanceLongAnimationFrameTiming
++{
++    /// <https://w3c.github.io/long-animation-frames/#dom-performancelonganimationframetiming-renderstart>
++    fn RenderStart(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
++        self.time(cx, self.render_start)
++    }
++
++    /// <https://w3c.github.io/long-animation-frames/#dom-performancelonganimationframetiming-styleandlayoutstart>
++    fn StyleAndLayoutStart(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
++        self.time(cx, self.style_and_layout_start)
++    }
++
++    /// <https://w3c.github.io/long-animation-frames/#dom-performancelonganimationframetiming-blockingduration>
++    fn BlockingDuration(&self) -> DOMHighResTimeStamp {
++        self.blocking_duration.to_dom_high_res_time_stamp()
++    }
++
++    /// <https://w3c.github.io/long-animation-frames/#dom-performancelonganimationframetiming-firstuieventtimestamp>
++    fn FirstUIEventTimestamp(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
++        self.time(cx, self.first_ui_event)
++    }
++
++    /// <https://w3c.github.io/long-animation-frames/#dom-performancelonganimationframetiming-scripts>
++    fn Scripts(&self, cx: &mut JSContext, retval: MutableHandleValue) {
++        self.frozen_scripts
++            .get_or_init(cx, Vec::<DOMString>::new, retval);
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/performancelongtasktiming.rs b/servo-script/dom/performance/performancelongtasktiming.rs
+--- a/servo-script/dom/performance/performancelongtasktiming.rs
++++ b/servo-script/dom/performance/performancelongtasktiming.rs
+@@ -0,0 +1,69 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Long Tasks: a task of the event loop that took longer than 50 ms.
++//! <https://w3c.github.io/longtasks/#sec-PerformanceLongTaskTiming>
++//!
++//! The script thread times each task (`ScriptThread::profile_event`) and reports the
++//! long ones to the document they ran for, named "self". What a task did is not
++//! attributed further than that (`TaskAttributionTiming`).
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::MutableHandleValue;
++use script_bindings::reflector::reflect_dom_object;
++use servo_base::cross_process_instant::CrossProcessInstant;
++use time::Duration;
++
++use super::performanceentry::{EntryType, PerformanceEntry};
++use super::taskattributiontiming::TaskAttributionTiming;
++use crate::dom::bindings::codegen::Bindings::PerformanceLongTaskTimingBinding::PerformanceLongTaskTimingMethods;
++use crate::dom::bindings::frozenarray::CachedFrozenArray;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::globalscope::GlobalScope;
++
++/// Longer than this, a task is a long task.
++pub(crate) const LONG_TASK: std::time::Duration = std::time::Duration::from_millis(50);
++
++#[dom_struct]
++pub(crate) struct PerformanceLongTaskTiming {
++    entry: PerformanceEntry,
++    attribution: Dom<TaskAttributionTiming>,
++    #[ignore_malloc_size_of = "mozjs"]
++    frozen_attribution: CachedFrozenArray,
++}
++
++impl PerformanceLongTaskTiming {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        start: CrossProcessInstant,
++        duration: std::time::Duration,
++    ) -> DomRoot<PerformanceLongTaskTiming> {
++        let attribution = TaskAttributionTiming::new(cx, global);
++        let entry = PerformanceLongTaskTiming {
++            entry: PerformanceEntry::new_inherited(
++                DOMString::from_static("self").into(),
++                EntryType::LongTask,
++                Some(start),
++                Duration::try_from(duration).unwrap_or(Duration::ZERO),
++            ),
++            attribution: Dom::from_ref(&*attribution),
++            frozen_attribution: CachedFrozenArray::new(),
++        };
++        reflect_dom_object(cx, Box::new(entry), global)
++    }
++}
++
++impl PerformanceLongTaskTimingMethods<crate::DomTypeHolder> for PerformanceLongTaskTiming {
++    /// <https://w3c.github.io/longtasks/#dom-performancelongtasktiming-attribution>
++    fn Attribution(&self, cx: &mut JSContext, retval: MutableHandleValue) {
++        self.frozen_attribution.get_or_init(
++            cx,
++            || vec![DomRoot::from_ref(&*self.attribution)],
++            retval,
++        );
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/performanceobserver.rs b/servo-script/dom/performance/performanceobserver.rs
+--- a/servo-script/dom/performance/performanceobserver.rs
++++ b/servo-script/dom/performance/performanceobserver.rs
+@@ -166,21 +166,39 @@
+ 
+             // Step 6.3
+             if entry_types.is_empty() {
+-                Console::internal_warn(cx, &self.global(), NO_VALID_ENTRY_TYPE.to_string());
++                // (kweb: which ones, as Chromium says.)
++                let names: Vec<String> = options
++                    .entryTypes
++                    .iter()
++                    .flatten()
++                    .map(|e| e.str().to_string())
++                    .collect();
++                Console::internal_warn(
++                    cx,
++                    &self.global(),
++                    format!("{NO_VALID_ENTRY_TYPE} Not supported: {}.", names.join(", ")),
++                );
+                 return Ok(());
+             }
+ 
+             // Steps 6.4-6.5
+             // This never pre-fills buffered entries, and
+             // any existing types are replaced.
+-            self.global()
+-                .performance(cx)
+-                .add_multiple_type_observer(self, entry_types);
++            self.global().performance(cx).add_multiple_type_observer(
++                self,
++                entry_types,
++                duration_threshold(options),
++            );
+             Ok(())
+         } else if let Some(entry_type) = &options.type_ {
+             // Step 7.2
+             let Ok(entry_type) = EntryType::try_from(&*entry_type.str()) else {
+-                Console::internal_warn(cx, &self.global(), NO_VALID_ENTRY_TYPE.to_string());
++                // (kweb: which one, as Chromium says.)
++                Console::internal_warn(
++                    cx,
++                    &self.global(),
++                    format!("{NO_VALID_ENTRY_TYPE} Not supported: {}.", &*entry_type.str()),
++                );
+                 return Ok(());
+             };
+ 
+@@ -191,6 +209,7 @@
+                 self,
+                 entry_type,
+                 options.buffered.unwrap_or(false),
++                duration_threshold(options),
+             );
+             Ok(())
+         } else {
+@@ -215,3 +234,17 @@
+ }
+ 
+ impl OwnerWindow<crate::DomTypeHolder> for PerformanceObserver {}
++
++/// (kweb) Event Timing: the shortest "event" entry an observer is told of, in
++/// milliseconds: what it asks (`durationThreshold`), but not under 16, or 104.
++/// <https://w3c.github.io/event-timing/#sec-modifications-perf-timeline>
++fn duration_threshold(options: &PerformanceObserverInit) -> f64 {
++    use crate::dom::performance::performanceeventtiming::{
++        DEFAULT_DURATION_THRESHOLD_MS, MIN_DURATION_MS,
++    };
++    options
++        .durationThreshold
++        .map_or(DEFAULT_DURATION_THRESHOLD_MS, |threshold| {
++            threshold.max(MIN_DURATION_MS)
++        })
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/performance.rs b/servo-script/dom/performance/performance.rs
 --- a/servo-script/dom/performance/performance.rs
 +++ b/servo-script/dom/performance/performance.rs
-@@ -599,6 +599,25 @@
+@@ -21,6 +21,9 @@
+ use time::Duration;
+ 
+ use super::performanceentry::{EntryType, PerformanceEntry};
++use super::performanceeventtiming::{
++    MIN_DURATION_MS, PerformanceEventTiming, is_first_input_event,
++};
+ use super::performancemark::PerformanceMark;
+ use super::performancemeasure::PerformanceMeasure;
+ use super::performancenavigation::PerformanceNavigation;
+@@ -38,7 +41,12 @@
+ use crate::dom::bindings::root::{AsHandleValue, Dom, DomRoot};
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::bindings::structuredclone;
++use crate::dom::event::Event;
+ use crate::dom::eventtarget::EventTarget;
++use crate::dom::node::Node;
++use crate::dom::types::KeyboardEvent;
++use script_bindings::codegen::GenericBindings::EventBinding::EventMethods;
++use script_bindings::codegen::GenericBindings::KeyboardEventBinding::KeyboardEventMethods;
+ use crate::dom::globalscope::GlobalScope;
+ use crate::dom::performance::performancetiming::PerformanceTiming;
+ use crate::dom::window::Window;
+@@ -116,6 +124,8 @@
+ struct PerformanceObserver {
+     observer: Dom<DOMPerformanceObserver>,
+     entry_types: Vec<EntryType>,
++    /// (kweb) Event Timing: the shortest "event" entry it is told of, in milliseconds.
++    duration_threshold: f64,
+ }
+ 
+ #[dom_struct]
+@@ -140,6 +150,16 @@
+     resource_timing_secondary_entries: DomRefCell<VecDeque<Dom<PerformanceEntry>>>,
+     timing: Dom<PerformanceTiming>,
+     navigation: Dom<PerformanceNavigation>,
++    /// (kweb) Event Timing: the entries of events dispatched since the last rendering
++    /// update, whose time ends their duration.
++    pending_event_timings: DomRefCell<Vec<Dom<PerformanceEventTiming>>>,
++    /// (kweb) Event Timing: whether the first input was reported.
++    first_input_reported: Cell<bool>,
++    /// (kweb) Event Timing: the last interaction's id, and the pointer's and the keys'
++    /// interactions that are still going on (by key code).
++    interaction_value: Cell<u64>,
++    pointer_interaction: Cell<u64>,
++    key_interactions: DomRefCell<Vec<(u32, u64)>>,
+ }
+ 
+ impl Performance {
+@@ -160,6 +180,17 @@
+             resource_timing_secondary_entries: DomRefCell::new(VecDeque::new()),
+             timing: Dom::from_ref(timing),
+             navigation: Dom::from_ref(navigation),
++            pending_event_timings: Default::default(),
++            first_input_reported: Cell::new(false),
++            // (The standard starts it at a random number between 100 and 10000.)
++            interaction_value: Cell::new(
++                100 + (std::time::SystemTime::now()
++                    .duration_since(std::time::UNIX_EPOCH)
++                    .map_or(0, |time| time.subsec_nanos() as u64) %
++                    9900),
++            ),
++            pointer_interaction: Cell::new(0),
++            key_interactions: Default::default(),
+         }
+     }
+ 
+@@ -215,16 +246,21 @@
+         &self,
+         observer: &DOMPerformanceObserver,
+         entry_types: Vec<EntryType>,
++        duration_threshold: f64,
+     ) {
+         let mut observers = self.observers.borrow_mut();
+         match observers.iter().position(|o| *o.observer == *observer) {
+             // If the observer is already in the list, we only update the observed
+             // entry types.
+-            Some(p) => observers[p].entry_types = entry_types,
++            Some(p) => {
++                observers[p].entry_types = entry_types;
++                observers[p].duration_threshold = duration_threshold;
++            },
+             // Otherwise, we create and insert the new PerformanceObserver.
+             None => observers.push(PerformanceObserver {
+                 observer: Dom::from_ref(observer),
+                 entry_types,
++                duration_threshold,
+             }),
+         };
+     }
+@@ -234,10 +270,15 @@
+         observer: &DOMPerformanceObserver,
+         entry_type: EntryType,
+         buffered: bool,
++        duration_threshold: f64,
+     ) {
+         if buffered {
+             let buffer = self.buffer.borrow();
+-            let new_entries = buffer.get_entries_by_name_and_type(None, Some(entry_type));
++            let mut new_entries = buffer.get_entries_by_name_and_type(None, Some(entry_type));
++            // (kweb) Event Timing: only those as long as the observer asks.
++            if entry_type == EntryType::Event {
++                new_entries.retain(|entry| entry_meets_threshold(entry, duration_threshold));
++            }
+             if !new_entries.is_empty() {
+                 let new_entries = new_entries.into_iter().map(|entry| entry.as_traced());
+                 observer.entries_mut().extend(new_entries);
+@@ -263,15 +304,141 @@
+                 if !observers[p].entry_types.contains(&entry_type) {
+                     observers[p].entry_types.push(entry_type)
+                 }
++                if entry_type == EntryType::Event {
++                    observers[p].duration_threshold = duration_threshold;
++                }
+             },
+             // Otherwise, we create and insert the new PerformanceObserver.
+             None => observers.push(PerformanceObserver {
+                 observer: Dom::from_ref(observer),
+                 entry_types: vec![entry_type],
++                duration_threshold,
+             }),
+         };
+     }
+ 
++    /// (kweb) Event Timing: an event was dispatched to `target` (a node of this window's
++    /// document) from `processing_start` to `processing_end`. Its entry waits for the
++    /// next rendering update (`dispatch_pending_event_timings`).
++    /// <https://w3c.github.io/event-timing/#sec-increasing-interaction-count>
++    pub(crate) fn record_event_timing(
++        &self,
++        cx: &mut JSContext,
++        event: &Event,
++        target: &Node,
++        processing_start: CrossProcessInstant,
++        processing_end: CrossProcessInstant,
++    ) {
++        let event_type = event.type_();
++        let interaction_id = self.interaction_id_for(event, &event_type);
++        let entry = PerformanceEventTiming::new(
++            cx,
++            &self.global(),
++            EntryType::Event,
++            DOMString::from(&*event_type),
++            event.time_stamp(),
++            processing_start,
++            processing_end,
++            event.Cancelable(),
++            Some(target),
++            interaction_id,
++        );
++        self.pending_event_timings
++            .borrow_mut()
++            .push(Dom::from_ref(&*entry));
++    }
++
++    /// Which user interaction an event belongs to: a key's down, press and up share one,
++    /// a pointer's down, up and the click; other events none (0).
++    fn interaction_id_for(&self, event: &Event, event_type: &str) -> u64 {
++        let next = || {
++            self.interaction_value.set(self.interaction_value.get() + 7);
++            self.interaction_value.get()
++        };
++        let key_code = event.downcast::<KeyboardEvent>().map(|key| key.KeyCode());
++        match event_type {
++            "keydown" => {
++                let Some(code) = key_code else { return 0 };
++                if event
++                    .downcast::<KeyboardEvent>()
++                    .is_some_and(|key| key.IsComposing())
++                {
++                    return 0;
++                }
++                let id = next();
++                let mut keys = self.key_interactions.borrow_mut();
++                keys.retain(|(c, _)| *c != code);
++                keys.push((code, id));
++                id
++            },
++            "keypress" => key_code
++                .and_then(|code| {
++                    self.key_interactions
++                        .borrow()
++                        .iter()
++                        .find(|(c, _)| *c == code)
++                        .map(|(_, id)| *id)
++                })
++                .unwrap_or(0),
++            "keyup" => {
++                let Some(code) = key_code else { return 0 };
++                let mut keys = self.key_interactions.borrow_mut();
++                let Some(at) = keys.iter().position(|(c, _)| *c == code) else {
++                    return 0;
++                };
++                keys.remove(at).1
++            },
++            "pointerdown" => {
++                let id = next();
++                self.pointer_interaction.set(id);
++                id
++            },
++            "pointerup" | "contextmenu" => self.pointer_interaction.get(),
++            "click" => match self.pointer_interaction.replace(0) {
++                // A click without a pointer before it (the keyboard's).
++                0 => next(),
++                id => id,
++            },
++            _ => 0,
++        }
++    }
++
++    /// (kweb) Whether events wait for their duration.
++    pub(crate) fn has_pending_event_timings(&self) -> bool {
++        !self.pending_event_timings.borrow().is_empty()
++    }
++
++    /// (kweb) Event Timing: the entries of the events since the last rendering update
++    /// get their duration, to `rendered_at` (the update's time) or, without one, to the
++    /// end of their processing, and are queued: the first input as a "first-input"
++    /// entry, those of 16 ms or more as "event" entries.
++    /// <https://w3c.github.io/event-timing/#dispatch-pending>
++    pub(crate) fn dispatch_pending_event_timings(
++        &self,
++        cx: &mut JSContext,
++        rendered_at: Option<CrossProcessInstant>,
++    ) {
++        let pending: Vec<DomRoot<PerformanceEventTiming>> = self
++            .pending_event_timings
++            .borrow_mut()
++            .drain(..)
++            .map(|entry| entry.as_rooted())
++            .collect();
++        for entry in pending {
++            entry.set_end(rendered_at.unwrap_or_else(|| entry.processing_end()));
++            if !self.first_input_reported.get() &&
++                is_first_input_event(&entry.upcast::<PerformanceEntry>().Name().str())
++            {
++                self.first_input_reported.set(true);
++                let first_input = entry.first_input(cx);
++                self.queue_entry(first_input.upcast());
++            }
++            if entry_meets_threshold(entry.upcast(), MIN_DURATION_MS) {
++                self.queue_entry(entry.upcast());
++            }
++        }
++    }
++
+     /// Remove a PerformanceObserver from the list of observers.
+     pub(crate) fn remove_observer(&self, observer: &DOMPerformanceObserver) {
+         let mut observers = self.observers.borrow_mut();
+@@ -307,14 +474,32 @@
+             .iter()
+             .filter(|o| o.entry_types.contains(&entry.entry_type()))
+         {
++            // (kweb) Event Timing: only those as long as the observer asks.
++            if entry.entry_type() == EntryType::Event &&
++                !entry_meets_threshold(entry, observer.duration_threshold)
++            {
++                continue;
++            }
+             observer.observer.queue_entry(entry);
+         }
+ 
+         // Step 4.
+         // add the new entry to the buffer.
+-        self.buffer.borrow_mut().entries.push(Dom::from_ref(entry));
++        // (kweb: unless the buffer holds as many of its type as the registry allows.)
++        let full = entry.entry_type().max_buffer_size().is_some_and(|max| {
++            self.buffer
++                .borrow()
++                .entries
++                .iter()
++                .filter(|e| e.entry_type() == entry.entry_type())
++                .count() >=
++                max
++        });
++        if !full {
++            self.buffer.borrow_mut().entries.push(Dom::from_ref(entry));
++        }
+ 
+-        let entry_last_index = self.buffer.borrow_mut().entries.len() - 1;
++        let entry_last_index = self.buffer.borrow_mut().entries.len().saturating_sub(1);
+ 
+         // Step 5.
+         // If there is already a queued notification task, we just bail out.
+@@ -560,6 +745,9 @@
+         self.buffer
+             .borrow()
+             .get_entries_by_name_and_type(None, None)
++            .into_iter()
++            .filter(|entry| entry.entry_type().available_from_timeline())
++            .collect()
+     }
+ 
+     /// <https://www.w3.org/TR/performance-timeline-2/#dom-performance-getentriesbytype>
+@@ -567,6 +755,10 @@
+         let Ok(entry_type) = EntryType::try_from(&*entry_type.str()) else {
+             return Vec::new();
+         };
++        // (kweb: not the types that only observers get.)
++        if !entry_type.available_from_timeline() {
++            return Vec::new();
++        }
+         self.buffer
+             .borrow()
+             .get_entries_by_name_and_type(None, Some(entry_type))
+@@ -590,6 +782,9 @@
+         self.buffer
+             .borrow()
+             .get_entries_by_name_and_type(Some(name), entry_type)
++            .into_iter()
++            .filter(|entry| entry.entry_type().available_from_timeline())
++            .collect()
+     }
+ 
+     /// <https://w3c.github.io/user-timing/#dom-performance-mark>
+@@ -599,6 +794,25 @@
          mark_name: DOMString,
          mark_options: &PerformanceMarkOptions,
      ) -> Fallible<DomRoot<PerformanceMark>> {
@@ -19787,6 +20786,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1. Run the PerformanceMark constructor and let entry be the newly created object.
          let entry =
              PerformanceMark::Constructor(cx, &self.global(), None, mark_name, mark_options)?;
+@@ -824,3 +1038,10 @@
+         Finite::wrap(microseconds_rounded / 1000.)
+     }
+ }
++
++/// (kweb) Event Timing: whether an "event" entry is as long as `threshold_ms`.
++fn entry_meets_threshold(entry: &PerformanceEntry, threshold_ms: f64) -> bool {
++    entry
++        .downcast::<PerformanceEventTiming>()
++        .is_none_or(|event| event.duration().as_seconds_f64() * 1000. >= threshold_ms)
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/performancetiming.rs b/servo-script/dom/performance/performancetiming.rs
 --- a/servo-script/dom/performance/performancetiming.rs
 +++ b/servo-script/dom/performance/performancetiming.rs
@@ -19953,6 +20963,70 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-domloading>
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/taskattributiontiming.rs b/servo-script/dom/performance/taskattributiontiming.rs
+--- a/servo-script/dom/performance/taskattributiontiming.rs
++++ b/servo-script/dom/performance/taskattributiontiming.rs
+@@ -0,0 +1,60 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Long Tasks: what a long task is attributed to.
++//! <https://w3c.github.io/longtasks/#sec-TaskAttributionTiming>
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::reflect_dom_object;
++use time::Duration;
++
++use super::performanceentry::{EntryType, PerformanceEntry};
++use crate::dom::bindings::codegen::Bindings::TaskAttributionTimingBinding::TaskAttributionTimingMethods;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::globalscope::GlobalScope;
++
++#[dom_struct]
++pub(crate) struct TaskAttributionTiming {
++    entry: PerformanceEntry,
++}
++
++impl TaskAttributionTiming {
++    /// The task's culprit is not known further than "a window": its name is "unknown",
++    /// as the standard has it for an attribution that is not made.
++    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope) -> DomRoot<TaskAttributionTiming> {
++        let entry = TaskAttributionTiming {
++            entry: PerformanceEntry::new_inherited(
++                DOMString::from_static("unknown").into(),
++                EntryType::TaskAttribution,
++                None,
++                Duration::ZERO,
++            ),
++        };
++        reflect_dom_object(cx, Box::new(entry), global)
++    }
++}
++
++impl TaskAttributionTimingMethods<crate::DomTypeHolder> for TaskAttributionTiming {
++    /// <https://w3c.github.io/longtasks/#dom-taskattributiontiming-containertype>
++    fn ContainerType(&self) -> DOMString {
++        DOMString::from_static("window")
++    }
++
++    /// <https://w3c.github.io/longtasks/#dom-taskattributiontiming-containersrc>
++    fn ContainerSrc(&self) -> DOMString {
++        DOMString::new()
++    }
++
++    /// <https://w3c.github.io/longtasks/#dom-taskattributiontiming-containerid>
++    fn ContainerId(&self) -> DOMString {
++        DOMString::new()
++    }
++
++    /// <https://w3c.github.io/longtasks/#dom-taskattributiontiming-containername>
++    fn ContainerName(&self) -> DOMString {
++        DOMString::new()
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/range/range.rs b/servo-script/dom/range/range.rs
 --- a/servo-script/dom/range/range.rs
 +++ b/servo-script/dom/range/range.rs
@@ -26723,7 +27797,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -863,6 +969,23 @@
+@@ -524,6 +630,11 @@
+ }
+ 
+ impl Window {
++    /// (kweb) The window's `performance`, if a script or the engine has made it.
++    pub(crate) fn performance_if_created(&self) -> Option<DomRoot<Performance>> {
++        self.performance.get()
++    }
++
+     pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
+         Weak::upgrade(&self.weak_script_thread)
+             .expect("Weak reference should always be upgradable when a ScriptThread is running")
+@@ -863,6 +974,23 @@
          &self.paint_api
      }
  
@@ -26747,7 +27833,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -1579,6 +1702,11 @@
+@@ -1579,6 +1707,11 @@
          self.Document().history(cx)
      }
  
@@ -26759,7 +27845,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1692,7 +1820,15 @@
+@@ -1692,7 +1825,15 @@
              return None;
          }
          // Step 7.
@@ -26776,7 +27862,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1897,6 +2033,12 @@
+@@ -1897,6 +2038,12 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -26789,7 +27875,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2175,61 @@
+@@ -2033,10 +2180,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -26851,7 +27937,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2237,14 @@
+@@ -2044,6 +2242,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -26866,7 +27952,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2382,10 @@
+@@ -2181,7 +2387,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -26878,7 +27964,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2534,6 +2738,21 @@
+@@ -2534,6 +2743,21 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -26900,7 +27986,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +2850,380 @@
+@@ -2631,11 +2855,380 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -27283,7 +28369,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3249,8 @@
+@@ -2661,6 +3254,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -27292,7 +28378,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2827,6 +3417,7 @@
+@@ -2827,6 +3422,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -27300,7 +28386,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2848,7 +3439,12 @@
+@@ -2848,7 +3444,12 @@
              accessibility,
          };
  
@@ -27314,7 +28400,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +3459,35 @@
+@@ -2863,11 +3464,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -27352,7 +28438,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +3508,51 @@
+@@ -2888,6 +3513,51 @@
  
          document.update_animations_post_reflow();
  
@@ -27404,7 +28490,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3732,25 @@
+@@ -3067,6 +3737,25 @@
          );
      }
  
@@ -27430,7 +28516,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3130,8 +3814,8 @@
+@@ -3130,8 +3819,8 @@
          area: BoxAreaType,
          exclude_transform_and_inline: bool,
      ) -> Option<Rect<Au, CSSPixel>> {
@@ -27440,7 +28526,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +3846,41 @@
+@@ -3162,6 +3851,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -27482,7 +28568,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3924,10 +4643,8 @@
+@@ -3924,10 +4648,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -27493,7 +28579,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,11 +4706,32 @@
+@@ -3989,11 +4711,32 @@
              }
          }
  
@@ -27531,7 +28617,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -4211,8 +4949,26 @@
+@@ -4211,8 +4954,26 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -27558,7 +28644,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,9 +4977,15 @@
+@@ -4221,9 +4982,15 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -27574,7 +28660,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              player_context,
              throttled: Cell::new(false),
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
-@@ -4235,6 +4997,7 @@
+@@ -4235,6 +5002,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -28123,7 +29209,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::mime::{APPLICATION, CHARSET, MimeExt, TEXT, XML};
  use crate::navigation::{InProgressLoad, NavigationListener};
  use crate::realms::enter_auto_realm;
-@@ -1153,7 +1154,8 @@
+@@ -410,6 +411,13 @@
+     /// also do this when animating. Renderer-based calls always take precedence.
+     #[no_trace]
+     scheduled_update_the_rendering: RefCell<Option<TimerId>>,
++    /// (kweb) Long Tasks: the tasks longer than 50 ms since these were last reported, by
++    /// the document they ran for, with when they began and how long they took.
++    #[no_trace]
++    pending_long_tasks: RefCell<Vec<(PipelineId, CrossProcessInstant, Duration)>>,
++    /// (kweb) Long Animation Frames: the frame under way.
++    #[no_trace]
++    long_frame: RefCell<LongFrame>,
+ 
+     /// Whether an animation tick or ScriptThread-triggered rendering update is pending. This might
+     /// either be because the Servo renderer is managing animations and the [`ScriptThread`] has
+@@ -1003,6 +1011,8 @@
+                     gpu_id_hub,
+                     layout_factory,
+                     scheduled_update_the_rendering: Default::default(),
++                    pending_long_tasks: Default::default(),
++                    long_frame: Default::default(),
+                     needs_rendering_update: Arc::new(AtomicBool::new(false)),
+                     #[cfg(feature = "devtools")]
+                     debugger_global: debugger_global.as_traced(),
+@@ -1153,7 +1163,8 @@
              // documents aren't currently correctly set to the visible state when navigating
  
              // doc's rendering is suppressed for view transitions; or
@@ -28133,11 +29242,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // doc's node navigable doesn't currently have a rendering opportunity.
              //
-@@ -1166,7 +1168,11 @@
+@@ -1166,7 +1177,15 @@
              // trigger new reasons for updating the rendering don't get lost.
              document.clear_rendering_update_reasons();
  
 -            // TODO(#31581): The steps in the "Revealing the document" section need to be implemented
++            // (kweb) Long Animation Frames: the frame is this document's too (its input
++            // events are handled in the update).
++            self.long_frame.borrow_mut().add_document(*pipeline_id);
++
 +            // (kweb) "Revealing the document": `pagereveal`, the first time.
 +            document.reveal(cx);
 +
@@ -28146,7 +29259,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // `process_pending_input_events` handles the focusing steps as well as other events
              // from `Paint`.
  
-@@ -1242,8 +1248,8 @@
+@@ -1242,8 +1261,8 @@
              // > focus changed during ongoing navigation to false.
              document.focus_handler().perform_focus_fixup_rule(cx);
  
@@ -28157,10 +29270,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // > 19. For each doc of docs, run the update intersection observations steps for doc,
              // > passing in the relative high resolution time given now and
-@@ -1268,6 +1274,15 @@
+@@ -1268,6 +1287,22 @@
                  painters_generating_frames.insert(document.webview_id().into());
              }
  
++            // (kweb) Event Timing: the events since the last update end now.
++            if let Some(performance) = document.window().performance_if_created() &&
++                performance.has_pending_event_timings()
++            {
++                performance.dispatch_pending_event_timings(cx, Some(CrossProcessInstant::now()));
++            }
++
 +            // (kweb) Now that the page is laid out: an animation that a scroll moves and
 +            // that came to be in this frame, or whose range has moved with the layout,
 +            // is drawn at its place in one more turn.
@@ -28173,7 +29293,181 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // TODO: Process top layer removals according to
              // https://drafts.csswg.org/css-position-4/#process-top-layer-removals.
          }
-@@ -2022,6 +2037,14 @@
+@@ -1451,6 +1486,9 @@
+         }
+         debug!("Done processing messages");
+ 
++        // (kweb) Long Tasks.
++        self.report_long_tasks(cx);
++
+         for (_, doc) in self.documents.borrow().iter() {
+             let window = doc.window();
+             window
+@@ -1458,8 +1496,21 @@
+                 .perform_a_dom_garbage_collection_checkpoint();
+         }
+ 
+-        let built_any_display_lists =
+-            self.needs_rendering_update.load(Ordering::Relaxed) && self.update_the_rendering(cx);
++        let render_start = CrossProcessInstant::now();
++        let rendering = self.needs_rendering_update.load(Ordering::Relaxed);
++        let built_any_display_lists = rendering && self.update_the_rendering(cx);
++
++        // (kweb) Long Animation Frames: a rendering update ends the frame; so do tasks
++        // after which none is wanted. (A frame waiting for its update goes on.)
++        if rendering {
++            self.report_long_animation_frame(cx, Some(render_start));
++        } else if !self.needs_rendering_update.load(Ordering::Relaxed) {
++            self.report_long_animation_frame(cx, None);
++        }
++
++        // (kweb) Event Timing: events that no rendering update followed end with their
++        // processing.
++        self.dispatch_pending_event_timings_without_rendering(cx);
+ 
+         self.maybe_fulfill_font_ready_promises(cx);
+         self.maybe_resolve_pending_screenshot_readiness_requests(cx);
+@@ -1533,6 +1584,108 @@
+         result
+     }
+ 
++    /// (kweb) Long Tasks: the tasks longer than 50 ms since the last time, each reported
++    /// to its document's `performance`.
++    /// <https://w3c.github.io/longtasks/#report-long-tasks>
++    fn report_long_tasks(&self, cx: &mut JSContext) {
++        let long_tasks = std::mem::take(&mut *self.pending_long_tasks.borrow_mut());
++        for (pipeline_id, start, duration) in long_tasks {
++            let Some(document) = self.documents.borrow().find_document(pipeline_id) else {
++                continue;
++            };
++            if !document.is_fully_active() {
++                continue;
++            }
++            let window = document.window();
++            let mut realm = enter_auto_realm(cx, &*document);
++            let cx = &mut realm.current_realm();
++            let entry = crate::dom::performance::performancelongtasktiming::PerformanceLongTaskTiming::new(
++                cx,
++                window.as_global_scope(),
++                start,
++                duration,
++            );
++            window.Performance(cx).queue_entry(entry.upcast());
++        }
++    }
++
++    /// (kweb) Long Animation Frames: the frame under way ends, now if a rendering
++    /// update (from `render_start`) ended it, else with its last task; if it took more
++    /// than 50 ms, it is reported to the documents its tasks ran for.
++    /// <https://w3c.github.io/long-animation-frames/#loaf-processing-model>
++    fn report_long_animation_frame(
++        &self,
++        cx: &mut JSContext,
++        render_start: Option<CrossProcessInstant>,
++    ) {
++        use crate::dom::performance::performancelonganimationframetiming::{
++            LONG_FRAME, PerformanceLongAnimationFrameTiming,
++        };
++        let frame = std::mem::take(&mut *self.long_frame.borrow_mut());
++        let Some(start) = frame.start else {
++            return;
++        };
++        let now = CrossProcessInstant::now();
++        let end = match render_start {
++            Some(_) => now,
++            None => frame.last_task_end.unwrap_or(now),
++        };
++        if (end - start).as_seconds_f64() <= LONG_FRAME.as_secs_f64() {
++            return;
++        }
++        // The blocking duration: each task's time over 50 ms, the rendering's counted
++        // with the longest task.
++        let render = render_start
++            .map(|render_start| (now - render_start).unsigned_abs())
++            .unwrap_or_default();
++        let blocking = frame.blocking -
++            frame.longest_task.saturating_sub(LONG_FRAME) +
++            (frame.longest_task + render).saturating_sub(LONG_FRAME);
++        for pipeline_id in frame.pipelines {
++            let Some(document) = self.documents.borrow().find_document(pipeline_id) else {
++                continue;
++            };
++            if !document.is_fully_active() {
++                continue;
++            }
++            let window = document.window();
++            let mut realm = enter_auto_realm(cx, &*document);
++            let cx = &mut realm.current_realm();
++            let entry = PerformanceLongAnimationFrameTiming::new(
++                cx,
++                window.as_global_scope(),
++                start,
++                end,
++                render_start,
++                render_start,
++                blocking,
++                frame.first_ui_event,
++            );
++            window.Performance(cx).queue_entry(entry.upcast());
++        }
++    }
++
++    /// (kweb) Event Timing: the events that no rendering update followed.
++    fn dispatch_pending_event_timings_without_rendering(&self, cx: &mut JSContext) {
++        let documents: Vec<_> = self
++            .documents
++            .borrow()
++            .iter()
++            .map(|(_, document)| document)
++            .collect();
++        for document in documents {
++            let Some(performance) = document.window().performance_if_created() else {
++                continue;
++            };
++            if !performance.has_pending_event_timings() {
++                continue;
++            }
++            let mut realm = enter_auto_realm(cx, &*document);
++            let cx = &mut realm.current_realm();
++            performance.dispatch_pending_event_timings(cx, None);
++        }
++    }
++
+     fn categorize_msg(&self, msg: &MixedMessage) -> ScriptThreadEventCategory {
+         match *msg {
+             MixedMessage::FromConstellation(ref inner_msg) => match *inner_msg {
+@@ -1567,6 +1720,7 @@
+         self.background_hang_monitor
+             .notify_activity(HangAnnotation::Script(category.into()));
+         let start = Instant::now();
++        let task_start = CrossProcessInstant::now();
+         let value = if self.profile_script_events {
+             let profiler_chan = self.senders.time_profiler_sender.clone();
+             match category {
+@@ -1720,6 +1874,22 @@
+             f()
+         };
+         let task_duration = start.elapsed();
++        // (kweb) Long Tasks: reported to the task's document after it
++        // (`report_long_tasks`).
++        if let Some(pipeline_id) = pipeline_id &&
++            task_duration > crate::dom::performance::performancelongtasktiming::LONG_TASK
++        {
++            self.pending_long_tasks
++                .borrow_mut()
++                .push((pipeline_id, task_start, task_duration));
++        }
++        // (kweb) Long Animation Frames: the task is part of the frame under way.
++        self.long_frame.borrow_mut().add_task(
++            pipeline_id,
++            task_start,
++            task_duration,
++            category == ScriptThreadEventCategory::InputEvent,
++        );
+         for (doc_id, doc) in self.documents.borrow().iter() {
+             if let Some(pipeline_id) = pipeline_id &&
+                 pipeline_id == doc_id &&
+@@ -2022,6 +2192,14 @@
              return;
          };
  
@@ -28188,7 +29482,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.profile_event(
              ScriptThreadEventCategory::SetScrollState,
              Some(pipeline_id),
-@@ -2032,6 +2055,15 @@
+@@ -2032,6 +2210,15 @@
              },
          );
  
@@ -28204,7 +29498,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          window
              .Document()
              .event_handler()
-@@ -3269,6 +3301,9 @@
+@@ -3269,6 +3456,9 @@
                  parser.abort(cx, AbortReason::PipelineExited);
              }
  
@@ -28214,7 +29508,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if !document.window_detached() {
                  debug!("{pipeline_id}: Shutting down layout");
                  document.window().layout_mut().exit_now();
-@@ -3638,6 +3673,14 @@
+@@ -3638,6 +3828,14 @@
              Some(final_url.clone()),
          );
  
@@ -28229,7 +29523,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +3699,12 @@
+@@ -3656,6 +3854,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -28242,7 +29536,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -4616,18 +4665,53 @@
+@@ -4616,18 +4820,53 @@
              return;
          };
  
@@ -28303,6 +29597,54 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
+@@ -4805,3 +5044,47 @@
+     // TODO
+     Some(browsing_context)
+ }
++
++/// (kweb) Long Animation Frames: the frame under way, from its first task since the last
++/// rendering update.
++#[derive(Default)]
++struct LongFrame {
++    start: Option<CrossProcessInstant>,
++    last_task_end: Option<CrossProcessInstant>,
++    /// The documents its tasks ran for.
++    pipelines: Vec<PipelineId>,
++    /// Each task's time over 50 ms, added up.
++    blocking: Duration,
++    longest_task: Duration,
++    first_ui_event: Option<CrossProcessInstant>,
++}
++
++impl LongFrame {
++    fn add_task(
++        &mut self,
++        pipeline_id: Option<PipelineId>,
++        start: CrossProcessInstant,
++        duration: Duration,
++        input: bool,
++    ) {
++        use crate::dom::performance::performancelonganimationframetiming::LONG_FRAME;
++        self.start.get_or_insert(start);
++        self.last_task_end = Some(CrossProcessInstant::now());
++        if let Some(pipeline_id) = pipeline_id &&
++            !self.pipelines.contains(&pipeline_id)
++        {
++            self.pipelines.push(pipeline_id);
++        }
++        self.blocking += duration.saturating_sub(LONG_FRAME);
++        self.longest_task = self.longest_task.max(duration);
++        if input && self.first_ui_event.is_none() {
++            self.first_ui_event = Some(start);
++        }
++    }
++
++    fn add_document(&mut self, pipeline_id: PipelineId) {
++        if self.start.is_some() && !self.pipelines.contains(&pipeline_id) {
++            self.pipelines.push(pipeline_id);
++        }
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/svg_font.rs b/servo-script/event_loop/svg_font.rs
 --- a/servo-script/event_loop/svg_font.rs
 +++ b/servo-script/event_loop/svg_font.rs
@@ -28658,7 +30000,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub use dom::bindings::domname::set_acid3_rules;
 +pub use dom::window::window::set_smooth_scrolling;
 +pub use dom::html::links::visited::{add_visited_link, clear_visited_links};
-+pub use dom::html::links::user_opened::take_user_opened_link;
++pub use dom::html::links::user_opened::{UserLink, take_user_opened_link};
 +pub use dom::worlds::{WorldScript, set_world_scripts, world_message_prefix};
  pub use event_loop::script_thread::ScriptThread;
  pub(crate) use script_bindings::DomTypes;

@@ -661,7 +661,8 @@ impl WebViewDelegate for Delegate {
         self.shared.push(Event::Opened {
             view: View { id, shared, tx: self.core.tx.clone() },
             user_link: user_link.is_some(),
-            in_front: user_link == Some(true),
+            in_front: user_link == Some(script::UserLink::InFront),
+            new_window: user_link == Some(script::UserLink::NewWindow),
         });
     }
 
