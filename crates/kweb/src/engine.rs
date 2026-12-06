@@ -132,6 +132,12 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // (`window.visualViewport`: what of the page shows. There is no pinch zoom here,
     // so it is the window's own size and place.)
     preferences.dom_visual_viewport_enabled = true;
+    // `navigator.permissions` (`query()` reads the state of a permission without asking
+    // for it) and `navigator.storage` (`estimate()`, `persist()`, `persisted()`): Servo
+    // has both and leaves them off. Every other browser has them, and bot checks (AWS
+    // WAF on Amazon) hold their absence against a visitor.
+    preferences.dom_permissions_enabled = true;
+    preferences.dom_storage_manager_api_enabled = true;
     preferences.layout_css_columns_enabled = true;
     preferences.layout_css_container_queries_enabled = true;
     // MathML: its elements are `MathMLElement`s (with `mathcolor`, `displaystyle` and
@@ -631,6 +637,32 @@ impl WebViewDelegate for Delegate {
 
     fn notify_url_changed(&self, _: WebView, url: Url) {
         self.shared.push(Event::Url(url.into()));
+    }
+
+    /// (kweb) The screen and window that `View::set_screen` gave; without them (a view
+    /// drawn off screen, as in `shot`) a screen and a window of the view's own size.
+    fn screen_geometry(&self, _: WebView) -> Option<servo::ScreenGeometry> {
+        let screen = (*self.shared.screen.lock().unwrap()).unwrap_or_else(|| {
+            let size = self.context.size2d().to_i32();
+            crate::Screen {
+                width: size.width,
+                height: size.height,
+                available_width: size.width,
+                available_height: size.height,
+                window_x: 0,
+                window_y: 0,
+                window_width: size.width,
+                window_height: size.height,
+            }
+        });
+        Some(servo::ScreenGeometry {
+            size: servo::DeviceIntSize::new(screen.width, screen.height),
+            available_size: servo::DeviceIntSize::new(screen.available_width, screen.available_height),
+            window_rect: DeviceIntRect::from_origin_and_size(
+                Point2D::new(screen.window_x, screen.window_y),
+                servo::DeviceIntSize::new(screen.window_width, screen.window_height),
+            ),
+        })
     }
 
     fn notify_page_title_changed(&self, _: WebView, title: Option<String>) {

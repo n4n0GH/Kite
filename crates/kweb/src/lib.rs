@@ -265,6 +265,27 @@ pub(crate) struct Shared {
     pub notify: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// The exchange of pictures with the window, when painting shared (`gpu.rs`).
     pub gpu: Mutex<Option<Arc<gpu::Handoff>>>,
+    /// The screen and the window the view is in (`View::set_screen`), in device pixels.
+    pub screen: Mutex<Option<Screen>>,
+}
+
+/// (kweb) The screen a view is shown on and the window it is in, in device pixels: what
+/// pages read as `screen.width`, `screen.availHeight`, `outerWidth`, `screenX` and the
+/// like. Without it they read 0 for all of these, which is what a browser run without a
+/// screen reports, and which Amazon's bot check (AWS WAF) and others hold against a
+/// visitor.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Screen {
+    pub width: i32,
+    pub height: i32,
+    pub available_width: i32,
+    pub available_height: i32,
+    /// The window with its frame: where it is (0, 0 where that is not known, as on
+    /// Wayland) and how large.
+    pub window_x: i32,
+    pub window_y: i32,
+    pub window_width: i32,
+    pub window_height: i32,
 }
 
 impl Shared {
@@ -275,6 +296,7 @@ impl Shared {
             favicon: Mutex::new(None),
             notify: Mutex::new(None),
             gpu: Mutex::new(None),
+            screen: Mutex::new(None),
         })
     }
 
@@ -565,6 +587,10 @@ impl View {
     /// The view's size in device pixels, and how many of them make one of the page's.
     pub fn resize(&self, width: u32, height: u32, scale: f32) {
         self.send(ViewCmd::Resize(width.max(1), height.max(1), scale))
+    }
+    /// The screen the view is shown on and the window it is in (see [`Screen`]).
+    pub fn set_screen(&self, screen: Screen) {
+        *self.shared.screen.lock().unwrap() = Some(screen);
     }
     /// Pointer positions are in device pixels from the view's top left corner.
     pub fn mouse_move(&self, x: f32, y: f32) {

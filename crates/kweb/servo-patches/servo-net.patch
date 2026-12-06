@@ -15,7 +15,98 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/http_loader.rs b/servo-net/http_loader.rs
 --- a/servo-net/http_loader.rs
 +++ b/servo-net/http_loader.rs
-@@ -674,11 +674,15 @@
+@@ -369,6 +369,81 @@
+     }
+ }
+ 
++/// (kweb) The headers of a request in the order Firefox sends them, with the two Firefox
++/// adds that Servo did not: `Upgrade-Insecure-Requests` when a page is loaded, and
++/// `Priority` for pages, style sheets and pictures (Firefox 161's, taken from it
++/// 2026-12-06). kweb names itself Firefox; the order of the headers is one of the things
++/// bot checks compare with the browser named (JA4H), and Servo's ended with `Host`, as no
++/// browser's does. Headers not in the list follow, in the order they were set.
++fn headers_as_firefox_sends_them(headers: &HeaderMap) -> HeaderMap {
++    let destination = headers
++        .get("sec-fetch-dest")
++        .and_then(|value| value.to_str().ok())
++        .unwrap_or("")
++        .to_owned();
++    let navigates = headers
++        .get("sec-fetch-mode")
++        .is_some_and(|value| value.as_bytes() == b"navigate");
++    let mut headers = headers.clone();
++    if navigates && matches!(destination.as_str(), "document" | "iframe") {
++        headers
++            .entry("upgrade-insecure-requests")
++            .or_insert(HeaderValue::from_static("1"));
++    }
++    let priority = match destination.as_str() {
++        "document" => Some("u=0, i"),
++        "style" => Some("u=2"),
++        "image" => Some("u=5, i"),
++        _ => None,
++    };
++    if let Some(priority) = priority {
++        headers
++            .entry("priority")
++            .or_insert(HeaderValue::from_static(priority));
++    }
++    // With a body, the referrer comes before what describes it; else after the cookie's
++    // neighbours.
++    let with_body = headers.contains_key("content-type") || headers.contains_key("content-length");
++    let order: &[&str] = if with_body {
++        &[
++            "host", "user-agent", "accept", "accept-language", "accept-encoding", "referer",
++            "content-type", "content-length", "origin", "dnt", "sec-gpc", "connection", "cookie",
++            "upgrade-insecure-requests", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site",
++            "sec-fetch-user",
++        ]
++    } else {
++        &[
++            "host", "user-agent", "accept", "accept-language", "accept-encoding", "origin", "dnt",
++            "sec-gpc", "connection", "referer", "cookie", "upgrade-insecure-requests",
++            "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "sec-fetch-user",
++        ]
++    };
++    let last: &[&str] = &["priority", "pragma", "cache-control", "te"];
++    let mut ordered = HeaderMap::with_capacity(headers.len());
++    let take = |name: &str, ordered: &mut HeaderMap| {
++        if let Some(name) = headers.keys().find(|key| key.as_str() == name).cloned() {
++            for value in headers.get_all(&name) {
++                ordered.append(name.clone(), value.clone());
++            }
++        }
++    };
++    for name in order {
++        take(name, &mut ordered);
++    }
++    let rest: Vec<String> = headers
++        .keys()
++        .map(|key| key.as_str().to_owned())
++        .filter(|key| !order.contains(&key.as_str()) && !last.contains(&key.as_str()))
++        .collect();
++    for name in &rest {
++        take(name, &mut ordered);
++    }
++    for name in last {
++        take(name, &mut ordered);
++    }
++    ordered
++}
++
+ fn set_cookie_for_url(cookie_jar: &RwLock<CookieStorage>, request: &ServoUrl, cookie_val: &str) {
+     let mut cookie_jar = cookie_jar.write();
+     let source = CookieSource::HTTP;
+@@ -648,7 +723,7 @@
+         Ok(request) => request,
+         Err(error) => return Err(NetworkError::HttpError(error.to_string())),
+     };
+-    *request.headers_mut() = headers.clone();
++    *request.headers_mut() = headers_as_firefox_sends_them(headers);
+ 
+     let connect_end = CrossProcessInstant::now();
+     fetch_params
+@@ -674,11 +749,15 @@
      fetch_params
          .timing_info
          .set_attribute(ResourceAttribute::RequestStart);
@@ -32,7 +123,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              #[cfg(feature = "devtools")]
              let msg = if let Some(request_id) = request_id {
                  let send_end = CrossProcessInstant::now();
-@@ -984,7 +988,15 @@
+@@ -984,7 +1063,15 @@
  
          // Step 4.5. If the TAO check for request and response returns failure,
          // then set request’s timing allow failed flag.
@@ -49,7 +140,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              fetch_params.timing_info.inner().mark_timing_check_failed();
          }
          fetch_result.return_internal = false;
-@@ -1692,6 +1704,16 @@
+@@ -1692,6 +1779,16 @@
      let http_request = &mut http_fetch_params.request;
      let mut response = response.unwrap();
  
@@ -66,7 +157,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 11. Set response’s URL list to a clone of httpRequest’s URL list.
      response.url_list = http_request
          .url_list
-@@ -2270,7 +2292,16 @@
+@@ -2270,7 +2367,16 @@
              // This will only get the headers, the body is read later
              let (response_stream, msg) = match response_future.await {
                  Ok(wrapped_response) => wrapped_response,
@@ -84,7 +175,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              };
              (response_stream, msg)
          },
-@@ -2335,6 +2366,16 @@
+@@ -2335,6 +2441,16 @@
      response.referrer = request.referrer.to_url().cloned();
      response.referrer_policy = request.referrer_policy;
  
@@ -101,7 +192,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let response_body = response.body.clone();
  
      // We're about to spawn a future to be waited on here
-@@ -2424,6 +2465,8 @@
+@@ -2424,6 +2540,8 @@
                  #[cfg(feature = "devtools")]
                  let devtools_response_body =
                      devtools_chan.is_some().then(|| completed_body.clone());
@@ -110,7 +201,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  *body = ResponseBody::Done(completed_body);
                  #[cfg(feature = "devtools")]
                  send_response_values_to_devtools(
-@@ -2435,6 +2478,9 @@
+@@ -2435,6 +2553,9 @@
                      devtools_chan,
                  );
                  timing_ptr2.set_attribute(ResourceAttribute::ResponseEnd);
@@ -120,7 +211,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _ = done_sender2.send(Data::Done);
                  future::ready(Ok(()))
              })
-@@ -2454,6 +2500,9 @@
+@@ -2454,6 +2575,9 @@
                  };
                  *body = ResponseBody::Done(completed_body);
                  timing_ptr3.set_attribute(ResourceAttribute::ResponseEnd);

@@ -1,6 +1,7 @@
 // A page shown by kweb as a Qt Quick item: see kwebview.h.
 #include "kwebview.h"
 
+#include <QScreen>
 #include <QBuffer>
 #include <QClipboard>
 #include <QCoreApplication>
@@ -50,6 +51,7 @@ KiteBuf kweb_view_favicon(KwebHandle *view, quint32 *width, quint32 *height);
 void kweb_view_load(KwebHandle *view, const char *url);
 void kweb_view_do(KwebHandle *view, int what);
 void kweb_view_resize(KwebHandle *view, quint32 width, quint32 height, float scale);
+void kweb_view_set_screen(KwebHandle *view, const qint32 *screen, const qint32 *window);
 void kweb_view_set(KwebHandle *view, int what, int on);
 void kweb_view_zoom(KwebHandle *view, float zoom);
 void kweb_view_watch_network(KwebHandle *view, int on);
@@ -356,6 +358,7 @@ void KwebView::start()
         m_view = kweb_view_new(m_url.toString(QUrl::FullyEncoded).toUtf8().constData(), quint32(qMax(1.0, width() * s)), quint32(qMax(1.0, height() * s)), float(s), m_dark, notifyView, this);
     }
     if (!m_view) return;
+    tellScreen();
     if (!qFuzzyCompare(m_zoom, 1.0)) kweb_view_zoom(m_view, float(m_zoom));
     kweb_view_set(m_view, 1, isVisible());
     kweb_view_set(m_view, 0, hasActiveFocus());
@@ -473,6 +476,23 @@ void KwebView::resizeView()
     if (!m_view) { start(); return; }
     const qreal s = scale();
     kweb_view_resize(m_view, quint32(qMax(1.0, width() * s)), quint32(qMax(1.0, height() * s)), float(s));
+    tellScreen();
+}
+
+// The screen and the window, for what pages read as screen.width, outerWidth, screenX
+// (kweb::Screen): in device pixels, as the view's size is given.
+void KwebView::tellScreen()
+{
+    QQuickWindow *w = window();
+    if (!m_view || !w) return;
+    QScreen *screen = w->screen();
+    if (!screen) return;
+    const qreal s = scale();
+    const QRect all = screen->geometry(), free = screen->availableGeometry();
+    const QRect frame = w->frameGeometry();
+    const qint32 sizes[4] = {qint32(all.width() * s), qint32(all.height() * s), qint32(free.width() * s), qint32(free.height() * s)};
+    const qint32 place[4] = {qint32((frame.x() - all.x()) * s), qint32((frame.y() - all.y()) * s), qint32(frame.width() * s), qint32(frame.height() * s)};
+    kweb_view_set_screen(m_view, sizes, place);
 }
 
 void KwebView::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry)

@@ -170,6 +170,11 @@ pub fn defaults() -> Map<String, Value> {
         // EGL, hands it the pictures without a copy); off: on the CPU, as at first. Read
         // when the engine starts.
         "engine.kwebGpu": true,
+        // kweb names itself as a current Firefox (kite_core::util::firefox_user_agent_now),
+        // whose JavaScript engine it runs, and its `navigator` says what Firefox's does; off:
+        // Servo's own user agent. Sites and their bot checks turn away browsers they do not
+        // know. Read when the engine starts.
+        "engine.kwebFirefoxIdentity": true,
         "downloads.saveAsFolder": "",
         "downloads.saveAsFormat": "complete",
         "downloads.notifications": true,       // "Download complete" (and Plasma's download jobs)

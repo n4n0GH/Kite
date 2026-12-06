@@ -112,9 +112,14 @@ fn engine() -> &'static kweb::Engine {
         } else {
             kweb::Painting::Software
         };
+        let user_agent = a
+            .shared
+            .settings()
+            .get_bool("engine.kwebFirefoxIdentity")
+            .then(kite_core::util::firefox_user_agent_now);
         kweb::Engine::start(kweb::Config {
             profile_dir: Some(a.shared.profile.root.join("kweb")),
-            user_agent: None,
+            user_agent,
             request_filter: Some(filter),
             clipboard: Some(Arc::new(DesktopClipboard)),
             acid3_rules,
@@ -460,6 +465,24 @@ pub unsafe extern "C" fn kweb_view_do(h: *mut KwebHandle, what: c_int) {
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_resize(h: *mut KwebHandle, width: u32, height: u32, scale: f32) {
     (*h).view.resize(width, height, scale)
+}
+
+/// The screen the view is on and its window with the frame, in device pixels: `screen`
+/// is width, height, available width, available height; `window` x, y, width, height.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_set_screen(h: *mut KwebHandle, screen: *const i32, window: *const i32) {
+    let s = std::slice::from_raw_parts(screen, 4);
+    let w = std::slice::from_raw_parts(window, 4);
+    (*h).view.set_screen(kweb::Screen {
+        width: s[0],
+        height: s[1],
+        available_width: s[2],
+        available_height: s[3],
+        window_x: w[0],
+        window_y: w[1],
+        window_width: w[2],
+        window_height: w[3],
+    })
 }
 
 /// 0 focused, 1 visible, 2 dark, 3 smooth scrolling (of every view: whether a scroll

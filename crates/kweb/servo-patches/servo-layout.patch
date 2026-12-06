@@ -3490,7 +3490,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let mut root_stacking_context = StackingContext::root(root_scroll_node_id);
-@@ -308,6 +351,134 @@
+@@ -308,6 +351,147 @@
          stacking_context_tree
      }
  
@@ -3516,8 +3516,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        parent_scroll_node_id: ScrollTreeNodeId,
 +        parent_clip_id: ClipId,
 +    ) -> Option<(ClipId, ScrollTreeNodeId)> {
++        // (kweb) A polygon with nothing inside (fewer than three corners, or all on
++        // one line) shows nothing of the element. eBay hides its buttons for screen
++        // readers with `clip-path: polygon(0 0, 0 0)`, and they were shown.
++        let nothing = |store: &mut Self| {
++            let empty = LayoutRect::new(LayoutPoint::zero(), LayoutPoint::zero());
++            let clip_id = store.clip_store.add(
++                wr::BorderRadius::zero(),
++                empty,
++                parent_scroll_node_id,
++                parent_clip_id,
++            );
++            Some((clip_id, parent_scroll_node_id))
++        };
 +        if points.len() < 3 {
-+            return None;
++            return nothing(self);
 +        }
 +        let side = |index: usize| {
 +            let from = points[index];
@@ -3534,7 +3547,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            })
 +            .sum();
 +        if area == 0.0 {
-+            return None;
++            return nothing(self);
 +        }
 +        let convex = (0..points.len()).all(|index| {
 +            let (_, along) = side(index);
@@ -3625,7 +3638,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn push_reference_frame(
          &mut self,
          origin: LayoutPoint,
-@@ -337,6 +508,7 @@
+@@ -337,6 +521,7 @@
          clip_rect: LayoutRect,
          scroll_sensitivity: AxesScrollSensitivity,
          touch_action: TouchAction,
@@ -3633,7 +3646,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> ScrollTreeNodeId {
          self.paint_info.scroll_tree.add_scroll_tree_node(
              Some(parent_scroll_node_id),
-@@ -348,6 +520,8 @@
+@@ -348,6 +533,8 @@
                  touch_action,
                  offset: LayoutVector2D::zero(),
                  offset_changed: Cell::new(false),
@@ -3642,7 +3655,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              }),
          )
      }
-@@ -419,6 +593,8 @@
+@@ -419,6 +606,8 @@
      pub color: AbsoluteColor,
      pub style: TextDecorationStyle,
      pub thickness: TextDecorationThickness,
@@ -3651,7 +3664,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(Clone, Copy, Debug, Eq, MallocSizeOf, PartialEq)]
-@@ -686,6 +862,11 @@
+@@ -686,6 +875,11 @@
              return;
          }
  
@@ -3663,7 +3676,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.clear_stacking_context_tree_traversal_data();
          self.build_stacking_context_tree_maybe_creating_reference_frames(
              stacking_context_tree,
-@@ -814,6 +995,12 @@
+@@ -814,6 +1008,12 @@
              &new_scroll_frame_size,
              containing_block.established_scroll_frame,
          );
@@ -3676,7 +3689,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let clip_id = with_style.build_clip_frame_if_necessary(
              stacking_context_tree,
-@@ -822,16 +1009,36 @@
+@@ -822,16 +1022,36 @@
              &containing_block.rect,
          );
  
@@ -3721,7 +3734,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let containing_block = if clip_id.is_some() || spatial_id.is_some() {
              if let Some(clip_id) = clip_id {
-@@ -885,6 +1092,40 @@
+@@ -885,6 +1105,40 @@
  }
  
  impl BoxFragmentWithStyle<'_> {
@@ -3762,7 +3775,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_stacking_context_tree_for_children(
          &self,
          stacking_context_tree: &mut StackingContextTree,
-@@ -893,6 +1134,9 @@
+@@ -893,6 +1147,9 @@
          stacking_context: &mut StackingContext,
          parent_info: &StackingContextParentInfo,
      ) {
@@ -3772,7 +3785,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.style();
          let establishes_containing_block_for_all_descendants =
              style.establishes_containing_block_for_all_descendants(self.base.flags);
-@@ -933,6 +1177,28 @@
+@@ -933,6 +1190,28 @@
              }
          }
  
@@ -3801,7 +3814,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let new_perspective_node = self.build_perspective_frame_if_necessary(
              stacking_context_tree,
              containing_block,
-@@ -967,6 +1233,10 @@
+@@ -967,6 +1246,10 @@
          };
  
          let parent_info_for_children = parent_info.for_children(self, new_perspective_node);
@@ -3812,7 +3825,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for child in &self.children {
              child.build_stacking_context_tree(
                  stacking_context_tree,
-@@ -1167,6 +1437,16 @@
+@@ -1167,6 +1450,16 @@
                  x_sensitivity.remove(ScrollType::Touch);
                  y_sensitivity.remove(ScrollType::Touch);
              },
@@ -3829,7 +3842,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              TouchAction::Auto => {},
          }
          let sensitivity = AxesScrollSensitivity {
-@@ -1181,6 +1461,18 @@
+@@ -1181,6 +1474,18 @@
              scroll_frame_rect,
              sensitivity,
              touch_action,
@@ -3848,7 +3861,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          Some(OverflowFrameData {
-@@ -1388,6 +1680,23 @@
+@@ -1388,6 +1693,23 @@
      ) -> Option<LayoutTransform> {
          let style = self.style();
          let list = &style.get_box().transform;
@@ -3872,7 +3885,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let length_rect = au_rect_to_length_rect(border_rect);
          // https://drafts.csswg.org/css-transforms-2/#individual-transforms
          let rotate = match style.get_rotate() {
-@@ -1416,10 +1725,6 @@
+@@ -1416,10 +1738,6 @@
          let transform_base = list
              .to_transform_3d_matrix(Some(&length_rect.to_untyped()))
              .ok()?;
@@ -3883,7 +3896,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let transform_origin = &style.get_box().transform_origin;
          let transform_origin_x = transform_origin
-@@ -1432,7 +1737,53 @@
+@@ -1432,7 +1750,53 @@
              .to_f32_px();
          let transform_origin_z = transform_origin.depth.px();
  
@@ -5977,7 +5990,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  })),
                  content_rect,
              ));
-@@ -952,6 +963,214 @@
+@@ -952,6 +963,227 @@
      }
  }
  
@@ -6020,10 +6033,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            false,
 +        )
 +    }
++    // (The padding, border and margin of an inline box take room on the line too: eBay's
++    // related searches, links 15 pixels apart, overflowed their box by more than the
++    // text alone and were cut without an ellipsis.)
 +    let width_of = |item: &LineItem| match item {
 +        LineItem::TextRun(_, text) => text.text.iter().map(|slice| slice.total_advance()).sum(),
 +        LineItem::Atomic(_, atomic) => atomic.size.inline,
 +        LineItem::Tab { advance, .. } => *advance,
++        LineItem::InlineStartBoxPaddingBorderMargin(state) => {
++            state.pbm.padding.inline_start +
++                state.pbm.border.inline_start +
++                state.pbm.margin.inline_start.auto_is(Au::zero)
++        },
++        LineItem::InlineEndBoxPaddingBorderMargin(state) => {
++            state.pbm.padding.inline_end +
++                state.pbm.border.inline_end +
++                state.pbm.margin.inline_end.auto_is(Au::zero)
++        },
 +        _ => Au::zero(),
 +    };
 +
@@ -6192,7 +6218,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub(super) struct TextRunLineItem {
      pub text_fragment_run_data: Arc<SharedTextRunData>,
      pub info: FontAndScriptInfo,
-@@ -963,6 +1182,9 @@
+@@ -963,6 +1195,9 @@
      /// Whether or not this [`TextFragment`] is an empty fragment added for the
      /// benefit of placing a text cursor on an otherwise empty editable line.
      pub is_empty_for_text_cursor: bool,
@@ -6202,7 +6228,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  impl TextRunLineItem {
-@@ -1106,3 +1328,64 @@
+@@ -1106,3 +1341,64 @@
          }
      }
  }
@@ -15796,7 +15822,82 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  scroll_tree
                      .cumulative_sticky_offsets(node_id)
                      .map(Au::from_f32_px)
-@@ -1671,3 +1922,88 @@
+@@ -1536,12 +1787,71 @@
+ ) -> Option<Rect<f32, LayoutPixel>> {
+     match transform {
+         FastLayoutTransform::Offset(offset) => Some(rect_to_transform.translate(offset)),
+-        FastLayoutTransform::Transform { transform, .. } => {
+-            transform.outer_transformed_rect(&rect_to_transform)
+-        },
++        FastLayoutTransform::Transform { transform, .. } => transform
++            .outer_transformed_rect(&rect_to_transform)
++            .or_else(|| outer_rect_in_front_of_the_viewer(&transform, &rect_to_transform)),
+     }
+ }
+ 
++/// (kweb) Where a rectangle goes under a 3D transform that puts part of it behind the
++/// viewer (a `translateZ()` beyond the `perspective()`, a turn about an axis that brings a
++/// corner round): what is in front is drawn and measured, clipped where it meets the
++/// viewer's plane, as browsers do. euclid gives up on such a rectangle, and the element
++/// had no client rectangles at all (CreepJS's 3D-turned boxes; a box flipped in 3D).
++fn outer_rect_in_front_of_the_viewer(
++    transform: &euclid::Transform3D<f32, LayoutPixel, LayoutPixel>,
++    rect: &Rect<f32, LayoutPixel>,
++) -> Option<Rect<f32, LayoutPixel>> {
++    const NEAR: f32 = 1.0e-5;
++    let corners = [
++        rect.min(),
++        Point2D::new(rect.max_x(), rect.min_y()),
++        rect.max(),
++        Point2D::new(rect.min_x(), rect.max_y()),
++    ];
++    let points: Vec<[f32; 3]> = corners
++        .iter()
++        .map(|corner| {
++            let h = transform.transform_point2d_homogeneous(*corner);
++            [h.x, h.y, h.w]
++        })
++        .collect();
++    // The outline cut at w = NEAR (Sutherland-Hodgman against one plane).
++    let mut kept: Vec<[f32; 3]> = vec![];
++    for index in 0..points.len() {
++        let a = points[index];
++        let b = points[(index + 1) % points.len()];
++        let (a_in, b_in) = (a[2] >= NEAR, b[2] >= NEAR);
++        if a_in {
++            kept.push(a);
++        }
++        if a_in != b_in {
++            let t = (NEAR - a[2]) / (b[2] - a[2]);
++            kept.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, NEAR]);
++        }
++    }
++    if kept.is_empty() {
++        // Wholly behind the viewer: nothing of it is seen.
++        return Some(Rect::new(rect.origin, euclid::Size2D::zero()));
++    }
++    let projected: Vec<Point2D<f32, LayoutPixel>> = kept
++        .iter()
++        .map(|p| Point2D::new(p[0] / p[2], p[1] / p[2]))
++        .filter(|p| p.x.is_finite() && p.y.is_finite())
++        .collect();
++    let first = *projected.first()?;
++    let (mut min, mut max) = (first, first);
++    for p in &projected {
++        min = min.min(*p);
++        max = max.max(*p);
++    }
++    // (The huge sizes of a plane seen at a grazing angle stay within what a rectangle in
++    // app units holds.)
++    let limit = 1.0e7;
++    let clamp = |p: Point2D<f32, LayoutPixel>| Point2D::new(p.x.clamp(-limit, limit), p.y.clamp(-limit, limit));
++    Some(Rect::from_points([clamp(min), clamp(max)]))
++}
++
+ pub(crate) fn process_effective_overflow_query(node: ServoLayoutNode<'_>) -> Option<AxesOverflow> {
+     let fragments = node.fragments_for_pseudo(None);
+     let box_fragment = fragments.first()?.retrieve_box_fragment()?;
+@@ -1671,3 +1981,88 @@
          AuOrAuto::LengthPercentage(sides.left),
      )
  }

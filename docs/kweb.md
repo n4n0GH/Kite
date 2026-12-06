@@ -692,6 +692,49 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   those of circles, ellipses, rects and lines, whose box is in their attributes). The
   copy is measured by the SVG renderer once for them. Text is not measured yet.
   `kwebt/svgbox.py`; `kwebt/svgspin.py` turns a `<g>`.
+- Icons drawn from a sprite, `<svg class="icon"><use href="#icon-heart-24"></svg>` sized
+  by CSS and without a `viewBox` (2026-12-06, eBay: a corner of each icon showed, in a box
+  of the right size, and its checkboxes were quarter circles). Such an `<svg>` is not
+  scaled: its viewport is its content box, which is now written into the copy the
+  renderer reads (the renderer made it 100 × 100). `<use xlink:href>` draws too, and an
+  `<svg>` whose `<use>` refers to an id not yet in the document is drawn again when it
+  comes (a sprite at the end of the page). `kwebt/sprite.py`.
+- `clip-path: polygon()` with no area (`polygon(0 0, 0 0)`) hides the element (2026-12-06:
+  eBay's buttons for screen readers, hidden so, were shown in its header). Part of
+  `kwebt/sprite.py`.
+- `text-overflow: ellipsis` counts the padding, border and margin of the inline boxes on
+  the line (2026-12-06: eBay's related searches, links 15 px apart, were cut without
+  "…"). `kwebt/ellipsispbm.py`.
+- Page Down, Page Up and the space bar glide a page along instead of jumping (2026-12-06),
+  with the smooth scroll that `scroll-behavior: smooth` has; another press while one is
+  under way goes on from where it is going. Not with Kite's "Smooth scrolling" off.
+  `kwebt/pagekeys.py`.
+- Pages see the screen and the window: `screen.width`, `screen.availHeight`,
+  `outerWidth`, `screenX` (2026-12-06: all were 0, as in a browser without a screen, which
+  bot checks hold against a visitor). Kite tells kweb the screen the view is on and its
+  window with the frame (`View::set_screen`) when the view starts and is resized; a view
+  without them (`shot`) has a screen of its own size. And `navigator.webdriver` is there,
+  `false`; `navigator.permissions`, `navigator.storage` and `crypto.subtle` too (Servo has
+  them and left them off; `crypto.subtle` needs Servo's `subtlecrypto` feature).
+- kweb names itself Firefox (2026-12-06, "engine.kwebFirefoxIdentity", on by default): a
+  current Firefox's user agent (`kite_core::util::firefox_user_agent_now`: 161 in
+  December 2026, one more every four weeks), `navigator` values that follow the user agent
+  as each browser's do (`appVersion` "5.0 (X11)", `platform` "Linux x86_64", `productSub`,
+  `vendor`; Chrome's for a Chrome user agent), Firefox's `oscpu` and `buildID`, and its
+  requests' headers in Firefox's order with its `Priority` and
+  `Upgrade-Insecure-Requests`. kweb runs Firefox's JavaScript engine, so this is the one
+  name its behaviour agrees with; Servo's own ("Servo/0.8.0 Firefox/153.0") is a browser
+  no site knows. Not alike yet: the TLS handshake (rustls, JA4 `t13d1011h2_…`), the HTTP/2
+  settings, and on HTTP/1.1 `Host` comes last (hyper adds it). Also from this work:
+  `measureText` gives the font's box in whole pixels, client rectangles come in single
+  precision as Firefox's do (`right - left` is `width` to the bit), and an element with a
+  3D transform that puts part of it behind the viewer has client rectangles (it had none).
+  Checked with BotD and CreepJS served locally, `target/kite-test/fpcheck` (`run.py
+  <kweb|qt|firefox>`): BotD finds no bot; CreepJS headless 0 %, stealth 0 %, two "lies"
+  left (a rotated box one bit off Firefox's, and the set of Window features of an older
+  Firefox). Amazon.de still refuses a search after its homepage in kweb, and not in
+  QtWebEngine: there Amazon's own script makes the search address, in kweb the form is sent
+  as it is and Amazon's metrics script fails (`b.ue is undefined`).
 - A video or an animated picture out of sight no longer has the page painted for its
   frames (2026-12-05: thelibre.news's page turn stuttered). The issue keeps a 1080p loop
   and GIFs on hidden sheets; each of their frames had the whole page painted anew, in

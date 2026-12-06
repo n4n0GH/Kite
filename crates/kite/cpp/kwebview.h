@@ -177,6 +177,7 @@ private Q_SLOTS:
 private:
     void start();
     void resizeView();
+    void tellScreen();
     qreal scale() const;
     void key(QKeyEvent *event, bool down);
     void wheelStep();

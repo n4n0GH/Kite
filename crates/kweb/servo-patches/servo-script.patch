@@ -2925,7 +2925,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/canvas/2d/canvas_state.rs b/servo-script/dom/canvas/2d/canvas_state.rs
 --- a/servo-script/dom/canvas/2d/canvas_state.rs
 +++ b/servo-script/dom/canvas/2d/canvas_state.rs
-@@ -2721,6 +2721,21 @@
+@@ -1638,8 +1638,11 @@
+             warn!("Could not measure canvas text, because there was no first font.");
+             return TextMetrics::new(global, cx, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.);
+         };
+-        let ascent = font.metrics().ascent.to_f64_px();
+-        let descent = font.metrics().descent.to_f64_px();
++        // (kweb) In whole pixels, as Firefox and Chrome give the font's box: fractions in
++        // the measure of an empty text are what fingerprinting scripts take for a browser
++        // that adds noise to its measures (CreepJS: "metric noise detected").
++        let ascent = font.metrics().ascent.to_f64_px().round();
++        let descent = font.metrics().descent.to_f64_px().round();
+         let runs = self.build_unshaped_text_runs(font_context, &text, &font_group);
+ 
+         let mut total_advance = 0.0;
+@@ -2721,6 +2724,21 @@
      string: &DOMString,
  ) -> Result<AbsoluteColor, ()> {
      let string = string.str();
@@ -2947,7 +2961,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      let mut parser = Parser::new(&string);
      let context = parser_context_for_anonymous_content(
          CssRuleType::Style,
-@@ -2738,6 +2753,13 @@
+@@ -2738,6 +2756,13 @@
          //
          // Fast path: if the parsed color is already absolute we can return immediately.
          if let ComputedColor::Absolute(color) = color {
@@ -10805,18 +10819,54 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parent = scrolling_box.parent().unwrap_or_else(|| {
                  document.viewport_scrolling_box(ScrollContainerQueryFlags::Inclusive)
              });
-@@ -2396,7 +2470,10 @@
+@@ -2357,11 +2431,20 @@
+             )
+         };
+ 
++        // (kweb) A page at a time (Page Up, Page Down, the space bar) glides there, as in
++        // the other browsers, unless Kite's "Smooth scrolling" is off: the page jumped by
++        // most of its height, and the eye lost its place. It is the script side's smooth
++        // scroll (`Window::perform_a_scroll`); another press while it is under way goes
++        // on from where that one is going.
++        let glides = matches!(scroll, KeyboardScroll::PageUp | KeyboardScroll::PageDown) &&
++            crate::dom::window::smooth_scrolling();
++
+         // If trying to scroll the viewport of this `Window` and this is the root `Document`
+         // of the `WebView`, then send the srolling operation to the renderer, so that it
+         // can properly pan any pinch zoom viewport.
++        // (kweb: not for a scroll that glides, which is made below.)
+         let parent_pipeline = self.window.parent_info();
+-        if scrolling_box.is_viewport() && parent_pipeline.is_none() {
++        if scrolling_box.is_viewport() && parent_pipeline.is_none() && !glides {
+             let (_, delta) = calculate_current_scroll_offset_and_delta();
+             self.window
+                 .paint_api()
+@@ -2396,7 +2479,23 @@
          }
  
          let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta();
+-        scrolling_box.scroll_to(cx, delta + current_scroll_offset, ScrollBehavior::Auto);
 +        // (kweb: a scroll with a direction, for where it snaps.)
 +        self.window.set_scroll_has_direction(true);
-         scrolling_box.scroll_to(cx, delta + current_scroll_offset, ScrollBehavior::Auto);
++        if glides {
++            let scroll_id = match scrolling_box.target() {
++                ScrollingBoxSource::Element(element) => self.window.scroll_id_of(element),
++                ScrollingBoxSource::Viewport(_) => self.window.pipeline_id().root_scroll_id(),
++            };
++            let from = self
++                .window
++                .smooth_scroll_destination(scroll_id)
++                .map(|to| to.cast_unit())
++                .unwrap_or(current_scroll_offset);
++            scrolling_box.scroll_to(cx, delta + from, ScrollBehavior::Smooth);
++        } else {
++            scrolling_box.scroll_to(cx, delta + current_scroll_offset, ScrollBehavior::Auto);
++        }
 +        self.window.set_scroll_has_direction(false);
      }
  
      /// Get or create a pointer ID for the given touch identifier.
-@@ -3043,7 +3120,12 @@
+@@ -3043,7 +3142,12 @@
  
      /// Maybe activate a link in this node or one of its ancestors when it is the target
      /// of an auxiliary click.
@@ -10830,7 +10880,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let no_gc = cx.no_gc();
          let Some(url) = node
              .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::Yes)
-@@ -3059,17 +3141,21 @@
+@@ -3059,17 +3163,21 @@
          else {
              return;
          };
@@ -12172,7 +12222,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          0 => None,
 -                        s => Some(s as i32),
 +                        s => Some(specified::NoCalcLength::from_servo_character_width(s as i32)),
-+                    },
+                     },
 +                    // An unknown type is a text field.
 +                    Some(kind)
 +                        if !matches!(
@@ -12186,7 +12236,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                                s as i32,
 +                            )),
 +                        }
-                     },
++                    },
 +                    _ => Some(specified::NoCalcLength::from_servo_character_width(20)),
                  }
              });
@@ -12274,7 +12324,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -3441,19 +3597,26 @@
+@@ -3377,6 +3533,12 @@
+     }
+ 
+     /// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>
++    ///
++    /// (kweb) Here and in `getBoundingClientRect()`, and in `Range`'s: the places come in
++    /// single precision, as Firefox gives them, from the same 1/60 px units. In full
++    /// precision, `right - left` was not always `width` to the last bit, and a box turned
++    /// by 45 degrees measured 141.41666666666666 where Firefox says 141.41665649414062;
++    /// fingerprinting scripts take either for a browser that lies about its boxes.
+     fn GetClientRects(&self, cx: &mut JSContext) -> DomRoot<DOMRectList> {
+         let win = self.owner_window();
+         let raw_rects = self.upcast::<Node>().border_boxes(cx);
+@@ -3386,10 +3548,10 @@
+                 DOMRect::new(
+                     cx,
+                     win.upcast(),
+-                    rect.origin.x.to_f64_px(),
+-                    rect.origin.y.to_f64_px(),
+-                    rect.size.width.to_f64_px(),
+-                    rect.size.height.to_f64_px(),
++                    rect.origin.x.to_f32_px() as f64,
++                    rect.origin.y.to_f32_px() as f64,
++                    rect.size.width.to_f32_px() as f64,
++                    rect.size.height.to_f32_px() as f64,
+                 )
+             })
+             .collect();
+@@ -3404,10 +3566,10 @@
+         DOMRect::new(
+             cx,
+             win.upcast(),
+-            rect.origin.x.to_f64_px(),
+-            rect.origin.y.to_f64_px(),
+-            rect.size.width.to_f64_px(),
+-            rect.size.height.to_f64_px(),
++            rect.origin.x.to_f32_px() as f64,
++            rect.origin.y.to_f32_px() as f64,
++            rect.size.width.to_f32_px() as f64,
++            rect.size.height.to_f32_px() as f64,
+         )
+     }
+ 
+@@ -3441,19 +3603,26 @@
          let delta_top = options.top.unwrap_or(0.0f64);
          let left = self.ScrollLeft();
          let top = self.ScrollTop();
@@ -12301,7 +12394,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-scrolltop>
-@@ -4745,6 +4908,21 @@
+@@ -4745,6 +4914,21 @@
          part
      }
  
@@ -12323,7 +12416,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4780,11 +4958,19 @@
+@@ -4780,11 +4964,19 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -12343,7 +12436,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent)
              },
          };
-@@ -4802,14 +4988,53 @@
+@@ -4802,14 +4994,53 @@
              Some(Some(&timeline)),
          );
  
@@ -12399,7 +12492,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +5063,18 @@
+@@ -4838,6 +5069,18 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -12418,7 +12511,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -5075,17 +5312,66 @@
+@@ -5075,17 +5318,66 @@
              s.children_changed(cx, mutation);
          }
  
@@ -12486,7 +12579,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5379,9 @@
+@@ -5093,6 +5385,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -12496,7 +12589,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +5497,11 @@
+@@ -5208,6 +5503,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -12508,7 +12601,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +5614,9 @@
+@@ -5320,6 +5620,9 @@
              return;
          }
  
@@ -12518,7 +12611,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Add a pending restyle for this node which captures a snapshot of the state
          // before the change.
          {
-@@ -5648,3 +5945,25 @@
+@@ -5648,3 +5951,25 @@
          Some(NodeTraits::owner_window(self))
      }
  }
@@ -19734,6 +19827,147 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.finished.root(cx)
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigator/navigatorinfo.rs b/servo-script/dom/navigator/navigatorinfo.rs
+--- a/servo-script/dom/navigator/navigatorinfo.rs
++++ b/servo-script/dom/navigator/navigatorinfo.rs
+@@ -2,8 +2,34 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use servo_config::pref;
++
+ use crate::dom::bindings::str::DOMString;
+ 
++/// (kweb) Which browser the user agent names: what the other `navigator` values say is
++/// that browser's, as each browser's own do. A page's checks compare them (a Chrome
++/// with Firefox's `productSub` is a bot to them), and they were Firefox's, some wrong
++/// for it ("4.0", "Linux"), whatever the user agent was.
++#[derive(Clone, Copy, PartialEq)]
++enum Named {
++    Firefox,
++    Chrome,
++    Safari,
++}
++
++fn named() -> Named {
++    let user_agent = pref!(user_agent);
++    if user_agent.contains("Firefox/") {
++        Named::Firefox
++    } else if user_agent.contains("Chrome/") || user_agent.contains("Chromium/") {
++        Named::Chrome
++    } else if user_agent.contains("Safari/") {
++        Named::Safari
++    } else {
++        Named::Firefox
++    }
++}
++
+ #[expect(non_snake_case)]
+ pub(crate) fn Product() -> DOMString {
+     DOMString::from_static("Gecko")
+@@ -11,12 +37,19 @@
+ 
+ #[expect(non_snake_case)]
+ pub(crate) fn ProductSub() -> DOMString {
+-    DOMString::from_static("20100101")
++    match named() {
++        Named::Firefox => DOMString::from_static("20100101"),
++        Named::Chrome | Named::Safari => DOMString::from_static("20030107"),
++    }
+ }
+ 
+ #[expect(non_snake_case)]
+ pub(crate) fn Vendor() -> DOMString {
+-    DOMString::new()
++    match named() {
++        Named::Firefox => DOMString::new(),
++        Named::Chrome => DOMString::from_static("Google Inc."),
++        Named::Safari => DOMString::from_static("Apple Computer, Inc."),
++    }
+ }
+ 
+ #[expect(non_snake_case)]
+@@ -48,13 +81,14 @@
+ #[expect(non_snake_case)]
+ #[cfg(any(target_os = "android", target_os = "linux", target_os = "freebsd"))]
+ pub(crate) fn Platform() -> DOMString {
+-    DOMString::from_static("Linux")
++    // (kweb) As Firefox and Chrome say it: "Linux x86_64".
++    DOMString::from(format!("Linux {}", std::env::consts::ARCH))
+ }
+ 
+ #[expect(non_snake_case)]
+ #[cfg(target_os = "macos")]
+ pub(crate) fn Platform() -> DOMString {
+-    DOMString::from_static("Mac")
++    DOMString::from_static("MacIntel")
+ }
+ 
+ #[expect(non_snake_case)]
+@@ -70,7 +104,36 @@
+ 
+ #[expect(non_snake_case)]
+ pub(crate) fn AppVersion() -> DOMString {
+-    DOMString::from_static("4.0")
++    // (kweb) Firefox's says only the kind of system; the others' are the user agent
++    // after "Mozilla/".
++    match named() {
++        Named::Firefox if cfg!(target_os = "windows") => DOMString::from_static("5.0 (Windows)"),
++        Named::Firefox if cfg!(target_os = "macos") => DOMString::from_static("5.0 (Macintosh)"),
++        Named::Firefox => DOMString::from_static("5.0 (X11)"),
++        Named::Chrome | Named::Safari => {
++            let user_agent = pref!(user_agent);
++            DOMString::from(user_agent.strip_prefix("Mozilla/").unwrap_or(&user_agent).to_owned())
++        },
++    }
++}
++
++/// (kweb) `navigator.oscpu`, as Firefox has it.
++#[expect(non_snake_case)]
++pub(crate) fn Oscpu() -> DOMString {
++    if cfg!(target_os = "windows") {
++        DOMString::from_static("Windows NT 10.0; Win64; x64")
++    } else if cfg!(target_os = "macos") {
++        DOMString::from_static("Intel Mac OS X 10.15")
++    } else {
++        DOMString::from(format!("Linux {}", std::env::consts::ARCH))
++    }
++}
++
++/// (kweb) `navigator.buildID`: the same for every Firefox since version 64, so that it
++/// tells nothing.
++#[expect(non_snake_case)]
++pub(crate) fn BuildID() -> DOMString {
++    DOMString::from_static("20181001000000")
+ }
+ 
+ #[expect(non_snake_case)]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigator/navigator.rs b/servo-script/dom/navigator/navigator.rs
+--- a/servo-script/dom/navigator/navigator.rs
++++ b/servo-script/dom/navigator/navigator.rs
+@@ -520,6 +520,22 @@
+         hardware_concurrency()
+     }
+ 
++    /// (kweb) Firefox's `navigator.oscpu`.
++    fn Oscpu(&self) -> DOMString {
++        navigatorinfo::Oscpu()
++    }
++
++    /// (kweb) Firefox's `navigator.buildID`.
++    fn BuildID(&self) -> DOMString {
++        navigatorinfo::BuildID()
++    }
++
++    /// <https://w3c.github.io/webdriver/#dom-navigatorautomationinformation-webdriver>
++    /// (kweb: nothing drives kweb by WebDriver.)
++    fn Webdriver(&self) -> bool {
++        false
++    }
++
+     /// <https://w3c.github.io/clipboard-apis/#h-navigator-clipboard>
+     fn Clipboard(&self, cx: &mut js::context::JSContext) -> DomRoot<Clipboard> {
+         self.clipboard
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/focus.rs b/servo-script/dom/node/focus.rs
 --- a/servo-script/dom/node/focus.rs
 +++ b/servo-script/dom/node/focus.rs
@@ -21783,7 +22017,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://dom.spec.whatwg.org/#concept-range-bp-set>
-@@ -1411,9 +1455,16 @@
+@@ -1389,10 +1433,10 @@
+                 DOMRect::new(
+                     cx,
+                     window.upcast(),
+-                    rect.origin.x.to_f64_px(),
+-                    rect.origin.y.to_f64_px(),
+-                    rect.size.width.to_f64_px(),
+-                    rect.size.height.to_f64_px(),
++                    rect.origin.x.to_f32_px() as f64,
++                    rect.origin.y.to_f32_px() as f64,
++                    rect.size.width.to_f32_px() as f64,
++                    rect.size.height.to_f32_px() as f64,
+                 )
+             })
+             .collect();
+@@ -1411,17 +1455,24 @@
          // Step 3. If all rectangles in list have zero width or height, return the first rectangle in list.
          // Step 4. Otherwise, return a DOMRect object describing the smallest rectangle that includes all
          // of the rectangles in list of which the height or width is not zero.
@@ -21803,6 +22052,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          DOMRect::new(
              cx,
+             window.upcast(),
+-            bounding_rect.origin.x.to_f64_px(),
+-            bounding_rect.origin.y.to_f64_px(),
+-            bounding_rect.size.width.to_f64_px(),
+-            bounding_rect.size.height.to_f64_px(),
++            bounding_rect.origin.x.to_f32_px() as f64,
++            bounding_rect.origin.y.to_f32_px() as f64,
++            bounding_rect.size.width.to_f32_px() as f64,
++            bounding_rect.size.height.to_f32_px() as f64,
+         )
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/raredata.rs b/servo-script/dom/raredata.rs
 --- a/servo-script/dom/raredata.rs
 +++ b/servo-script/dom/raredata.rs
@@ -24105,7 +24366,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  #[dom_struct]
  pub(crate) struct SVGSVGElement {
-@@ -44,6 +51,20 @@
+@@ -44,6 +51,24 @@
      // on each layout and must be invalidated when the subtree changes.
      #[no_trace]
      cached_serialized_data_url: AtomicRefCell<Option<Result<ServoUrl, ()>>>,
@@ -24123,10 +24384,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (`waits_for_its_picture`).
 +    #[ignore_malloc_size_of = "a time"]
 +    waiting_since: std::cell::Cell<Option<std::time::Instant>>,
++    /// (kweb) The ids that `<use>` elements in here refer to and that were not in the
++    /// document when the copy was last made (see `Window::svgs_missing_references`).
++    #[no_trace]
++    missing_references: AtomicRefCell<Vec<String>>,
  }
  
  impl SVGSVGElement {
-@@ -56,6 +77,10 @@
+@@ -56,6 +81,11 @@
              svggraphicselement: SVGGraphicsElement::new_inherited(local_name, prefix, document),
              uuid: Uuid::new_v4(),
              cached_serialized_data_url: Default::default(),
@@ -24134,10 +24399,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            embedded_images: Default::default(),
 +            awaited_images: Default::default(),
 +            waiting_since: Default::default(),
++            missing_references: Default::default(),
          }
      }
  
-@@ -75,7 +100,37 @@
+@@ -75,7 +105,37 @@
          )
      }
  
@@ -24176,7 +24442,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document_fragment = self.owner_document().CreateDocumentFragment(cx);
          let cloned_node = Node::clone(
              cx,
-@@ -91,33 +146,1015 @@
+@@ -91,35 +151,1094 @@
          {
              error!("Unable to clone SVG tree");
              *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
@@ -24185,7 +24451,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
 +        self.write_styles_into_copy(cx, &cloned_node);
++        self.missing_references.borrow_mut().clear();
          self.process_use_elements(cx, &cloned_node);
++        if !self.missing_references.borrow().is_empty() {
++            self.owner_window().watch_svg_missing_references(self);
++        }
 +        self.embed_images(cx, &cloned_node);
 +        // (kweb) The rules of a `<style>` in here are followed by the page's style
 +        // engine and are in what was just written. The renderer would read them once
@@ -24265,12 +24535,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Err(error) => error!("Unable to parse serialized SVG data url: {error}"),
          };
 +        true
-     }
- 
--    fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
--        for node in root_node.traverse_preorder(ShadowIncluding::No) {
--            if let Some(element) = node.downcast::<Element>() &&
--                element.local_name() == &local_name!("use")
++    }
++
 +    /// (kweb) Writes what the page's style sheets say of this element's content into
 +    /// the copy it is drawn from, as `style` attributes: the paint and stroke
 +    /// properties, markers, the colours of gradient stops and filters, opacity,
@@ -24568,6 +24834,69 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    &LocalName::from("data-kweb-overflow"),
 +                    DOMString::from(if visible { "visible" } else { "hidden" }),
 +                );
++                // (kweb) Without a `viewBox` the drawing is not scaled: its viewport is
++                // the element's box, in CSS pixels, whatever its `width` and `height`
++                // attributes say. The renderer knows only those attributes, or makes it
++                // 100 × 100 without them; eBay's icons (`<svg class="icon"><use
++                // href="#icon-heart-24">`, sized by CSS) were drawn at 100 pixels, and
++                // only a corner of each showed in its 24-pixel box. So the box's size,
++                // where CSS gives it in pixels, is written as the attributes.
++                if original
++                    .get_attribute_string_value_with_namespace(&ns!(), &local_name!("viewBox"))
++                    .is_none()
++                {
++                    let pixels = |text: String| -> Option<f32> {
++                        text.strip_suffix("px")?.parse::<f32>().ok().filter(|value| value.is_finite())
++                    };
++                    let position = style.get_position();
++                    let border_box =
++                        position.box_sizing == style::computed_values::box_sizing::T::BorderBox;
++                    let padding = style.get_padding();
++                    let border = style.get_border();
++                    let around = |start: &style::values::computed::NonNegativeLengthPercentage,
++                                  end: &style::values::computed::NonNegativeLengthPercentage,
++                                  border_start: (app_units::Au, style::values::computed::BorderStyle),
++                                  border_end: (app_units::Au, style::values::computed::BorderStyle)|
++                     -> Option<f32> {
++                        if !border_box {
++                            return Some(0.);
++                        }
++                        // (A border of no style is none, whatever its width says: the
++                        // initial `medium` took 6 pixels off eBay's 20-pixel icons.)
++                        let border = |(width, style): (app_units::Au, style::values::computed::BorderStyle)| {
++                            if style.none_or_hidden() { 0. } else { width.to_f32_px() }
++                        };
++                        Some(
++                            pixels(start.to_css_string())? +
++                                pixels(end.to_css_string())? +
++                                border(border_start) +
++                                border(border_end),
++                        )
++                    };
++                    let width = pixels(position.width.to_css_string()).and_then(|width| {
++                        let around = around(
++                            &padding.padding_left,
++                            &padding.padding_right,
++                            (border.border_left_width.0, border.border_left_style),
++                            (border.border_right_width.0, border.border_right_style),
++                        )?;
++                        Some((width - around).max(0.))
++                    });
++                    let height = pixels(position.height.to_css_string()).and_then(|height| {
++                        let around = around(
++                            &padding.padding_top,
++                            &padding.padding_bottom,
++                            (border.border_top_width.0, border.border_top_style),
++                            (border.border_bottom_width.0, border.border_bottom_style),
++                        )?;
++                        Some((height - around).max(0.))
++                    });
++                    for (name, value) in [(local_name!("width"), width), (local_name!("height"), height)] {
++                        if let Some(value) = value {
++                            copy.set_string_attribute(cx, &name, DOMString::from(value.to_string()));
++                        }
++                    }
++                }
 +            }
 +            // What is the element's alone is applied to the picture as a whole where it
 +            // is the `<svg>` itself.
@@ -24596,8 +24925,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                .filter(|parent| declared[*parent].is_some());
 +            if let Some(parent_index) = parent_index &&
 +                parsed[parent_index].is_none()
-             {
--                self.process_single_use_element(cx, element, root_node)
++            {
 +                parsed[parent_index] = Some(ranges(declared[parent_index].as_deref().unwrap()));
 +            }
 +            let parent_text = parent_index.and_then(|index| declared[index].as_deref()).unwrap_or("");
@@ -25095,9 +25423,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            matrix.m11, matrix.m12, matrix.m21, matrix.m22, matrix.m41, matrix.m42, -origin_x, -origin_y
 +        ));
 +        Some(text)
-+    }
-+
-+    fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
+     }
+ 
+     fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {
+-        for node in root_node.traverse_preorder(ShadowIncluding::No) {
+-            if let Some(element) = node.downcast::<Element>() &&
+-                element.local_name() == &local_name!("use")
 +        // (kweb) Gathered first: what is added for them is added to the same tree.
 +        let uses: Vec<DomRoot<Element>> = root_node
 +            .traverse_preorder(ShadowIncluding::No)
@@ -25105,15 +25436,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .filter(|element| element.local_name() == &local_name!("use"))
 +            .collect();
 +        for (index, element) in uses.iter().enumerate() {
++            // (kweb) `xlink:href` as well, as older markup has it: such an icon drew
++            // nothing. It is written as `href` for what follows and for the renderer.
++            if !element.has_attribute(&local_name!("href")) &&
++                let Some(attribute) =
++                    element.get_attribute_with_namespace(cx, &ns!(xlink), &local_name!("href"))
+             {
+-                self.process_single_use_element(cx, element, root_node)
++                let value = (**attribute.value()).to_owned();
++                element.remove_attribute(cx, &ns!(xlink), &local_name!("href"));
++                element.set_string_attribute(cx, &local_name!("href"), DOMString::from(value));
++            }
 +            let href = element.get_string_attribute(&local_name!("href"));
 +            if !href.is_empty() && !href.str().starts_with('#') {
 +                self.embed_external_use(cx, element, root_node, &href.str(), index);
 +                continue;
              }
 +            self.process_single_use_element(cx, element, root_node)
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// (kweb) A `<use>` of an element in another SVG file (`href="icons/x.svg#x"`, the
 +    /// cross of a failed feature on browserscore.dev): the renderer is given the drawing
 +    /// as text and loads nothing, and drew nothing for it. The file is fetched once for
@@ -25184,7 +25526,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                &local_name!("id"),
 +                AttrValue::from_atomic(id.clone()),
 +            );
-         }
++        }
 +        let defs = Element::create(
 +            cx,
 +            QualName::new(None, ns!(svg), local_name!("defs")),
@@ -25201,10 +25543,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +        use_element.remove_attribute(cx, &ns!(xlink), &local_name!("href"));
 +        use_element.set_string_attribute(cx, &local_name!("href"), DOMString::from(format!("#{id}")));
++    }
++
+     fn process_single_use_element(
+         &self,
+         cx: &mut JSContext,
+@@ -132,7 +1251,10 @@
+         };
+ 
+         let document = self.upcast::<Node>().owner_doc();
+-        let Some(referenced_element) = document.GetElementById(cx, id_string) else {
++        let Some(referenced_element) = document.GetElementById(cx, id_string.clone()) else {
++            // (kweb) Not there yet: an icon sprite at the end of the page, or added by
++            // script. The copy is made again when it has come.
++            self.missing_references.borrow_mut().push(String::from(id_string));
+             return;
+         };
+         let referenced_node = referenced_element.upcast::<Node>();
+@@ -163,6 +1285,15 @@
+         let _ = root_node.AppendChild(cx, &cloned_node);
      }
  
-     fn process_single_use_element(
-@@ -182,6 +1219,240 @@
++    /// (kweb) Whether an element with an id that a `<use>` in here missed when the copy
++    /// was made is in the document now.
++    pub(crate) fn has_found_missing_references(&self, cx: &mut JSContext) -> bool {
++        let ids = self.missing_references.borrow().clone();
++        let document = self.upcast::<Node>().owner_doc();
++        ids.into_iter()
++            .any(|id| document.GetElementById(cx, DOMString::from(id)).is_some())
++    }
++
+     fn invalidate_cached_serialized_subtree_and_rasterization_result(&self, no_gc: &NoGC) {
+         let owner_window = self.owner_window();
+         owner_window
+@@ -182,6 +1313,240 @@
      }
  }
  
@@ -25445,7 +25817,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl<'dom> LayoutDom<'dom, SVGSVGElement> {
      pub(crate) fn data(self) -> SVGElementData<'dom> {
          let svg_id = self.unsafe_get().uuid;
-@@ -203,6 +1474,15 @@
+@@ -203,6 +1568,15 @@
      }
  }
  
@@ -25461,7 +25833,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl VirtualMethods for SVGSVGElement {
      fn super_type(&self) -> Option<&dyn VirtualMethods> {
          Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
-@@ -279,3 +1559,135 @@
+@@ -279,3 +1653,135 @@
          self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
      }
  }
@@ -29128,7 +29500,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::bindings::utils::GlobalStaticData;
  use crate::dom::bindings::weakref::DOMTracker;
  #[cfg(feature = "bluetooth")]
-@@ -290,6 +293,30 @@
+@@ -290,6 +293,35 @@
      destination: LayoutImageDestination,
  }
  
@@ -29139,6 +29511,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +/// (kweb) See [`SMOOTH_SCROLLING`].
 +pub fn set_smooth_scrolling(on: bool) {
 +    SMOOTH_SCROLLING.store(on, std::sync::atomic::Ordering::Relaxed);
++}
++
++/// (kweb) See [`SMOOTH_SCROLLING`].
++pub(crate) fn smooth_scrolling() -> bool {
++    SMOOTH_SCROLLING.load(std::sync::atomic::Ordering::Relaxed)
 +}
 +
 +const SMOOTH_SCROLL_STEP: Duration = Duration::from_millis(16);
@@ -29159,7 +29536,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[dom_struct]
  pub(crate) struct Window {
      globalscope: GlobalScope,
-@@ -412,6 +439,63 @@
+@@ -412,6 +444,68 @@
      /// layout, they also add an etry to [`Self::pending_layout_images`].
      #[no_trace]
      pending_image_callbacks: DomRefCell<FxHashMap<PendingImageId, Vec<PendingImageCallback>>>,
@@ -29169,6 +29546,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// is from the element's attributes, and a script that changes a chart and
 +    /// measures it in turn had the whole chart serialized at every measurement.
 +    svgs_awaiting_serialization: DomRefCell<Vec<Dom<SVGSVGElement>>>,
++    /// (kweb) `<svg>` elements whose `<use>` referred to an id that was not in the
++    /// document when their copy was made: made again at a rendering update when it is.
++    /// eBay's icons come before the sprite of `<symbol>`s at the end of the page, and
++    /// stayed blank.
++    svgs_missing_references: DomRefCell<Vec<Dom<SVGSVGElement>>>,
 +
 +    /// (kweb) The smooth scrolls that are under way, see [`Window::perform_a_scroll`].
 +    #[no_trace]
@@ -29223,7 +29605,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      /// All of the elements that have an outstanding image request that was
      /// initiated by layout during a reflow. They are stored in the [`ScriptThread`]
-@@ -428,6 +512,19 @@
+@@ -428,6 +522,19 @@
          HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
      >,
  
@@ -29243,7 +29625,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -440,6 +537,14 @@
+@@ -440,6 +547,14 @@
      /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
      paint_worklet: MutNullableDom<Worklet>,
  
@@ -29258,7 +29640,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Flag to identify whether mutation observers are present(true)/absent(false)
      exists_mut_observer: Cell<bool>,
  
-@@ -453,6 +558,16 @@
+@@ -453,6 +568,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -29275,7 +29657,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -492,6 +607,9 @@
+@@ -492,6 +617,9 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -29285,7 +29667,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -524,6 +642,11 @@
+@@ -524,6 +652,11 @@
  }
  
  impl Window {
@@ -29297,7 +29679,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
          Weak::upgrade(&self.weak_script_thread)
              .expect("Weak reference should always be upgradable when a ScriptThread is running")
-@@ -818,6 +941,14 @@
+@@ -818,6 +951,14 @@
          no_gc: &NoGC,
          response: RasterizationCompleteResponse,
      ) {
@@ -29312,7 +29694,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut images = self.pending_images_for_rasterization.borrow_mut();
          let nodes = images.entry((response.image_id, response.requested_size));
          let nodes = match nodes {
-@@ -830,6 +961,30 @@
+@@ -830,6 +971,30 @@
          nodes.remove();
      }
  
@@ -29343,7 +29725,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn pending_image_notification(
          &self,
          response: PendingImageResponse,
-@@ -863,6 +1018,23 @@
+@@ -863,6 +1028,23 @@
          &self.paint_api
      }
  
@@ -29367,7 +29749,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -1579,6 +1751,11 @@
+@@ -1579,6 +1761,11 @@
          self.Document().history(cx)
      }
  
@@ -29379,7 +29761,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1692,7 +1869,15 @@
+@@ -1692,7 +1879,15 @@
              return None;
          }
          // Step 7.
@@ -29396,7 +29778,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1897,6 +2082,12 @@
+@@ -1897,6 +2092,12 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -29409,7 +29791,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2224,61 @@
+@@ -2033,10 +2234,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -29471,7 +29853,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2286,14 @@
+@@ -2044,6 +2296,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -29486,7 +29868,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2431,10 @@
+@@ -2181,7 +2441,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -29498,7 +29880,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2534,6 +2787,21 @@
+@@ -2534,6 +2797,21 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -29520,7 +29902,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +2899,385 @@
+@@ -2631,11 +2909,385 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -29908,7 +30290,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3303,8 @@
+@@ -2661,6 +3313,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -29917,7 +30299,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2827,6 +3471,7 @@
+@@ -2827,6 +3481,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -29925,7 +30307,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2848,7 +3493,18 @@
+@@ -2848,7 +3503,18 @@
              accessibility,
          };
  
@@ -29945,7 +30327,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +3519,35 @@
+@@ -2863,11 +3529,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -29983,7 +30365,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +3568,51 @@
+@@ -2888,6 +3578,51 @@
  
          document.update_animations_post_reflow();
  
@@ -30035,7 +30417,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3792,25 @@
+@@ -3067,6 +3802,25 @@
          );
      }
  
@@ -30061,7 +30443,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3130,8 +3874,8 @@
+@@ -3130,8 +3884,8 @@
          area: BoxAreaType,
          exclude_transform_and_inline: bool,
      ) -> Option<Rect<Au, CSSPixel>> {
@@ -30071,7 +30453,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +3906,41 @@
+@@ -3162,6 +3916,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -30113,7 +30495,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3924,10 +4703,8 @@
+@@ -3924,10 +4713,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -30124,7 +30506,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,11 +4766,51 @@
+@@ -3989,12 +4776,89 @@
              }
          }
  
@@ -30146,6 +30528,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .drain(..)
 +            .map(|svg| svg.as_rooted())
 +            .collect();
++        // (kweb) Those that missed an element they refer to, now that it is there.
++        // (Watched again if they still miss one when made.)
++        let watched: Vec<DomRoot<SVGSVGElement>> = self
++            .svgs_missing_references
++            .borrow()
++            .iter()
++            .map(|svg| svg.as_rooted())
++            .collect();
++        if !watched.is_empty() {
++            let mut still = vec![];
++            for svg in watched {
++                if !svg.upcast::<Node>().is_connected() {
++                    continue;
++                }
++                if svg.has_found_missing_references(cx) {
++                    if !svgs.iter().any(|other| *other == svg) {
++                        svgs.push(svg);
++                    }
++                } else {
++                    still.push(Dom::from_ref(&*svg));
++                }
++            }
++            *self.svgs_missing_references.borrow_mut() = still;
++        }
 +        for svg in pending {
 +            if !svgs.iter().any(|other| *other == svg) {
 +                svgs.push(svg);
@@ -30178,14 +30584,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            self.Document().add_rendering_update_reason(
 +                crate::dom::document::RenderingUpdateReason::SvgSerializationPending,
 +            );
++        }
++    }
++
++    /// (kweb) See `svgs_missing_references`.
++    pub(crate) fn watch_svg_missing_references(&self, svg: &SVGSVGElement) {
++        let mut watched = self.svgs_missing_references.borrow_mut();
++        if watched.iter().any(|other| **other == *svg) {
++            return;
++        }
++        // (A page that refers to ids it never has does not grow this without end.)
++        if watched.len() >= 1024 {
++            watched.remove(0);
          }
++        watched.push(Dom::from_ref(svg));
      }
  
-@@ -4211,8 +5028,28 @@
+     #[expect(unsafe_code)]
+@@ -4211,8 +5075,29 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
 +            svgs_awaiting_serialization: Default::default(),
++            svgs_missing_references: Default::default(),
 +            smooth_scrolls: Default::default(),
 +            smooth_scroll_count: Default::default(),
 +            layout_generation: Default::default(),
@@ -30210,7 +30631,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,9 +5058,15 @@
+@@ -4221,9 +5106,15 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -30226,7 +30647,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              player_context,
              throttled: Cell::new(false),
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
-@@ -4235,6 +5078,7 @@
+@@ -4235,6 +5126,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),

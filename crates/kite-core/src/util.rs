@@ -264,6 +264,35 @@ pub fn accept_language_header(languages: &[String]) -> String {
 /// A current Firefox's user agent, for the sites that only work for known browsers.
 pub const FIREFOX_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
 
+/// (kweb) A current Firefox's user agent on this kind of computer, for kweb, which runs
+/// Firefox's JavaScript engine and so is most like Firefox to a site's checks (Servo's own,
+/// "Servo/0.8.0 Firefox/153.0", named a browser no check knows and a Firefox that did not
+/// exist yet). The version is that of the Firefox released last by `today` (days since
+/// 1970): 161 in December 2026, and one more every four weeks after, the cadence Firefox
+/// keeps; an old Kite names an older Firefox, never one that does not exist yet.
+pub fn firefox_user_agent_for(today_days: i64) -> String {
+    // 2026-12-01, by when Firefox 161 was out.
+    const ANCHOR_DAYS: i64 = 20_788;
+    let version = 161 + (today_days - ANCHOR_DAYS).max(0) / 28;
+    let system = if cfg!(target_os = "windows") {
+        "Windows NT 10.0; Win64; x64".to_owned()
+    } else if cfg!(target_os = "macos") {
+        "Macintosh; Intel Mac OS X 10.15".to_owned()
+    } else {
+        format!("X11; Linux {}", std::env::consts::ARCH)
+    };
+    format!("Mozilla/5.0 ({system}; rv:{version}.0) Gecko/20100101 Firefox/{version}.0")
+}
+
+/// [`firefox_user_agent_for`] today.
+pub fn firefox_user_agent_now() -> String {
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_secs() / 86_400) as i64)
+        .unwrap_or(0);
+    firefox_user_agent_for(days)
+}
+
 /// A site's user agent (Site Settings) meaning Kite's own, naming
 /// "QtWebEngine/x.y" (which Kite's default leaves out, so it reads like Chrome). Some sites
 /// refuse anything that claims to be Chrome but isn't, like invent.kde.org.
@@ -324,6 +353,22 @@ mod display_url_tests {
         assert_eq!(display_url("https://kde.org/news/"), "kde.org/news/");
         assert_eq!(display_url("http://kde.org/"), "http://kde.org");
         assert_eq!(display_url("file:///home/me/a.html"), "file:///home/me/a.html");
+    }
+}
+
+#[cfg(test)]
+mod firefox_user_agent_tests {
+    #[test]
+    fn a_firefox_that_exists_on_the_day() {
+        let ua = super::firefox_user_agent_for(20_788);
+        assert!(ua.contains("; rv:161.0) Gecko/20100101 Firefox/161.0"), "{ua}");
+        assert!(ua.starts_with("Mozilla/5.0 ("), "{ua}");
+        // One more every four weeks, none before the anchor's.
+        assert!(super::firefox_user_agent_for(20_788 + 27).contains("Firefox/161.0"));
+        assert!(super::firefox_user_agent_for(20_788 + 28).contains("Firefox/162.0"));
+        assert!(super::firefox_user_agent_for(20_000).contains("Firefox/161.0"));
+        #[cfg(target_os = "linux")]
+        assert!(ua.contains(&format!("(X11; Linux {}; rv:", std::env::consts::ARCH)), "{ua}");
     }
 }
 

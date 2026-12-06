@@ -15,7 +15,10 @@ media = ["servo/media-gstreamer"]
 [dependencies]
 # Without default features: no multiprocess, developer tools server or clipboard yet.
 # "bundled" carries Servo's resource files inside the binary.
-servo = { version = "0.8.0", default-features = false, features = ["bundled", "js_jit"] }
+# ("subtlecrypto": `crypto.subtle`, hashing, signing and encryption in the page, which
+# sites sign in with and fingerprinting scripts hash what they gather with: CreepJS gave
+# up at once without it.)
+servo = { version = "0.8.0", default-features = false, features = ["bundled", "js_jit", "subtlecrypto"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 # (For the record of visited links, which Servo's own interface has no way to yet.)
 servo-script = { version = "0.8.0", default-features = false }

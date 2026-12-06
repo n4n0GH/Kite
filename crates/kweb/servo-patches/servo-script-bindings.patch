@@ -2471,6 +2471,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  NavigationType navigationType;
 +  required NavigationHistoryEntry from;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Navigator.webidl b/servo-script-bindings/webidls/Navigator.webidl
+--- a/servo-script-bindings/webidls/Navigator.webidl
++++ b/servo-script-bindings/webidls/Navigator.webidl
+@@ -14,6 +14,21 @@
+ Navigator includes NavigatorPlugins;
+ Navigator includes NavigatorCookies;
+ Navigator includes NavigatorConcurrentHardware;
++Navigator includes NavigatorAutomationInformation;
++
++// (kweb) What Firefox's navigator has besides: kweb names itself Firefox.
++partial interface Navigator {
++  readonly attribute DOMString oscpu;
++  readonly attribute DOMString buildID;
++};
++
++// https://w3c.github.io/webdriver/#interface
++// (kweb) Every browser has it, `false` when no WebDriver drives it; missing, it read as
++// `undefined`, which bot checks hold against a visitor.
++[Exposed=Window]
++interface mixin NavigatorAutomationInformation {
++  readonly attribute boolean webdriver;
++};
+ 
+ // https://html.spec.whatwg.org/multipage/#navigatorid
+ [Exposed=(Window,Worker)]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PageRevealEvent.webidl b/servo-script-bindings/webidls/PageRevealEvent.webidl
 --- a/servo-script-bindings/webidls/PageRevealEvent.webidl
 +++ b/servo-script-bindings/webidls/PageRevealEvent.webidl
