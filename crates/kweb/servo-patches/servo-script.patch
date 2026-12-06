@@ -3145,6 +3145,160 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  #[expect(unsafe_code)]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/credentialmanagement/credential.rs b/servo-script/dom/credentialmanagement/credential.rs
+--- a/servo-script/dom/credentialmanagement/credential.rs
++++ b/servo-script/dom/credentialmanagement/credential.rs
+@@ -59,7 +59,11 @@
+ 
+     /// <https://www.w3.org/TR/credential-management-1/#dom-credential-isconditionalmediationavailable>
+     fn IsConditionalMediationAvailable(cx: &mut CurrentRealm, _global: &Window) -> RootedPromise {
+-        Promise::new_in_realm(cx)
++        // (kweb) No: there is nothing to offer in a field's suggestions. (The promise was
++        // left pending, and a page that waited for it waited for ever.)
++        let promise = Promise::new_in_realm(cx);
++        promise.resolve_native(cx, &false);
++        promise
+     }
+ 
+     /// <https://www.w3.org/TR/credential-management-1/#dom-credential-willrequestconditionalcreation>
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/credentialmanagement/credentialscontainer.rs b/servo-script/dom/credentialmanagement/credentialscontainer.rs
+--- a/servo-script/dom/credentialmanagement/credentialscontainer.rs
++++ b/servo-script/dom/credentialmanagement/credentialscontainer.rs
+@@ -58,6 +58,12 @@
+             promise.reject_error(cx, Error::Abort(None));
+             return Ok(promise);
+         }
++        // (kweb) A passkey or security key: there is no authenticator to ask, and the
++        // answer is the one a browser gives when the user turns the request down.
++        if options.publicKey.is_some() {
++            promise.reject_error(cx, Error::NotAllowed(Some(NO_AUTHENTICATOR.to_owned())));
++            return Ok(promise);
++        }
+         promise.reject_error(cx, Error::NotSupported(None));
+         Ok(promise)
+     }
+@@ -87,7 +93,7 @@
+     fn create_credential(
+         &self,
+         cx: &mut CurrentRealm,
+-        _options: &CredentialCreationOptions<DomTypeHolder>,
++        options: &CredentialCreationOptions<DomTypeHolder>,
+     ) -> Fallible<RootedPromise> {
+         // Step 1. Let settings be the current settings object.
+         let global = GlobalScope::from_current_realm(cx);
+@@ -103,11 +109,19 @@
+             promise.reject_error(cx, Error::InvalidState(None));
+             return Ok(promise);
+         }
++        // (kweb) As in `request_credential`.
++        if options.publicKey.is_some() {
++            promise.reject_error(cx, Error::NotAllowed(Some(NO_AUTHENTICATOR.to_owned())));
++            return Ok(promise);
++        }
+         promise.reject_error(cx, Error::NotSupported(None));
+         Ok(promise)
+     }
+ }
+ 
++/// (kweb) Why a request for a passkey or security key is refused.
++const NO_AUTHENTICATOR: &str = "There is no authenticator for passkeys or security keys.";
++
+ impl CredentialsContainerMethods<DomTypeHolder> for CredentialsContainer {
+     /// <https://www.w3.org/TR/credential-management-1/#dom-credentialscontainer-get>
+     fn Get(
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/credentialmanagement/mod.rs b/servo-script/dom/credentialmanagement/mod.rs
+--- a/servo-script/dom/credentialmanagement/mod.rs
++++ b/servo-script/dom/credentialmanagement/mod.rs
+@@ -5,3 +5,4 @@
+ pub(crate) mod credential;
+ pub(crate) mod credentialscontainer;
+ pub(crate) mod passwordcredential;
++pub(crate) mod publickeycredential;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/credentialmanagement/passwordcredential.rs b/servo-script/dom/credentialmanagement/passwordcredential.rs
+--- a/servo-script/dom/credentialmanagement/passwordcredential.rs
++++ b/servo-script/dom/credentialmanagement/passwordcredential.rs
+@@ -81,3 +81,10 @@
+         ))
+     }
+ }
++
++/// (kweb) See `PasswordCredential.webidl`.
++impl script_bindings::interfaces::PasswordCredentialHelpers for PasswordCredential {
++    fn exposed(_cx: &mut js::context::JSContext, _global: js::rust::HandleObject) -> bool {
++        !servo_config::pref!(user_agent).contains("Firefox/")
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/credentialmanagement/publickeycredential.rs b/servo-script/dom/credentialmanagement/publickeycredential.rs
+--- a/servo-script/dom/credentialmanagement/publickeycredential.rs
++++ b/servo-script/dom/credentialmanagement/publickeycredential.rs
+@@ -0,0 +1,67 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `PublicKeyCredential` without an authenticator: see the interface's file.
++
++use dom_struct::dom_struct;
++use js::realm::CurrentRealm;
++use script_bindings::record::Record;
++use script_bindings::str::DOMString;
++
++use crate::dom::bindings::codegen::Bindings::PublicKeyCredentialBinding::PublicKeyCredentialMethods;
++use crate::dom::bindings::codegen::DomTypeHolder::DomTypeHolder;
++use crate::dom::credentialmanagement::credential::Credential;
++use crate::dom::promise::{Promise, RootedPromise};
++use crate::dom::window::Window;
++
++#[dom_struct]
++pub(crate) struct PublicKeyCredential {
++    credential: Credential,
++}
++
++impl PublicKeyCredentialMethods<DomTypeHolder> for PublicKeyCredential {
++    /// <https://w3c.github.io/webauthn/#dom-publickeycredential-authenticatorattachment>
++    fn GetAuthenticatorAttachment(&self) -> Option<DOMString> {
++        None
++    }
++
++    /// <https://w3c.github.io/webauthn/#dom-publickeycredential-isconditionalmediationavailable>
++    fn IsConditionalMediationAvailable(cx: &mut CurrentRealm, _global: &Window) -> RootedPromise {
++        let promise = Promise::new_in_realm(cx);
++        promise.resolve_native(cx, &false);
++        promise
++    }
++
++    /// <https://w3c.github.io/webauthn/#dom-publickeycredential-isuserverifyingplatformauthenticatoravailable>
++    fn IsUserVerifyingPlatformAuthenticatorAvailable(
++        cx: &mut CurrentRealm,
++        _global: &Window,
++    ) -> RootedPromise {
++        let promise = Promise::new_in_realm(cx);
++        promise.resolve_native(cx, &false);
++        promise
++    }
++
++    /// <https://w3c.github.io/webauthn/#dom-publickeycredential-getclientcapabilities>
++    /// Every capability is false: there is no authenticator, platform or other.
++    fn GetClientCapabilities(cx: &mut CurrentRealm, _global: &Window) -> RootedPromise {
++        let mut capabilities: Record<DOMString, bool> = Record::new();
++        for name in [
++            "conditionalCreate",
++            "conditionalGet",
++            "hybridTransport",
++            "passkeyPlatformAuthenticator",
++            "userVerifyingPlatformAuthenticator",
++            "relatedOrigins",
++            "signalAllAcceptedCredentials",
++            "signalCurrentUserDetails",
++            "signalUnknownCredential",
++        ] {
++            capabilities.insert(DOMString::from(name), false);
++        }
++        let promise = Promise::new_in_realm(cx);
++        promise.resolve_native(cx, &capabilities);
++        promise
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssconditionrule.rs b/servo-script/dom/css/cssconditionrule.rs
 --- a/servo-script/dom/css/cssconditionrule.rs
 +++ b/servo-script/dom/css/cssconditionrule.rs

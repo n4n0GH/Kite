@@ -1,9 +1,18 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/Bindings.conf b/servo-script-bindings/codegen/Bindings.conf
 --- a/servo-script-bindings/codegen/Bindings.conf
 +++ b/servo-script-bindings/codegen/Bindings.conf
-@@ -160,7 +160,51 @@
+@@ -159,8 +159,60 @@
+     'realm': ['Get', 'Store', 'Create', 'PreventSilentAccess'],
  },
  
++'PublicKeyCredential': {
++    'realm': ['IsConditionalMediationAvailable', 'IsUserVerifyingPlatformAuthenticatorAvailable', 'GetClientCapabilities'],
++},
++
++'PasswordCredential': {
++    'additionalTraits': ['crate::interfaces::PasswordCredentialHelpers'],
++},
++
  'CSS': {
 -    'cx': ['PaintWorklet'],
 +    'cx': ['Highlights', 'PaintWorklet', 'Number', 'Percent', 'Em', 'Rem', 'Ex', 'Rex', 'Cap', 'Rcap', 'Ch', 'Rch', 'Ic', 'Ric', 'Lh', 'Rlh', 'Vw', 'Vh', 'Vi', 'Vb', 'Vmin', 'Vmax', 'Svw', 'Svh', 'Svi', 'Svb', 'Svmin', 'Svmax', 'Lvw', 'Lvh', 'Lvi', 'Lvb', 'Lvmin', 'Lvmax', 'Dvw', 'Dvh', 'Dvi', 'Dvb', 'Dvmin', 'Dvmax', 'Cqw', 'Cqh', 'Cqi', 'Cqb', 'Cqmin', 'Cqmax', 'Cm', 'Mm', 'Q', 'In', 'Pt', 'Pc', 'Px', 'Deg', 'Grad', 'Rad', 'Turn', 'S', 'Ms', 'Hz', 'KHz', 'Dpi', 'Dpcm', 'Dppx', 'Fr'],
@@ -54,7 +63,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'CSSFontFaceDescriptors':  {
-@@ -183,8 +227,39 @@
+@@ -183,8 +235,39 @@
      'cx': ['Style'],
  },
  
@@ -95,7 +104,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['AppendRule', 'SetName'],
  },
  
-@@ -196,6 +271,15 @@
+@@ -196,6 +279,15 @@
      'cx': ['Media'],
  },
  
@@ -111,7 +120,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CSSNestedDeclarations': {
      'cx': ['Style'],
  },
-@@ -205,7 +289,7 @@
+@@ -205,7 +297,7 @@
  },
  
  'CSSStyleRule': {
@@ -120,7 +129,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['SetSelectorText'],
  },
  
-@@ -262,7 +346,11 @@
+@@ -262,7 +354,11 @@
  'Document': {
      'additionalTraits': ["crate::interfaces::DocumentHelpers"],
      'cx': [
@@ -132,7 +141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'Anchors',
          'Append',
          'Applets',
-@@ -380,7 +468,7 @@
+@@ -380,7 +476,7 @@
      'cx': ['FromRect', 'FromQuad', 'GetBounds'],
  },
  'DOMRect': {
@@ -141,7 +150,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  'DOMRectReadOnly': {
      'cx': ['FromRect'],
-@@ -396,6 +484,8 @@
+@@ -396,6 +492,8 @@
  
  'Element': {
      'cx': [
@@ -150,7 +159,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'After',
          'Animate',
          'Append',
-@@ -509,6 +599,10 @@
+@@ -509,6 +607,10 @@
      'cx': ['Add', 'Load', 'Ready', 'Clear', 'Size'],
  },
  
@@ -161,7 +170,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'FormData': {
      'cx': ['Append', 'Append_', 'Set', 'Set_'],
  },
-@@ -666,6 +760,31 @@
+@@ -666,6 +768,31 @@
      'weakReferenceable': True,
  },
  
@@ -193,7 +202,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'HTMLButtonElement': {
      'cx': ['CheckValidity', 'ReportValidity', 'SetCustomValidity', 'Validity', 'ValidationMessage', 'Labels'],
      'no_gc': ['WillValidate'],
-@@ -694,6 +813,7 @@
+@@ -694,6 +821,7 @@
  
  'HTMLElement': {
      'cx': [
@@ -201,7 +210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -730,7 +850,7 @@
+@@ -730,7 +858,7 @@
  },
  
  'HTMLImageElement': {
@@ -210,7 +219,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'HTMLInputElement': {
-@@ -897,7 +1017,29 @@
+@@ -897,7 +1025,29 @@
  },
  
  'KeyframeEffect': {
@@ -241,7 +250,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -915,7 +1057,7 @@
+@@ -915,7 +1065,7 @@
  },
  
  'MathMLElement': {
@@ -250,7 +259,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaDevices': {
-@@ -935,6 +1077,10 @@
+@@ -935,6 +1085,10 @@
      'cx': ['GetMetadata'],
  },
  
@@ -261,7 +270,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -989,7 +1135,40 @@
+@@ -989,7 +1143,40 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -302,7 +311,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,6 +1227,18 @@
+@@ -1048,6 +1235,18 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -321,7 +330,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'PerformancePaintTiming': {
      'cx': ['PaintTime', 'GetPresentationTime'],
  },
-@@ -1071,6 +1262,10 @@
+@@ -1071,6 +1270,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -332,7 +341,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1204,8 +1399,12 @@
+@@ -1204,8 +1407,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -346,7 +355,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1458,6 +1657,7 @@
+@@ -1458,6 +1665,7 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -354,7 +363,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1672,7 @@
+@@ -1472,6 +1680,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -435,6 +444,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  /// Choose the compartment to create a new global object in.
  fn select_compartment(cx: &mut js::context::JSContext, options: &mut RealmOptions) {
      type Data = *mut Compartment;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/interfaces.rs b/servo-script-bindings/interfaces.rs
+--- a/servo-script-bindings/interfaces.rs
++++ b/servo-script-bindings/interfaces.rs
+@@ -134,6 +134,10 @@
+     fn ensure_safe_to_run_script_or_layout(&self);
+ }
+ 
++pub trait PasswordCredentialHelpers {
++    fn exposed(cx: &mut JSContext, global: HandleObject) -> bool;
++}
++
+ pub trait ServoInternalsHelpers {
+     fn is_servo_internal(cx: &mut JSContext, global: HandleObject) -> bool;
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/root.rs b/servo-script-bindings/root.rs
 --- a/servo-script-bindings/root.rs
 +++ b/servo-script-bindings/root.rs
@@ -639,6 +662,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +dictionary ContentVisibilityAutoStateChangeEventInit : EventInit {
 +  boolean skipped = false;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CredentialsContainer.webidl b/servo-script-bindings/webidls/CredentialsContainer.webidl
+--- a/servo-script-bindings/webidls/CredentialsContainer.webidl
++++ b/servo-script-bindings/webidls/CredentialsContainer.webidl
+@@ -24,6 +24,8 @@
+ dictionary CredentialRequestOptions {
+   CredentialMediationRequirement mediation = "optional";
+   AbortSignal signal;
++  // (kweb) WebAuthn's, from PublicKeyCredential: only whether it is there is read.
++  object publicKey;
+    // FIXME: This should be part of a partial dictionary, but that is not implemented yet
+    // From PasswordCredential.webidl
+    boolean password = false;
+@@ -33,6 +35,8 @@
+ dictionary CredentialCreationOptions {
+   CredentialMediationRequirement mediation = "optional";
+   AbortSignal signal;
++  // (kweb) As in CredentialRequestOptions.
++  object publicKey;
+   // FIXME: This should be part of a partial dictionary, but that is not implemented yet
+   // From PasswordCredential.webidl
+   PasswordCredentialInit password;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSAnimation.webidl b/servo-script-bindings/webidls/CSSAnimation.webidl
 --- a/servo-script-bindings/webidls/CSSAnimation.webidl
 +++ b/servo-script-bindings/webidls/CSSAnimation.webidl
@@ -2515,6 +2559,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +dictionary PageRevealEventInit : EventInit {
 +  /* ViewTransition? */ any viewTransition = null;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PasswordCredential.webidl b/servo-script-bindings/webidls/PasswordCredential.webidl
+--- a/servo-script-bindings/webidls/PasswordCredential.webidl
++++ b/servo-script-bindings/webidls/PasswordCredential.webidl
+@@ -7,7 +7,10 @@
+  */
+ 
+ // https://www.w3.org/TR/credential-management-1/#passwordcredential-interface
+-[Pref="dom_credential_management_enabled", Exposed=Window, SecureContext]
++// (kweb) Only Chrome and its kin have it: not there when the user agent names Firefox
++// (`PasswordCredential::exposed`).
++[Pref="dom_credential_management_enabled", Exposed=Window, SecureContext,
++ Func="PasswordCredential::exposed"]
+ interface PasswordCredential : Credential {
+   [Throws] constructor(HTMLFormElement form);
+   [Throws] constructor(PasswordCredentialData data);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PerformanceEventTiming.webidl b/servo-script-bindings/webidls/PerformanceEventTiming.webidl
 --- a/servo-script-bindings/webidls/PerformanceEventTiming.webidl
 +++ b/servo-script-bindings/webidls/PerformanceEventTiming.webidl
@@ -2591,6 +2650,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  callback PerformanceObserverCallback = undefined (PerformanceObserverEntryList entries, PerformanceObserver observer);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PublicKeyCredential.webidl b/servo-script-bindings/webidls/PublicKeyCredential.webidl
+--- a/servo-script-bindings/webidls/PublicKeyCredential.webidl
++++ b/servo-script-bindings/webidls/PublicKeyCredential.webidl
+@@ -0,0 +1,17 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/webauthn/#iface-pkcredential
++// (kweb) The interface, so that pages can ask what there is: no authenticator yet, so
++// there are no instances, the questions are answered "no", and
++// navigator.credentials.create()/get() with `publicKey` are refused with
++// NotAllowedError, as Firefox does when no authenticator is at hand. Amazon's sign-in
++// script failed without it ("PublicKeyCredential is undefined").
++[Pref="dom_credential_management_enabled", Exposed=Window, SecureContext]
++interface PublicKeyCredential : Credential {
++  readonly attribute DOMString? authenticatorAttachment;
++  static Promise<boolean> isConditionalMediationAvailable();
++  static Promise<boolean> isUserVerifyingPlatformAuthenticatorAvailable();
++  static Promise<record<DOMString, boolean>> getClientCapabilities();
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ScrollTimeline.webidl b/servo-script-bindings/webidls/ScrollTimeline.webidl
 --- a/servo-script-bindings/webidls/ScrollTimeline.webidl
 +++ b/servo-script-bindings/webidls/ScrollTimeline.webidl

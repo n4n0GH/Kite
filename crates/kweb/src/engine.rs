@@ -138,6 +138,11 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // WAF on Amazon) hold their absence against a visitor.
     preferences.dom_permissions_enabled = true;
     preferences.dom_storage_manager_api_enabled = true;
+    // `navigator.credentials` and `PublicKeyCredential` (kweb's patch: no authenticator,
+    // a passkey request is refused as a browser refuses one turned down). Amazon's sign-in
+    // script failed without `PublicKeyCredential`. (`PasswordCredential`, Chrome's, stays
+    // hidden while kweb names itself Firefox.)
+    preferences.dom_credential_management_enabled = true;
     preferences.layout_css_columns_enabled = true;
     preferences.layout_css_container_queries_enabled = true;
     // MathML: its elements are `MathMLElement`s (with `mathcolor`, `displaystyle` and

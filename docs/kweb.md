@@ -741,8 +741,17 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   Amazon's search suggestions took no notice of what was typed. All fixed: the icon's
   entry names the icon, the type is "reload" or "back_forward", `input` comes before
   `keyup`, and `keypress` carries the character as Firefox's does. `kwebt/perfself.py`,
-  `kwebt/keyevents.py`. Amazon still refuses the search; left: `PublicKeyCredential`
-  (Amazon's sign-in script fails without it), and the TLS and HTTP/2 fingerprints.
+  `kwebt/keyevents.py`.
+- `PublicKeyCredential` and `navigator.credentials` (2026-12-06), without an authenticator:
+  the interface answers "no" (`isUserVerifyingPlatformAuthenticatorAvailable`,
+  `isConditionalMediationAvailable`, every capability of `getClientCapabilities`), and
+  `create()`/`get()` with `publicKey` are refused with `NotAllowedError`, as a browser does
+  when the user turns the request down. `PasswordCredential`, Chrome's, is there only when
+  the user agent doesn't name Firefox. Amazon's sign-in script failed without it. With it,
+  one search of three on Amazon.de went through in kweb (Amazon's own script made the
+  address); in the others Amazon's search script did not take over, the form was sent as
+  it is and refused, after Amazon had answered some of the suggestions with 503 while the
+  test typed (30 ms a key). `kwebt/webauthn.py`. Left: the TLS and HTTP/2 fingerprints.
 - A video or an animated picture out of sight no longer has the page painted for its
   frames (2026-12-05: thelibre.news's page turn stuttered). The issue keeps a 1080p loop
   and GIFs on hidden sheets; each of their frames had the whole page painted anew, in
