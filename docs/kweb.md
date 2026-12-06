@@ -733,8 +733,16 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   <kweb|qt|firefox>`): BotD finds no bot; CreepJS headless 0 %, stealth 0 %, two "lies"
   left (a rotated box one bit off Firefox's, and the set of Window features of an older
   Firefox). Amazon.de still refuses a search after its homepage in kweb, and not in
-  QtWebEngine: there Amazon's own script makes the search address, in kweb the form is sent
-  as it is and Amazon's metrics script fails (`b.ue is undefined`).
+  QtWebEngine.
+- Found on Amazon (2026-12-06): a favicon's resource timing entry named the document, so
+  every page with an icon seemed to fetch itself again (Amazon's metrics reported "Ajax
+  request to same page detected"); a reload's navigation entry said "navigate"; and typing
+  in a field fired `input` after `keyup`, and `keypress` without the character, so
+  Amazon's search suggestions took no notice of what was typed. All fixed: the icon's
+  entry names the icon, the type is "reload" or "back_forward", `input` comes before
+  `keyup`, and `keypress` carries the character as Firefox's does. `kwebt/perfself.py`,
+  `kwebt/keyevents.py`. Amazon still refuses the search; left: `PublicKeyCredential`
+  (Amazon's sign-in script fails without it), and the TLS and HTTP/2 fingerprints.
 - A video or an animated picture out of sight no longer has the page painted for its
   frames (2026-12-05: thelibre.news's page turn stuttered). The issue keeps a 1080p loop
   and GIFs on hidden sheets; each of their frames had the whole page painted anew, in

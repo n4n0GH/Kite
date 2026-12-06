@@ -265,10 +265,21 @@
     if (resolve) { stateQueries.delete(a.id); resolve(a.state); }
   });
 
-  Object.defineProperty(Navigator.prototype, 'requestMIDIAccess', {
-    configurable: true,
-    writable: true,
-    value: function requestMIDIAccess(options) {
+  // The browser's own functions are replaced by ones that behave as they do where a page
+  // can tell (2026-12-06: a fingerprinting check, CreepJS, counted eleven "lies" in Kite's
+  // `Permissions.prototype.query`): methods, which `new` and `class extends` refuse, with no
+  // `prototype`, the same property descriptor, name and length, and any call that isn't
+  // about MIDI, or not on the right kind of object, passed to the browser's own. (Their
+  // source text still isn't "[native code]": faking that is what such checks look for.)
+  const replace = (proto, name, method) => {
+    const own = Object.getOwnPropertyDescriptor(proto, name);
+    if (!own || typeof own.value !== 'function') return null;
+    Object.defineProperty(proto, name, { ...own, value: method });
+    return own.value;
+  };
+  const nativeRequest = replace(Navigator.prototype, 'requestMIDIAccess', {
+    requestMIDIAccess(options) {
+      if (!(this instanceof Navigator)) return Reflect.apply(nativeRequest, this, arguments);
       const sysex = !!(options && options.sysex);
       return new Promise((resolve, reject) => {
         const id = nextId++;
@@ -276,7 +287,7 @@
         send('kite-midi-request', { id, sysex });
       });
     },
-  });
+  }.requestMIDIAccess);
 
   // navigator.permissions would say it's denied, which sites believe.
   class MidiPermissionStatus extends EventTarget {
@@ -293,20 +304,19 @@
     }
     get [Symbol.toStringTag]() { return 'PermissionStatus'; }
   }
-  if (typeof Permissions !== 'undefined' && Permissions.prototype.query) {
-    const query = Permissions.prototype.query;
-    Object.defineProperty(Permissions.prototype, 'query', {
-      configurable: true,
-      writable: true,
-      value: function (descriptor) {
-        if (!descriptor || descriptor.name !== 'midi') return query.call(this, descriptor);
+  if (typeof Permissions !== 'undefined') {
+    const nativeQuery = replace(Permissions.prototype, 'query', {
+      query(descriptor) {
+        if (!(this instanceof Permissions) || !descriptor || typeof descriptor !== 'object' || descriptor.name !== 'midi') {
+          return Reflect.apply(nativeQuery, this, arguments);
+        }
         return new Promise((resolve) => {
           const id = nextId++;
           stateQueries.set(id, (state) => resolve(new MidiPermissionStatus(state)));
           send('kite-midi-query', { id, sysex: !!descriptor.sysex });
         });
       },
-    });
+    }.query);
   }
 
   for (const c of [MIDIAccess, MIDIPort, MIDIInput, MIDIOutput, MIDIInputMap, MIDIOutputMap]) {
