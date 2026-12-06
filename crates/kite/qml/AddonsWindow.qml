@@ -14,12 +14,18 @@ ManagerWindow {
     title: "Extensions — Kite"
     width: Kirigami.Units.gridUnit * 50
     height: Kirigami.Units.gridUnit * 38
+    // Narrower than this, the "Add to Kite" buttons of Find Extensions' cards are cut off
+    // (less with the sidebar collapsed to its icons, as in the Library).
+    minimumWidth: Kirigami.Units.gridUnit * (globalDrawer.collapsed ? 31 : 39)
+    minimumHeight: Kirigami.Units.gridUnit * 22
 
     globalDrawer: Kirigami.GlobalDrawer {
         modal: false
         collapsible: true
         collapsed: false
-        width: Kirigami.Units.gridUnit * 11
+        // (When collapsed, as narrow as its icons: a width of its own kept it as wide as
+        // when open, with nothing but icons in it.)
+        width: collapsed ? collapsedSize : Kirigami.Units.gridUnit * 11
         actions: [
             Kirigami.Action { text: "Extensions"; icon.name: "kite-extension"; checked: w.page === "installed"; onTriggered: w.page = "installed" },
             Kirigami.Action { text: "Find Extensions"; icon.name: "get-hot-new-stuff"; checked: w.page === "browse"; onTriggered: w.page = "browse" }

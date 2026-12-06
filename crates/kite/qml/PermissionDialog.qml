@@ -11,6 +11,9 @@ Window {
     property var callback: null
     width: Kirigami.Units.gridUnit * 24
     height: layout.implicitHeight + Kirigami.Units.gridUnit * 2
+    // (No smaller than what is in it: its buttons were cut off.)
+    minimumWidth: Kirigami.Units.gridUnit * 24
+    minimumHeight: layout.implicitHeight + Kirigami.Units.gridUnit * 2
     title: "Extension Permission Request"
     flags: Qt.Dialog
     modality: Qt.ApplicationModal

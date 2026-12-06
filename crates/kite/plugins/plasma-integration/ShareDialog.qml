@@ -22,6 +22,8 @@ Window {
     modality: Qt.WindowModal
     width: Kirigami.Units.gridUnit * 24
     height: Kirigami.Units.gridUnit * 20
+    minimumWidth: Kirigami.Units.gridUnit * 16
+    minimumHeight: Kirigami.Units.gridUnit * 12
     color: Kirigami.Theme.backgroundColor
     onClosing: finish("AbortError", "")
     Shortcut { sequence: "Escape"; onActivated: dialog.finish("AbortError", "") }

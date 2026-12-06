@@ -12,6 +12,9 @@ Window {
     property string error: ""
     width: Kirigami.Units.gridUnit * 22
     height: layout.implicitHeight + Kirigami.Units.gridUnit * 2
+    // (No smaller than what is in it: its buttons were cut off.)
+    minimumWidth: Kirigami.Units.gridUnit * 22
+    minimumHeight: layout.implicitHeight + Kirigami.Units.gridUnit * 2
     title: "Unlock Passwords"
     flags: Qt.Dialog
     modality: Qt.ApplicationModal

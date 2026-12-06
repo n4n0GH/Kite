@@ -12,6 +12,8 @@ Window {
     property var onFail: null
     property bool finished: false
     width: 520; height: 640
+    // (The sign-in page in it still has room to be used.)
+    minimumWidth: 360; minimumHeight: 400
     title: "Sign in"
     color: Kirigami.Theme.backgroundColor
     function start(details, done, fail) {

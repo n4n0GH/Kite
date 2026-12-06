@@ -14,6 +14,11 @@ ManagerWindow {
     title: "Settings — Kite"
     width: Kirigami.Units.gridUnit * 50
     height: Kirigami.Units.gridUnit * 36
+    // Narrower than this, a page's bottom row (Plugins & Extensions: Install Plugin…,
+    // Manage Extensions…, Apply, Cancel) and its fields don't fit and are drawn past the
+    // window's edge and under the scroll bar; lower, the page is all but hidden.
+    minimumWidth: Kirigami.Units.gridUnit * 39
+    minimumHeight: Kirigami.Units.gridUnit * 22
 
     // ---- changes wait for Apply (the bar at the bottom), as in System Settings ----
     // Settings changed on the page: key → value. Pages read through get(), so

@@ -12,6 +12,9 @@ Window {
     property WebEngineProfile profile
     width: Kirigami.Units.gridUnit * 40
     height: Kirigami.Units.gridUnit * 30
+    // (An extension's page in it still has room to be used.)
+    minimumWidth: Kirigami.Units.gridUnit * 20
+    minimumHeight: Kirigami.Units.gridUnit * 14
     color: Kirigami.Theme.backgroundColor
     property string pageUrl: ""
     // A link in the page that leads out of the extension, for a tab.

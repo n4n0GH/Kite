@@ -22,6 +22,8 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QTimer>
+#include <QHash>
+#include <QHoverEvent>
 #include <QPointer>
 #include <QVersionNumber>
 #include <QWheelEvent>
@@ -112,6 +114,41 @@ public:
             }
         }
         return QObject::eventFilter(obj, e);
+    }
+};
+
+// Qt Quick gives a hover event the pointer's place in the item it goes to, but leaves its
+// previous place (`oldPos`) in the window's coordinates; QtWebEngine tells the page the
+// difference of the two as the mouse's movement. Over a page below Kite's toolbars every
+// hover moved the mouse by their height, also the hover Qt Quick sends of its own every
+// 100 ms while the window animates (QT_QUICK_FRAME_SYNCHRONOUS_HOVER_INTERVAL), where the
+// pointer stands still: monkeytype.com took that for a moving mouse and ended its typing
+// mode after every key, hiding the timer (issue #5). Here the previous place is put into
+// the item's coordinates too, for the pages' views, so a still pointer moves by nothing.
+// (Only while it is still in the window's: should Qt map it some day, it is left alone.)
+class KiteHoverOldPos : public QHoverEvent {
+public:
+    static void fix(QQuickItem *item, QHoverEvent *e)
+    {
+        QPointF QHoverEvent::*old = &KiteHoverOldPos::m_oldPos;
+        const QPointF previous = e->*old;
+        const QPointF mapped = item->mapFromScene(previous);
+        // In the window's coordinates it is nearer the scene place than the item's.
+        if ((previous - e->scenePosition()).manhattanLength() < (previous - e->position()).manhattanLength())
+            e->*old = mapped;
+    }
+};
+
+class KiteHoverFilter : public QObject {
+public:
+    using QObject::QObject;
+protected:
+    bool eventFilter(QObject *obj, QEvent *e) override
+    {
+        if (e->type() != QEvent::HoverMove && e->type() != QEvent::HoverEnter && e->type() != QEvent::HoverLeave) return false;
+        if (!obj->inherits("QtWebEngineCore::RenderWidgetHostViewQtDelegateItem")) return false;
+        if (auto *item = qobject_cast<QQuickItem *>(obj)) KiteHoverOldPos::fix(item, static_cast<QHoverEvent *>(e));
+        return false;
     }
 };
 
@@ -843,6 +880,7 @@ extern "C" int kite_bootstrap(int argc, char **argv, const char *version)
     engine.addImageProvider(QStringLiteral("kiteprofile"), new KiteProfilePictureProvider);
     kite_init_dns();
     app.installEventFilter(new KiteInputFilter(&app));
+    app.installEventFilter(new KiteHoverFilter(&app));
     app.installEventFilter(new KiteScaleFilter(&app));
     app.installEventFilter(new KiteImeGuard(&app));
     app.installEventFilter(new KitePopupFocus(&app));

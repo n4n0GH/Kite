@@ -1756,6 +1756,7 @@ Item {
                 transientParent: null
                 visible: wt.devToolsPlace === "window"
                 width: 1000; height: 700
+                minimumWidth: 480; minimumHeight: 300
                 title: "Developer Tools — " + wt.title
                 onClosing: close => { close.accepted = false; Qt.callLater(wt.closeDevTools) }
             }

@@ -338,9 +338,14 @@ fn main() {
     // beside the Plasma Integration plugin's, one the desktop can't connect to Kite's
     // window, and it knows nothing of private windows. So with the plugin off, nothing
     // of what plays reaches the desktop.
+    //
+    // FedCM (signing in with an account of another site through the browser's own
+    // prompt) stays off too: QtWebEngine offers it to pages but has no prompt to show,
+    // so it is dismissed at once. Google's "Continue with Google" took that path and did
+    // nothing ("Prompt dismissed", issue #3); without FedCM it opens its sign-in window.
     {
         let s = state::app().shared.settings();
-        let mut flags = vec!["--enable-gpu-rasterization".to_owned(), "--disable-features=HardwareMediaKeyHandling".to_owned()];
+        let mut flags = vec!["--enable-gpu-rasterization".to_owned(), "--disable-features=HardwareMediaKeyHandling,FedCm".to_owned()];
         if s.get_bool("appearance.overlayScrollbars") {
             flags.push("--enable-features=FluentOverlayScrollbar".into());
         }

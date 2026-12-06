@@ -20,6 +20,9 @@ Window {
     // (As the page asks, but a window: not one too small to see, or to find its address in.)
     width: Math.max(320, request && request.requestedGeometry.width > 0 ? request.requestedGeometry.width : 640)
     height: Math.max(240, request && request.requestedGeometry.height > 0 ? request.requestedGeometry.height + bar.height : 480)
+    // (A page's popup may ask for less, but it can't be made smaller than this.)
+    minimumWidth: 320
+    minimumHeight: 240
     x: request && request.requestedGeometry.x > 0 ? request.requestedGeometry.x : 100
     y: request && request.requestedGeometry.y > 0 ? request.requestedGeometry.y : 100
     title: view.title
