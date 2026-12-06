@@ -30,6 +30,37 @@ KwebView {
     readonly property point pointer: pointerWatch.point.position
     readonly property bool pointerInside: pointerWatch.hovered
 
+    // The page's tooltips (the title of what the pointer rests on, as browsers show it):
+    // after a moment's rest, below the pointer where it was then, until the pointer moves
+    // to something else or leaves, or ten seconds have gone. Made only while shown.
+    property string tooltipWanted: ""
+    property string tooltipShown: ""
+    property point tooltipAt
+    onTooltipChanged: text => {
+        tooltipWanted = text
+        tooltipShown = ""
+        if (text) tooltipWait.restart(); else tooltipWait.stop()
+    }
+    onPointerInsideChanged: if (!pointerInside) { tooltipWait.stop(); tooltipShown = "" }
+    Timer {
+        id: tooltipWait
+        interval: 600
+        onTriggered: if (page.pointerInside && page.tooltipWanted) { page.tooltipAt = page.pointer; page.tooltipShown = page.tooltipWanted }
+    }
+    Loader {
+        active: page.tooltipShown !== ""
+        sourceComponent: QQC2.ToolTip {
+            parent: page
+            visible: true
+            timeout: 10000
+            onVisibleChanged: if (!visible) page.tooltipShown = ""
+            text: page.tooltipShown
+            // Below and right of the pointer, kept inside the page.
+            x: Math.max(0, Math.min(page.tooltipAt.x + 4, page.width - implicitWidth))
+            y: page.tooltipAt.y + 22 + implicitHeight <= page.height ? page.tooltipAt.y + 22 : Math.max(0, page.tooltipAt.y - implicitHeight - 6)
+        }
+    }
+
     // ---- what a WebEngineView has and kweb doesn't yet ----
     readonly property bool recentlyAudible: false
     property bool audioMuted: false
@@ -287,6 +318,14 @@ KwebView {
         wt.window.openTab("", {kwebAdopt: token, background: !wt.shownInPane || (userLink && !inFront && !newWindow && !wt.app.setting("tabs.switchToNewTabFromLink")), index: wt.window.linkTabIndex(wt), openerTabId: wt.tabId, fromLink: true})
     }
     onWindowCloseRequested: wt.close()
+    // A file the page saves: Kite decides where it goes as for any download
+    // (Main.onDownloadRequested), with an object that answers as QtWebEngine's does.
+    onDownloadRequested: info => {
+        const d = Qt.createComponent("KwebDownload.qml").createObject(wt.app, {page: page, kwebId: info.id,
+            url: info.url, mimeType: info.mime, suggestedFileName: info.name, totalBytes: info.total})
+        if (d) wt.app.onDownloadRequested(d)
+        else page.cancelDownload(info.id)
+    }
     onFullScreenRequested: on => {
         if (on && !wt.shownInPane) { exitFullScreen(); return }
         if (on) wt.window.enterContentFullScreen(wt)

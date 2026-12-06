@@ -752,6 +752,107 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   address); in the others Amazon's search script did not take over, the form was sent as
   it is and refused, after Amazon had answered some of the suggestions with 503 while the
   test typed (30 ms a key). `kwebt/webauthn.py`. Left: the TLS and HTTP/2 fingerprints.
+- PDF documents (2026-12-06), with Mozilla's pdf.js viewer, as Firefox shows them. A
+  response that is a PDF becomes a page of the user agent's in the PDF's own origin
+  (Servo's `ServoParser::load_pdf_document`): pdf.js's viewer, whose files kweb serves at
+  `kweb-pdfjs://<token>/` (`crates/kweb/src/pdf.rs`; the token is new each run, so a page
+  cannot load them or find out it is in kweb by trying), and the response's body is given
+  to it as a `blob:` address when it has all come (not fetched again, which a form's
+  answer, a one-time link or a file could not give). The PDF response's
+  Content-Security-Policy does not apply to the viewer's page; pdf.js's own does, with
+  kweb's address allowed. pdf.js is fetched by `crates/kweb/pdfjs/prepare.sh` (the release
+  and its checksum in `pdfjs.txt`; `servo-patches/prepare.sh` runs it) into
+  third_party/pdfjs and embedded compressed by `crates/kweb/build.rs` (about 3 MB in the
+  binary), which also patches the viewer, each change checked to apply: its storage
+  (preferences, the place last read, signatures) is kept in memory, not in the site's
+  `localStorage`; a `file` parameter in the PDF's address is not followed; kweb's options
+  are set before it starts (its files, no PDF scripting, no printing, no model download).
+  Without third_party/pdfjs kweb builds without a viewer. Kite's "PDF documents: Show in
+  the tab" turns it off (read when the engine starts). `navigator.pdfViewerEnabled` is
+  then true and `navigator.plugins` and `mimeTypes` are the HTML standard's PDF viewer
+  objects (CreepJS now finds kweb no more "like headless" than Firefox). Fixed on the way:
+  a module script with a top-level `await` reported an uncaught `undefined` (pdf.js's
+  worker ran on the page's thread), `measureText`'s font box and the text's own were
+  swapped, and a `blob:` address of a document without an origin (a file) was blocked as
+  mixed content. `kwebt/pdf.py` (in Kite, and a file in `shot`), `kwebt/plugins.py`.
+- A PDF, a page or a picture in an `<embed>` (2026-12-06: an `<embed>` showed nothing):
+  an iframe in its shadow tree shows its `src`, at the size of its `width` and `height`,
+  and it fires `load`; a `type` that names something no frame shows (a plugin's) shows
+  nothing. An `<object>` shows a PDF too (it counted as a type it does not show).
+  `kwebt/pdfembed.py`. An `OffscreenCanvas`'s `font` is followed in a window (resolved
+  against the document's root element; it was left at 10px). In a worker still not.
+  `kwebt/canvasmeasure.py`. `import()` of a `blob:` address works in pages and module
+  workers (`kwebt/blobimport.py`; one that failed inside the PDF viewer was its policy).
+- Tooltips (2026-12-06; kweb showed none, so a video title cut with an ellipsis could
+  not be read whole). When the element under the pointer changes, Servo's script finds
+  its advisory information (`crate::tooltips`): its `title`, or its nearest ancestor's,
+  across shadow trees, an empty one meaning none; for SVG, a `<title>` child. Over a
+  frame its own document tells it. kweb tells the view when the text changes
+  (`Event::Tooltip`), and Kite shows it after 600 ms below the pointer, until the pointer
+  moves to something else or leaves, or for ten seconds (`KwebPage.qml`). Inline SVG is
+  drawn as one picture, so only the `<svg>`'s own `<title>` is reached, not a shape's.
+  `kwebt/tooltip.py` (in Kite), the texts in `shot` with `site/tooltip1.html`.
+- IndexedDB stores with a list of key paths (`keyPath: ["key", "clientName"]`, as
+  YouTube's `ResponseStore`): every `put()` threw `DataError`, as the key was made a
+  plain object, not the Array the standard asks for (`dom/indexeddb/key.rs`).
+- YouTube still stops after about a minute in kweb (2026-12-06, not solved). It streams
+  to kweb only through SABR and asks for a proof-of-origin token minted by BotGuard,
+  which it refuses ("attestation required" in the stream protection status from about
+  28 s on; "Something went wrong" once the buffered minute is played). BotGuard reads
+  every global name and holds them against the engine the user agent names. Found and
+  fixed on the way, each a real difference from the Firefox kweb names itself: Servo's
+  `webdriver*` functions were on `window` (gone); some twenty names only Chromium has
+  (`fetchLater`, `PageRevealEvent`, `Viewport`, `SnapEvent`, `TouchEvent`…) are hidden
+  while kweb says it is Firefox (the features stay); `Atomics` is there (no
+  `SharedArrayBuffer` constructor, as in Firefox for a page that is not cross-origin
+  isolated); `performance.timeOrigin` is Unix time (it was the machine's uptime) and the
+  clocks give whole milliseconds under the Firefox identity; `navigator.doNotTrack` and
+  `navigator.globalPrivacyControl` are built in, with the `DNT` and `Sec-GPC` headers
+  (Kite had defined them by page script; `kweb::set_privacy_signals`). One run played
+  100 s after the first of these fixes, but the same run failed again an hour later: a
+  single live run is not a measure. Still missing against Firefox: about 300 of its
+  names (WebGL, WebRTC, SVG animation, speech, Firefox's own such as `InstallTrigger`).
+  `target/kite-test/bg` runs a BotGuard challenge captured once on a local page in kweb
+  and in Firefox and compares what it reads (`bgtrace.js`, `bgfirefox.py`).
+- WebGL 1 and 2 (2026-12-06): kweb builds Servo with its "webgl" feature (ANGLE's
+  shader translator, `mozangle`, comes with it) and turns on `dom_webgl2_enabled`. Both
+  draw, painted on the graphics card or in software (`site/webgl1.html`). Under the
+  Firefox identity the context answers as Firefox does on the same card: vendor
+  "Mozilla", renderer "Radeon R9 200 Series, or similar" also in
+  `WEBGL_debug_renderer_info` (the exact card, driver and kernel are not given), and
+  `powerPreference` among its attributes. The extensions are Firefox's: the same list in
+  WebGL 1 and 2 as Firefox 161 on the same card, each doing what it says, compared line by
+  line with `target/kite-test/bg/webglext1.html` and `extdiff.py` (95 checks; the
+  compressed formats, depth and sRGB textures, float and 16-bit colour buffers, draw
+  buffers, clip control, depth clamp, context loss and the rest; see the patch README).
+  Not done: `OVR_multiview2`, which this card's driver lacks and Firefox does not offer
+  here either; and a context lost by `WEBGL_lose_context` does not refuse GL calls.
+- The desktop's media controls (Plasma Integration) in kweb's pages without changing
+  the page (2026-12-06): the plugin's script in the page's world wrapped `play`,
+  `setActionHandler` and `MediaMetadata`, which the page and bot checks can see. In kweb
+  its world script reads the page's own `navigator.mediaSession.metadata` (Servo now
+  gives back the object the page set, with `artwork`, as the standard and Firefox have
+  it) and the actions from `__kwebMediaActions()`, and does them with
+  `__kwebMediaAction(name)`. Plugins' page scripts can be meant for one engine
+  (`"engines"` in plugin.json); Plasma's page-world scripts and its share script are
+  QtWebEngine's only (Firefox on Linux has no `navigator.share` either). A sound played
+  by an `Audio` never put in the document is not seen in kweb. `kwebt/plasmamedia1.sh`.
+- Downloads (2026-12-06; kweb had none, a response to save showed as content of an
+  unknown type). A navigation whose response is to be saved (`Content-Disposition:
+  attachment`, a type no document is made of, a PDF with the viewer off, or one a link
+  with `download` asked for, same-origin or `blob:`/`data:`, which is how pdf.js's save
+  button works; `<a>` and `<area>` reflect `download` now) is given up as for a 204: the
+  page stays, and the response goes on, its body handed to kweb as it comes (Servo's
+  `crate::downloads`, `ScriptThread::handle_page_headers_available`). A script thread
+  asked to exit while a download comes waits for it (the page that went was the only
+  one there: a tab's first navigation, a link to another site). kweb writes it to
+  `downloads-on-their-way/` in its profile and tells the view (`Event::Download`,
+  `crates/kweb/src/downloads.rs`); Kite takes it as any download (`KwebDownload.qml`
+  answers as QtWebEngine's `WebEngineDownloadRequest`: where it goes, asking, the
+  panel, the notification), and when it names the place the file is moved there and
+  written on there. Called off, the fetch stops and the file goes. Not paused (the
+  panel shows no pause button for it). `kwebt/downloads.py` (in Kite, with
+  `dlserver.py`), `kwebt/dlcancel.py`.
 - A video or an animated picture out of sight no longer has the page painted for its
   frames (2026-12-05: thelibre.news's page turn stuttered). The issue keeps a 1080p loop
   and GIFs on hidden sheets; each of their frames had the whole page painted anew, in
@@ -874,9 +975,11 @@ walk through `WebTab.qml`):
 |---|---|
 | Colour and file pickers, `alert`/`confirm`/`prompt` | Servo asks for them; kweb dismisses them (`show_embedder_control` in `engine.rs`). To be shown with Kite's own dialogs, as the context menu and drop-down lists are. |
 | Context menu entries | Cut, copy, paste, select all, the link and picture addresses, opening in tabs and windows, searching for the selection work. Block Element too. Undo, saving a link or picture and copying a picture do not. Servo says that text is selected somewhere in the page, not whether the click was on it. |
-| Downloads, Save Page | Servo has neither. |
+| Downloads | Done (below). Not paused or resumed: the response keeps coming. |
+| Save Page | Servo has none. |
 | Find in page | Servo has none (asked for upstream in November 2026). |
-| Print, PDF | Servo has neither. Kite's PDF viewer is QtWebEngine's. |
+| Print | Servo has none. |
+| PDF documents | Shown with pdf.js (below), also in an `<embed>` or `<object>`. A file is opened by QtWebEngine (Kite keeps files with it), with Chromium's viewer. |
 | Certificate warnings | Servo has no way to ask the user: a page with a bad certificate fails to load. |
 | HTTP sign-in, permission prompts, notifications, protocol handlers | Servo asks; kweb doesn't pass it on yet. |
 | Sound and video, the rest | No protected media (EME): nothing that needs Widevine plays. No picture-in-picture, no tab muting or "playing" mark in the tab bar, no media keys. A page's sound goes to the system's default output. Not tried: live streams, 1080p and above, other video sites. |
@@ -1461,8 +1564,24 @@ any build of this workspace, also one without kweb.
   down in the system's HarfBuzz, which had been handed a font made by the other
   (`captions.html` with `kwebt/captions.py`; `nm -D target/debug/kite | grep ' T hb_'`
   is to show nothing).
-- The Flatpak and AppImage builds are not set up for kweb. They build offline, and
-  SpiderMonkey's download is one of the things that needs an answer there.
+- The Flatpak builds offline: `flatpak/update-cargo-sources.py` writes, besides the
+  crates of `Cargo.lock`, `flatpak/kweb-sources.json`: the published Servo crates of
+  `crates.txt` (Cargo.lock has them as path crates), the pdf.js release of `pdfjs.txt`,
+  and SpiderMonkey's prebuilt archive for the `mozjs_sys` of `Cargo.lock` (its checksum
+  is written in the script, as Servo publishes none: a new `mozjs_sys` stops it until
+  one is put there). They land in `kweb-sources/`, which the prepare scripts read
+  (`KITE_SOURCES`) and `MOZJS_ARCHIVE` names; libclang is the LLVM 22 extension's.
+  It builds from the patches, not from `third_party`: run `update-patches.sh` first. The
+  build scripts of mozjs's glue crates run cbindgen, which asks cargo about the crate
+  with the `Cargo.lock` it was published with (newer versions than Kite's, not
+  vendored): the manifest deletes those. Sound and video play with the runtime's
+  GStreamer, 1.26 (kweb-mse keeps to what that has).
+- The AppImage build runs `prepare.sh` when `third_party/servo` or `third_party/pdfjs`
+  is missing (never over one that is there: changes in it not yet in the patches would
+  be lost), and carries GStreamer's plugins (the list is in the script) with what they
+  link; `AppRun` points GStreamer at them alone, with its registry in
+  `~/.cache/kite/gstreamer-registry-<version>.bin`. The workflow installs the
+  development files and plugins (`.github/workflows/appimage.yml`).
 
 ## Measured
 

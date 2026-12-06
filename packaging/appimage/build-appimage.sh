@@ -145,6 +145,13 @@ export PATH=$TOOLS:$PATH
 export APPIMAGE_EXTRACT_AND_RUN=1
 
 # ---- build -----------------------------------------------------------------------
+# kweb's Servo crates, with its patches, and pdf.js (crates/kweb/servo-patches/prepare.sh):
+# made once, as on a fresh checkout. (Not over what is there: changes made in it and not yet
+# written into the patches would be lost.)
+if (( BUILD )) && [[ ! -d $ROOT/third_party/servo || ! -d $ROOT/third_party/pdfjs ]]; then
+    say "Preparing kweb's Servo crates and pdf.js (third_party)"
+    "$ROOT/crates/kweb/servo-patches/prepare.sh"
+fi
 if (( BUILD )); then
     say "Building Kite $VERSION (release)"
     (cd "$ROOT" && "$CARGO" build --release --locked -p kite)
@@ -215,6 +222,24 @@ if [[ -f $QT_PLUGINS/kf6/kio/kio_file.so ]]; then
 fi
 # How KDE's libraries talk to Wayland and X11, the file dialog's among them.
 copy_plugins kf6/kwindowsystem
+# kweb plays sound and video with GStreamer, whose libraries the scan finds but whose
+# plugins are loaded by name at run time: those its player builds pipelines of (playbin,
+# decodebin, appsrc and appsink, conversion, the sinks), the demuxers and decoders of what
+# pages play (WebM, MP4, Ogg; VP8/9, Opus, Vorbis, FLAC; H.264, AAC and AV1 through
+# gst-libav, on the ffmpeg QtWebEngine has here too). Their own libraries are bundled below.
+GST_PLUGINS_FROM=$(pkg-config --variable=pluginsdir gstreamer-1.0 2>/dev/null || echo /usr/lib64/gstreamer-1.0)
+GST_PLUGINS=(coreelements app audioconvert audioresample audiorate audiotestsrc audiobuffersplit
+    playback typefindfunctions videoconvertscale videorate volume rawparse subparse pbtypes
+    opengl ogg opus vorbis flac autodetect pulseaudio matroska isomp4 vpx audioparsers wavparse
+    id3demux interleave deinterlace videoparsersbad proxy libav dav1d)
+mkdir -p "$APPDIR/usr/lib/gstreamer-1.0"
+for p in "${GST_PLUGINS[@]}"; do
+    if [[ -f $GST_PLUGINS_FROM/libgst$p.so ]]; then
+        cp -L "$GST_PLUGINS_FROM/libgst$p.so" "$APPDIR/usr/lib/gstreamer-1.0/"
+    else
+        say "GStreamer plugin $p is not on this system: left out"
+    fi
+done
 # Sharing (ShareDialog.qml, a plugin's, which the scanner doesn't look at): the ways
 # that don't need accounts or other applications' libraries. Running one takes the
 # system's purposeprocess, so without KDE on the system sharing just reports failing.
@@ -246,6 +271,13 @@ cat > "$APPRUN" <<EOF
 #!/bin/sh
 HERE="\$(dirname "\$(readlink -f "\$0")")"
 for d in "\$HERE"/usr/share/icu/*; do [ -d "\$d" ] && export ICU_DATA="\$d"; done
+# (kweb's GStreamer: the plugins carried here only, its registry of them in the user's
+# cache, kept apart by Kite's version, and scanned in-process: the scanner program would
+# need the system's libraries.)
+export GST_PLUGIN_SYSTEM_PATH_1_0="\$HERE/usr/lib/gstreamer-1.0"
+export GST_PLUGIN_PATH_1_0="\$HERE/usr/lib/gstreamer-1.0"
+export GST_REGISTRY_1_0="\${XDG_CACHE_HOME:-\$HOME/.cache}/kite/gstreamer-registry-$VERSION.bin"
+export GST_REGISTRY_FORK=no
 # Older than $GLIBC_VERSION, or not telling? KITE_OWN_GLIBC=1 or 0 decides instead, for testing.
 own=\${KITE_OWN_GLIBC:-}
 if [ -z "\$own" ]; then
@@ -345,7 +377,7 @@ for lib in libsoftokn3.so libfreebl3.so libfreeblpriv3.so libnssdbm3.so libnssck
     [[ -e $libdir/$lib ]] && nss_modules+=(--library "$libdir/$lib")
 done
 deps_only=()
-for d in "$APPDIR"/usr/plugins/kf6/kirigami/platform "$APPDIR"/usr/plugins/kf6/purpose "$APPDIR"/usr/plugins/kf6/kio "$APPDIR"/usr/plugins/kf6/kwindowsystem "$APPDIR"/usr/plugins/platformthemes "$APPDIR"/usr/plugins/styles "$APPDIR"/usr/plugins/wayland-*; do
+for d in "$APPDIR"/usr/plugins/kf6/kirigami/platform "$APPDIR"/usr/plugins/kf6/purpose "$APPDIR"/usr/plugins/kf6/kio "$APPDIR"/usr/plugins/kf6/kwindowsystem "$APPDIR"/usr/plugins/platformthemes "$APPDIR"/usr/plugins/styles "$APPDIR"/usr/plugins/wayland-* "$APPDIR"/usr/lib/gstreamer-1.0; do
     [[ -d $d ]] && deps_only+=(--deploy-deps-only "$d")
 done
 (cd "$WORK" && "$LINUXDEPLOY" --appdir "$APPDIR" \

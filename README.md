@@ -149,9 +149,11 @@ native messaging hosts (KeePassXC's, say), importing from other browsers' profil
 ## Building
 
 Requirements: Rust (rustup), Qt ≥ 6.9 with QtWebEngine (Core + Quick runtime), Kirigami (KF6),
-qqc2-desktop-style. QtWebEngineQuick *development* headers are optional.
+qqc2-desktop-style. QtWebEngineQuick *development* headers are optional. For kweb (Kite's own engine,
+built by default): clang, cmake, Python, gperf and GStreamer's development files.
 
 ```sh
+crates/kweb/servo-patches/prepare.sh      # once: kweb's Servo crates and pdf.js (docs/kweb.md, Building)
 cargo build --release
 ./target/release/kite [URL...]            # --profile NAME, --private, --debug
 cargo test --workspace && node --test crates/kite-core/src/webext/js/*.test.js crates/kite/qml/*.test.js crates/kite/plugins/*/*.test.js

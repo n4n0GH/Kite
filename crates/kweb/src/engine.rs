@@ -143,6 +143,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // script failed without `PublicKeyCredential`. (`PasswordCredential`, Chrome's, stays
     // hidden while kweb names itself Firefox.)
     preferences.dom_credential_management_enabled = true;
+    // WebGL 2 beside WebGL 1 (kweb builds Servo with "webgl"): Firefox has both, and a
+    // missing `WebGL2RenderingContext` is one more name bot checks look for.
+    preferences.dom_webgl2_enabled = true;
     preferences.layout_css_columns_enabled = true;
     preferences.layout_css_container_queries_enabled = true;
     // MathML: its elements are `MathMLElement`s (with `mathcolor`, `displaystyle` and
@@ -157,6 +160,26 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         preferences.user_agent = user_agent.clone();
     }
     script::set_acid3_rules(config.acid3_rules);
+    // Downloads (`downloads.rs`), on their way in the profile's folder for them.
+    if let Some(profile) = &config.profile_dir {
+        crate::downloads::set_folder(profile.join("downloads-on-their-way"));
+    }
+    script::downloads::set_download_sink(Box::new(crate::downloads::sink));
+    // Tooltips: told to the view only when its text changes (the script thread tells
+    // each change of the element under the pointer).
+    script::tooltips::set_tooltip_sink(Box::new(|id, text| {
+        static LAST: std::sync::Mutex<Vec<(servo::WebViewId, Option<String>)>> = std::sync::Mutex::new(Vec::new());
+        let Some(shared) = crate::downloads::view(id) else { return };
+        let mut last = LAST.lock().unwrap();
+        last.retain(|(view, _)| crate::downloads::view(*view).is_some());
+        match last.iter_mut().find(|(view, _)| *view == id) {
+            Some((_, shown)) if *shown == text => return,
+            Some((_, shown)) => *shown = text.clone(),
+            None => last.push((id, text.clone())),
+        }
+        drop(last);
+        shared.push(Event::Tooltip(text));
+    }));
 
     // CSS masks (`mask-image`): Servo's style engine has them behind a switch that Servo
     // itself never sets. kweb's patch to Servo's layout paints them.
@@ -272,6 +295,15 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     stylo_static_prefs::set_pref!("layout.css.starting-style-at-rules.enabled", true);
 
     let mut protocols = servo::protocol_handler::ProtocolRegistry::default();
+    // PDF documents, with pdf.js (`pdf.rs`).
+    if crate::pdf::available() && !config.pdf_viewer_off {
+        let handler: crate::SchemeHandler = std::sync::Arc::new(crate::pdf::answer);
+        if let Err(error) = protocols.register(crate::pdf::SCHEME, OwnScheme(handler)) {
+            log::warn!("kweb: the scheme for PDF documents could not be registered: {error:?}");
+        } else {
+            script::set_pdf_viewer(Some(crate::pdf::viewer_page()));
+        }
+    }
     for (scheme, handler) in &config.schemes {
         if let Err(error) = protocols.register(scheme, OwnScheme(handler.clone())) {
             log::warn!("kweb: the scheme {scheme} could not be registered: {error:?}");
@@ -297,6 +329,8 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             match c {
                 Cmd::Wake => {},
                 Cmd::Shutdown(done) => {
+                    // (Downloads on their way no longer hold their script threads.)
+                    script::downloads::shut_down();
                     // The pages go first, then Servo, and only then what they painted on:
                     // Servo still uses the surfaces while it winds down.
                     let pages: Vec<Page> = core.pages.borrow_mut().drain().map(|(_, page)| page).collect();
@@ -374,6 +408,7 @@ impl Core {
             webview.notify_theme_change(if dark { Theme::Dark } else { Theme::Light });
         }
         webview.set_focused(true);
+        crate::downloads::register_view(webview.id(), &shared);
         self.pages.borrow_mut().insert(id, Page { webview, context, shared, controls });
     }
 }
@@ -756,6 +791,7 @@ impl WebViewDelegate for Delegate {
             .clipboard_delegate(Rc::new(ClipboardBridge(self.core.config.clipboard.clone())))
             .build();
         let id = crate::next_id();
+        crate::downloads::register_view(webview.id(), &shared);
         self.core.pages.borrow_mut().insert(id, Page { webview, context, shared: shared.clone(), controls });
         let user_link = script::take_user_opened_link();
         self.shared.push(Event::Opened {

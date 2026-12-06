@@ -26,7 +26,7 @@ fn main() {
     // and with it what is made for its pages alone: their developer tools (KwebDev….qml).
     let kweb = std::env::var_os("CARGO_FEATURE_KWEB").is_some();
     if !kweb {
-        qml.retain(|f| !f.ends_with("/KwebPage.qml") && !f.contains("/KwebDev"));
+        qml.retain(|f| !f.ends_with("/KwebPage.qml") && !f.ends_with("/KwebDownload.qml") && !f.contains("/KwebDev"));
     }
     qml.sort();
     for f in &qml {

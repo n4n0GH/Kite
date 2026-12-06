@@ -259,7 +259,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaDevices': {
-@@ -935,6 +1085,10 @@
+@@ -931,10 +1081,18 @@
+     'weakReferenceable': True,
+ },
+ 
++'MediaMetadata': {
++    'cx': ['GetArtwork', 'SetArtwork'],
++},
++
+ 'MediaSession': {
      'cx': ['GetMetadata'],
  },
  
@@ -270,7 +278,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -989,7 +1143,40 @@
+@@ -989,7 +1147,40 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -311,7 +319,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,6 +1235,18 @@
+@@ -1048,6 +1239,18 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -330,7 +338,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'PerformancePaintTiming': {
      'cx': ['PaintTime', 'GetPresentationTime'],
  },
-@@ -1071,6 +1270,10 @@
+@@ -1071,6 +1274,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -341,7 +349,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1204,8 +1407,12 @@
+@@ -1204,8 +1411,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -355,7 +363,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1458,6 +1665,7 @@
+@@ -1458,6 +1669,7 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -363,7 +371,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1680,7 @@
+@@ -1472,6 +1684,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -388,7 +396,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/interface.rs b/servo-script-bindings/interface.rs
 --- a/servo-script-bindings/interface.rs
 +++ b/servo-script-bindings/interface.rs
-@@ -195,6 +195,55 @@
+@@ -147,7 +147,11 @@
+ 
+     let mut options = RealmOptions::default();
+     options.creationOptions_.traceGlobal_ = Some(trace);
+-    options.creationOptions_.sharedMemoryAndAtomics_ = false;
++    // (kweb) As Firefox has it: `Atomics` is there for every page and the
++    // `SharedArrayBuffer` constructor only for cross-origin isolated ones (which kweb
++    // does not have yet). A global without `Atomics` was a tell for bot checks.
++    options.creationOptions_.sharedMemoryAndAtomics_ = true;
++    options.creationOptions_.defineSharedArrayBufferConstructor_ = false;
+     if use_system_compartment {
+         options.creationOptions_.compSpec_ = CompartmentSpecifier::NewCompartmentAndZone;
+         options.creationOptions_.__bindgen_anon_1.comp_ = std::ptr::null_mut();
+@@ -195,6 +199,59 @@
      unsafe { JS_FireOnNewGlobalObject(cx, rval.handle()) };
  }
  
@@ -406,7 +427,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    mut rval: MutableHandleObject,
 +) {
 +    let mut options = RealmOptions::default();
-+    options.creationOptions_.sharedMemoryAndAtomics_ = false;
++    // (kweb) As Firefox has it: `Atomics` is there for every page and the
++    // `SharedArrayBuffer` constructor only for cross-origin isolated ones (which kweb
++    // does not have yet). A global without `Atomics` was a tell for bot checks.
++    options.creationOptions_.sharedMemoryAndAtomics_ = true;
++    options.creationOptions_.defineSharedArrayBufferConstructor_ = false;
 +    select_compartment(cx, &mut options);
 +    let principals =
 +        unsafe { js::jsapi::GetRealmPrincipals(js::jsapi::GetObjectRealmOrNull(window.get())) };
@@ -458,6 +483,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub trait ServoInternalsHelpers {
      fn is_servo_internal(cx: &mut JSContext, global: HandleObject) -> bool;
  }
+@@ -153,6 +157,10 @@
+         proto: HandleObject,
+         object: MutableHandleObject,
+     );
++    /// (kweb) For names Firefox does not have: false while kweb says it is Firefox.
++    fn not_under_firefox_identity(cx: &mut JSContext, global: HandleObject) -> bool;
++    /// (kweb) Servo's `webdriver*` window functions: never shown to pages.
++    fn webdriver_functions_exposed(cx: &mut JSContext, global: HandleObject) -> bool;
+ }
+ 
+ pub trait HasOrigin {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/root.rs b/servo-script-bindings/root.rs
 --- a/servo-script-bindings/root.rs
 +++ b/servo-script-bindings/root.rs
@@ -628,6 +664,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +enum AnimationPlayState { "idle", "running", "paused", "finished" };
 +enum AnimationReplaceState { "active", "removed", "persisted" };
 +
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AudioTrackList.webidl b/servo-script-bindings/webidls/AudioTrackList.webidl
+--- a/servo-script-bindings/webidls/AudioTrackList.webidl
++++ b/servo-script-bindings/webidls/AudioTrackList.webidl
+@@ -4,7 +4,7 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#audiotracklist
+ 
+-[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
+ interface AudioTrackList : EventTarget {
+   readonly attribute unsigned long length;
+   getter AudioTrack (unsigned long index);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AudioTrack.webidl b/servo-script-bindings/webidls/AudioTrack.webidl
+--- a/servo-script-bindings/webidls/AudioTrack.webidl
++++ b/servo-script-bindings/webidls/AudioTrack.webidl
+@@ -4,7 +4,7 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#audiotrack
+ 
+-[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
+ interface AudioTrack {
+   readonly attribute DOMString id;
+   readonly attribute DOMString kind;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CaretPosition.webidl b/servo-script-bindings/webidls/CaretPosition.webidl
 --- a/servo-script-bindings/webidls/CaretPosition.webidl
 +++ b/servo-script-bindings/webidls/CaretPosition.webidl
@@ -749,6 +809,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  readonly attribute /* [LegacyNullToEmptyString] */ CSSOMString sizeAdjust;
 +  readonly attribute /* [LegacyNullToEmptyString] */ CSSOMString size-adjust;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSFontFeatureValuesRule.webidl b/servo-script-bindings/webidls/CSSFontFeatureValuesRule.webidl
+--- a/servo-script-bindings/webidls/CSSFontFeatureValuesRule.webidl
++++ b/servo-script-bindings/webidls/CSSFontFeatureValuesRule.webidl
+@@ -20,7 +20,7 @@
+   // readonly attribute CSSFontFeatureValuesMap historicalForms;
+ };
+ 
+-[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
+ interface CSSFontFeatureValuesMap {
+   maplike<CSSOMString, sequence<unsigned long>>;
+   // undefined set(CSSOMString featureValueName,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSFontPaletteValuesRule.webidl b/servo-script-bindings/webidls/CSSFontPaletteValuesRule.webidl
 --- a/servo-script-bindings/webidls/CSSFontPaletteValuesRule.webidl
 +++ b/servo-script-bindings/webidls/CSSFontPaletteValuesRule.webidl
@@ -774,7 +846,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
 +// (kweb) https://drafts.csswg.org/css-mixins-1/#cssfunctiondeclarations
-+[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
 +interface CSSFunctionDeclarations : CSSRule {
 +  [SameObject, PutForwards=cssText] readonly attribute CSSFunctionDescriptors style;
 +};
@@ -789,7 +861,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// (kweb) https://drafts.csswg.org/css-mixins-1/#cssfunctiondescriptors
 +// The local variables of a function are custom properties of this style declaration;
 +// the result is beside them.
-+[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
 +interface CSSFunctionDescriptors : CSSStyleDeclaration {
 +  attribute [LegacyNullToEmptyString] CSSOMString result;
 +};
@@ -802,7 +874,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
 +// (kweb) https://drafts.csswg.org/css-mixins-1/#cssom
-+[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
 +interface CSSFunctionRule : CSSGroupingRule {
 +  readonly attribute CSSOMString name;
 +  sequence<FunctionParameter> getParameters();
@@ -893,7 +965,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +// https://drafts.csswg.org/cssom/#the-cssmarginrule-interface
 +// (kweb)
-+[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
 +interface CSSMarginRule : CSSRule {
 +  readonly attribute CSSOMString name;
 +  [SameObject, PutForwards=cssText] readonly attribute CSSStyleDeclaration style;
@@ -1584,11 +1656,212 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
             attribute EventHandler onscroll;
             attribute EventHandler onscrollend;
 +           // (kweb) https://drafts.csswg.org/css-scroll-snap-2/#snap-events
-+           attribute EventHandler onscrollsnapchange;
-+           attribute EventHandler onscrollsnapchanging;
++           [Func="Window::not_under_firefox_identity"] attribute EventHandler onscrollsnapchange;
++           [Func="Window::not_under_firefox_identity"] attribute EventHandler onscrollsnapchanging;
             attribute EventHandler onsecuritypolicyviolation;
             attribute EventHandler onseeked;
             attribute EventHandler onseeking;
+@@ -140,9 +143,9 @@
+            attribute EventHandler onoffline;
+            attribute EventHandler ononline;
+            attribute EventHandler onpagehide;
+-           attribute EventHandler onpagereveal;
++           [Func="Window::not_under_firefox_identity"] attribute EventHandler onpagereveal;
+            attribute EventHandler onpageshow;
+-           attribute EventHandler onpageswap;
++           [Func="Window::not_under_firefox_identity"] attribute EventHandler onpageswap;
+            attribute EventHandler onpopstate;
+            attribute EventHandler onrejectionhandled;
+            attribute EventHandler onstorage;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTClipControl.webidl b/servo-script-bindings/webidls/EXTClipControl.webidl
+--- a/servo-script-bindings/webidls/EXTClipControl.webidl
++++ b/servo-script-bindings/webidls/EXTClipControl.webidl
+@@ -0,0 +1,17 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++// (kweb) https://registry.khronos.org/webgl/extensions/EXT_clip_control/
++[LegacyNoInterfaceObject, Exposed=Window]
++interface EXTClipControl {
++  const GLenum LOWER_LEFT_EXT = 0x8CA1;
++  const GLenum UPPER_LEFT_EXT = 0x8CA2;
++  const GLenum NEGATIVE_ONE_TO_ONE_EXT = 0x935E;
++  const GLenum ZERO_TO_ONE_EXT = 0x935F;
++  const GLenum CLIP_ORIGIN_EXT = 0x935C;
++  const GLenum CLIP_DEPTH_MODE_EXT = 0x935D;
++  undefined clipControlEXT(GLenum origin, GLenum depth);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTColorBufferFloat.webidl b/servo-script-bindings/webidls/EXTColorBufferFloat.webidl
+--- a/servo-script-bindings/webidls/EXTColorBufferFloat.webidl
++++ b/servo-script-bindings/webidls/EXTColorBufferFloat.webidl
+@@ -0,0 +1,10 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++// (kweb) https://registry.khronos.org/webgl/extensions/EXT_color_buffer_float/
++[LegacyNoInterfaceObject, Exposed=Window]
++interface EXTColorBufferFloat {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTDepthClamp.webidl b/servo-script-bindings/webidls/EXTDepthClamp.webidl
+--- a/servo-script-bindings/webidls/EXTDepthClamp.webidl
++++ b/servo-script-bindings/webidls/EXTDepthClamp.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++// (kweb) https://registry.khronos.org/webgl/extensions/EXT_depth_clamp/
++[LegacyNoInterfaceObject, Exposed=Window]
++interface EXTDepthClamp {
++  const GLenum DEPTH_CLAMP_EXT = 0x864F;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTFloatBlend.webidl b/servo-script-bindings/webidls/EXTFloatBlend.webidl
+--- a/servo-script-bindings/webidls/EXTFloatBlend.webidl
++++ b/servo-script-bindings/webidls/EXTFloatBlend.webidl
+@@ -0,0 +1,10 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++// (kweb) https://registry.khronos.org/webgl/extensions/EXT_float_blend/
++[LegacyNoInterfaceObject, Exposed=Window]
++interface EXTFloatBlend {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTPolygonOffsetClamp.webidl b/servo-script-bindings/webidls/EXTPolygonOffsetClamp.webidl
+--- a/servo-script-bindings/webidls/EXTPolygonOffsetClamp.webidl
++++ b/servo-script-bindings/webidls/EXTPolygonOffsetClamp.webidl
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++// (kweb) https://registry.khronos.org/webgl/extensions/EXT_polygon_offset_clamp/
++[LegacyNoInterfaceObject, Exposed=Window]
++interface EXTPolygonOffsetClamp {
++  const GLenum POLYGON_OFFSET_CLAMP_EXT = 0x8E1B;
++  undefined polygonOffsetClampEXT(GLfloat factor, GLfloat units, GLfloat clamp);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTsRGB.webidl b/servo-script-bindings/webidls/EXTsRGB.webidl
+--- a/servo-script-bindings/webidls/EXTsRGB.webidl
++++ b/servo-script-bindings/webidls/EXTsRGB.webidl
+@@ -0,0 +1,14 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++// (kweb) https://registry.khronos.org/webgl/extensions/EXT_sRGB/
++[LegacyNoInterfaceObject, Exposed=Window]
++interface EXTsRGB {
++  const GLenum SRGB_EXT = 0x8C40;
++  const GLenum SRGB_ALPHA_EXT = 0x8C42;
++  const GLenum SRGB8_ALPHA8_EXT = 0x8C43;
++  const GLenum FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING_EXT = 0x8210;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTTextureCompressionBPTC.webidl b/servo-script-bindings/webidls/EXTTextureCompressionBPTC.webidl
+--- a/servo-script-bindings/webidls/EXTTextureCompressionBPTC.webidl
++++ b/servo-script-bindings/webidls/EXTTextureCompressionBPTC.webidl
+@@ -0,0 +1,17 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++/*
++ * (kweb) https://registry.khronos.org/webgl/extensions/EXT_texture_compression_bptc/
++ */
++
++[LegacyNoInterfaceObject, Exposed=Window]
++interface EXTTextureCompressionBPTC {
++    const GLenum COMPRESSED_RGBA_BPTC_UNORM_EXT = 0x8e8c;
++    const GLenum COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT = 0x8e8d;
++    const GLenum COMPRESSED_RGB_BPTC_SIGNED_FLOAT_EXT = 0x8e8e;
++    const GLenum COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_EXT = 0x8e8f;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTTextureCompressionRGTC.webidl b/servo-script-bindings/webidls/EXTTextureCompressionRGTC.webidl
+--- a/servo-script-bindings/webidls/EXTTextureCompressionRGTC.webidl
++++ b/servo-script-bindings/webidls/EXTTextureCompressionRGTC.webidl
+@@ -0,0 +1,17 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++/*
++ * (kweb) https://registry.khronos.org/webgl/extensions/EXT_texture_compression_rgtc/
++ */
++
++[LegacyNoInterfaceObject, Exposed=Window]
++interface EXTTextureCompressionRGTC {
++    const GLenum COMPRESSED_RED_RGTC1_EXT = 0x8dbb;
++    const GLenum COMPRESSED_SIGNED_RED_RGTC1_EXT = 0x8dbc;
++    const GLenum COMPRESSED_RED_GREEN_RGTC2_EXT = 0x8dbd;
++    const GLenum COMPRESSED_SIGNED_RED_GREEN_RGTC2_EXT = 0x8dbe;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTTextureMirrorClampToEdge.webidl b/servo-script-bindings/webidls/EXTTextureMirrorClampToEdge.webidl
+--- a/servo-script-bindings/webidls/EXTTextureMirrorClampToEdge.webidl
++++ b/servo-script-bindings/webidls/EXTTextureMirrorClampToEdge.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++// (kweb) https://registry.khronos.org/webgl/extensions/EXT_texture_mirror_clamp_to_edge/
++[LegacyNoInterfaceObject, Exposed=Window]
++interface EXTTextureMirrorClampToEdge {
++  const GLenum MIRROR_CLAMP_TO_EDGE_EXT = 0x8743;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTTextureNorm16.webidl b/servo-script-bindings/webidls/EXTTextureNorm16.webidl
+--- a/servo-script-bindings/webidls/EXTTextureNorm16.webidl
++++ b/servo-script-bindings/webidls/EXTTextureNorm16.webidl
+@@ -0,0 +1,18 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++// (kweb) https://registry.khronos.org/webgl/extensions/EXT_texture_norm16/
++[LegacyNoInterfaceObject, Exposed=Window]
++interface EXTTextureNorm16 {
++  const GLenum R16_EXT = 0x822A;
++  const GLenum RG16_EXT = 0x822C;
++  const GLenum RGB16_EXT = 0x8054;
++  const GLenum RGBA16_EXT = 0x805B;
++  const GLenum R16_SNORM_EXT = 0x8F98;
++  const GLenum RG16_SNORM_EXT = 0x8F99;
++  const GLenum RGB16_SNORM_EXT = 0x8F9A;
++  const GLenum RGBA16_SNORM_EXT = 0x8F9B;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FetchLaterResult.webidl b/servo-script-bindings/webidls/FetchLaterResult.webidl
+--- a/servo-script-bindings/webidls/FetchLaterResult.webidl
++++ b/servo-script-bindings/webidls/FetchLaterResult.webidl
+@@ -3,7 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://fetch.spec.whatwg.org/#fetch-method
+-[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
+ interface FetchLaterResult {
+   readonly attribute boolean activated;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FontFaceSet.webidl b/servo-script-bindings/webidls/FontFaceSet.webidl
 --- a/servo-script-bindings/webidls/FontFaceSet.webidl
 +++ b/servo-script-bindings/webidls/FontFaceSet.webidl
@@ -1712,10 +1985,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  getter (HTMLCollection or Element)? namedItem(DOMString name);
 +  (HTMLCollection or Element)? item(optional DOMString nameOrIndex);
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLAnchorElement.webidl b/servo-script-bindings/webidls/HTMLAnchorElement.webidl
+--- a/servo-script-bindings/webidls/HTMLAnchorElement.webidl
++++ b/servo-script-bindings/webidls/HTMLAnchorElement.webidl
+@@ -17,8 +17,8 @@
+ 
+   [CEReactions]
+   attribute DOMString target;
+-  // [CEReactions]
+-  //       attribute DOMString download;
++  // (kweb) A link with it is saved (pdf.js asks for it before setting it).
++  [CEReactions] attribute DOMString download;
+   // [CEReactions]
+   //       attribute USVString ping;
+   [CEReactions]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLAreaElement.webidl b/servo-script-bindings/webidls/HTMLAreaElement.webidl
 --- a/servo-script-bindings/webidls/HTMLAreaElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLAreaElement.webidl
-@@ -6,13 +6,12 @@
+@@ -6,17 +6,16 @@
  [Exposed=Window]
  interface HTMLAreaElement : HTMLElement {
    [HTMLConstructor] constructor();
@@ -1734,7 +2021,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [CEReactions] attribute DOMString shape;
    [CEReactions]
               attribute DOMString target;
+-  // [CEReactions]
+-  //         attribute DOMString download;
++  // (kweb) As on <a>.
++  [CEReactions] attribute DOMString download;
    // [CEReactions]
+   //         attribute USVString ping;
+   [CEReactions]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLBodyElement.webidl b/servo-script-bindings/webidls/HTMLBodyElement.webidl
 --- a/servo-script-bindings/webidls/HTMLBodyElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLBodyElement.webidl
@@ -2302,6 +2595,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  MathMLElement includes HTMLOrSVGOrMathMLElement;
 +// (kweb) <https://w3c.github.io/mathml-core/#dom-and-javascript>: `element.style`.
 +MathMLElement includes ElementCSSInlineStyle;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaMetadata.webidl b/servo-script-bindings/webidls/MediaMetadata.webidl
+--- a/servo-script-bindings/webidls/MediaMetadata.webidl
++++ b/servo-script-bindings/webidls/MediaMetadata.webidl
+@@ -18,8 +18,9 @@
+   attribute DOMString title;
+   attribute DOMString artist;
+   attribute DOMString album;
+-  // TODO: https://github.com/servo/servo/issues/10072
+-  // attribute FrozenArray<MediaImage> artwork;
++  // (kweb) https://w3c.github.io/mediasession/#dom-mediametadata-artwork (Servo's TODO
++  // servo/servo#10072): Firefox has it, and the embedder's media controls show it.
++  [Throws] attribute /* FrozenArray<MediaImage> */ any artwork;
+ };
+ 
+ dictionary MediaMetadataInit {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaSource.webidl b/servo-script-bindings/webidls/MediaSource.webidl
 --- a/servo-script-bindings/webidls/MediaSource.webidl
 +++ b/servo-script-bindings/webidls/MediaSource.webidl
@@ -2518,7 +2826,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Navigator.webidl b/servo-script-bindings/webidls/Navigator.webidl
 --- a/servo-script-bindings/webidls/Navigator.webidl
 +++ b/servo-script-bindings/webidls/Navigator.webidl
-@@ -14,6 +14,21 @@
+@@ -14,6 +14,27 @@
  Navigator includes NavigatorPlugins;
  Navigator includes NavigatorCookies;
  Navigator includes NavigatorConcurrentHardware;
@@ -2528,6 +2836,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +partial interface Navigator {
 +  readonly attribute DOMString oscpu;
 +  readonly attribute DOMString buildID;
++  // (kweb) Do Not Track and Global Privacy Control
++  // (https://w3c.github.io/gpc/#the-globalprivacycontrol-property), as the embedder sets
++  // them (`set_privacy_signals`). Built in, as Firefox's are: an embedder's script that
++  // defines them is told from a browser's own by bot checks.
++  readonly attribute DOMString doNotTrack;
++  readonly attribute boolean globalPrivacyControl;
 +};
 +
 +// https://w3c.github.io/webdriver/#interface
@@ -2540,6 +2854,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  // https://html.spec.whatwg.org/multipage/#navigatorid
  [Exposed=(Window,Worker)]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OESDrawBuffersIndexed.webidl b/servo-script-bindings/webidls/OESDrawBuffersIndexed.webidl
+--- a/servo-script-bindings/webidls/OESDrawBuffersIndexed.webidl
++++ b/servo-script-bindings/webidls/OESDrawBuffersIndexed.webidl
+@@ -0,0 +1,17 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++// (kweb) https://registry.khronos.org/webgl/extensions/OES_draw_buffers_indexed/
++[LegacyNoInterfaceObject, Exposed=Window]
++interface OESDrawBuffersIndexed {
++  undefined enableiOES(GLenum target, GLuint index);
++  undefined disableiOES(GLenum target, GLuint index);
++  undefined blendEquationiOES(GLuint buf, GLenum mode);
++  undefined blendEquationSeparateiOES(GLuint buf, GLenum modeRGB, GLenum modeAlpha);
++  undefined blendFunciOES(GLuint buf, GLenum src, GLenum dst);
++  undefined blendFuncSeparateiOES(GLuint buf, GLenum srcRGB, GLenum dstRGB, GLenum srcAlpha, GLenum dstAlpha);
++  undefined colorMaskiOES(GLuint buf, GLboolean r, GLboolean g, GLboolean b, GLboolean a);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OESFboRenderMipmap.webidl b/servo-script-bindings/webidls/OESFboRenderMipmap.webidl
+--- a/servo-script-bindings/webidls/OESFboRenderMipmap.webidl
++++ b/servo-script-bindings/webidls/OESFboRenderMipmap.webidl
+@@ -0,0 +1,10 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++// (kweb) https://registry.khronos.org/webgl/extensions/OES_fbo_render_mipmap/
++[LegacyNoInterfaceObject, Exposed=Window]
++interface OESFboRenderMipmap {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Origin.webidl b/servo-script-bindings/webidls/Origin.webidl
+--- a/servo-script-bindings/webidls/Origin.webidl
++++ b/servo-script-bindings/webidls/Origin.webidl
+@@ -3,7 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://html.spec.whatwg.org/multipage/#the-origin-interface
+-[Exposed=*]
++[Exposed=*, Func="Window::not_under_firefox_identity"]
+ interface Origin {
+   constructor();
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PageRevealEvent.webidl b/servo-script-bindings/webidls/PageRevealEvent.webidl
 --- a/servo-script-bindings/webidls/PageRevealEvent.webidl
 +++ b/servo-script-bindings/webidls/PageRevealEvent.webidl
@@ -2550,7 +2911,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +// https://html.spec.whatwg.org/multipage/#the-pagerevealevent-interface
 +// (kweb)
-+[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
 +interface PageRevealEvent : Event {
 +  [Throws] constructor(DOMString type, optional PageRevealEventInit eventInitDict = {});
 +  readonly attribute /* ViewTransition? */ any viewTransition;
@@ -2609,7 +2970,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 + */
 +
 +// (kweb) Long Animation Frames, without the scripts' attribution (`scripts` is empty).
-+[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
 +interface PerformanceLongAnimationFrameTiming : PerformanceEntry {
 +    readonly attribute DOMHighResTimeStamp renderStart;
 +    readonly attribute DOMHighResTimeStamp styleAndLayoutStart;
@@ -2632,7 +2993,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 + */
 +
 +// (kweb) Long Tasks.
-+[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
 +interface PerformanceLongTaskTiming : PerformanceEntry {
 +    // codegen doesn't know FrozenArray
 +    /*[SameObject]*/ readonly attribute /*FrozenArray<TaskAttributionTiming>*/ any attribution;
@@ -2671,6 +3032,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  static Promise<boolean> isUserVerifyingPlatformAuthenticatorAvailable();
 +  static Promise<record<DOMString, boolean>> getClientCapabilities();
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/QuotaExceededError.webidl b/servo-script-bindings/webidls/QuotaExceededError.webidl
+--- a/servo-script-bindings/webidls/QuotaExceededError.webidl
++++ b/servo-script-bindings/webidls/QuotaExceededError.webidl
+@@ -6,7 +6,8 @@
+ 
+ [
+   Exposed=(Window,Worker,Worklet,DissimilarOriginWindow),
+-  Serializable
++  Serializable,
++  Func="Window::not_under_firefox_identity"
+ ]
+ interface QuotaExceededError : DOMException {
+   [Throws] constructor(optional DOMString message = "", optional QuotaExceededErrorOptions options = {});
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ScrollTimeline.webidl b/servo-script-bindings/webidls/ScrollTimeline.webidl
 --- a/servo-script-bindings/webidls/ScrollTimeline.webidl
 +++ b/servo-script-bindings/webidls/ScrollTimeline.webidl
@@ -2708,7 +3082,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
 +// (kweb) https://drafts.csswg.org/css-scroll-snap-2/#snapevent-interface
-+[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
 +interface SnapEvent : Event {
 +  constructor(DOMString type, optional SnapEventInit eventInitDict = {});
 +  readonly attribute Node? snapTargetBlock;
@@ -3003,7 +3377,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 + */
 +
 +// (kweb) Long Tasks.
-+[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
 +interface TaskAttributionTiming : PerformanceEntry {
 +    readonly attribute DOMString containerType;
 +    readonly attribute DOMString containerSrc;
@@ -3011,6 +3385,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    readonly attribute DOMString containerName;
 +    [Default] object toJSON();
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/TouchEvent.webidl b/servo-script-bindings/webidls/TouchEvent.webidl
+--- a/servo-script-bindings/webidls/TouchEvent.webidl
++++ b/servo-script-bindings/webidls/TouchEvent.webidl
+@@ -3,7 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // http://w3c.github.io/touch-events/#idl-def-TouchEvent
+-[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
+ interface TouchEvent : UIEvent {
+     readonly    attribute TouchList touches;
+     readonly    attribute TouchList targetTouches;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/TouchList.webidl b/servo-script-bindings/webidls/TouchList.webidl
+--- a/servo-script-bindings/webidls/TouchList.webidl
++++ b/servo-script-bindings/webidls/TouchList.webidl
+@@ -3,7 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // http://w3c.github.io/touch-events/#idl-def-TouchList
+-[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
+ interface TouchList {
+     readonly    attribute unsigned long length;
+     getter Touch? item (unsigned long index);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Touch.webidl b/servo-script-bindings/webidls/Touch.webidl
+--- a/servo-script-bindings/webidls/Touch.webidl
++++ b/servo-script-bindings/webidls/Touch.webidl
+@@ -3,7 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // http://w3c.github.io/touch-events/#idl-def-Touch
+-[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
+ interface Touch {
+     constructor(TouchInit touchInitDict);
+     readonly    attribute long        identifier;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/URL.webidl b/servo-script-bindings/webidls/URL.webidl
 --- a/servo-script-bindings/webidls/URL.webidl
 +++ b/servo-script-bindings/webidls/URL.webidl
@@ -3024,6 +3434,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    static undefined revokeObjectURL(DOMString url);
  
    USVString toJSON();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/VideoTrackList.webidl b/servo-script-bindings/webidls/VideoTrackList.webidl
+--- a/servo-script-bindings/webidls/VideoTrackList.webidl
++++ b/servo-script-bindings/webidls/VideoTrackList.webidl
+@@ -4,7 +4,7 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#videotracklist
+ 
+-[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
+ interface VideoTrackList : EventTarget {
+   readonly attribute unsigned long length;
+   getter VideoTrack (unsigned long index);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/VideoTrack.webidl b/servo-script-bindings/webidls/VideoTrack.webidl
+--- a/servo-script-bindings/webidls/VideoTrack.webidl
++++ b/servo-script-bindings/webidls/VideoTrack.webidl
+@@ -4,7 +4,7 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#videotrack
+ 
+-[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
+ interface VideoTrack {
+   readonly attribute DOMString id;
+   readonly attribute DOMString kind;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Viewport.webidl b/servo-script-bindings/webidls/Viewport.webidl
 --- a/servo-script-bindings/webidls/Viewport.webidl
 +++ b/servo-script-bindings/webidls/Viewport.webidl
@@ -3034,7 +3468,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +// https://drafts.csswg.org/css-viewport-1/#the-viewport-interface
 +// (kweb)
-+[Exposed=Window]
++[Exposed=Window, Func="Window::not_under_firefox_identity"]
 +interface Viewport {
 +  readonly attribute /* FrozenArray<DOMRect>? */ any segments;
 +};
@@ -3102,6 +3536,228 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  );
 +  readonly attribute ViewTransition? activeViewTransition;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/VisibilityStateEntry.webidl b/servo-script-bindings/webidls/VisibilityStateEntry.webidl
+--- a/servo-script-bindings/webidls/VisibilityStateEntry.webidl
++++ b/servo-script-bindings/webidls/VisibilityStateEntry.webidl
+@@ -4,7 +4,7 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#visibilitystateentry
+ 
+-[Exposed=(Window)]
++[Exposed=(Window), Func="Window::not_under_firefox_identity"]
+ interface VisibilityStateEntry : PerformanceEntry {
+   readonly attribute DOMString name;                 // shadows inherited name
+   readonly attribute DOMString entryType;            // shadows inherited entryType
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WEBGLCompressedTextureASTC.webidl b/servo-script-bindings/webidls/WEBGLCompressedTextureASTC.webidl
+--- a/servo-script-bindings/webidls/WEBGLCompressedTextureASTC.webidl
++++ b/servo-script-bindings/webidls/WEBGLCompressedTextureASTC.webidl
+@@ -0,0 +1,44 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++/*
++ * (kweb) https://registry.khronos.org/webgl/extensions/WEBGL_compressed_texture_astc/
++ */
++
++[LegacyNoInterfaceObject, Exposed=Window]
++interface WEBGLCompressedTextureASTC {
++    const GLenum COMPRESSED_RGBA_ASTC_4x4_KHR = 0x93b0;
++    const GLenum COMPRESSED_RGBA_ASTC_5x4_KHR = 0x93b1;
++    const GLenum COMPRESSED_RGBA_ASTC_5x5_KHR = 0x93b2;
++    const GLenum COMPRESSED_RGBA_ASTC_6x5_KHR = 0x93b3;
++    const GLenum COMPRESSED_RGBA_ASTC_6x6_KHR = 0x93b4;
++    const GLenum COMPRESSED_RGBA_ASTC_8x5_KHR = 0x93b5;
++    const GLenum COMPRESSED_RGBA_ASTC_8x6_KHR = 0x93b6;
++    const GLenum COMPRESSED_RGBA_ASTC_8x8_KHR = 0x93b7;
++    const GLenum COMPRESSED_RGBA_ASTC_10x5_KHR = 0x93b8;
++    const GLenum COMPRESSED_RGBA_ASTC_10x6_KHR = 0x93b9;
++    const GLenum COMPRESSED_RGBA_ASTC_10x8_KHR = 0x93ba;
++    const GLenum COMPRESSED_RGBA_ASTC_10x10_KHR = 0x93bb;
++    const GLenum COMPRESSED_RGBA_ASTC_12x10_KHR = 0x93bc;
++    const GLenum COMPRESSED_RGBA_ASTC_12x12_KHR = 0x93bd;
++    const GLenum COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR = 0x93d0;
++    const GLenum COMPRESSED_SRGB8_ALPHA8_ASTC_5x4_KHR = 0x93d1;
++    const GLenum COMPRESSED_SRGB8_ALPHA8_ASTC_5x5_KHR = 0x93d2;
++    const GLenum COMPRESSED_SRGB8_ALPHA8_ASTC_6x5_KHR = 0x93d3;
++    const GLenum COMPRESSED_SRGB8_ALPHA8_ASTC_6x6_KHR = 0x93d4;
++    const GLenum COMPRESSED_SRGB8_ALPHA8_ASTC_8x5_KHR = 0x93d5;
++    const GLenum COMPRESSED_SRGB8_ALPHA8_ASTC_8x6_KHR = 0x93d6;
++    const GLenum COMPRESSED_SRGB8_ALPHA8_ASTC_8x8_KHR = 0x93d7;
++    const GLenum COMPRESSED_SRGB8_ALPHA8_ASTC_10x5_KHR = 0x93d8;
++    const GLenum COMPRESSED_SRGB8_ALPHA8_ASTC_10x6_KHR = 0x93d9;
++    const GLenum COMPRESSED_SRGB8_ALPHA8_ASTC_10x8_KHR = 0x93da;
++    const GLenum COMPRESSED_SRGB8_ALPHA8_ASTC_10x10_KHR = 0x93db;
++    const GLenum COMPRESSED_SRGB8_ALPHA8_ASTC_12x10_KHR = 0x93dc;
++    const GLenum COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR = 0x93dd;
++
++    // https://registry.khronos.org/webgl/extensions/WEBGL_compressed_texture_astc/
++    sequence<DOMString> getSupportedProfiles();
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WEBGLCompressedTextureETC.webidl b/servo-script-bindings/webidls/WEBGLCompressedTextureETC.webidl
+--- a/servo-script-bindings/webidls/WEBGLCompressedTextureETC.webidl
++++ b/servo-script-bindings/webidls/WEBGLCompressedTextureETC.webidl
+@@ -0,0 +1,23 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++/*
++ * (kweb) https://registry.khronos.org/webgl/extensions/WEBGL_compressed_texture_etc/
++ */
++
++[LegacyNoInterfaceObject, Exposed=Window]
++interface WEBGLCompressedTextureETC {
++    const GLenum COMPRESSED_R11_EAC = 0x9270;
++    const GLenum COMPRESSED_SIGNED_R11_EAC = 0x9271;
++    const GLenum COMPRESSED_RG11_EAC = 0x9272;
++    const GLenum COMPRESSED_SIGNED_RG11_EAC = 0x9273;
++    const GLenum COMPRESSED_RGB8_ETC2 = 0x9274;
++    const GLenum COMPRESSED_SRGB8_ETC2 = 0x9275;
++    const GLenum COMPRESSED_RGB8_PUNCHTHROUGH_ALPHA1_ETC2 = 0x9276;
++    const GLenum COMPRESSED_SRGB8_PUNCHTHROUGH_ALPHA1_ETC2 = 0x9277;
++    const GLenum COMPRESSED_RGBA8_ETC2_EAC = 0x9278;
++    const GLenum COMPRESSED_SRGB8_ALPHA8_ETC2_EAC = 0x9279;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WEBGLCompressedTextureS3TCsRGB.webidl b/servo-script-bindings/webidls/WEBGLCompressedTextureS3TCsRGB.webidl
+--- a/servo-script-bindings/webidls/WEBGLCompressedTextureS3TCsRGB.webidl
++++ b/servo-script-bindings/webidls/WEBGLCompressedTextureS3TCsRGB.webidl
+@@ -0,0 +1,17 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++/*
++ * (kweb) https://registry.khronos.org/webgl/extensions/WEBGL_compressed_texture_s3tc_srgb/
++ */
++
++[LegacyNoInterfaceObject, Exposed=Window]
++interface WEBGLCompressedTextureS3TCsRGB {
++    const GLenum COMPRESSED_SRGB_S3TC_DXT1_EXT = 0x8c4c;
++    const GLenum COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT = 0x8c4d;
++    const GLenum COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT = 0x8c4e;
++    const GLenum COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT = 0x8c4f;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WEBGLDebugShaders.webidl b/servo-script-bindings/webidls/WEBGLDebugShaders.webidl
+--- a/servo-script-bindings/webidls/WEBGLDebugShaders.webidl
++++ b/servo-script-bindings/webidls/WEBGLDebugShaders.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++// (kweb) https://registry.khronos.org/webgl/extensions/WEBGL_debug_shaders/
++[LegacyNoInterfaceObject, Exposed=Window]
++interface WEBGLDebugShaders {
++  DOMString getTranslatedShaderSource(WebGLShader shader);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WEBGLDepthTexture.webidl b/servo-script-bindings/webidls/WEBGLDepthTexture.webidl
+--- a/servo-script-bindings/webidls/WEBGLDepthTexture.webidl
++++ b/servo-script-bindings/webidls/WEBGLDepthTexture.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++// (kweb) https://registry.khronos.org/webgl/extensions/WEBGL_depth_texture/
++[LegacyNoInterfaceObject, Exposed=Window]
++interface WEBGLDepthTexture {
++  const GLenum UNSIGNED_INT_24_8_WEBGL = 0x84FA;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WEBGLDrawBuffers.webidl b/servo-script-bindings/webidls/WEBGLDrawBuffers.webidl
+--- a/servo-script-bindings/webidls/WEBGLDrawBuffers.webidl
++++ b/servo-script-bindings/webidls/WEBGLDrawBuffers.webidl
+@@ -0,0 +1,45 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++// (kweb) https://registry.khronos.org/webgl/extensions/WEBGL_draw_buffers/
++[LegacyNoInterfaceObject, Exposed=Window]
++interface WEBGLDrawBuffers {
++  const GLenum COLOR_ATTACHMENT0_WEBGL = 0x8ce0;
++  const GLenum COLOR_ATTACHMENT1_WEBGL = 0x8ce1;
++  const GLenum COLOR_ATTACHMENT2_WEBGL = 0x8ce2;
++  const GLenum COLOR_ATTACHMENT3_WEBGL = 0x8ce3;
++  const GLenum COLOR_ATTACHMENT4_WEBGL = 0x8ce4;
++  const GLenum COLOR_ATTACHMENT5_WEBGL = 0x8ce5;
++  const GLenum COLOR_ATTACHMENT6_WEBGL = 0x8ce6;
++  const GLenum COLOR_ATTACHMENT7_WEBGL = 0x8ce7;
++  const GLenum COLOR_ATTACHMENT8_WEBGL = 0x8ce8;
++  const GLenum COLOR_ATTACHMENT9_WEBGL = 0x8ce9;
++  const GLenum COLOR_ATTACHMENT10_WEBGL = 0x8cea;
++  const GLenum COLOR_ATTACHMENT11_WEBGL = 0x8ceb;
++  const GLenum COLOR_ATTACHMENT12_WEBGL = 0x8cec;
++  const GLenum COLOR_ATTACHMENT13_WEBGL = 0x8ced;
++  const GLenum COLOR_ATTACHMENT14_WEBGL = 0x8cee;
++  const GLenum COLOR_ATTACHMENT15_WEBGL = 0x8cef;
++  const GLenum DRAW_BUFFER0_WEBGL = 0x8825;
++  const GLenum DRAW_BUFFER1_WEBGL = 0x8826;
++  const GLenum DRAW_BUFFER2_WEBGL = 0x8827;
++  const GLenum DRAW_BUFFER3_WEBGL = 0x8828;
++  const GLenum DRAW_BUFFER4_WEBGL = 0x8829;
++  const GLenum DRAW_BUFFER5_WEBGL = 0x882a;
++  const GLenum DRAW_BUFFER6_WEBGL = 0x882b;
++  const GLenum DRAW_BUFFER7_WEBGL = 0x882c;
++  const GLenum DRAW_BUFFER8_WEBGL = 0x882d;
++  const GLenum DRAW_BUFFER9_WEBGL = 0x882e;
++  const GLenum DRAW_BUFFER10_WEBGL = 0x882f;
++  const GLenum DRAW_BUFFER11_WEBGL = 0x8830;
++  const GLenum DRAW_BUFFER12_WEBGL = 0x8831;
++  const GLenum DRAW_BUFFER13_WEBGL = 0x8832;
++  const GLenum DRAW_BUFFER14_WEBGL = 0x8833;
++  const GLenum DRAW_BUFFER15_WEBGL = 0x8834;
++  const GLenum MAX_COLOR_ATTACHMENTS_WEBGL = 0x8CDF;
++  const GLenum MAX_DRAW_BUFFERS_WEBGL = 0x8824;
++  undefined drawBuffersWEBGL(sequence<GLenum> buffers);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WEBGLLoseContext.webidl b/servo-script-bindings/webidls/WEBGLLoseContext.webidl
+--- a/servo-script-bindings/webidls/WEBGLLoseContext.webidl
++++ b/servo-script-bindings/webidls/WEBGLLoseContext.webidl
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// skip-unless CARGO_FEATURE_WEBGL
++
++// (kweb) https://registry.khronos.org/webgl/extensions/WEBGL_lose_context/
++[LegacyNoInterfaceObject, Exposed=Window]
++interface WEBGLLoseContext {
++  undefined loseContext();
++  undefined restoreContext();
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebGLRenderingContext.webidl b/servo-script-bindings/webidls/WebGLRenderingContext.webidl
+--- a/servo-script-bindings/webidls/WebGLRenderingContext.webidl
++++ b/servo-script-bindings/webidls/WebGLRenderingContext.webidl
+@@ -42,10 +42,14 @@
+     GLboolean antialias = true;
+     GLboolean premultipliedAlpha = true;
+     GLboolean preserveDrawingBuffer = false;
+-    GLboolean preferLowPowerToHighPerformance = false;
++    // (kweb) The standard's `powerPreference`, where Servo had an old draft's
++    // `preferLowPowerToHighPerformance` (which `getContextAttributes()` showed).
++    WebGLPowerPreference powerPreference = "default";
+     GLboolean failIfMajorPerformanceCaveat = false;
+ };
+ 
++enum WebGLPowerPreference { "default", "low-power", "high-performance" };
++
+ [Exposed=(Window,Worker)]
+ interface mixin WebGLRenderingContextBase
+ {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Window.webidl b/servo-script-bindings/webidls/Window.webidl
 --- a/servo-script-bindings/webidls/Window.webidl
 +++ b/servo-script-bindings/webidls/Window.webidl
@@ -3110,10 +3766,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [SameObject, Replaceable] readonly attribute Screen screen;
    [Pref="dom_visual_viewport_enabled", SameObject, Replaceable] readonly attribute VisualViewport? visualViewport;
 +  // (kweb) https://drafts.csswg.org/css-viewport-1/#dom-window-viewport
-+  [SameObject, Replaceable] readonly attribute Viewport viewport;
++  [SameObject, Replaceable, Func="Window::not_under_firefox_identity"] readonly attribute Viewport viewport;
  
    // browsing context
    undefined moveTo(long x, long y);
+@@ -137,10 +139,11 @@
+ // WebDriver extensions
+ partial interface Window {
+   // Shouldn't be public, but just to make things work for now
+-  Element? webdriverElement(DOMString id);
+-  WindowProxy? webdriverFrame(DOMString id);
+-  WindowProxy webdriverWindow(DOMString id);
+-  ShadowRoot? webdriverShadowRoot(DOMString id);
++  // (kweb) Hidden from pages: no browser has these, and bot checks look for WebDriver.
++  [Func="Window::webdriver_functions_exposed"] Element? webdriverElement(DOMString id);
++  [Func="Window::webdriver_functions_exposed"] WindowProxy? webdriverFrame(DOMString id);
++  [Func="Window::webdriver_functions_exposed"] WindowProxy webdriverWindow(DOMString id);
++  [Func="Window::webdriver_functions_exposed"] ShadowRoot? webdriverShadowRoot(DOMString id);
+ };
+ 
+ // https://html.spec.whatwg.org/multipage/#dom-sessionstorage
+@@ -180,5 +183,5 @@
+ };
+ 
+ partial interface Window {
+-  [NewObject, SecureContext, Throws] FetchLaterResult fetchLater(RequestInfo input, optional DeferredRequestInit init = {});
++  [NewObject, SecureContext, Throws, Func="Window::not_under_firefox_identity"] FetchLaterResult fetchLater(RequestInfo input, optional DeferredRequestInit init = {});
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/wrap.rs b/servo-script-bindings/wrap.rs
 --- a/servo-script-bindings/wrap.rs
 +++ b/servo-script-bindings/wrap.rs

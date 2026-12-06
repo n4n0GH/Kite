@@ -1,5 +1,8 @@
 // What this frame is playing, for the desktop's media controls (PlasmaWindow.qml).
-// page-world.js adds what only the page's own world can see. Reports say how things
+// page-world.js adds what only the page's own world can see (QtWebEngine); in kweb's
+// pages that comes from kweb itself: the session's metadata from the page's own object,
+// the actions it handles and doing them from the world's __kwebMediaActions and
+// __kwebMediaAction, so nothing of the page's is changed. Reports say how things
 // stand, whole: the browser works out what changed, and keeps the position running.
 (function () {
   'use strict';
@@ -13,6 +16,27 @@
 
   let current = null;
   let session = { title: '', artist: '', album: '', art: '', actions: [] };
+  const KWEB = typeof __kwebMediaActions === 'function' && typeof __kwebMediaAction === 'function';
+
+  // The biggest picture on offer (as page-world.js picks it).
+  function art(list) {
+    let best = '', size = -1;
+    for (const a of Array.from(list || [])) {
+      const n = parseInt(String(a.sizes || '')) || 0;
+      if (n > size && a.src) { size = n; best = String(a.src); }
+    }
+    try { return best ? new URL(best, location.href).href : ''; } catch (e) { return ''; }
+  }
+  // kweb: the session as it is now.
+  function kwebSession() {
+    try {
+      const m = navigator.mediaSession && navigator.mediaSession.metadata;
+      session = {
+        title: m ? String(m.title || '') : '', artist: m ? String(m.artist || '') : '', album: m ? String(m.album || '') : '',
+        art: m ? art(m.artwork) : '', actions: Array.from(__kwebMediaActions() || []).map(String),
+      };
+    } catch (e) {}
+  }
   let reported = false;
   let soon = 0;
   let again = 0;
@@ -23,6 +47,7 @@
     return el.duration === Infinity || el.duration >= SHORTEST;
   }
   function state() {
+    if (KWEB) kwebSession();
     const el = current;
     return {
       title: session.title, artist: session.artist, album: session.album, art: session.art || el.poster || '',
@@ -78,8 +103,10 @@
 
   // The page's own way to do something, if it has one: its player keeps up that way.
   function pageDoes(action) {
+    if (KWEB) kwebSession();
     if (!session.actions.includes(action)) return false;
-    window.dispatchEvent(new CustomEvent('kite-plasma-do', { detail: action }));
+    if (KWEB) __kwebMediaAction(action);
+    else window.dispatchEvent(new CustomEvent('kite-plasma-do', { detail: action }));
     return true;
   }
   const play = () => { if (!pageDoes('play')) current.play().catch(() => {}); };

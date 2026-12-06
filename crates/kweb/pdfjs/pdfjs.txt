@@ -1,0 +1,3 @@
+# The pdf.js release kweb shows PDF documents with (prepare.sh fetches it into
+# third_party/pdfjs): version, and the SHA-256 of its "-dist.zip" on GitHub.
+6.5.438 fcbe9ba21d9911843e3502adc178a7f549a524a4055f887bedc942e5490c6ba1

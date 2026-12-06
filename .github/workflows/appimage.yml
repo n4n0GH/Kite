@@ -86,6 +86,8 @@ jobs:
             git tar gzip file binutils gawk findutils sed which \
             gcc-c++ cargo rust pkgconf-pkg-config rsvg-convert desktop-file-utils \
             wayland-devel \
+            unzip patch python3 clang-devel fontconfig-devel freetype2-devel \
+            gstreamer-devel gstreamer-plugins-base-devel gstreamer-plugins-bad-devel \
             qt6-base-devel qt6-declarative-devel qt6-quickcontrols2-devel \
             qt6-network-devel qt6-widgets-devel qt6-printsupport-devel \
             qt6-webenginecore-devel qt6-webchannel-devel \
@@ -104,7 +106,9 @@ jobs:
             kf6-ki18n-imports kf6-kitemmodels-imports kf6-knotifications-imports \
             kf6-sonnet-imports kf6-prison-imports kf6-bluez-qt-imports \
             kf6-kio kf6-kwindowsystem kf6-kimageformats kf6-purpose \
-            mozilla-nss mozilla-nss-certs
+            mozilla-nss mozilla-nss-certs \
+            gstreamer-plugins-base gstreamer-plugins-good gstreamer-plugins-bad \
+            gstreamer-plugins-libav
           # Packman comes first where it has a package, which is how ffmpeg gets
           # here. Should that ever not hold, the AppImage would quietly play less.
           codecs=$(rpm -qa --qf '%{NAME} %{VERSION} %{VENDOR}\n' 'libavcodec*')
@@ -150,7 +154,10 @@ jobs:
             usr/plugins/printsupport usr/plugins/tls usr/plugins/imageformats \
             usr/qml/QtWebEngine usr/qml/QtWebChannel usr/qml/QtQuick/Controls \
             usr/qml/org/kde/kirigami usr/qml/org/kde/desktop \
-            usr/qml/org/kde/qqc2desktopstyle usr/qml/org/kde/purpose
+            usr/qml/org/kde/qqc2desktopstyle usr/qml/org/kde/purpose \
+            'usr/lib/libgstreamer-1.0.so.*' usr/lib/gstreamer-1.0/libgstplayback.so \
+            usr/lib/gstreamer-1.0/libgstlibav.so usr/lib/gstreamer-1.0/libgstvpx.so \
+            usr/lib/gstreamer-1.0/libgstpulseaudio.so
           do
             # (A pattern stands for whatever it matches.)
             if ! compgen -G "$path" > /dev/null; then

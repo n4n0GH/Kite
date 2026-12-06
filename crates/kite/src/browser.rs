@@ -48,6 +48,9 @@ pub mod qobject {
         #[cxx_name = "setKwebScripts"]
         fn set_kweb_scripts(self: &Browser, list: &QString, site: bool);
         #[qinvokable]
+        #[cxx_name = "setKwebPrivacySignals"]
+        fn set_kweb_privacy_signals(self: &Browser, do_not_track: bool, global_privacy_control: bool);
+        #[qinvokable]
         #[cxx_name = "profileName"]
         fn profile_name(self: &Browser) -> QString;
         #[qinvokable]
@@ -1153,6 +1156,13 @@ impl qobject::Browser {
     fn set_kweb_scripts(&self, list: &QString, site: bool) {
         #[cfg(feature = "kweb")]
         crate::kwebview::set_user_scripts(&list.to_string(), site);
+    }
+    /// Do Not Track and Global Privacy Control for kweb's pages: built into kweb
+    /// (`navigator` and the request headers), not a page script, which bot checks see.
+    #[allow(unused_variables)]
+    fn set_kweb_privacy_signals(&self, do_not_track: bool, global_privacy_control: bool) {
+        #[cfg(feature = "kweb")]
+        kweb::set_privacy_signals(do_not_track, global_privacy_control);
     }
     fn profile_name(&self) -> QString {
         q(&app().shared.profile.name)

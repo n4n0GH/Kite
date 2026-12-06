@@ -1,0 +1,363 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas-traits/webgl.rs b/servo-canvas-traits/webgl.rs
+--- a/servo-canvas-traits/webgl.rs
++++ b/servo-canvas-traits/webgl.rs
+@@ -595,6 +595,18 @@
+     FramebufferTextureLayer(u32, u32, Option<WebGLTextureId>, i32, i32),
+     ReadBuffer(u32),
+     DrawBuffers(Vec<u32>),
++    /// (kweb) EXT_clip_control, EXT_polygon_offset_clamp and OES_draw_buffers_indexed.
++    ClipControl(u32, u32),
++    PolygonOffsetClamp(f32, f32, f32),
++    EnableIndexed(u32, u32),
++    DisableIndexed(u32, u32),
++    BlendEquationIndexed(u32, u32),
++    BlendEquationSeparateIndexed(u32, u32, u32),
++    BlendFuncIndexed(u32, u32, u32),
++    BlendFuncSeparateIndexed(u32, u32, u32, u32, u32),
++    ColorMaskIndexed(u32, bool, bool, bool, bool),
++    GetIndexedInt(u32, u32, GenericSender<i32>),
++    GetIndexedBool4(u32, u32, GenericSender<[bool; 4]>),
+ }
+ 
+ /// WebXR layer management
+@@ -922,6 +934,9 @@
+             UnpackSkipImages = gl::UNPACK_SKIP_IMAGES,
+             UnpackSkipPixels = gl::UNPACK_SKIP_PIXELS,
+             UnpackSkipRows = gl::UNPACK_SKIP_ROWS,
++            // (kweb) EXT_clip_control.
++            ClipOrigin = gl::CLIP_ORIGIN,
++            ClipDepthMode = gl::CLIP_DEPTH_MODE,
+         }),
+         UInt(ParameterUInt {
+             StencilBackValueMask = gl::STENCIL_BACK_VALUE_MASK,
+@@ -942,6 +957,8 @@
+             MaxTextureMaxAnisotropyExt = gl::MAX_TEXTURE_MAX_ANISOTROPY_EXT,
+             PolygonOffsetFactor = gl::POLYGON_OFFSET_FACTOR,
+             PolygonOffsetUnits = gl::POLYGON_OFFSET_UNITS,
++            // (kweb) EXT_polygon_offset_clamp.
++            PolygonOffsetClamp = gl::POLYGON_OFFSET_CLAMP,
+             SampleCoverageValue = gl::SAMPLE_COVERAGE_VALUE,
+         }),
+         Float2(ParameterFloat2 {
+@@ -1036,6 +1053,71 @@
+ mod gl_ext_constants {
+     pub const COMPRESSED_RGB_ETC1_WEBGL: u32 = 0x8D64;
+ 
++    // (kweb) The compressed formats of WEBGL_compressed_texture_s3tc_srgb,
++    // EXT_texture_compression_rgtc, EXT_texture_compression_bptc,
++    // WEBGL_compressed_texture_etc and WEBGL_compressed_texture_astc, and the 16-bit
++    // normalized ones of EXT_texture_norm16.
++    pub const COMPRESSED_SRGB_S3TC_DXT1_EXT: u32 = 0x8C4C;
++    pub const COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT: u32 = 0x8C4D;
++    pub const COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT: u32 = 0x8C4E;
++    pub const COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT: u32 = 0x8C4F;
++    pub const COMPRESSED_RED_RGTC1_EXT: u32 = 0x8DBB;
++    pub const COMPRESSED_SIGNED_RED_RGTC1_EXT: u32 = 0x8DBC;
++    pub const COMPRESSED_RED_GREEN_RGTC2_EXT: u32 = 0x8DBD;
++    pub const COMPRESSED_SIGNED_RED_GREEN_RGTC2_EXT: u32 = 0x8DBE;
++    pub const COMPRESSED_RGBA_BPTC_UNORM_EXT: u32 = 0x8E8C;
++    pub const COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT: u32 = 0x8E8D;
++    pub const COMPRESSED_RGB_BPTC_SIGNED_FLOAT_EXT: u32 = 0x8E8E;
++    pub const COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_EXT: u32 = 0x8E8F;
++    pub const COMPRESSED_R11_EAC: u32 = 0x9270;
++    pub const COMPRESSED_SIGNED_R11_EAC: u32 = 0x9271;
++    pub const COMPRESSED_RG11_EAC: u32 = 0x9272;
++    pub const COMPRESSED_SIGNED_RG11_EAC: u32 = 0x9273;
++    pub const COMPRESSED_RGB8_ETC2: u32 = 0x9274;
++    pub const COMPRESSED_SRGB8_ETC2: u32 = 0x9275;
++    pub const COMPRESSED_RGB8_PUNCHTHROUGH_ALPHA1_ETC2: u32 = 0x9276;
++    pub const COMPRESSED_SRGB8_PUNCHTHROUGH_ALPHA1_ETC2: u32 = 0x9277;
++    pub const COMPRESSED_RGBA8_ETC2_EAC: u32 = 0x9278;
++    pub const COMPRESSED_SRGB8_ALPHA8_ETC2_EAC: u32 = 0x9279;
++    pub const R16_EXT: u32 = 0x822A;
++    pub const RG16_EXT: u32 = 0x822C;
++    pub const RGB16_EXT: u32 = 0x8054;
++    pub const RGBA16_EXT: u32 = 0x805B;
++    pub const R16_SNORM_EXT: u32 = 0x8F98;
++    pub const RG16_SNORM_EXT: u32 = 0x8F99;
++    pub const RGB16_SNORM_EXT: u32 = 0x8F9A;
++    pub const RGBA16_SNORM_EXT: u32 = 0x8F9B;
++    pub const SRGB_EXT: u32 = 0x8C40;
++    pub const SRGB_ALPHA_EXT: u32 = 0x8C42;
++    pub const COMPRESSED_RGBA_ASTC_4x4_KHR: u32 = 0x93b0;
++    pub const COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR: u32 = 0x93d0;
++    pub const COMPRESSED_RGBA_ASTC_5x4_KHR: u32 = 0x93b1;
++    pub const COMPRESSED_SRGB8_ALPHA8_ASTC_5x4_KHR: u32 = 0x93d1;
++    pub const COMPRESSED_RGBA_ASTC_5x5_KHR: u32 = 0x93b2;
++    pub const COMPRESSED_SRGB8_ALPHA8_ASTC_5x5_KHR: u32 = 0x93d2;
++    pub const COMPRESSED_RGBA_ASTC_6x5_KHR: u32 = 0x93b3;
++    pub const COMPRESSED_SRGB8_ALPHA8_ASTC_6x5_KHR: u32 = 0x93d3;
++    pub const COMPRESSED_RGBA_ASTC_6x6_KHR: u32 = 0x93b4;
++    pub const COMPRESSED_SRGB8_ALPHA8_ASTC_6x6_KHR: u32 = 0x93d4;
++    pub const COMPRESSED_RGBA_ASTC_8x5_KHR: u32 = 0x93b5;
++    pub const COMPRESSED_SRGB8_ALPHA8_ASTC_8x5_KHR: u32 = 0x93d5;
++    pub const COMPRESSED_RGBA_ASTC_8x6_KHR: u32 = 0x93b6;
++    pub const COMPRESSED_SRGB8_ALPHA8_ASTC_8x6_KHR: u32 = 0x93d6;
++    pub const COMPRESSED_RGBA_ASTC_8x8_KHR: u32 = 0x93b7;
++    pub const COMPRESSED_SRGB8_ALPHA8_ASTC_8x8_KHR: u32 = 0x93d7;
++    pub const COMPRESSED_RGBA_ASTC_10x5_KHR: u32 = 0x93b8;
++    pub const COMPRESSED_SRGB8_ALPHA8_ASTC_10x5_KHR: u32 = 0x93d8;
++    pub const COMPRESSED_RGBA_ASTC_10x6_KHR: u32 = 0x93b9;
++    pub const COMPRESSED_SRGB8_ALPHA8_ASTC_10x6_KHR: u32 = 0x93d9;
++    pub const COMPRESSED_RGBA_ASTC_10x8_KHR: u32 = 0x93ba;
++    pub const COMPRESSED_SRGB8_ALPHA8_ASTC_10x8_KHR: u32 = 0x93da;
++    pub const COMPRESSED_RGBA_ASTC_10x10_KHR: u32 = 0x93bb;
++    pub const COMPRESSED_SRGB8_ALPHA8_ASTC_10x10_KHR: u32 = 0x93db;
++    pub const COMPRESSED_RGBA_ASTC_12x10_KHR: u32 = 0x93bc;
++    pub const COMPRESSED_SRGB8_ALPHA8_ASTC_12x10_KHR: u32 = 0x93dc;
++    pub const COMPRESSED_RGBA_ASTC_12x12_KHR: u32 = 0x93bd;
++    pub const COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR: u32 = 0x93dd;
++
+     pub const ALPHA16F_ARB: u32 = 0x881C;
+     pub const ALPHA32F_ARB: u32 = 0x8816;
+     pub const LUMINANCE16F_ARB: u32 = 0x881E;
+@@ -1070,6 +1152,67 @@
+         CompressedRgbaS3tcDxt3 = gl::COMPRESSED_RGBA_S3TC_DXT3_EXT,
+         CompressedRgbaS3tcDxt5 = gl::COMPRESSED_RGBA_S3TC_DXT5_EXT,
+         CompressedRgbEtc1 = gl_ext_constants::COMPRESSED_RGB_ETC1_WEBGL,
++        // (kweb) EXT_sRGB's unsized formats (WebGL 1).
++        Srgb = gl_ext_constants::SRGB_EXT,
++        SrgbAlpha = gl_ext_constants::SRGB_ALPHA_EXT,
++        CompressedSrgbS3tcDxt1 = gl_ext_constants::COMPRESSED_SRGB_S3TC_DXT1_EXT,
++        CompressedSrgbAlphaS3tcDxt1 = gl_ext_constants::COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT,
++        CompressedSrgbAlphaS3tcDxt3 = gl_ext_constants::COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT,
++        CompressedSrgbAlphaS3tcDxt5 = gl_ext_constants::COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT,
++        CompressedRedRgtc1 = gl_ext_constants::COMPRESSED_RED_RGTC1_EXT,
++        CompressedSignedRedRgtc1 = gl_ext_constants::COMPRESSED_SIGNED_RED_RGTC1_EXT,
++        CompressedRedGreenRgtc2 = gl_ext_constants::COMPRESSED_RED_GREEN_RGTC2_EXT,
++        CompressedSignedRedGreenRgtc2 = gl_ext_constants::COMPRESSED_SIGNED_RED_GREEN_RGTC2_EXT,
++        CompressedRgbaBptcUnorm = gl_ext_constants::COMPRESSED_RGBA_BPTC_UNORM_EXT,
++        CompressedSrgbAlphaBptcUnorm = gl_ext_constants::COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT,
++        CompressedRgbBptcSignedFloat = gl_ext_constants::COMPRESSED_RGB_BPTC_SIGNED_FLOAT_EXT,
++        CompressedRgbBptcUnsignedFloat = gl_ext_constants::COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_EXT,
++        CompressedR11Eac = gl_ext_constants::COMPRESSED_R11_EAC,
++        CompressedSignedR11Eac = gl_ext_constants::COMPRESSED_SIGNED_R11_EAC,
++        CompressedRg11Eac = gl_ext_constants::COMPRESSED_RG11_EAC,
++        CompressedSignedRg11Eac = gl_ext_constants::COMPRESSED_SIGNED_RG11_EAC,
++        CompressedRgb8Etc2 = gl_ext_constants::COMPRESSED_RGB8_ETC2,
++        CompressedSrgb8Etc2 = gl_ext_constants::COMPRESSED_SRGB8_ETC2,
++        CompressedRgb8PunchthroughAlpha1Etc2 = gl_ext_constants::COMPRESSED_RGB8_PUNCHTHROUGH_ALPHA1_ETC2,
++        CompressedSrgb8PunchthroughAlpha1Etc2 = gl_ext_constants::COMPRESSED_SRGB8_PUNCHTHROUGH_ALPHA1_ETC2,
++        CompressedRgba8Etc2Eac = gl_ext_constants::COMPRESSED_RGBA8_ETC2_EAC,
++        CompressedSrgb8Alpha8Etc2Eac = gl_ext_constants::COMPRESSED_SRGB8_ALPHA8_ETC2_EAC,
++        CompressedRgbaAstc4x4 = gl_ext_constants::COMPRESSED_RGBA_ASTC_4x4_KHR,
++        CompressedSrgb8Alpha8Astc4x4 = gl_ext_constants::COMPRESSED_SRGB8_ALPHA8_ASTC_4x4_KHR,
++        CompressedRgbaAstc5x4 = gl_ext_constants::COMPRESSED_RGBA_ASTC_5x4_KHR,
++        CompressedSrgb8Alpha8Astc5x4 = gl_ext_constants::COMPRESSED_SRGB8_ALPHA8_ASTC_5x4_KHR,
++        CompressedRgbaAstc5x5 = gl_ext_constants::COMPRESSED_RGBA_ASTC_5x5_KHR,
++        CompressedSrgb8Alpha8Astc5x5 = gl_ext_constants::COMPRESSED_SRGB8_ALPHA8_ASTC_5x5_KHR,
++        CompressedRgbaAstc6x5 = gl_ext_constants::COMPRESSED_RGBA_ASTC_6x5_KHR,
++        CompressedSrgb8Alpha8Astc6x5 = gl_ext_constants::COMPRESSED_SRGB8_ALPHA8_ASTC_6x5_KHR,
++        CompressedRgbaAstc6x6 = gl_ext_constants::COMPRESSED_RGBA_ASTC_6x6_KHR,
++        CompressedSrgb8Alpha8Astc6x6 = gl_ext_constants::COMPRESSED_SRGB8_ALPHA8_ASTC_6x6_KHR,
++        CompressedRgbaAstc8x5 = gl_ext_constants::COMPRESSED_RGBA_ASTC_8x5_KHR,
++        CompressedSrgb8Alpha8Astc8x5 = gl_ext_constants::COMPRESSED_SRGB8_ALPHA8_ASTC_8x5_KHR,
++        CompressedRgbaAstc8x6 = gl_ext_constants::COMPRESSED_RGBA_ASTC_8x6_KHR,
++        CompressedSrgb8Alpha8Astc8x6 = gl_ext_constants::COMPRESSED_SRGB8_ALPHA8_ASTC_8x6_KHR,
++        CompressedRgbaAstc8x8 = gl_ext_constants::COMPRESSED_RGBA_ASTC_8x8_KHR,
++        CompressedSrgb8Alpha8Astc8x8 = gl_ext_constants::COMPRESSED_SRGB8_ALPHA8_ASTC_8x8_KHR,
++        CompressedRgbaAstc10x5 = gl_ext_constants::COMPRESSED_RGBA_ASTC_10x5_KHR,
++        CompressedSrgb8Alpha8Astc10x5 = gl_ext_constants::COMPRESSED_SRGB8_ALPHA8_ASTC_10x5_KHR,
++        CompressedRgbaAstc10x6 = gl_ext_constants::COMPRESSED_RGBA_ASTC_10x6_KHR,
++        CompressedSrgb8Alpha8Astc10x6 = gl_ext_constants::COMPRESSED_SRGB8_ALPHA8_ASTC_10x6_KHR,
++        CompressedRgbaAstc10x8 = gl_ext_constants::COMPRESSED_RGBA_ASTC_10x8_KHR,
++        CompressedSrgb8Alpha8Astc10x8 = gl_ext_constants::COMPRESSED_SRGB8_ALPHA8_ASTC_10x8_KHR,
++        CompressedRgbaAstc10x10 = gl_ext_constants::COMPRESSED_RGBA_ASTC_10x10_KHR,
++        CompressedSrgb8Alpha8Astc10x10 = gl_ext_constants::COMPRESSED_SRGB8_ALPHA8_ASTC_10x10_KHR,
++        CompressedRgbaAstc12x10 = gl_ext_constants::COMPRESSED_RGBA_ASTC_12x10_KHR,
++        CompressedSrgb8Alpha8Astc12x10 = gl_ext_constants::COMPRESSED_SRGB8_ALPHA8_ASTC_12x10_KHR,
++        CompressedRgbaAstc12x12 = gl_ext_constants::COMPRESSED_RGBA_ASTC_12x12_KHR,
++        CompressedSrgb8Alpha8Astc12x12 = gl_ext_constants::COMPRESSED_SRGB8_ALPHA8_ASTC_12x12_KHR,
++        R16 = gl_ext_constants::R16_EXT,
++        RG16 = gl_ext_constants::RG16_EXT,
++        RGB16 = gl_ext_constants::RGB16_EXT,
++        RGBA16 = gl_ext_constants::RGBA16_EXT,
++        R16SNorm = gl_ext_constants::R16_SNORM_EXT,
++        RG16SNorm = gl_ext_constants::RG16_SNORM_EXT,
++        RGB16SNorm = gl_ext_constants::RGB16_SNORM_EXT,
++        RGBA16SNorm = gl_ext_constants::RGBA16_SNORM_EXT,
+         R8 = gl::R8,
+         R8SNorm = gl::R8_SNORM,
+         R16f = gl::R16F,
+@@ -1156,6 +1299,8 @@
+             TexFormat::RG | TexFormat::RGInteger => 2,
+             TexFormat::RGB | TexFormat::RGBInteger => 3,
+             TexFormat::RGBA | TexFormat::RGBAInteger => 4,
++            TexFormat::Srgb => 3,
++            TexFormat::SrgbAlpha => 4,
+             _ => 1,
+         }
+     }
+@@ -1170,6 +1315,10 @@
+                 gl::COMPRESSED_RGBA_S3TC_DXT3_EXT |
+                 gl::COMPRESSED_RGBA_S3TC_DXT5_EXT |
+                 gl_ext_constants::COMPRESSED_RGB_ETC1_WEBGL
++        ) || matches!(
++            // (kweb) s3tc sRGB, RGTC, BPTC, ETC2/EAC and ASTC.
++            gl_const,
++            0x8C4C..=0x8C4F | 0x8DBB..=0x8DBE | 0x8E8C..=0x8E8F | 0x9270..=0x9279 | 0x93B0..=0x93BD | 0x93D0..=0x93DD
+         )
+     }
+ 
+@@ -1185,7 +1334,9 @@
+                 TexFormat::RGB |
+                 TexFormat::RGBA |
+                 TexFormat::Luminance |
+-                TexFormat::LuminanceAlpha
++                TexFormat::LuminanceAlpha |
++                TexFormat::Srgb |
++                TexFormat::SrgbAlpha
+         )
+     }
+ 
+@@ -1251,6 +1402,11 @@
+             TexFormat::Luminance16f => TexFormat::Luminance,
+             TexFormat::LuminanceAlpha32f => TexFormat::LuminanceAlpha,
+             TexFormat::LuminanceAlpha16f => TexFormat::LuminanceAlpha,
++            // (kweb) EXT_texture_norm16.
++            TexFormat::R16 | TexFormat::R16SNorm => TexFormat::Red,
++            TexFormat::RG16 | TexFormat::RG16SNorm => TexFormat::RG,
++            TexFormat::RGB16 | TexFormat::RGB16SNorm => TexFormat::RGB,
++            TexFormat::RGBA16 | TexFormat::RGBA16SNorm => TexFormat::RGBA,
+             _ => self,
+         }
+     }
+@@ -1363,6 +1519,69 @@
+             TexFormat::CompressedRgbaS3tcDxt1 |
+             TexFormat::CompressedRgbaS3tcDxt3 |
+             TexFormat::CompressedRgbaS3tcDxt5 => &[TexDataType::UnsignedByte][..],
++            // (kweb) EXT_sRGB, and the unsized depth formats (WEBGL_depth_texture; and
++            // ES 3's table of unsized formats).
++            TexFormat::Srgb | TexFormat::SrgbAlpha => &[TexDataType::UnsignedByte][..],
++            TexFormat::DepthComponent => &[TexDataType::UnsignedShort, TexDataType::UnsignedInt][..],
++            TexFormat::DepthStencil => &[TexDataType::UnsignedInt248][..],
++            // (kweb) EXT_texture_norm16.
++            TexFormat::R16 | TexFormat::RG16 | TexFormat::RGB16 | TexFormat::RGBA16 => {
++                &[TexDataType::UnsignedShort][..]
++            },
++            TexFormat::R16SNorm | TexFormat::RG16SNorm | TexFormat::RGB16SNorm | TexFormat::RGBA16SNorm => {
++                &[TexDataType::Short][..]
++            },
++            // (kweb) The other compressed formats.
++            TexFormat::CompressedSrgbS3tcDxt1 |
++            TexFormat::CompressedSrgbAlphaS3tcDxt1 |
++            TexFormat::CompressedSrgbAlphaS3tcDxt3 |
++            TexFormat::CompressedSrgbAlphaS3tcDxt5 |
++            TexFormat::CompressedRedRgtc1 |
++            TexFormat::CompressedSignedRedRgtc1 |
++            TexFormat::CompressedRedGreenRgtc2 |
++            TexFormat::CompressedSignedRedGreenRgtc2 |
++            TexFormat::CompressedRgbaBptcUnorm |
++            TexFormat::CompressedSrgbAlphaBptcUnorm |
++            TexFormat::CompressedRgbBptcSignedFloat |
++            TexFormat::CompressedRgbBptcUnsignedFloat |
++            TexFormat::CompressedR11Eac |
++            TexFormat::CompressedSignedR11Eac |
++            TexFormat::CompressedRg11Eac |
++            TexFormat::CompressedSignedRg11Eac |
++            TexFormat::CompressedRgb8Etc2 |
++            TexFormat::CompressedSrgb8Etc2 |
++            TexFormat::CompressedRgb8PunchthroughAlpha1Etc2 |
++            TexFormat::CompressedSrgb8PunchthroughAlpha1Etc2 |
++            TexFormat::CompressedRgba8Etc2Eac |
++            TexFormat::CompressedSrgb8Alpha8Etc2Eac |
++            TexFormat::CompressedRgbaAstc4x4 |
++            TexFormat::CompressedSrgb8Alpha8Astc4x4 |
++            TexFormat::CompressedRgbaAstc5x4 |
++            TexFormat::CompressedSrgb8Alpha8Astc5x4 |
++            TexFormat::CompressedRgbaAstc5x5 |
++            TexFormat::CompressedSrgb8Alpha8Astc5x5 |
++            TexFormat::CompressedRgbaAstc6x5 |
++            TexFormat::CompressedSrgb8Alpha8Astc6x5 |
++            TexFormat::CompressedRgbaAstc6x6 |
++            TexFormat::CompressedSrgb8Alpha8Astc6x6 |
++            TexFormat::CompressedRgbaAstc8x5 |
++            TexFormat::CompressedSrgb8Alpha8Astc8x5 |
++            TexFormat::CompressedRgbaAstc8x6 |
++            TexFormat::CompressedSrgb8Alpha8Astc8x6 |
++            TexFormat::CompressedRgbaAstc8x8 |
++            TexFormat::CompressedSrgb8Alpha8Astc8x8 |
++            TexFormat::CompressedRgbaAstc10x5 |
++            TexFormat::CompressedSrgb8Alpha8Astc10x5 |
++            TexFormat::CompressedRgbaAstc10x6 |
++            TexFormat::CompressedSrgb8Alpha8Astc10x6 |
++            TexFormat::CompressedRgbaAstc10x8 |
++            TexFormat::CompressedSrgb8Alpha8Astc10x8 |
++            TexFormat::CompressedRgbaAstc10x10 |
++            TexFormat::CompressedSrgb8Alpha8Astc10x10 |
++            TexFormat::CompressedRgbaAstc12x10 |
++            TexFormat::CompressedSrgb8Alpha8Astc12x10 |
++            TexFormat::CompressedRgbaAstc12x12 |
++            TexFormat::CompressedSrgb8Alpha8Astc12x12 => &[TexDataType::UnsignedByte][..],
+             _ => &[][..],
+         }
+     }
+@@ -1370,6 +1589,10 @@
+     pub fn required_webgl_version(self) -> WebGLVersion {
+         match self {
+             TexFormat::DepthComponent |
++            // (kweb) WEBGL_depth_texture and EXT_sRGB give them to WebGL 1 (gated in script).
++            TexFormat::DepthStencil |
++            TexFormat::Srgb |
++            TexFormat::SrgbAlpha |
+             TexFormat::Alpha |
+             TexFormat::RGB |
+             TexFormat::RGBA |
+@@ -1379,6 +1602,57 @@
+             TexFormat::CompressedRgbaS3tcDxt1 |
+             TexFormat::CompressedRgbaS3tcDxt3 |
+             TexFormat::CompressedRgbaS3tcDxt5 => WebGLVersion::WebGL1,
++            // (kweb) The compressed formats' extensions are for both versions.
++            TexFormat::CompressedSrgbS3tcDxt1 |
++            TexFormat::CompressedSrgbAlphaS3tcDxt1 |
++            TexFormat::CompressedSrgbAlphaS3tcDxt3 |
++            TexFormat::CompressedSrgbAlphaS3tcDxt5 |
++            TexFormat::CompressedRedRgtc1 |
++            TexFormat::CompressedSignedRedRgtc1 |
++            TexFormat::CompressedRedGreenRgtc2 |
++            TexFormat::CompressedSignedRedGreenRgtc2 |
++            TexFormat::CompressedRgbaBptcUnorm |
++            TexFormat::CompressedSrgbAlphaBptcUnorm |
++            TexFormat::CompressedRgbBptcSignedFloat |
++            TexFormat::CompressedRgbBptcUnsignedFloat |
++            TexFormat::CompressedR11Eac |
++            TexFormat::CompressedSignedR11Eac |
++            TexFormat::CompressedRg11Eac |
++            TexFormat::CompressedSignedRg11Eac |
++            TexFormat::CompressedRgb8Etc2 |
++            TexFormat::CompressedSrgb8Etc2 |
++            TexFormat::CompressedRgb8PunchthroughAlpha1Etc2 |
++            TexFormat::CompressedSrgb8PunchthroughAlpha1Etc2 |
++            TexFormat::CompressedRgba8Etc2Eac |
++            TexFormat::CompressedSrgb8Alpha8Etc2Eac |
++            TexFormat::CompressedRgbaAstc4x4 |
++            TexFormat::CompressedSrgb8Alpha8Astc4x4 |
++            TexFormat::CompressedRgbaAstc5x4 |
++            TexFormat::CompressedSrgb8Alpha8Astc5x4 |
++            TexFormat::CompressedRgbaAstc5x5 |
++            TexFormat::CompressedSrgb8Alpha8Astc5x5 |
++            TexFormat::CompressedRgbaAstc6x5 |
++            TexFormat::CompressedSrgb8Alpha8Astc6x5 |
++            TexFormat::CompressedRgbaAstc6x6 |
++            TexFormat::CompressedSrgb8Alpha8Astc6x6 |
++            TexFormat::CompressedRgbaAstc8x5 |
++            TexFormat::CompressedSrgb8Alpha8Astc8x5 |
++            TexFormat::CompressedRgbaAstc8x6 |
++            TexFormat::CompressedSrgb8Alpha8Astc8x6 |
++            TexFormat::CompressedRgbaAstc8x8 |
++            TexFormat::CompressedSrgb8Alpha8Astc8x8 |
++            TexFormat::CompressedRgbaAstc10x5 |
++            TexFormat::CompressedSrgb8Alpha8Astc10x5 |
++            TexFormat::CompressedRgbaAstc10x6 |
++            TexFormat::CompressedSrgb8Alpha8Astc10x6 |
++            TexFormat::CompressedRgbaAstc10x8 |
++            TexFormat::CompressedSrgb8Alpha8Astc10x8 |
++            TexFormat::CompressedRgbaAstc10x10 |
++            TexFormat::CompressedSrgb8Alpha8Astc10x10 |
++            TexFormat::CompressedRgbaAstc12x10 |
++            TexFormat::CompressedSrgb8Alpha8Astc12x10 |
++            TexFormat::CompressedRgbaAstc12x12 |
++            TexFormat::CompressedSrgb8Alpha8Astc12x12 => WebGLVersion::WebGL1,
+             _ => WebGLVersion::WebGL2,
+         }
+     }

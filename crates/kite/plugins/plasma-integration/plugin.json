@@ -10,6 +10,7 @@
     "pageScripts": [
         {
             "files": ["plugins/plasma-integration/page-world.js"],
+            "engines": ["qtwebengine"],
             "worldId": 0,
             "runsOnSubFrames": true,
             "injectionPoint": 0
@@ -22,12 +23,14 @@
         },
         {
             "files": ["plugins/plasma-integration/page-share-world.js"],
+            "engines": ["qtwebengine"],
             "worldId": 0,
             "runsOnSubFrames": true,
             "injectionPoint": 0
         },
         {
             "files": ["plugins/plasma-integration/page-share.js"],
+            "engines": ["qtwebengine"],
             "worldId": 1,
             "runsOnSubFrames": true,
             "injectionPoint": 0

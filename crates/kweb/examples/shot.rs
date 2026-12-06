@@ -33,6 +33,8 @@ fn main() {
         painting: if std::env::var_os("KWEB_GPU").is_some() { kweb::Painting::Gpu } else { kweb::Painting::Software },
         // (KWEB_UA: another user agent.)
         user_agent: std::env::var("KWEB_UA").ok(),
+        // (KWEB_NO_PDF: PDF documents not shown with pdf.js.)
+        pdf_viewer_off: std::env::var_os("KWEB_NO_PDF").is_some(),
         ..Default::default()
     });
     // (KWEB_SCRIPTS: user scripts, as `world:when:frames:file` joined by `;`, `when` one
@@ -91,6 +93,7 @@ fn main() {
     let started = Instant::now();
     let mut finished: Option<Instant> = None;
     let mut last = None;
+    let mut downloads: Vec<u64> = Vec::new();
     let mut frames = 0;
     loop {
         let _ = rx.recv_timeout(Duration::from_millis(50));
@@ -144,6 +147,26 @@ fn main() {
                     println!("{at:>6} ms  world {world} ({}, {url})  {level}: {text}", if top { "top" } else { "frame" })
                 },
                 kweb::Event::Crashed(reason) => println!("{at:>6} ms  crashed  {reason}"),
+                kweb::Event::Tooltip(text) => println!("{at:>6} ms  tooltip  {text:?}"),
+                // (KWEB_DOWNLOADS: a folder downloads are saved in, by the names they come with.)
+                kweb::Event::Download { id, url, file_name, mime, total } => {
+                    println!("{at:>6} ms  download {id} {file_name} ({mime}, {total:?}) from {url}");
+                    match std::env::var("KWEB_DOWNLOADS") {
+                        Ok(folder) => {
+                            let accepted = kweb::downloads::accept(id, &std::path::Path::new(&folder).join(&file_name));
+                            downloads.push(id);
+                            println!("{at:>6} ms  download {id} saved in {folder}: {accepted}");
+                            // (KWEB_DOWNLOAD_CANCEL: called off half a second later.)
+                            if std::env::var_os("KWEB_DOWNLOAD_CANCEL").is_some() {
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(Duration::from_millis(500));
+                                    kweb::downloads::cancel(id);
+                                });
+                            }
+                        },
+                        Err(_) => kweb::downloads::cancel(id),
+                    }
+                },
                 kweb::Event::Favicon => {
                     println!("{at:>6} ms  favicon");
                     // (KWEB_FAVICON: a file to write the page's icon to, as a PNG.)
@@ -179,6 +202,9 @@ fn main() {
         if (settled && answered) || started.elapsed() > wait + Duration::from_secs(40) {
             break;
         }
+    }
+    for id in &downloads {
+        println!("download {id}: {:?}", kweb::downloads::state(*id));
     }
     println!("{frames} frames in {} ms", started.elapsed().as_millis());
     match last {

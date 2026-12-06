@@ -18,7 +18,9 @@ media = ["servo/media-gstreamer"]
 # ("subtlecrypto": `crypto.subtle`, hashing, signing and encryption in the page, which
 # sites sign in with and fingerprinting scripts hash what they gather with: CreepJS gave
 # up at once without it.)
-servo = { version = "0.8.0", default-features = false, features = ["bundled", "js_jit", "subtlecrypto"] }
+# ("webgl": WebGL 1 and 2, which every browser has; without it `WebGLRenderingContext`
+# was missing, one of the names bot checks hold against a Firefox user agent.)
+servo = { version = "0.8.0", default-features = false, features = ["bundled", "js_jit", "subtlecrypto", "webgl"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 # (For the record of visited links, which Servo's own interface has no way to yet.)
 servo-script = { version = "0.8.0", default-features = false }
@@ -39,6 +41,11 @@ http = "1"
 surfman = { version = "0.14", features = ["sm-x11"] }
 gleam = "0.15"
 glow = "0.17"
+# (pdf.js, embedded compressed by build.rs, unpacked as it is asked for: `pdf.rs`.)
+flate2 = "1"
+
+[build-dependencies]
+flate2 = "1"
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

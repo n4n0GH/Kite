@@ -52,6 +52,10 @@ void kweb_view_load(KwebHandle *view, const char *url);
 void kweb_view_do(KwebHandle *view, int what);
 void kweb_view_resize(KwebHandle *view, quint32 width, quint32 height, float scale);
 void kweb_view_set_screen(KwebHandle *view, const qint32 *screen, const qint32 *window);
+int kweb_download_accept(quint64 id, const char *path);
+void kweb_download_cancel(quint64 id);
+int kweb_download_state(quint64 id, qint64 *received, qint64 *total);
+void kweb_download_forget(quint64 id);
 void kweb_view_set(KwebHandle *view, int what, int on);
 void kweb_view_zoom(KwebHandle *view, float zoom);
 void kweb_view_watch_network(KwebHandle *view, int on);
@@ -555,6 +559,8 @@ void KwebView::pump()
             }
         } else if (t == QLatin1String("hover")) {
             Q_EMIT linkHovered(QUrl(e.value(QLatin1String("url")).toString()));
+        } else if (t == QLatin1String("tooltip")) {
+            Q_EMIT tooltipChanged(e.value(QLatin1String("text")).toString());
         } else if (t == QLatin1String("cursor")) {
             setCursor(cursorFor(e.value(QLatin1String("name")).toString(), window() ? window()->effectiveDevicePixelRatio() : qApp->devicePixelRatio()));
         } else if (t == QLatin1String("history")) {
@@ -597,6 +603,10 @@ void KwebView::pump()
             else refuse(token);
         } else if (t == QLatin1String("close")) {
             Q_EMIT windowCloseRequested();
+        } else if (t == QLatin1String("download")) {
+            // (Nobody to ask where it goes: it is called off.)
+            if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::downloadRequested))) Q_EMIT downloadRequested(e.toVariantMap());
+            else kweb_download_cancel(e.value(QLatin1String("id")).toString().toULongLong());
         } else if (t == QLatin1String("menu") || t == QLatin1String("select")) {
             // (Places are the engine's device pixels: the item's own from here on.)
             QVariantMap request = e.toVariantMap();
@@ -865,4 +875,28 @@ void KwebView::focusOutEvent(QFocusEvent *event)
     // (and many a page closes what it has open when it loses the keyboard).
     if (event->reason() == Qt::PopupFocusReason) return;
     if (m_view) kweb_view_set(m_view, 0, 0);
+}
+
+bool KwebView::acceptDownload(const QString &id, const QString &path)
+{
+    return kweb_download_accept(id.toULongLong(), path.toUtf8().constData()) == 1;
+}
+
+void KwebView::cancelDownload(const QString &id)
+{
+    kweb_download_cancel(id.toULongLong());
+}
+
+QVariantMap KwebView::downloadState(const QString &id)
+{
+    qint64 received = 0, total = -1;
+    const int state = kweb_download_state(id.toULongLong(), &received, &total);
+    static const char *names[] = {"in_progress", "complete", "failed", "cancelled"};
+    return {{QStringLiteral("received"), received}, {QStringLiteral("total"), total},
+            {QStringLiteral("state"), state >= 0 && state < 4 ? QString::fromLatin1(names[state]) : QStringLiteral("unknown")}};
+}
+
+void KwebView::forgetDownload(const QString &id)
+{
+    kweb_download_forget(id.toULongLong());
 }

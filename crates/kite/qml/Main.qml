@@ -156,7 +156,7 @@ QtObject {
                 const send = "const kitePluginSend = m => console.debug(" + JSON.stringify(Browser.pluginSecret(p.id)) + " + JSON.stringify({m}));"
                 const given = s.worldId === 0 ? "" : "const KITE_PLUGIN_SETTINGS = " + JSON.stringify(settings) + ";\n" + send + "\n"
                 out.push({name: "kite:plugin:" + p.id + ":" + i, worldId: s.worldId, runsOnSubFrames: s.runsOnSubFrames, injectionPoint: s.injectionPoint,
-                          sourceCode: "(() => {\n" + given + files + "\n})();"})
+                          sourceCode: "(() => {\n" + given + files + "\n})();", engines: s.engines || ["qtwebengine", "kweb"]})
             })
         }
         return out
@@ -818,7 +818,7 @@ QtObject {
             const identity = Browser.globalIdentityScript()
             if (identity) wanted.push({name: "kite:ua", worldId: 0, runsOnSubFrames: true, injectionPoint: 0, sourceCode: identity})
             for (const s of sites) wanted.push(s)
-            for (const s of fromPlugins) wanted.push(s)
+            for (const s of fromPlugins) if (s.engines.includes("qtwebengine")) wanted.push(s)
             if (setting("web.googleSignIn"))
                 wanted.push({name: "kite:googleSignIn", worldId: 0, runsOnSubFrames: true, injectionPoint: 0,
                              sourceCode: "// ==UserScript==\n// @match https://accounts.google.com/*\n// ==/UserScript==\n" + Browser.googleSignInScript()})
@@ -839,16 +839,14 @@ QtObject {
             for (const s of JSON.parse(Extensions.userScripts(false))) if (s.name !== "kite:bridge") wanted.push(s)
         // (Not "kite:textUnblock": it finds the text under the pointer with
         // document.caretRangeFromPoint, which kweb's pages don't have.)
-        if (setting("web.doNotTrack"))
-            wanted.push({name: "kite:doNotTrack", worldId: 0, runsOnSubFrames: true, injectionPoint: 0,
-                         sourceCode: "Object.defineProperty(Navigator.prototype, 'doNotTrack', { get() { return '1'; }, configurable: true, enumerable: true });"})
-        if (setting("privacy.globalPrivacyControl"))
-            wanted.push({name: "kite:gpc", worldId: 0, runsOnSubFrames: true, injectionPoint: 0,
-                         sourceCode: "Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', { get() { return true; }, configurable: true, enumerable: true });"})
+        // Do Not Track and Global Privacy Control are kweb's own (navigator and headers),
+        // not scripts: bot checks tell a scripted getter on navigator from a native one.
+        Browser.setKwebPrivacySignals(setting("web.doNotTrack") === true, setting("privacy.globalPrivacyControl") === true)
         // Where the page is scrolled to, for the scroll bars Kite draws (KwebPage.qml).
         wanted.push({name: "kite:kwebScroll", worldId: 1, runsOnSubFrames: false, injectionPoint: 0, sourceCode: Browser.kwebScrollScript()})
         for (const s of sites) if (!/^kite:site-(ua|fp):/.test(s.name)) wanted.push(s)
-        for (const s of fromPlugins) wanted.push(s)
+        // (Only those for kweb: see the plugins' "engines".)
+        for (const s of fromPlugins) if (s.engines.includes("kweb")) wanted.push(s)
         Browser.setKwebScripts(JSON.stringify(wanted), false)
     }
     // The content blocker's scripts for the sites kweb's pages are on, which are those

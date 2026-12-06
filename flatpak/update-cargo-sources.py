@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 # Writes flatpak/cargo-sources.json from Cargo.lock: every crate the build
 # needs, as a source flatpak-builder downloads and checks, so that cargo can
-# build offline in the sandbox. Run it after Cargo.lock changes:
+# build offline in the sandbox. And flatpak/kweb-sources.json: what kweb's build
+# takes from outside Cargo.lock, into kweb-sources/ (KITE_SOURCES for the prepare
+# scripts): the published Servo crates kweb patches (crates/kweb/servo-patches/
+# crates.txt; Cargo.lock has them as path crates), pdf.js (crates/kweb/pdfjs/
+# pdfjs.txt) and SpiderMonkey as Servo builds it (MOZJS_ARCHIVE), which mozjs_sys
+# would download. Run it after Cargo.lock, crates.txt or pdfjs.txt change:
 #
 #   flatpak/update-cargo-sources.py
 #
@@ -53,3 +58,44 @@ sources.append({
 out = root / "flatpak" / "cargo-sources.json"
 out.write_text(json.dumps(sources, indent=2) + "\n")
 print(f"{out}: {len(sources) // 2} crates")
+
+# kweb's.
+kweb = []
+for line in (root / "crates/kweb/servo-patches/crates.txt").read_text().splitlines():
+    if not line.strip() or line.startswith("#"):
+        continue
+    name, version, checksum = line.split()
+    kweb.append({
+        "type": "file",
+        "url": f"https://static.crates.io/crates/{name}/{name}-{version}.crate",
+        "sha256": checksum,
+        "dest": "kweb-sources",
+    })
+version, checksum = next(l for l in (root / "crates/kweb/pdfjs/pdfjs.txt").read_text().splitlines()
+                         if l.strip() and not l.startswith("#")).split()
+kweb.append({
+    "type": "file",
+    "url": f"https://github.com/mozilla/pdf.js/releases/download/v{version}/pdfjs-{version}-dist.zip",
+    "sha256": checksum,
+    "dest": "kweb-sources",
+})
+# The prebuilt SpiderMonkey of the mozjs_sys in Cargo.lock. Its checksum is not
+# published: when mozjs_sys changes, build kweb once (it downloads the archive into
+# target/*/build/mozjs_sys-*/out/), take sha256sum of it, and put both here.
+MOZJS = {"153.6.0-1": "4b08d48e98839e058c6523ed103f7874874acfa57a1d54ef93cadc21e7168f37"}
+mozjs = [p["version"] for p in lock["package"] if p["name"] == "mozjs_sys"]
+if len(mozjs) != 1 or mozjs[0] not in MOZJS:
+    sys.exit(f"mozjs_sys {mozjs} in Cargo.lock: put the checksum of its prebuilt archive in MOZJS here")
+for arch, target in (("x86_64", "x86_64-unknown-linux-gnu"), ("aarch64", "aarch64-unknown-linux-gnu")):
+    if arch != "x86_64":
+        continue  # (Kite's Flatpak is built for x86_64 only.)
+    kweb.append({
+        "type": "file",
+        "url": f"https://github.com/servo/mozjs/releases/download/mozjs-sys-v{mozjs[0]}/libmozjs-{target}.tar.gz",
+        "sha256": MOZJS[mozjs[0]],
+        "dest": "kweb-sources",
+        "only-arches": [arch],
+    })
+out = root / "flatpak" / "kweb-sources.json"
+out.write_text(json.dumps(kweb, indent=2) + "\n")
+print(f"{out}: {len(kweb)} files")

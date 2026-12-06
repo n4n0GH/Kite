@@ -80,6 +80,7 @@ Paths have the form `plugins/<id>/…`, and must be inside the plugin's folder.
 | `worldId` | Which world it runs in. Use `1`, Kite's own. `0` is the page's own, for what only exists there, like `navigator.mediaSession`: the page can reach it, so it gets neither `KITE_PLUGIN_SETTINGS` nor `kitePluginSend` |
 | `runsOnSubFrames` | Whether it also runs in frames |
 | `injectionPoint` | **Kite's own numbering**: `0` as the document is created, `1` when it's ready, anything else later. Not the numbering of Qt's enum |
+| `engines` | Optional: the engines whose pages get it, of `"qtwebengine"` and `"kweb"`. Both if left out. A script that stands in for something one engine lacks belongs to that engine only: in the page's own world, a changed `navigator` or prototype is something bot checks look for |
 
 `kite_core::plugins` checks all of this when the manifest loads, and a test makes it fail the test
 run if it's wrong.

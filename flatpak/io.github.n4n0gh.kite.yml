@@ -3,8 +3,9 @@
 #   flatpak-builder --user --install --install-deps-from=flathub --force-clean build-flatpak flatpak/io.github.n4n0gh.kite.yml
 #   flatpak run io.github.n4n0gh.kite
 #
-# After Cargo.lock changes, run flatpak/update-cargo-sources.py: the build is
-# offline, with every crate listed in cargo-sources.json.
+# After Cargo.lock changes (or kweb's crates.txt or pdfjs.txt), run
+# flatpak/update-cargo-sources.py: the build is offline, with every crate listed in
+# cargo-sources.json and what kweb takes from elsewhere in kweb-sources.json.
 
 id: io.github.n4n0gh.kite
 runtime: org.kde.Platform
@@ -12,6 +13,8 @@ runtime-version: '6.11'
 sdk: org.kde.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
+  # libclang, for the bindings kweb's JavaScript engine (mozjs) makes as it is built.
+  - org.freedesktop.Sdk.Extension.llvm22
 # The KDE runtime has no QtWebEngine; Flathub's base app has it built for this
 # runtime, with Chromium's sandbox made to work inside Flatpak's.
 base: io.qt.qtwebengine.BaseApp
@@ -96,6 +99,10 @@ modules:
         QMAKE: /run/build/kite/qt/qmake
         CXXFLAGS: -I/app/include -I/app/include/QtWebEngineCore -I/app/include/QtWebEngineQuick
         RUSTFLAGS: -L native=/app/lib
+        # kweb: Servo's SpiderMonkey as it is published (kweb-sources.json), not
+        # downloaded by its build, and libclang from the LLVM extension.
+        MOZJS_ARCHIVE: /run/build/kite/kweb-sources/libmozjs-x86_64-unknown-linux-gnu.tar.gz
+        LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
     build-commands:
       - |
         mkdir -p qt/lib
@@ -103,6 +110,17 @@ modules:
         ln -sf /app/lib/libQt6WebEngine* /app/lib/*-linux-gnu/libQt6WebEngine*.prl qt/lib/
         cp /usr/bin/qmake qt/
         printf '[Paths]\nPrefix=/usr\nArchData=lib\nLibraries=/run/build/kite/qt/lib\nLibraryExecutables=lib/libexec\nPlugins=lib/plugins\nQmlImports=lib/qml\nHostPrefix=/usr\nHostLibraries=%s\nHostLibraryExecutables=lib/libexec\n' "$(qmake -query QT_INSTALL_LIBS)" > qt/qt.conf
+      # kweb's patched Servo crates and pdf.js, made from kweb-sources/ (third_party,
+      # as on a fresh checkout; the tree's own is not taken).
+      - KITE_SOURCES=$PWD/kweb-sources crates/kweb/servo-patches/prepare.sh
+      # Some crates (mozjs's glue) make C headers with cbindgen as they build, which
+      # asks cargo about the crate on its own: with the Cargo.lock it was published
+      # with, which names newer versions than Kite's and so crates not vendored here.
+      # Without it cargo takes the vendored ones.
+      - |
+        for script in cargo/vendor/*/build.rs; do
+          if grep -q 'cbindgen::generate' "$script"; then rm -f "$(dirname "$script")/Cargo.lock"; fi
+        done
       - cargo --offline fetch --manifest-path Cargo.toml
       - cargo --offline build --release --locked -p kite
       - install -Dm755 target/release/kite /app/bin/kite
@@ -118,4 +136,6 @@ modules:
           - build-flatpak
           - dist
           - target
+          - third_party
       - cargo-sources.json
+      - kweb-sources.json

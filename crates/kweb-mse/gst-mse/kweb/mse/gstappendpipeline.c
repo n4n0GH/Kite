@@ -38,6 +38,26 @@
 #include <gst/app/gstappsrc.h>
 #include <gst/app/gstappsink.h>
 
+/* (kweb) gst_state_change_return_get_name came with GStreamer 1.28; the Flatpak's
+ * runtime has 1.26. */
+#if !GST_CHECK_VERSION(1, 28, 0)
+static const gchar *
+gst_state_change_return_get_name (GstStateChangeReturn ret)
+{
+  switch (ret) {
+    case GST_STATE_CHANGE_FAILURE:
+      return "FAILURE";
+    case GST_STATE_CHANGE_SUCCESS:
+      return "SUCCESS";
+    case GST_STATE_CHANGE_ASYNC:
+      return "ASYNC";
+    case GST_STATE_CHANGE_NO_PREROLL:
+      return "NO_PREROLL";
+  }
+  return "UNKNOWN";
+}
+#endif
+
 typedef enum
 {
   PARSE_ERROR,

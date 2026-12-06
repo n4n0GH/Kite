@@ -1,0 +1,136 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgl/webgl_limits.rs b/servo-webgl/webgl_limits.rs
+--- a/servo-webgl/webgl_limits.rs
++++ b/servo-webgl/webgl_limits.rs
+@@ -136,8 +136,13 @@
+             min_program_texel_offset = 0;
+             max_program_texel_offset = 0;
+             max_transform_feedback_separate_attribs = 0;
+-            max_color_attachments = 1;
+-            max_draw_buffers = 1;
++            // (kweb) The real ones: WEBGL_draw_buffers gives WebGL 1 more than one; without
++            // it script allows only the first.
++            max_color_attachments = gl.get_integer(gl::MAX_COLOR_ATTACHMENTS).max(1);
++            max_draw_buffers = gl
++                .get_integer(gl::MAX_DRAW_BUFFERS)
++                .min(max_color_attachments)
++                .max(1);
+             max_combined_uniform_blocks = 0;
+             max_combined_vertex_uniform_components = 0;
+             max_combined_fragment_uniform_components = 0;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgl/webgl_thread.rs b/servo-webgl/webgl_thread.rs
+--- a/servo-webgl/webgl_thread.rs
++++ b/servo-webgl/webgl_thread.rs
+@@ -633,6 +633,9 @@
+             })
+         };
+ 
++        // (kweb) GL functions glow does not offer: glClipControl, glPolygonOffsetClamp.
++        load_extra_functions(|name| device.get_proc_address(&ctx, name));
++
+         let limits = GLLimits::detect(&gl, webgl_version);
+ 
+         let size = clamp_viewport(&gl, requested_size);
+@@ -2577,6 +2580,39 @@
+                     .collect();
+                 unsafe { gl.draw_buffers(&buffers) }
+             },
++            // (kweb) EXT_clip_control, EXT_polygon_offset_clamp, OES_draw_buffers_indexed.
++            WebGLCommand::ClipControl(origin, depth) => clip_control(origin, depth),
++            WebGLCommand::PolygonOffsetClamp(factor, units, clamp) => {
++                polygon_offset_clamp(factor, units, clamp)
++            },
++            WebGLCommand::EnableIndexed(target, index) => unsafe {
++                gl.enable_draw_buffer(target, index)
++            },
++            WebGLCommand::DisableIndexed(target, index) => unsafe {
++                gl.disable_draw_buffer(target, index)
++            },
++            WebGLCommand::BlendEquationIndexed(buffer, mode) => unsafe {
++                gl.blend_equation_draw_buffer(buffer, mode)
++            },
++            WebGLCommand::BlendEquationSeparateIndexed(buffer, rgb, alpha) => unsafe {
++                gl.blend_equation_separate_draw_buffer(buffer, rgb, alpha)
++            },
++            WebGLCommand::BlendFuncIndexed(buffer, src, dst) => unsafe {
++                gl.blend_func_draw_buffer(buffer, src, dst)
++            },
++            WebGLCommand::BlendFuncSeparateIndexed(buffer, src_rgb, dst_rgb, src_alpha, dst_alpha) => unsafe {
++                gl.blend_func_separate_draw_buffer(buffer, src_rgb, dst_rgb, src_alpha, dst_alpha)
++            },
++            WebGLCommand::ColorMaskIndexed(buffer, r, g, b, a) => unsafe {
++                gl.color_mask_draw_buffer(buffer, r, g, b, a)
++            },
++            WebGLCommand::GetIndexedInt(parameter, index, ref sender) => {
++                let value = unsafe { gl.get_parameter_indexed_i32(parameter, index) };
++                let _ = sender.send(value);
++            },
++            WebGLCommand::GetIndexedBool4(parameter, index, ref sender) => {
++                let _ = sender.send(get_booleani(parameter, index));
++            },
+         }
+ 
+         // If debug asertions are enabled, then check the error state.
+@@ -3448,3 +3484,63 @@
+         };
+     }
+ }
++
++/// (kweb) `glClipControl` and `glPolygonOffsetClamp` (or their EXT names), which glow has
++/// no methods for, loaded once for the process (one GL implementation serves every
++/// WebGL context).
++static CLIP_CONTROL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++static POLYGON_OFFSET_CLAMP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++static GET_BOOLEANI: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++
++/// (kweb) `glGetBooleani_v` for four booleans (an indexed COLOR_WRITEMASK).
++#[expect(unsafe_code)]
++fn get_booleani(parameter: u32, index: u32) -> [bool; 4] {
++    let address = GET_BOOLEANI.load(std::sync::atomic::Ordering::Relaxed);
++    let mut values = [0u8; 4];
++    if address != 0 {
++        let function: extern "system" fn(u32, u32, *mut u8) = unsafe { std::mem::transmute(address) };
++        function(parameter, index, values.as_mut_ptr());
++    }
++    values.map(|value| value != 0)
++}
++
++fn load_extra_functions(load: impl Fn(&str) -> *const std::os::raw::c_void) {
++    use std::sync::atomic::Ordering::Relaxed;
++    let first = |names: &[&str]| {
++        names
++            .iter()
++            .map(|name| load(name) as usize)
++            .find(|address| *address != 0)
++            .unwrap_or(0)
++    };
++    if CLIP_CONTROL.load(Relaxed) == 0 {
++        CLIP_CONTROL.store(first(&["glClipControl", "glClipControlEXT"]), Relaxed);
++    }
++    if GET_BOOLEANI.load(Relaxed) == 0 {
++        GET_BOOLEANI.store(first(&["glGetBooleani_v", "glGetBooleanIndexedvEXT"]), Relaxed);
++    }
++    if POLYGON_OFFSET_CLAMP.load(Relaxed) == 0 {
++        POLYGON_OFFSET_CLAMP.store(
++            first(&["glPolygonOffsetClamp", "glPolygonOffsetClampEXT"]),
++            Relaxed,
++        );
++    }
++}
++
++#[expect(unsafe_code)]
++fn clip_control(origin: u32, depth: u32) {
++    let address = CLIP_CONTROL.load(std::sync::atomic::Ordering::Relaxed);
++    if address != 0 {
++        let function: extern "system" fn(u32, u32) = unsafe { std::mem::transmute(address) };
++        function(origin, depth);
++    }
++}
++
++#[expect(unsafe_code)]
++fn polygon_offset_clamp(factor: f32, units: f32, clamp: f32) {
++    let address = POLYGON_OFFSET_CLAMP.load(std::sync::atomic::Ordering::Relaxed);
++    if address != 0 {
++        let function: extern "system" fn(f32, f32, f32) = unsafe { std::mem::transmute(address) };
++        function(factor, units, clamp);
++    }
++}

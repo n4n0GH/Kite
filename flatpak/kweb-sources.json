@@ -1,0 +1,125 @@
+[
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-script/servo-script-0.8.0.crate",
+    "sha256": "b6c3e52be4165b3f98b992f384156b049d30b769004a96cf52903ea27cd32f9b",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-script-bindings/servo-script-bindings-0.8.0.crate",
+    "sha256": "75f9bbcb6eb03e96610c1cbd9e71a26869874178e4f109a9a1c3f810bce88f81",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/stylo/stylo-0.23.0.crate",
+    "sha256": "84fe6be1e185e318b93be8f1e025667c196584a9bc9d5b7aca34bba4a07fb488",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/stylo_atoms/stylo_atoms-0.23.0.crate",
+    "sha256": "cf5f78e379ca000ebacf94d1eaa3ce4c72a1b14b0fd8c5547a6fb3fe0d767c62",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-layout/servo-layout-0.8.0.crate",
+    "sha256": "02047fd51cca1b92cfd38bc4663c9f11f6ebf99cd2d5550bac507a0a2b77addc",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-net/servo-net-0.8.0.crate",
+    "sha256": "e274e25650db0dacd2a290d13f51effd12735c17d5448403c2c77fea530e034d",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-layout-api/servo-layout-api-0.8.0.crate",
+    "sha256": "3ba7c3c73cc25b20dbdf2f6b04a886a6dc595dc7d11c8b412200570d04f1555e",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-media-player/servo-media-player-0.8.0.crate",
+    "sha256": "fd072c0c9456f27cd17e9b3a752bf3a6e570468e806bc7d085d1a521e76f9083",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-media-gstreamer/servo-media-gstreamer-0.8.0.crate",
+    "sha256": "7bb5bc60a53436a224a57f23059a494bf84296119f1c6e8f5bbba8a2af3fa96f",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-paint/servo-paint-0.8.0.crate",
+    "sha256": "06e4bddf028b69849fe310dfcbdc2707d0eaef1cdc49e48adad60bdffdcc703c",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-paint-api/servo-paint-api-0.8.0.crate",
+    "sha256": "facd09d6c26721642286d9323f52aa06f2c70494a4b237e68866f131b06e33c1",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-fonts/servo-fonts-0.8.0.crate",
+    "sha256": "908148cafdbb232f4ac59b6e0fb0ac8b31f97c80f1ad98beeddb4ed689cddae0",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-fonts-traits/servo-fonts-traits-0.8.0.crate",
+    "sha256": "6ee68596af5e88e51cf5e9b8deda7243f706f7a0c6b697c5cd0231341dd1ffcf",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/webrender/webrender-0.70.1.crate",
+    "sha256": "b90e7e9f5be8b8e81a292dc5617bcb06661f5b110891499ff793ca55e364e0ca",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-pixels/servo-pixels-0.8.0.crate",
+    "sha256": "abc53b5df22e4936a88b4e7b4bc973d9e8f9ec03fb4552a5f0f294e17fc12eb9",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/selectors/selectors-0.42.0.crate",
+    "sha256": "284ac2879477575f13b22201f7e98aa33aacc765b790536808cf580fd79339f1",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-canvas-traits/servo-canvas-traits-0.8.0.crate",
+    "sha256": "3414bbebb7442d0982392b15b2217ed1266dd9bac1eaaf8f4bfb5ab1af7ce92c",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-webgl/servo-webgl-0.8.0.crate",
+    "sha256": "28d10b20a6a3dd77133b91fbd0e7840c582faf379ee5b870abad9429d0863aa6",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/mozilla/pdf.js/releases/download/v6.5.438/pdfjs-6.5.438-dist.zip",
+    "sha256": "fcbe9ba21d9911843e3502adc178a7f549a524a4055f887bedc942e5490c6ba1",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/servo/mozjs/releases/download/mozjs-sys-v153.6.0-1/libmozjs-x86_64-unknown-linux-gnu.tar.gz",
+    "sha256": "4b08d48e98839e058c6523ed103f7874874acfa57a1d54ef93cadc21e7168f37",
+    "dest": "kweb-sources",
+    "only-arches": [
+      "x86_64"
+    ]
+  }
+]

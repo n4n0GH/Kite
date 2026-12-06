@@ -127,6 +127,9 @@ fn engine() -> &'static kweb::Engine {
             enable: Vec::new(),
             back_forward_pages: Some(back_forward_pages),
             painting,
+            // (PDF documents with pdf.js, as QtWebEngine shows them with its own viewer:
+            // Settings → "PDF documents: Show in the tab".)
+            pdf_viewer_off: !a.shared.settings().get_bool("web.pdfViewer"),
         })
     })
 }
@@ -342,6 +345,7 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                 kweb::Load::Stopped => "stopped",
             }}),
             kweb::Event::HoveredLink(url) => json!({"t": "hover", "url": url.unwrap_or_default()}),
+            kweb::Event::Tooltip(text) => json!({"t": "tooltip", "text": text.unwrap_or_default()}),
             kweb::Event::Cursor(name) => json!({"t": "cursor", "name": name}),
             kweb::Event::History { can_go_back, can_go_forward } => json!({"t": "history", "back": can_go_back, "forward": can_go_forward}),
             kweb::Event::Favicon => json!({"t": "favicon"}),
@@ -398,6 +402,9 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                 json!({"t": "opened", "token": token.to_string(), "userLink": user_link, "inFront": in_front, "newWindow": new_window})
             }
             kweb::Event::CloseRequested => json!({"t": "close"}),
+            kweb::Event::Download { id, url, file_name, mime, total } => {
+                json!({"t": "download", "id": id.to_string(), "url": url, "name": file_name, "mime": mime, "total": total.map_or(-1, |t| t as i64)})
+            }
             kweb::Event::ContextMenu(m) => json!({"t": "menu", "id": m.id.to_string(), "x": m.x, "y": m.y, "link": m.link.unwrap_or_default(),
                 "image": m.image.unwrap_or_default(), "editable": m.editable, "selection": m.selection}),
             kweb::Event::Select(s) => json!({"t": "select", "id": s.id.to_string(), "x": s.x, "y": s.y, "width": s.width, "height": s.height, "multiple": s.multiple,
@@ -465,6 +472,44 @@ pub unsafe extern "C" fn kweb_view_do(h: *mut KwebHandle, what: c_int) {
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_resize(h: *mut KwebHandle, width: u32, height: u32, scale: f32) {
     (*h).view.resize(width, height, scale)
+}
+
+/// A download of a kweb page's (kweb::downloads): saved to `path`. 1 if it could be.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_download_accept(id: u64, path: *const c_char) -> c_int {
+    let path = std::ffi::CStr::from_ptr(path).to_string_lossy().into_owned();
+    kweb::downloads::accept(id, std::path::Path::new(&path)) as c_int
+}
+
+/// Calls a download off; its file goes.
+#[no_mangle]
+pub extern "C" fn kweb_download_cancel(id: u64) {
+    kweb::downloads::cancel(id)
+}
+
+/// How far a download is: `received` and `total` (-1: not known) bytes; the return value
+/// 0 under way, 1 complete, 2 failed, 3 cancelled, -1 not known.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_download_state(id: u64, received: *mut i64, total: *mut i64) -> c_int {
+    match kweb::downloads::state(id) {
+        Some((got, size, state)) => {
+            *received = got as i64;
+            *total = size.map_or(-1, |s| s as i64);
+            match state {
+                kweb::downloads::State::InProgress => 0,
+                kweb::downloads::State::Complete => 1,
+                kweb::downloads::State::Failed => 2,
+                kweb::downloads::State::Cancelled => 3,
+            }
+        }
+        None => -1,
+    }
+}
+
+/// Kite is done with a download.
+#[no_mangle]
+pub extern "C" fn kweb_download_forget(id: u64) {
+    kweb::downloads::forget(id)
 }
 
 /// The screen the view is on and its window with the frame, in device pixels: `screen`

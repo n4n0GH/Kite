@@ -23,6 +23,8 @@
 //! ```
 
 mod engine;
+pub mod pdf;
+pub mod downloads;
 mod gpu;
 pub use gpu::{QtShare, SharedFrame};
 mod userscripts;
@@ -90,6 +92,9 @@ pub struct Config {
     pub back_forward_pages: Option<usize>,
     /// What pages are painted with (see `Painting`).
     pub painting: Painting,
+    /// PDF documents are not shown with pdf.js (`pdf.rs`), as before: they show as content
+    /// of an unknown type.
+    pub pdf_viewer_off: bool,
 }
 
 /// What pages are painted with.
@@ -134,6 +139,9 @@ pub enum Event {
     Load(Load),
     /// The link under the pointer, or None when it left one.
     HoveredLink(Option<String>),
+    /// The advisory information (`title`) of what is under the pointer changed: the text
+    /// to show as a tooltip, or none (Servo's `script::tooltips`).
+    Tooltip(Option<String>),
     /// The pointer's shape, by its CSS name ("default", "pointer", "text", …).
     Cursor(&'static str),
     History { can_go_back: bool, can_go_forward: bool },
@@ -161,6 +169,10 @@ pub enum Event {
     Opened { view: View, user_link: bool, in_front: bool, new_window: bool },
     /// The page asked for its view to be closed.
     CloseRequested,
+    /// A page saves a file ([`downloads`]): it is on its way to a file of its own until
+    /// the browser names the place for it ([`downloads::accept`]) or calls it off
+    /// ([`downloads::cancel`]). `total`: its size, if known.
+    Download { id: u64, url: String, file_name: String, mime: String, total: Option<u64> },
     /// The page asked for something from the network (also what the request filter then
     /// refused: `blocked`). `kind`: what it is for ("document", "script", "image", …).
     Request { url: String, method: String, kind: String, main_frame: bool, blocked: bool },
@@ -443,6 +455,16 @@ pub enum When {
 /// every other. On unless said otherwise. Can be called at any time, from any thread.
 pub fn set_smooth_scrolling(on: bool) {
     script::set_smooth_scrolling(on)
+}
+
+/// The user's Do Not Track and Global Privacy Control: `navigator.doNotTrack` ("1" or
+/// "unspecified") and `navigator.globalPrivacyControl`, and the `DNT: 1` and `Sec-GPC: 1`
+/// headers on every request, as Firefox has them. Both off unless said otherwise. Can be
+/// called at any time, from any thread. (Built in, not a page script: a script's getter
+/// on `navigator` is told from a native one, which bot checks look for.)
+pub fn set_privacy_signals(do_not_track: bool, global_privacy_control: bool) {
+    script::set_privacy_signals(do_not_track, global_privacy_control);
+    net::http_loader::set_privacy_headers(do_not_track, global_privacy_control);
 }
 
 /// Sets the scripts run in pages, in place of those set before. Documents loaded from

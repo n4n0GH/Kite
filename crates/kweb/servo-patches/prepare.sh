@@ -2,14 +2,16 @@
 # Makes third_party/servo: the Servo crates kweb changes, as published, with kweb's
 # patches (the .patch files beside this script) applied. Cargo takes these crates
 # from there (see [patch.crates-io] in the workspace's Cargo.toml), so this has to run
-# once before the first build, and again whenever a patch changes.
+# once before the first build, and again whenever a patch changes. It also fetches pdf.js
+# (crates/kweb/pdfjs/prepare.sh), which kweb shows PDF documents with.
 #
 #   crates/kweb/servo-patches/prepare.sh            make third_party/servo
 #   crates/kweb/servo-patches/prepare.sh --pristine <dir>
 #                                                    only unpack the published crates into <dir>
 #
-# A crate is taken from Cargo's download cache if it is there, else from crates.io, and
-# checked against the checksum in crates.txt either way.
+# A crate is taken from the folder KITE_SOURCES names if it is there (an offline build's:
+# the Flatpak's, flatpak/kweb-sources.json), else from Cargo's download cache, else from
+# crates.io, and checked against the checksum in crates.txt each way.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
@@ -26,7 +28,10 @@ trap 'rm -rf "$tmp"' EXIT
 grep -v '^#' "$here/crates.txt" | while read -r name version sum; do
     [ -n "$name" ] || continue
     file=
-    for cached in "${CARGO_HOME:-$HOME/.cargo}"/registry/cache/*/"$name-$version.crate"; do
+    if [ -n "${KITE_SOURCES:-}" ] && [ -f "$KITE_SOURCES/$name-$version.crate" ]; then
+        file="$KITE_SOURCES/$name-$version.crate"
+    fi
+    [ -n "$file" ] || for cached in "${CARGO_HOME:-$HOME/.cargo}"/registry/cache/*/"$name-$version.crate"; do
         [ -f "$cached" ] && file=$cached
     done
     if [ -z "$file" ]; then
@@ -44,3 +49,8 @@ grep -v '^#' "$here/crates.txt" | while read -r name version sum; do
         echo "$name $version: as published"
     fi
 done
+
+# And pdf.js, for kweb's PDF documents (third_party/pdfjs; see crates/kweb/pdfjs).
+if [ "$patches" = yes ]; then
+    "$here/../pdfjs/prepare.sh"
+fi

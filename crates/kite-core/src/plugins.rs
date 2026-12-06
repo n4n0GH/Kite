@@ -77,6 +77,11 @@ pub struct PageScript {
     pub world_id: u32,
     pub runs_on_sub_frames: bool,
     pub injection_point: u32,
+    /// The engines whose pages get it, of "qtwebengine" and "kweb"; both when not given.
+    /// (A script in the page's own world that stands in for something QtWebEngine lacks
+    /// only shows kweb's pages, and the bot checks reading them, that it was changed.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engines: Option<Vec<String>>,
 }
 
 impl Plugin {
@@ -116,6 +121,13 @@ impl Plugin {
         anyhow::ensure!(p.actions.is_empty() || p.window.is_some(), "plugin {}: actions need a window item to run them", p.id);
         for script in &p.page_scripts {
             anyhow::ensure!(!script.files.is_empty(), "plugin {}: a page script without files", p.id);
+            if let Some(engines) = &script.engines {
+                anyhow::ensure!(
+                    !engines.is_empty() && engines.iter().all(|e| e == "qtwebengine" || e == "kweb"),
+                    "plugin {}: a page script's engines are \"qtwebengine\" and \"kweb\"",
+                    p.id
+                );
+            }
         }
         Ok(p)
     }
@@ -290,6 +302,11 @@ mod tests {
         assert!(with(&script(1, "plugins/a/p.js")).is_ok());
         assert!(with(&script(0, "plugins/a/p.js")).is_ok(), "the page's world: Main.qml gives it nothing secret");
         assert!(with(&script(1, "plugins/b/p.js")).is_err(), "another's file");
+        let engines = |list: &str| format!(r#""id": "a", "pageScripts": [{{"files": ["plugins/a/p.js"], "worldId": 0, "runsOnSubFrames": true, "injectionPoint": 0, "engines": {list}}}]"#);
+        assert!(with(&engines(r#"["qtwebengine"]"#)).is_ok());
+        assert!(with(&engines(r#"["kweb", "qtwebengine"]"#)).is_ok());
+        assert!(with(&engines(r#"[]"#)).is_err(), "no engine at all");
+        assert!(with(&engines(r#"["gecko"]"#)).is_err());
     }
 
     #[test]

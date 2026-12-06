@@ -75,6 +75,13 @@ public:
     Q_INVOKABLE void reloadAndBypassCache() { reload(); }
     // (kweb can't stop a load yet.)
     Q_INVOKABLE void stop() {}
+    // A download of this engine's (downloadRequested): saved to `path` (false if it can't
+    // be), called off, how far it is ({received, total (-1: not known), state:
+    // "in_progress" | "complete" | "failed" | "cancelled" | "unknown"}), forgotten.
+    Q_INVOKABLE bool acceptDownload(const QString &id, const QString &path);
+    Q_INVOKABLE void cancelDownload(const QString &id);
+    Q_INVOKABLE QVariantMap downloadState(const QString &id);
+    Q_INVOKABLE void forgetDownload(const QString &id);
     Q_INVOKABLE void copy();
     Q_INVOKABLE void cut();
     Q_INVOKABLE void paste();
@@ -121,12 +128,17 @@ Q_SIGNALS:
     void loadStarted(const QUrl &url);
     void loadFinished(const QUrl &url);
     void linkHovered(const QUrl &hoveredUrl);
+    // The page's tooltip (the title of what is under the pointer), empty for none.
+    void tooltipChanged(const QString &text);
     // The page opened another page: make a KwebView with `adopt: token`, or refuse(token).
     // `userLink`: the user opened a link in a new view (a middle click or a Ctrl+click on
     // it), which goes in a tab behind this one unless `inFront` (Shift was held) or the
     // settings say otherwise; `newWindow`: in a new window (a Shift+click).
     void newViewRequested(const QString &token, bool userLink, bool inFront, bool newWindow);
     void windowCloseRequested();
+    // A page saves a file: {id, url, name, mime, total (-1: not known)}. It goes on to a
+    // file of its own until acceptDownload names the place for it, or cancelDownload.
+    void downloadRequested(const QVariantMap &download);
     // A right click: {id, x, y (in the item), link, image, editable, selection}. To be
     // answered with answerContextMenu.
     void contextMenuRequested(const QVariantMap &request);

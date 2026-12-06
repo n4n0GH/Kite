@@ -143,7 +143,8 @@ QQC2.ToolButton {
                     }
                     // Under way.
                     QQC2.ToolButton {
-                        visible: !!row.request
+                        // (Not for one that can't be paused: a kweb page's, KwebDownload.qml.)
+                        visible: !!row.request && row.request.canPause !== false
                         icon.name: row.request && row.request.isPaused ? "media-playback-start" : "media-playback-pause"
                         display: QQC2.AbstractButton.IconOnly
                         text: row.request && row.request.isPaused ? "Resume" : "Pause"
