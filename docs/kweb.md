@@ -795,7 +795,7 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - IndexedDB stores with a list of key paths (`keyPath: ["key", "clientName"]`, as
   YouTube's `ResponseStore`): every `put()` threw `DataError`, as the key was made a
   plain object, not the Array the standard asks for (`dom/indexeddb/key.rs`).
-- YouTube still stops after about a minute in kweb (2026-12-06, not solved). It streams
+- YouTube stopped after about a minute in kweb (2026-12-06). It streams
   to kweb only through SABR and asks for a proof-of-origin token minted by BotGuard,
   which it refuses ("attestation required" in the stream protection status from about
   28 s on; "Something went wrong" once the buffered minute is played). BotGuard reads
@@ -814,6 +814,11 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   names (WebGL, WebRTC, SVG animation, speech, Firefox's own such as `InstallTrigger`).
   `target/kite-test/bg` runs a BotGuard challenge captured once on a local page in kweb
   and in Firefox and compares what it reads (`bgtrace.js`, `bgfirefox.py`).
+  Settled 2026-12-08: it was the visitor, not the engine. The profile it was tested in
+  had been refused so often that YouTube went on refusing it, in QtWebEngine as well;
+  with the cookies of a profile YouTube trusts (converted to kweb's jar), kweb played a
+  whole video, as did QtWebEngine. Automated test loads of YouTube from a profile are
+  what wore its trust down: test with a profile of its own, and few loads.
 - WebGL 1 and 2 (2026-12-06): kweb builds Servo with its "webgl" feature (ANGLE's
   shader translator, `mozangle`, comes with it) and turns on `dom_webgl2_enabled`. Both
   draw, painted on the graphics card or in software (`site/webgl1.html`). Under the

@@ -781,12 +781,15 @@ QtObject {
             const wanted = JSON.parse(Extensions.userScripts(p === privateProfile))
             // Logins and form autofill in a page's frames.
             wanted.push({name: "kite:frameForms", sourceCode: Browser.frameFormsScript(), worldId: 1, runsOnSubFrames: true, injectionPoint: 0})
+            // (Test switch, KITE_TEST_NO_SHIMS=1: none of the four scripts below that change
+            // the page's own functions: wake lock, pointer lock, Web MIDI, third-party storage.)
+            const shims = !Browser.testSwitch("NO_SHIMS")
             // navigator.wakeLock (QtWebEngine refuses wake locks itself).
-            wanted.push({name: "kite:wakeLock", sourceCode: Browser.wakeLockScript(), worldId: 0, runsOnSubFrames: false, injectionPoint: 0})
+            if (shims) wanted.push({name: "kite:wakeLock", sourceCode: Browser.wakeLockScript(), worldId: 0, runsOnSubFrames: false, injectionPoint: 0})
             // element.requestPointerLock() (QtWebEngine refuses pointer lock itself):
             // the page's part and its relay to Kite, in every frame (games are often
             // in one).
-            wanted.push({name: "kite:pointerLock", sourceCode: Browser.pointerLockScript(), worldId: 0, runsOnSubFrames: true, injectionPoint: 0})
+            if (shims) wanted.push({name: "kite:pointerLock", sourceCode: Browser.pointerLockScript(), worldId: 0, runsOnSubFrames: true, injectionPoint: 0})
             wanted.push({name: "kite:pointerLockRelay", sourceCode: Browser.pointerLockRelayScript(), worldId: 1, runsOnSubFrames: true, injectionPoint: 0})
             // "Line wrap" in a page's source, which would kill the tab (QtWebEngine lacks
             // what the engine's own checkbox asks for).
@@ -797,10 +800,10 @@ QtObject {
             if (setting("web.unblockSelection"))
                 wanted.push({name: "kite:textUnblock", sourceCode: Browser.textUnblockScript(), worldId: 1, runsOnSubFrames: true, injectionPoint: 0})
             // navigator.requestMIDIAccess (QtWebEngine refuses MIDI itself).
-            wanted.push({name: "kite:webMidi", sourceCode: Browser.webMidiScript(), worldId: 0, runsOnSubFrames: false, injectionPoint: 0})
+            if (shims) wanted.push({name: "kite:webMidi", sourceCode: Browser.webMidiScript(), worldId: 0, runsOnSubFrames: false, injectionPoint: 0})
             // Third-party frames are refused storage along with cookies, which crashes
             // players embedded from elsewhere. (Not if the user turned storage off.)
-            if (setting("web.localStorage"))
+            if (setting("web.localStorage") && shims)
                 wanted.push({name: "kite:thirdPartyStorage", sourceCode: Browser.thirdPartyStorageScript(), worldId: 0, runsOnSubFrames: true, injectionPoint: 0})
             // Overlay scrollbars also for pages styling their own.
             const scrollbars = Browser.scrollbarScript()

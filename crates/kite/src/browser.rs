@@ -46,6 +46,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "webEngineCachePath"]
         fn web_engine_cache_path(self: &Browser) -> QString;
+        /// A test switch: whether `KITE_TEST_<name>` is set (to anything but "" or "0").
+        #[qinvokable]
+        #[cxx_name = "testSwitch"]
+        fn test_switch(self: &Browser, name: &QString) -> bool;
         #[qinvokable]
         #[cxx_name = "kwebAvailable"]
         fn kweb_available(self: &Browser) -> bool;
@@ -1161,6 +1165,9 @@ impl qobject::Browser {
         };
         apply_setting(&key, &v);
         self.setting_changed(q(&key), js(&v));
+    }
+    fn test_switch(&self, name: &QString) -> bool {
+        std::env::var(format!("KITE_TEST_{}", name.to_string())).is_ok_and(|v| !v.is_empty() && v != "0")
     }
     fn web_engine_cache_path(&self) -> QString {
         q(crate::containers::profile_cache_dir(&app().shared.profile.name).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default())
