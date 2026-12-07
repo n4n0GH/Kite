@@ -4,7 +4,7 @@ Desktop features, compared on Linux (Kite's only platform).
 
 **Legend:** ✅ built in · ⚠️ partial, hidden or experimental, or only through an extension · ❌ no
 
-The **Kite** column reflects Kite 0.10.19 (2026-11-27).
+The **Kite** column reflects Kite 1.0.0 (2026-12-07).
 The **Chrome** and **Firefox** columns reflect their stable releases as known in mid-2026. Both
 ship changes every four weeks, so check the newest versions before relying on a single row.
 
@@ -12,7 +12,7 @@ ship changes every four weeks, so check the newest versions before relying on a 
 
 | Feature | Kite | Chrome | Firefox | Notes |
 |---|---|---|---|---|
-| Rendering engine | QtWebEngine (Chromium 140) | Blink (latest Chromium) | Gecko | Kite's engine trails Chrome by several releases. |
+| Rendering engine | QtWebEngine (Chromium 140); kweb (Servo, experimental, opt-in) | Blink (latest Chromium) | Gecko | Kite's QtWebEngine trails Chrome by several releases. kweb is Kite's own engine in Rust on Servo, per tab, off by default. |
 | Operating systems | Linux | Windows, macOS, Linux, ChromeOS | Windows, macOS, Linux | |
 | Mobile apps | ❌ | ✅ | ✅ | |
 | Open source | ✅ | ⚠️ | ✅ | Chromium is open source; Chrome adds closed parts. |
@@ -94,6 +94,7 @@ ship changes every four weeks, so check the newest versions before relying on a 
 | Third-party cookies blocked by default | ✅ | ❌ | ✅ | Firefox partitions them (Total Cookie Protection). |
 | Per-site cookie rules (allow, block, until close) | ✅ | ✅ | ✅ | |
 | Clear data on exit | ✅ | ✅ | ✅ | |
+| Cookies encrypted on disk | ✅ | ✅ | ❌ | Kite and Chrome on Linux: the key in the desktop's wallet. Firefox keeps them in plain text. |
 | Global Privacy Control | ✅ | ❌ | ✅ | |
 | Do Not Track | ✅ | ✅ | ⚠️ | Firefox removed the setting in favour of GPC. |
 | Remove tracking parameters from URLs | ✅ | ❌ | ✅ | Firefox: in strict tracking protection. |
@@ -169,7 +170,7 @@ ship changes every four weeks, so check the newest versions before relying on a 
 | Feature | Kite | Chrome | Firefox | Notes |
 |---|---|---|---|---|
 | Sync between devices | ❌ | ✅ | ✅ | |
-| Built-in translation | ❌ | ✅ | ✅ | Firefox translates on the device. |
+| Built-in translation | ⚠️ | ✅ | ✅ | Kite: selected text, on the device with Firefox's models (the Translate plugin, off by default); not whole pages. Firefox translates on the device. |
 | Reader view | ✅ | ⚠️ | ✅ | Chrome has a reading mode side panel. Kite uses Firefox's extraction library. |
 | Screenshots | ❌ | ⚠️ | ✅ | |
 | AI assistant | ❌ | ✅ | ⚠️ | Firefox: a sidebar for a chosen chatbot. |
@@ -207,7 +208,7 @@ ship changes every four weeks, so check the newest versions before relying on a 
 - Native KDE integration, including sharing KDE Wallet logins with Falkon.
 
 **Where Kite lags:**
-- Its engine trails Chrome, and it runs only on Linux.
-- No sync, translation or card autofill; passkeys only through a password manager extension.
+- Its engine trails Chrome (its own, kweb, is still experimental), and it runs only on Linux.
+- No sync or card autofill, and translation of selected text only; passkeys only through a password manager extension.
 - No browser themes.
 - Its extension API coverage is narrower than Firefox's.

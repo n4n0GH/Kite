@@ -1,12 +1,12 @@
 # kweb
 
 kweb is Kite's own web engine. It lives in `crates/kweb`, is written in Rust, and is
-built on [Servo](https://servo.org). On the `kweb` branch it runs beside QtWebEngine:
-a tab is shown by one of the two, and can be switched.
+built on [Servo](https://servo.org). Since Kite 1.0.0 it ships beside QtWebEngine, off
+by default (Settings → Browsing): a tab is shown by one of the two, and can be switched.
 
 This page says what kweb is, how it is put together, what it can and cannot do today,
-and what has to happen before it can take QtWebEngine's place. It is an experiment.
-Kite's releases are still QtWebEngine.
+and what has to happen before it can take QtWebEngine's place. It is an experiment:
+QtWebEngine is still what Kite shows pages with by default.
 
 ## Why it is built on Servo
 
@@ -1591,7 +1591,7 @@ KWEB_ACID3_RULES=1 cargo run -p kweb --example shot -- http://acid3.acidtests.or
 
 ## Stages
 
-1. **A page in a tab.** Done on this branch.
+1. **A page in a tab.** Done.
 2. **A browser's basics:** the context menu and drop-down lists (done), dialogs,
    sign-in and permission prompts, file pickers, input methods, proxy and language
    settings, an engine per profile for private windows. All of it is kweb's and Kite's own work on top of what
@@ -1613,7 +1613,7 @@ Kite releases.
 
 ## Building
 
-kweb is a Cargo feature of the `kite` crate, on by default on this branch:
+kweb is a Cargo feature of the `kite` crate, on by default:
 
 ```sh
 crates/kweb/servo-patches/prepare.sh        # once, and after a patch changed: Servo's crates with kweb's patches

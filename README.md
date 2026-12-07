@@ -37,6 +37,13 @@ native messaging hosts (KeePassXC's, say), importing from other browsers' profil
   wheel scrolling, drag to reorder, links/images/text dropped on the bar open in new tabs.
   A tab opened from a link goes beside the tab it came from, and closing it goes back there;
   the tabs are Kite's own or drawn by the application style (Settings → Tabs).
+* **kweb, Kite's own web engine (experimental, off by default):** built in Rust on
+  [Servo](https://servo.org), beside QtWebEngine. Turned on in Settings → Browsing, or for one tab
+  from the command palette ("Switch this tab's engine"); the address bar shows which engine has the
+  page. It takes Kite's settings, content blocking, extensions' content scripts, plugins, private
+  windows and containers, and has its own PDF viewer, WebGL, media controls and developer tools.
+  Sites it can't show yet can be left to QtWebEngine. What works and what doesn't:
+  [docs/kweb.md](docs/kweb.md).
 * **Tree-style tabs (optional, for vertical lists):** links open as children of their tab,
   shown nested with guide lines; trees collapse, move and close as a whole, and dragging a tab
   sideways changes its level (Settings or right-click the tab bar).
@@ -114,7 +121,9 @@ native messaging hosts (KeePassXC's, say), importing from other browsers' profil
   parameters removed from addresses, link pings dropped, a common user agent (or another
   browser's, for all sites or one, with matching page properties and no client hints), WebRTC limited
   to public addresses, HTTPS-only mode, DNS over HTTPS, a proxy (SOCKS5/HTTP), container
-  tabs, per-site cookie rules and fingerprint protection; each can be switched separately.
+  tabs (whose data can be cleared one by one), per-site cookie rules and fingerprint protection;
+  each can be switched separately. Cookies are kept encrypted on disk, with the key in KDE Wallet,
+  and each profile has a cache of its own.
 * **Dangerous-site warnings (opt-in, off by default):** pages and downloads checked against
   Google Safe Browsing (with your own API key; only hash prefixes leave the computer) or the
   open malware-filter phishing/URLhaus lists (checked entirely locally). With `kite --debug`, the
@@ -422,7 +431,12 @@ against.
   window only stays on top under KDE Plasma, which is asked to keep it there.
 * Google refuses to sign in browsers it doesn't know, so on `accounts.google.com` alone Kite appears as
   Firefox (Settings → Privacy, on by default).
-* Not available: sync (settings and bookmarks can be exported to files to carry over), translation, card autofill,
+* kweb is experimental: it lacks saved logins and address filling, spell checking, WebRTC, printing,
+  forced dark mode and extensions' request blocking (listed under its switch in Settings), and some
+  sites refuse it or show it wrongly. QtWebEngine stays the default.
+* Translation (the Translate plugin) is of selected text only, not whole pages, and needs a
+  processor with AVX2.
+* Not available: sync (settings and bookmarks can be exported to files to carry over), card autofill,
   browser themes. Passkeys (WebAuthn) work when a password manager extension keeps them (checked with Bitwarden);
   Kite has no passkeys of its own and no dialog for security keys.
 * Proxy changes, overlay scrollbars and the Chromium flags behind them apply after a restart.
