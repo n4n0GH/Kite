@@ -826,7 +826,23 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   compressed formats, depth and sRGB textures, float and 16-bit colour buffers, draw
   buffers, clip control, depth clamp, context loss and the rest; see the patch README).
   Not done: `OVR_multiview2`, which this card's driver lacks and Firefox does not offer
-  here either; and a context lost by `WEBGL_lose_context` does not refuse GL calls.
+  here either.
+- WebGL context loss as the WebGL spec has it (2026-12-07): while a context is lost
+  (`WEBGL_lose_context`) its methods do nothing and give their defaults (null, false, 0;
+  -1 from `getAttribLocation`, `FRAMEBUFFER_UNSUPPORTED`, `INVALID_INDEX`,
+  `WAIT_FAILED`), no errors are recorded, `getError` gives `CONTEXT_LOST_WEBGL` once,
+  and every extension but `WEBGL_lose_context` is disabled. As in Firefox, `create*`
+  still gives objects (invalid from the start) and the drawing buffer reads 0 × 0. The
+  GL context goes at the loss, so the canvas shows nothing; a restoration makes a new one
+  with a new context's state, and objects from before it are invalid (`is*` false,
+  INVALID_OPERATION when used), as are extension objects from before it. One deliberate
+  difference from Firefox: `restoreContext()` before the "webglcontextlost" event is over
+  is refused, as the spec and Chromium have it; Firefox lets it through. Checked against
+  Firefox 161 line by line with `target/kite-test/bg/webgllost1.html` (50 checks, both
+  painting modes), `site/webgllost2.html` (what the canvases show) and
+  `site/webgllost3.html` (15 rounds of losing and restoring with objects left to the
+  collector). Found on the way: `getExtension` in WebGL 2 gave WebGL 1's own extensions
+  (`OES_texture_float`); now only those `getSupportedExtensions` lists.
 - The desktop's media controls (Plasma Integration) in kweb's pages without changing
   the page (2026-12-06): the plugin's script in the page's world wrapped `play`,
   `setActionHandler` and `MediaMetadata`, which the page and bot checks can see. In kweb

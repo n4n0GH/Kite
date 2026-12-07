@@ -29028,10 +29028,43 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        changed
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/extensions/ext/angleinstancedarrays.rs b/servo-script/dom/webgl/extensions/ext/angleinstancedarrays.rs
+--- a/servo-script/dom/webgl/extensions/ext/angleinstancedarrays.rs
++++ b/servo-script/dom/webgl/extensions/ext/angleinstancedarrays.rs
+@@ -75,6 +75,9 @@
+         count: i32,
+         primcount: i32,
+     ) {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return;
++        }
+         handle_potential_webgl_error!(
+             self.ctx,
+             self.ctx
+@@ -92,6 +95,9 @@
+         offset: i64,
+         primcount: i32,
+     ) {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return;
++        }
+         handle_potential_webgl_error!(
+             self.ctx,
+             self.ctx
+@@ -100,6 +106,9 @@
+     }
+ 
+     fn VertexAttribDivisorANGLE(&self, cx: &mut JSContext, index: u32, divisor: u32) {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return;
++        }
+         self.ctx.vertex_attrib_divisor(cx, index, divisor);
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/extensions/ext/extclipcontrol.rs b/servo-script/dom/webgl/extensions/ext/extclipcontrol.rs
 --- a/servo-script/dom/webgl/extensions/ext/extclipcontrol.rs
 +++ b/servo-script/dom/webgl/extensions/ext/extclipcontrol.rs
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,70 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -29093,6 +29126,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +impl EXTClipControlMethods<crate::DomTypeHolder> for EXTClipControl {
 +    /// <https://registry.khronos.org/webgl/extensions/EXT_clip_control/>
 +    fn ClipControlEXT(&self, origin: u32, depth: u32) {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return;
++        }
 +        if !matches!(origin, 0x8CA1 | 0x8CA2) || !matches!(depth, 0x935E | 0x935F) {
 +            return self.ctx.webgl_error(servo_canvas_traits::webgl::WebGLError::InvalidEnum);
 +        }
@@ -29276,7 +29312,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/extensions/ext/extpolygonoffsetclamp.rs b/servo-script/dom/webgl/extensions/ext/extpolygonoffsetclamp.rs
 --- a/servo-script/dom/webgl/extensions/ext/extpolygonoffsetclamp.rs
 +++ b/servo-script/dom/webgl/extensions/ext/extpolygonoffsetclamp.rs
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,71 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -29340,6 +29376,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +impl EXTPolygonOffsetClampMethods<crate::DomTypeHolder> for EXTPolygonOffsetClamp {
 +    /// <https://registry.khronos.org/webgl/extensions/EXT_polygon_offset_clamp/>
 +    fn PolygonOffsetClampEXT(&self, factor: f32, units: f32, clamp: f32) {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return;
++        }
 +        self.ctx.send_command(servo_canvas_traits::webgl::WebGLCommand::PolygonOffsetClamp(
 +            factor, units, clamp,
 +        ));
@@ -29746,7 +29785,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/extensions/ext/oesdrawbuffersindexed.rs b/servo-script/dom/webgl/extensions/ext/oesdrawbuffersindexed.rs
 --- a/servo-script/dom/webgl/extensions/ext/oesdrawbuffersindexed.rs
 +++ b/servo-script/dom/webgl/extensions/ext/oesdrawbuffersindexed.rs
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,158 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -29836,6 +29875,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +impl OESDrawBuffersIndexedMethods<crate::DomTypeHolder> for OESDrawBuffersIndexed {
 +    fn EnableiOES(&self, target: u32, index: u32) {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return;
++        }
 +        if target != 0x0BE2 {
 +            return self.ctx.webgl_error(WebGLError::InvalidEnum);
 +        }
@@ -29844,6 +29886,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +    fn DisableiOES(&self, target: u32, index: u32) {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return;
++        }
 +        if target != 0x0BE2 {
 +            return self.ctx.webgl_error(WebGLError::InvalidEnum);
 +        }
@@ -29852,21 +29897,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +    fn BlendEquationiOES(&self, buf: u32, mode: u32) {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return;
++        }
 +        if let Some(buf) = self.buffer(buf) && self.equation(mode) {
 +            self.ctx.send_command(WebGLCommand::BlendEquationIndexed(buf, mode));
 +        }
 +    }
 +    fn BlendEquationSeparateiOES(&self, buf: u32, rgb: u32, alpha: u32) {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return;
++        }
 +        if let Some(buf) = self.buffer(buf) && self.equation(rgb) && self.equation(alpha) {
 +            self.ctx.send_command(WebGLCommand::BlendEquationSeparateIndexed(buf, rgb, alpha));
 +        }
 +    }
 +    fn BlendFunciOES(&self, buf: u32, src: u32, dst: u32) {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return;
++        }
 +        if let Some(buf) = self.buffer(buf) && self.factor(src) && self.factor(dst) {
 +            self.ctx.send_command(WebGLCommand::BlendFuncIndexed(buf, src, dst));
 +        }
 +    }
 +    fn BlendFuncSeparateiOES(&self, buf: u32, src_rgb: u32, dst_rgb: u32, src_alpha: u32, dst_alpha: u32) {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return;
++        }
 +        if let Some(buf) = self.buffer(buf) &&
 +            self.factor(src_rgb) &&
 +            self.factor(dst_rgb) &&
@@ -29879,6 +29936,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +    fn ColorMaskiOES(&self, buf: u32, r: bool, g: bool, b: bool, a: bool) {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return;
++        }
 +        if let Some(buf) = self.buffer(buf) {
 +            self.ctx.send_command(WebGLCommand::ColorMaskIndexed(buf, r, g, b, a));
 +        }
@@ -29955,6 +30015,43 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn is_supported(ext: &WebGLExtensions) -> bool {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/extensions/ext/oesvertexarrayobject.rs b/servo-script/dom/webgl/extensions/ext/oesvertexarrayobject.rs
+--- a/servo-script/dom/webgl/extensions/ext/oesvertexarrayobject.rs
++++ b/servo-script/dom/webgl/extensions/ext/oesvertexarrayobject.rs
+@@ -37,21 +37,33 @@
+         &self,
+         cx: &mut JSContext,
+     ) -> Option<DomRoot<WebGLVertexArrayObjectOES>> {
++        // (kweb) Like the context's create* calls, this makes an object even when the
++        // context is lost (or the extension object is from before a loss), as Firefox
++        // does; such an object is invalid from the start.
+         self.ctx.create_vertex_array(cx)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/extensions/OES_vertex_array_object/>
+     fn DeleteVertexArrayOES(&self, cx: &mut JSContext, vao: Option<&WebGLVertexArrayObjectOES>) {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return;
++        }
+         self.ctx.delete_vertex_array(cx, vao);
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/extensions/OES_vertex_array_object/>
+     fn IsVertexArrayOES(&self, vao: Option<&WebGLVertexArrayObjectOES>) -> bool {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return false;
++        }
+         self.ctx.is_vertex_array(vao)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/extensions/OES_vertex_array_object/>
+     fn BindVertexArrayOES(&self, vao: Option<&WebGLVertexArrayObjectOES>) {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return;
++        }
+         self.ctx.bind_vertex_array(vao);
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/extensions/ext/webglcompressedtextureastc.rs b/servo-script/dom/webgl/extensions/ext/webglcompressedtextureastc.rs
 --- a/servo-script/dom/webgl/extensions/ext/webglcompressedtextureastc.rs
 +++ b/servo-script/dom/webgl/extensions/ext/webglcompressedtextureastc.rs
@@ -30456,7 +30553,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/extensions/ext/webgldebugshaders.rs b/servo-script/dom/webgl/extensions/ext/webgldebugshaders.rs
 --- a/servo-script/dom/webgl/extensions/ext/webgldebugshaders.rs
 +++ b/servo-script/dom/webgl/extensions/ext/webgldebugshaders.rs
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,68 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -30480,13 +30577,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +#[dom_struct]
 +pub(crate) struct WEBGLDebugShaders {
 +    reflector_: Reflector,
++    ctx: crate::dom::bindings::root::Dom<WebGLRenderingContext>,
 +}
 +
 +impl WEBGLDebugShaders {
 +    fn new_inherited(ctx: &WebGLRenderingContext) -> WEBGLDebugShaders {
-+        let _ = ctx;
 +        Self {
 +            reflector_: Reflector::new(),
++            ctx: crate::dom::bindings::root::Dom::from_ref(ctx),
 +        }
 +    }
 +}
@@ -30518,6 +30616,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// <https://registry.khronos.org/webgl/extensions/WEBGL_debug_shaders/>: the source
 +    /// as ANGLE's translator gave it to the driver.
 +    fn GetTranslatedShaderSource(&self, shader: &WebGLShader) -> DOMString {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return DOMString::new();
++        }
 +        shader.translated_source()
 +    }
 +}
@@ -30585,7 +30686,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/extensions/ext/webgldrawbuffers.rs b/servo-script/dom/webgl/extensions/ext/webgldrawbuffers.rs
 --- a/servo-script/dom/webgl/extensions/ext/webgldrawbuffers.rs
 +++ b/servo-script/dom/webgl/extensions/ext/webgldrawbuffers.rs
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,66 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -30646,6 +30747,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +impl WEBGLDrawBuffersMethods<crate::DomTypeHolder> for WEBGLDrawBuffers {
 +    /// <https://registry.khronos.org/webgl/extensions/WEBGL_draw_buffers/>: as WebGL 2's.
 +    fn DrawBuffersWEBGL(&self, buffers: Vec<u32>) {
++        if !self.ctx.extension_usable(<Self as WebGLExtension>::name(), script_bindings::reflector::DomObject::reflector(self).get_jsobject().get()) {
++            return;
++        }
 +        self.ctx.draw_buffers_webgl1(buffers);
 +    }
 +}
@@ -30725,7 +30829,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/extensions/extensions.rs b/servo-script/dom/webgl/extensions/extensions.rs
 --- a/servo-script/dom/webgl/extensions/extensions.rs
 +++ b/servo-script/dom/webgl/extensions/extensions.rs
-@@ -51,7 +51,12 @@
+@@ -12,6 +12,7 @@
+ use servo_canvas_traits::webgl::{GlType, TexFormat, WebGLSLVersion, WebGLVersion};
+ type GLenum = u32;
+ 
++use js::jsapi::JSObject;
+ use js::rust::MutableHandleObject;
+ use script_bindings::cell::DomRefCell;
+ 
+@@ -51,7 +52,12 @@
  // Param names that are implemented for glGetParameter in a WebGL 1.0 context
  // but must trigger a InvalidEnum error until the related WebGL Extensions are enabled.
  // Example: https://www.khronos.org/registry/webgl/extensions/OES_standard_derivatives/
@@ -30739,7 +30851,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      EXTTextureFilterAnisotropicConstants::MAX_TEXTURE_MAX_ANISOTROPY_EXT,
      OESStandardDerivativesConstants::FRAGMENT_SHADER_DERIVATIVE_HINT_OES,
      OESVertexArrayObjectConstants::VERTEX_ARRAY_BINDING_OES,
-@@ -62,7 +67,11 @@
+@@ -62,7 +68,11 @@
  // Param names that are implemented for glGetParameter in a WebGL 2.0 context
  // but must trigger a InvalidEnum error until the related WebGL Extensions are enabled.
  // Example: https://www.khronos.org/registry/webgl/extensions/EXT_texture_filter_anisotropic/
@@ -30752,7 +30864,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      EXTTextureFilterAnisotropicConstants::MAX_TEXTURE_MAX_ANISOTROPY_EXT,
      WEBGLDebugRendererInfoConstants::UNMASKED_VENDOR_WEBGL,
      WEBGLDebugRendererInfoConstants::UNMASKED_RENDERER_WEBGL,
-@@ -438,6 +447,25 @@
+@@ -247,11 +257,40 @@
+         let Some(extension) = extensions.get(&name) else {
+             return;
+         };
++        // (kweb) Not one of another WebGL version's (OES_texture_float in WebGL 2):
++        // getExtension offers what getSupportedExtensions lists.
++        if let WebGLExtensionSpec::Specific(version) = extension.spec() &&
++            self.webgl_version != version
++        {
++            return;
++        }
+         if extension.is_supported(self) {
+             extension.instance_or_init(cx, ctx, self, rval);
+         }
+     }
+ 
++    /// (kweb) WebGL's "lose the context": every extension but `keep` disabled, with
++    /// what enabling them had changed.
++    pub(crate) fn disable_all_except(&self, keep: &str) {
++        for (name, extension) in self.extensions.borrow().iter() {
++            if name != keep {
++                extension.disable();
++            }
++        }
++        let mut features = self.features.borrow_mut();
++        let gl_extensions = std::mem::take(&mut features.gl_extensions);
++        *features = WebGLExtensionFeatures::new(self.webgl_version);
++        features.gl_extensions = gl_extensions;
++    }
++
++    /// (kweb) Whether `object` is the enabled object of the extension `name`.
++    pub(crate) fn is_current_instance(&self, name: &str, object: *mut JSObject) -> bool {
++        self.extensions
++            .borrow()
++            .get(&name.to_uppercase())
++            .is_some_and(|extension| !object.is_null() && extension.instance_object() == object)
++    }
++
+     pub(crate) fn is_enabled<T>(&self) -> bool
+     where
+         T: 'static + WebGLExtension + JSTraceable + MallocSizeOf,
+@@ -438,6 +477,25 @@
          self.register::<ext::webglcompressedtextureetc1::WEBGLCompressedTextureETC1>();
          self.register::<ext::webglcompressedtextures3tc::WEBGLCompressedTextureS3TC>();
          self.register::<ext::webgldebugrendererinfo::WEBGLDebugRendererInfo>();
@@ -30778,6 +30931,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn enable_element_index_uint(&self) {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/extensions/wrapper.rs b/servo-script/dom/webgl/extensions/wrapper.rs
+--- a/servo-script/dom/webgl/extensions/wrapper.rs
++++ b/servo-script/dom/webgl/extensions/wrapper.rs
+@@ -27,6 +27,10 @@
+     fn is_enabled(&self) -> bool;
+     fn enable(&self, ext: &WebGLExtensions);
+     fn name(&self) -> &'static str;
++    /// (kweb) Forgets the extension object: disabled by a context loss.
++    fn disable(&self);
++    /// (kweb) The JS object of the extension, if enabled.
++    fn instance_object(&self) -> *mut js::jsapi::JSObject;
+ }
+ 
+ #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+@@ -86,4 +90,14 @@
+     fn name(&self) -> &'static str {
+         T::name()
+     }
++
++    fn disable(&self) {
++        self.extension.set(None);
++    }
++
++    fn instance_object(&self) -> *mut js::jsapi::JSObject {
++        self.extension
++            .get()
++            .map_or(std::ptr::null_mut(), |extension| extension.reflector().get_jsobject().get())
++    }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/validations/tex_image_2d.rs b/servo-script/dom/webgl/validations/tex_image_2d.rs
 --- a/servo-script/dom/webgl/validations/tex_image_2d.rs
 +++ b/servo-script/dom/webgl/validations/tex_image_2d.rs
@@ -30853,13 +31035,732 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  context.webgl_error(InvalidEnum);
                  return Err(TexImageValidationError::InvalidDataType);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/vertexarrayobject.rs b/servo-script/dom/webgl/vertexarrayobject.rs
+--- a/servo-script/dom/webgl/vertexarrayobject.rs
++++ b/servo-script/dom/webgl/vertexarrayobject.rs
+@@ -5,7 +5,6 @@
+ use std::cell::Cell;
+ 
+ use script_bindings::cell::{DomRefCell, Ref};
+-use script_bindings::weakref::WeakRef;
+ use servo_canvas_traits::webgl::{
+     ActiveAttribInfo, WebGLCommand, WebGLError, WebGLResult, WebGLVersion, WebGLVertexArrayId,
+ };
+@@ -14,12 +13,13 @@
+ use crate::dom::bindings::codegen::Bindings::WebGLRenderingContextBinding::WebGLRenderingContextConstants as constants;
+ use crate::dom::bindings::root::{Dom, MutNullableDom};
+ use crate::dom::webgl::webglbuffer::WebGLBuffer;
++use crate::dom::webgl::webglrenderingcontext::WebGLContextRef;
+ use crate::dom::webgl::webglrenderingcontext::{Operation, WebGLRenderingContext};
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+ pub(crate) struct VertexArrayObject {
+-    context: WeakRef<WebGLRenderingContext>,
++    context: WebGLContextRef,
+     #[no_trace]
+     id: Option<WebGLVertexArrayId>,
+     ever_bound: Cell<bool>,
+@@ -32,7 +32,7 @@
+     pub(crate) fn new(context: &WebGLRenderingContext, id: Option<WebGLVertexArrayId>) -> Self {
+         let max_vertex_attribs = context.limits().max_vertex_attribs as usize;
+         Self {
+-            context: WeakRef::new(context),
++            context: WebGLContextRef::new(context),
+             id,
+             ever_bound: Default::default(),
+             is_deleted: Default::default(),
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webgl2renderingcontext.rs b/servo-script/dom/webgl/webgl2renderingcontext.rs
 --- a/servo-script/dom/webgl/webgl2renderingcontext.rs
 +++ b/servo-script/dom/webgl/webgl2renderingcontext.rs
-@@ -2100,6 +2100,40 @@
+@@ -120,6 +120,10 @@
+     enable_rasterizer_discard: Cell<bool>,
+     default_fb_readbuffer: Cell<u32>,
+     default_fb_drawbuffer: Cell<u32>,
++    /// (kweb) The base's GL context this state belongs to: a lost context gets a new
++    /// one, and this state goes back to its start with it (see `is_lost`).
++    #[no_trace]
++    state_context: Cell<WebGLContextId>,
+ }
+ 
+ struct ReadPixelsAllowedFormats<'a> {
+@@ -170,9 +174,55 @@
+             enable_rasterizer_discard: Cell::new(false),
+             default_fb_readbuffer: Cell::new(constants::BACK),
+             default_fb_drawbuffer: Cell::new(constants::BACK),
++            state_context: Cell::new(base.context_id()),
+         }
+     }
+ 
++    /// (kweb) Whether the context is lost (WebGL's context-lost rule: methods do
++    /// nothing then). After a restoration this context's own state is reset first.
++    fn is_lost(&self) -> bool {
++        if self.base.is_lost() {
++            return true;
++        }
++        let id = self.base.context_id();
++        if self.state_context.get() != id {
++            self.state_context.set(id);
++            self.reset_state();
++        }
++        false
++    }
++
++    /// (kweb) Everything of WebGL 2's own state back to what a new context has.
++    fn reset_state(&self) {
++        self.occlusion_query.set(None);
++        self.primitives_query.set(None);
++        for sampler in self.samplers.iter() {
++            sampler.set(None);
++        }
++        self.bound_copy_read_buffer.set(None);
++        self.bound_copy_write_buffer.set(None);
++        self.bound_pixel_pack_buffer.set(None);
++        self.bound_pixel_unpack_buffer.set(None);
++        self.bound_transform_feedback_buffer.set(None);
++        self.bound_uniform_buffer.set(None);
++        for binding in self
++            .indexed_uniform_buffer_bindings
++            .iter()
++            .chain(self.indexed_transform_feedback_buffer_bindings.iter())
++        {
++            binding.buffer.set(None);
++            binding.start.set(0);
++            binding.size.set(0);
++        }
++        self.current_transform_feedback.set(None);
++        self.texture_pack_row_length.set(0);
++        self.texture_pack_skip_pixels.set(0);
++        self.texture_pack_skip_rows.set(0);
++        self.enable_rasterizer_discard.set(false);
++        self.default_fb_readbuffer.set(constants::BACK);
++        self.default_fb_drawbuffer.set(constants::BACK);
++    }
++
+     pub(crate) fn new(
+         cx: &mut js::context::JSContext,
+         window: &Window,
+@@ -1010,11 +1060,17 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
+     fn Flush(&self) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.Flush()
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
+     fn Finish(&self) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.Finish()
+     }
+ 
+@@ -1036,6 +1092,9 @@
+         parameter: u32,
+         mut retval: MutableHandleValue,
+     ) {
++        if self.is_lost() {
++            return retval.set(NullValue());
++        }
+         let buffer = handle_potential_webgl_error!(
+             self.base,
+             self.bound_buffer(cx, target),
+@@ -1046,6 +1105,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn GetParameter(&self, cx: &mut JSContext, parameter: u32, mut rval: MutableHandleValue) {
++        if self.is_lost() {
++            return rval.set(NullValue());
++        }
+         match parameter {
+             constants::VERSION => {
+                 "WebGL 2.0".to_jsval(cx, rval);
+@@ -1251,8 +1313,11 @@
+         cx: &mut JSContext,
+         target: u32,
+         pname: u32,
+-        retval: MutableHandleValue,
++        mut retval: MutableHandleValue,
+     ) {
++        if self.is_lost() {
++            return retval.set(NullValue());
++        }
+         self.base.GetTexParameter(cx, target, pname, retval)
+     }
+ 
+@@ -1273,6 +1338,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.14>
+     fn GetSupportedExtensions(&self) -> Option<Vec<DOMString>> {
++        if self.is_lost() {
++            return None;
++        }
+         self.base.GetSupportedExtensions()
+     }
+ 
+@@ -1283,6 +1351,9 @@
+         name: DOMString,
+         return_value: MutableHandleObject,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.GetExtension(cx, name, return_value)
+     }
+ 
+@@ -1295,6 +1366,9 @@
+         pname: u32,
+         mut rval: MutableHandleValue,
+     ) {
++        if self.is_lost() {
++            return rval.set(NullValue());
++        }
+         let fb_slot = match target {
+             constants::FRAMEBUFFER | constants::DRAW_FRAMEBUFFER => {
+                 self.base.get_draw_framebuffer_slot()
+@@ -1342,60 +1416,93 @@
+         cx: &mut JSContext,
+         target: u32,
+         pname: u32,
+-        retval: MutableHandleValue,
++        mut retval: MutableHandleValue,
+     ) {
++        if self.is_lost() {
++            return retval.set(NullValue());
++        }
+         self.base
+             .GetRenderbufferParameter(cx, target, pname, retval)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn ActiveTexture(&self, texture: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.ActiveTexture(texture)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn BlendColor(&self, r: f32, g: f32, b: f32, a: f32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.BlendColor(r, g, b, a)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn BlendEquation(&self, mode: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.BlendEquation(mode)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn BlendEquationSeparate(&self, mode_rgb: u32, mode_alpha: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.BlendEquationSeparate(mode_rgb, mode_alpha)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn BlendFunc(&self, src_factor: u32, dest_factor: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.BlendFunc(src_factor, dest_factor)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn BlendFuncSeparate(&self, src_rgb: u32, dest_rgb: u32, src_alpha: u32, dest_alpha: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base
+             .BlendFuncSeparate(src_rgb, dest_rgb, src_alpha, dest_alpha)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn AttachShader(&self, program: &WebGLProgram, shader: &WebGLShader) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.AttachShader(program, shader)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn DetachShader(&self, program: &WebGLProgram, shader: &WebGLShader) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.DetachShader(program, shader)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn BindAttribLocation(&self, program: &WebGLProgram, index: u32, name: DOMString) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.BindAttribLocation(program, index, name)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.2>
+     fn BindBuffer(&self, cx: &mut JSContext, target: u32, buffer: Option<&WebGLBuffer>) {
++        if self.is_lost() {
++            return;
++        }
+         let current_vao;
+         let slot = match target {
+             constants::COPY_READ_BUFFER => &self.bound_copy_read_buffer,
+@@ -1415,6 +1522,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.6>
+     fn BindFramebuffer(&self, target: u32, framebuffer: Option<&WebGLFramebuffer>) {
++        if self.is_lost() {
++            return;
++        }
+         handle_potential_webgl_error!(
+             self.base,
+             self.base.validate_new_framebuffer_binding(framebuffer),
+@@ -1445,16 +1555,25 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.7>
+     fn BindRenderbuffer(&self, target: u32, renderbuffer: Option<&WebGLRenderbuffer>) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.BindRenderbuffer(target, renderbuffer)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
+     fn BindTexture(&self, target: u32, texture: Option<&WebGLTexture>) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.BindTexture(target, texture)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
+     fn GenerateMipmap(&self, target: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.GenerateMipmap(target)
+     }
+ 
+@@ -1466,6 +1585,9 @@
+         data: Option<ArrayBufferViewOrArrayBuffer>,
+         usage: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         let usage = handle_potential_webgl_error!(self.base, self.buffer_usage(usage), return);
+         let bound_buffer =
+             handle_potential_webgl_error!(self.base, self.bound_buffer(cx, target), return);
+@@ -1475,6 +1597,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.5>
+     fn BufferData(&self, cx: &mut JSContext, target: u32, size: i64, usage: u32) {
++        if self.is_lost() {
++            return;
++        }
+         let usage = handle_potential_webgl_error!(self.base, self.buffer_usage(usage), return);
+         let bound_buffer =
+             handle_potential_webgl_error!(self.base, self.bound_buffer(cx, target), return);
+@@ -1491,6 +1616,9 @@
+         elem_offset: u32,
+         length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         let usage = handle_potential_webgl_error!(self.base, self.buffer_usage(usage), return);
+         let bound_buffer =
+             handle_potential_webgl_error!(self.base, self.bound_buffer(cx, target), return);
+@@ -1534,6 +1662,9 @@
+         offset: i64,
+         data: ArrayBufferViewOrArrayBuffer,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         let bound_buffer =
+             handle_potential_webgl_error!(self.base, self.bound_buffer(cx, target), return);
+         self.base
+@@ -1550,6 +1681,9 @@
+         src_elem_offset: u32,
+         length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         let bound_buffer =
+             handle_potential_webgl_error!(self.base, self.bound_buffer(cx, target), return);
+         let bound_buffer =
+@@ -1604,6 +1738,9 @@
+         write_offset: i64,
+         size: i64,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         if read_offset < 0 || write_offset < 0 || size < 0 {
+             return self.base.webgl_error(InvalidValue);
+         }
+@@ -1661,6 +1798,9 @@
+         dst_elem_offset: u32,
+         length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         let bound_buffer =
+             handle_potential_webgl_error!(self.base, self.bound_buffer(cx, target), return);
+         let bound_buffer =
+@@ -1721,6 +1861,9 @@
+         src_offset: u32,
+         src_length_override: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         let mut data = pixels.as_slice_safe(no_gc).unwrap_or(&[]);
+         let start = src_offset as usize;
+         let end = (src_offset + src_length_override) as usize;
+@@ -1757,6 +1900,9 @@
+         src_offset: u32,
+         src_length_override: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         let mut data = pixels.as_slice_safe(no_gc).unwrap_or(&[]);
+         let start = src_offset as usize;
+         let end = (src_offset + src_length_override) as usize;
+@@ -1784,6 +1930,9 @@
+         height: i32,
+         border: i32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base
+             .CopyTexImage2D(target, level, internal_format, x, y, width, height, border)
+     }
+@@ -1800,61 +1949,97 @@
+         width: i32,
+         height: i32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base
+             .CopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
+     fn Clear(&self, mask: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.Clear(mask)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn ClearColor(&self, red: f32, green: f32, blue: f32, alpha: f32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.ClearColor(red, green, blue, alpha)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn ClearDepth(&self, depth: f32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.ClearDepth(depth)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn ClearStencil(&self, stencil: i32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.ClearStencil(stencil)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn ColorMask(&self, r: bool, g: bool, b: bool, a: bool) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.ColorMask(r, g, b, a)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn CullFace(&self, mode: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.CullFace(mode)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn FrontFace(&self, mode: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.FrontFace(mode)
+     }
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn DepthFunc(&self, func: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.DepthFunc(func)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn DepthMask(&self, flag: bool) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.DepthMask(flag)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn DepthRange(&self, near: f32, far: f32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.DepthRange(near, far)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn Enable(&self, cap: u32) {
++        if self.is_lost() {
++            return;
++        }
+         match cap {
+             constants::RASTERIZER_DISCARD => {
+                 self.enable_rasterizer_discard.set(true);
+@@ -1866,6 +2051,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn Disable(&self, cap: u32) {
++        if self.is_lost() {
++            return;
++        }
+         match cap {
+             constants::RASTERIZER_DISCARD => {
+                 self.enable_rasterizer_discard.set(false);
+@@ -1877,6 +2065,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn CompileShader(&self, shader: &WebGLShader) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.CompileShader(shader)
+     }
+ 
+@@ -1917,6 +2108,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.5>
+     fn DeleteBuffer(&self, cx: &mut JSContext, buffer: Option<&WebGLBuffer>) {
++        if self.is_lost() {
++            return;
++        }
+         let buffer = match buffer {
+             Some(buffer) => buffer,
+             None => return,
+@@ -1946,36 +2140,57 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.6>
+     fn DeleteFramebuffer(&self, framebuffer: Option<&WebGLFramebuffer>) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.DeleteFramebuffer(framebuffer)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.7>
+     fn DeleteRenderbuffer(&self, renderbuffer: Option<&WebGLRenderbuffer>) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.DeleteRenderbuffer(renderbuffer)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
+     fn DeleteTexture(&self, texture: Option<&WebGLTexture>) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.DeleteTexture(texture)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn DeleteProgram(&self, program: Option<&WebGLProgram>) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.DeleteProgram(program)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn DeleteShader(&self, shader: Option<&WebGLShader>) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.DeleteShader(shader)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.17>
+     fn DeleteVertexArray(&self, cx: &mut JSContext, vertex_array: Option<&WebGLVertexArrayObject>) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.delete_vertex_array_webgl2(cx, vertex_array);
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
+     fn DrawArrays(&self, cx: &mut JSContext, mode: u32, first: i32, count: i32) {
++        if self.is_lost() {
++            return;
++        }
+         self.validate_uniform_block_for_draw();
+         self.validate_vertex_attribs_for_draw(cx);
+         self.base.DrawArrays(cx, mode, first, count)
+@@ -1983,6 +2198,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
+     fn DrawElements(&self, cx: &mut JSContext, mode: u32, count: i32, type_: u32, offset: i64) {
++        if self.is_lost() {
++            return;
++        }
+         self.validate_uniform_block_for_draw();
+         self.validate_vertex_attribs_for_draw(cx);
+         self.base.DrawElements(cx, mode, count, type_, offset)
+@@ -1990,11 +2208,17 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn EnableVertexAttribArray(&self, cx: &mut JSContext, attrib_id: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.EnableVertexAttribArray(cx, attrib_id)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn DisableVertexAttribArray(&self, cx: &mut JSContext, attrib_id: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.DisableVertexAttribArray(cx, attrib_id)
+     }
+ 
+@@ -2005,6 +2229,9 @@
+         program: &WebGLProgram,
+         index: u32,
+     ) -> Option<DomRoot<WebGLActiveInfo>> {
++        if self.is_lost() {
++            return None;
++        }
+         self.base.GetActiveUniform(cx, program, index)
+     }
+ 
+@@ -2015,22 +2242,34 @@
+         program: &WebGLProgram,
+         index: u32,
+     ) -> Option<DomRoot<WebGLActiveInfo>> {
++        if self.is_lost() {
++            return None;
++        }
+         self.base.GetActiveAttrib(cx, program, index)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn GetAttribLocation(&self, program: &WebGLProgram, name: DOMString) -> i32 {
++        if self.is_lost() {
++            return -1;
++        }
+         self.base.GetAttribLocation(program, name)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.7>
+     fn GetFragDataLocation(&self, program: &WebGLProgram, name: DOMString) -> i32 {
++        if self.is_lost() {
++            return -1;
++        }
+         handle_potential_webgl_error!(self.base, self.base.validate_ownership(program), return -1);
+         handle_potential_webgl_error!(self.base, program.get_frag_data_location(name), -1)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn GetProgramInfoLog(&self, program: &WebGLProgram) -> Option<DOMString> {
++        if self.is_lost() {
++            return None;
++        }
+         self.base.GetProgramInfoLog(program)
+     }
+ 
+@@ -2042,6 +2281,9 @@
+         param_id: u32,
+         mut retval: MutableHandleValue,
+     ) {
++        if self.is_lost() {
++            return retval.set(NullValue());
++        }
+         handle_potential_webgl_error!(
+             self.base,
+             self.base.validate_ownership(program),
+@@ -2067,6 +2309,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn GetShaderInfoLog(&self, shader: &WebGLShader) -> Option<DOMString> {
++        if self.is_lost() {
++            return None;
++        }
+         self.base.GetShaderInfoLog(shader)
+     }
+ 
+@@ -2076,8 +2321,11 @@
+         cx: &mut JSContext,
+         shader: &WebGLShader,
+         param_id: u32,
+-        retval: MutableHandleValue,
++        mut retval: MutableHandleValue,
+     ) {
++        if self.is_lost() {
++            return retval.set(NullValue());
++        }
+         self.base.GetShaderParameter(cx, shader, param_id, retval)
+     }
+ 
+@@ -2088,6 +2336,9 @@
+         shader_type: u32,
+         precision_type: u32,
+     ) -> Option<DomRoot<WebGLShaderPrecisionFormat>> {
++        if self.is_lost() {
++            return None;
++        }
+         self.base
+             .GetShaderPrecisionFormat(cx, shader_type, precision_type)
+     }
+@@ -2100,6 +2351,43 @@
          index: u32,
          mut retval: MutableHandleValue,
      ) {
++        if self.is_lost() {
++            return retval.set(NullValue());
++        }
 +        // (kweb) OES_draw_buffers_indexed's per-buffer blend state and colour mask.
 +        if self
 +            .base
@@ -30897,9 +31798,1510 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let bindings = match target {
              constants::TRANSFORM_FEEDBACK_BUFFER_BINDING |
              constants::TRANSFORM_FEEDBACK_BUFFER_SIZE |
+@@ -2144,6 +2432,9 @@
+         program: &WebGLProgram,
+         name: DOMString,
+     ) -> Option<DomRoot<WebGLUniformLocation>> {
++        if self.is_lost() {
++            return None;
++        }
+         self.base.GetUniformLocation(cx, program, name)
+     }
+ 
+@@ -2153,29 +2444,44 @@
+         cx: &mut JSContext,
+         index: u32,
+         pname: u32,
+-        retval: MutableHandleValue,
++        mut retval: MutableHandleValue,
+     ) {
++        if self.is_lost() {
++            return retval.set(NullValue());
++        }
+         self.base.GetVertexAttrib(cx, index, pname, retval)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn GetVertexAttribOffset(&self, cx: &mut JSContext, index: u32, pname: u32) -> i64 {
++        if self.is_lost() {
++            return 0;
++        }
+         self.base.GetVertexAttribOffset(cx, index, pname)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn Hint(&self, target: u32, mode: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.Hint(target, mode)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.5>
+     fn IsBuffer(&self, buffer: Option<&WebGLBuffer>) -> bool {
++        if self.is_lost() {
++            return false;
++        }
+         self.base.IsBuffer(buffer)
+     }
+ 
+     // TODO: We could write this without IPC, recording the calls to `enable` and `disable`.
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.2>
+     fn IsEnabled(&self, cap: u32) -> bool {
++        if self.is_lost() {
++            return false;
++        }
+         match cap {
+             constants::RASTERIZER_DISCARD => self.enable_rasterizer_discard.get(),
+             _ => self.base.IsEnabled(cap),
+@@ -2184,41 +2490,65 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.6>
+     fn IsFramebuffer(&self, frame_buffer: Option<&WebGLFramebuffer>) -> bool {
++        if self.is_lost() {
++            return false;
++        }
+         self.base.IsFramebuffer(frame_buffer)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn IsProgram(&self, program: Option<&WebGLProgram>) -> bool {
++        if self.is_lost() {
++            return false;
++        }
+         self.base.IsProgram(program)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.7>
+     fn IsRenderbuffer(&self, render_buffer: Option<&WebGLRenderbuffer>) -> bool {
++        if self.is_lost() {
++            return false;
++        }
+         self.base.IsRenderbuffer(render_buffer)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn IsShader(&self, shader: Option<&WebGLShader>) -> bool {
++        if self.is_lost() {
++            return false;
++        }
+         self.base.IsShader(shader)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
+     fn IsTexture(&self, texture: Option<&WebGLTexture>) -> bool {
++        if self.is_lost() {
++            return false;
++        }
+         self.base.IsTexture(texture)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.17>
+     fn IsVertexArray(&self, vertex_array: Option<&WebGLVertexArrayObject>) -> bool {
++        if self.is_lost() {
++            return false;
++        }
+         self.base.is_vertex_array_webgl2(vertex_array)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn LineWidth(&self, width: f32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.LineWidth(width)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.2>
+     fn PixelStorei(&self, param_name: u32, param_value: i32) {
++        if self.is_lost() {
++            return;
++        }
+         if param_value < 0 {
+             return self.base.webgl_error(InvalidValue);
+         }
+@@ -2249,6 +2579,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn PolygonOffset(&self, factor: f32, units: f32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.PolygonOffset(factor, units)
+     }
+ 
+@@ -2264,6 +2597,9 @@
+         pixel_type: u32,
+         mut pixels: CustomAutoRooterGuard<Option<ArrayBufferView>>,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         let pixels =
+             handle_potential_webgl_error!(self.base, pixels.as_mut().ok_or(InvalidValue), return);
+ 
+@@ -2282,6 +2618,9 @@
+         pixel_type: u32,
+         dst_byte_offset: i64,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         handle_potential_webgl_error!(self.base, self.base.validate_read_framebuffer(), return);
+ 
+         let dst = match self.bound_pixel_pack_buffer.get() {
+@@ -2375,6 +2714,9 @@
+         mut dst: CustomAutoRooterGuard<ArrayBufferView>,
+         dst_elem_offset: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.read_pixels_into(
+             no_gc,
+             x,
+@@ -2390,66 +2732,105 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn SampleCoverage(&self, value: f32, invert: bool) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.SampleCoverage(value, invert)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.4>
+     fn Scissor(&self, x: i32, y: i32, width: i32, height: i32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.Scissor(x, y, width, height)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn StencilFunc(&self, func: u32, ref_: i32, mask: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.StencilFunc(func, ref_, mask)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn StencilFuncSeparate(&self, face: u32, func: u32, ref_: i32, mask: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.StencilFuncSeparate(face, func, ref_, mask)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn StencilMask(&self, mask: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.StencilMask(mask)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn StencilMaskSeparate(&self, face: u32, mask: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.StencilMaskSeparate(face, mask)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn StencilOp(&self, fail: u32, zfail: u32, zpass: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.StencilOp(fail, zfail, zpass)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn StencilOpSeparate(&self, face: u32, fail: u32, zfail: u32, zpass: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.StencilOpSeparate(face, fail, zfail, zpass)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn LinkProgram(&self, program: &WebGLProgram) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.LinkProgram(program)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn ShaderSource(&self, shader: &WebGLShader, source: DOMString) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.ShaderSource(shader, source)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn GetShaderSource(&self, shader: &WebGLShader) -> Option<DOMString> {
++        if self.is_lost() {
++            return None;
++        }
+         self.base.GetShaderSource(shader)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform1f(&self, location: Option<&WebGLUniformLocation>, val: f32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.Uniform1f(location, val)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform1i(&self, location: Option<&WebGLUniformLocation>, val: i32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.Uniform1i(location, val)
+     }
+ 
+@@ -2461,11 +2842,17 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.uniform1iv(location, v, src_offset, src_length)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.8>
+     fn Uniform1ui(&self, location: Option<&WebGLUniformLocation>, val: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.with_location(location, |location| {
+             match location.type_() {
+                 constants::BOOL | constants::UNSIGNED_INT => (),
+@@ -2485,6 +2872,9 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.with_location(location, |location| {
+             match location.type_() {
+                 constants::BOOL |
+@@ -2525,11 +2915,17 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.uniform1fv(location, v, src_offset, src_length);
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform2f(&self, location: Option<&WebGLUniformLocation>, x: f32, y: f32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.Uniform2f(location, x, y)
+     }
+ 
+@@ -2541,11 +2937,17 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.uniform2fv(location, v, src_offset, src_length);
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform2i(&self, location: Option<&WebGLUniformLocation>, x: i32, y: i32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.Uniform2i(location, x, y)
+     }
+ 
+@@ -2557,11 +2959,17 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.uniform2iv(location, v, src_offset, src_length)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.8>
+     fn Uniform2ui(&self, location: Option<&WebGLUniformLocation>, x: u32, y: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.with_location(location, |location| {
+             match location.type_() {
+                 constants::BOOL_VEC2 | constants::UNSIGNED_INT_VEC2 => {},
+@@ -2581,6 +2989,9 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.with_location(location, |location| {
+             match location.type_() {
+                 constants::BOOL_VEC2 | constants::UNSIGNED_INT_VEC2 => {},
+@@ -2595,6 +3006,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform3f(&self, location: Option<&WebGLUniformLocation>, x: f32, y: f32, z: f32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.Uniform3f(location, x, y, z)
+     }
+ 
+@@ -2606,11 +3020,17 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.uniform3fv(location, v, src_offset, src_length);
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform3i(&self, location: Option<&WebGLUniformLocation>, x: i32, y: i32, z: i32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.Uniform3i(location, x, y, z)
+     }
+ 
+@@ -2622,11 +3042,17 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.uniform3iv(location, v, src_offset, src_length)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.8>
+     fn Uniform3ui(&self, location: Option<&WebGLUniformLocation>, x: u32, y: u32, z: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.with_location(location, |location| {
+             match location.type_() {
+                 constants::BOOL_VEC3 | constants::UNSIGNED_INT_VEC3 => {},
+@@ -2646,6 +3072,9 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.with_location(location, |location| {
+             match location.type_() {
+                 constants::BOOL_VEC3 | constants::UNSIGNED_INT_VEC3 => {},
+@@ -2660,6 +3089,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform4i(&self, location: Option<&WebGLUniformLocation>, x: i32, y: i32, z: i32, w: i32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.Uniform4i(location, x, y, z, w)
+     }
+ 
+@@ -2671,11 +3103,17 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.uniform4iv(location, v, src_offset, src_length)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.8>
+     fn Uniform4ui(&self, location: Option<&WebGLUniformLocation>, x: u32, y: u32, z: u32, w: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.with_location(location, |location| {
+             match location.type_() {
+                 constants::BOOL_VEC4 | constants::UNSIGNED_INT_VEC4 => {},
+@@ -2695,6 +3133,9 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.with_location(location, |location| {
+             match location.type_() {
+                 constants::BOOL_VEC4 | constants::UNSIGNED_INT_VEC4 => {},
+@@ -2709,6 +3150,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform4f(&self, location: Option<&WebGLUniformLocation>, x: f32, y: f32, z: f32, w: f32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.Uniform4f(location, x, y, z, w)
+     }
+ 
+@@ -2720,6 +3164,9 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.uniform4fv(location, v, src_offset, src_length);
+     }
+ 
+@@ -2732,6 +3179,9 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base
+             .uniform_matrix_2fv(location, transpose, v, src_offset, src_length)
+     }
+@@ -2745,6 +3195,9 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base
+             .uniform_matrix_3fv(location, transpose, v, src_offset, src_length)
+     }
+@@ -2758,6 +3211,9 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base
+             .uniform_matrix_4fv(location, transpose, v, src_offset, src_length)
+     }
+@@ -2771,6 +3227,9 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.with_location(location, |location| {
+             match location.type_() {
+                 constants::FLOAT_MAT3x2 => {},
+@@ -2799,6 +3258,9 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.with_location(location, |location| {
+             match location.type_() {
+                 constants::FLOAT_MAT4x2 => {},
+@@ -2827,6 +3289,9 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.with_location(location, |location| {
+             match location.type_() {
+                 constants::FLOAT_MAT2x3 => {},
+@@ -2855,6 +3320,9 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.with_location(location, |location| {
+             match location.type_() {
+                 constants::FLOAT_MAT4x3 => {},
+@@ -2883,6 +3351,9 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.with_location(location, |location| {
+             match location.type_() {
+                 constants::FLOAT_MAT2x4 => {},
+@@ -2911,6 +3382,9 @@
+         src_offset: u32,
+         src_length: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.with_location(location, |location| {
+             match location.type_() {
+                 constants::FLOAT_MAT3x4 => {},
+@@ -2938,6 +3412,9 @@
+         location: &WebGLUniformLocation,
+         mut retval: MutableHandleValue,
+     ) {
++        if self.is_lost() {
++            return retval.set(NullValue());
++        }
+         handle_potential_webgl_error!(
+             self.base,
+             self.base.uniform_check_program(program, location),
+@@ -3005,16 +3482,25 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn UseProgram(&self, program: Option<&WebGLProgram>) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.UseProgram(program)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn ValidateProgram(&self, program: &WebGLProgram) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.ValidateProgram(program)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn VertexAttrib1f(&self, cx: &mut JSContext, indx: u32, x: f32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.VertexAttrib1f(cx, indx, x)
+     }
+ 
+@@ -3025,11 +3511,17 @@
+         indx: u32,
+         v: Float32ArrayOrUnrestrictedFloatSequence,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.VertexAttrib1fv(cx, indx, v)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn VertexAttrib2f(&self, cx: &mut JSContext, indx: u32, x: f32, y: f32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.VertexAttrib2f(cx, indx, x, y)
+     }
+ 
+@@ -3040,11 +3532,17 @@
+         indx: u32,
+         v: Float32ArrayOrUnrestrictedFloatSequence,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.VertexAttrib2fv(cx, indx, v)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn VertexAttrib3f(&self, cx: &mut JSContext, indx: u32, x: f32, y: f32, z: f32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.VertexAttrib3f(cx, indx, x, y, z)
+     }
+ 
+@@ -3055,11 +3553,17 @@
+         indx: u32,
+         v: Float32ArrayOrUnrestrictedFloatSequence,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.VertexAttrib3fv(cx, indx, v)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn VertexAttrib4f(&self, cx: &mut JSContext, indx: u32, x: f32, y: f32, z: f32, w: f32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.VertexAttrib4f(cx, indx, x, y, z, w)
+     }
+ 
+@@ -3070,16 +3574,25 @@
+         indx: u32,
+         v: Float32ArrayOrUnrestrictedFloatSequence,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.VertexAttrib4fv(cx, indx, v)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.8>
+     fn VertexAttribI4i(&self, _cx: &mut JSContext, index: u32, x: i32, y: i32, z: i32, w: i32) {
++        if self.is_lost() {
++            return;
++        }
+         self.vertex_attrib_i(index, x, y, z, w)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.8>
+     fn VertexAttribI4iv(&self, _cx: &mut JSContext, index: u32, v: Int32ArrayOrLongSequence) {
++        if self.is_lost() {
++            return;
++        }
+         let values = match v {
+             Int32ArrayOrLongSequence::Int32Array(v) => v.to_vec().unwrap_or_default(),
+             Int32ArrayOrLongSequence::LongSequence(v) => v,
+@@ -3092,6 +3605,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.8>
+     fn VertexAttribI4ui(&self, _cx: &mut JSContext, index: u32, x: u32, y: u32, z: u32, w: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.vertex_attrib_u(index, x, y, z, w)
+     }
+ 
+@@ -3102,6 +3618,9 @@
+         index: u32,
+         v: Uint32ArrayOrUnsignedLongSequence,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         let values = match v {
+             Uint32ArrayOrUnsignedLongSequence::Uint32Array(v) => v.to_vec().unwrap_or_default(),
+             Uint32ArrayOrUnsignedLongSequence::UnsignedLongSequence(v) => v,
+@@ -3123,6 +3642,9 @@
+         stride: i32,
+         offset: i64,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base
+             .VertexAttribPointer(cx, attrib_id, size, data_type, normalized, stride, offset)
+     }
+@@ -3137,6 +3659,9 @@
+         stride: i32,
+         offset: i64,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         match type_ {
+             constants::BYTE |
+             constants::UNSIGNED_BYTE |
+@@ -3159,6 +3684,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.4>
+     fn Viewport(&self, x: i32, y: i32, width: i32, height: i32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.Viewport(x, y, width, height)
+     }
+ 
+@@ -3180,6 +3708,9 @@
+         type_: u32,
+         src_data: CustomAutoRooterGuard<Option<ArrayBufferView>>,
+     ) -> Fallible<()> {
++        if self.is_lost() {
++            return Ok(());
++        }
+         // If a WebGLBuffer is bound to the PIXEL_UNPACK_BUFFER target,
+         // generates an INVALID_OPERATION error.
+         if self.bound_pixel_unpack_buffer.get().is_some() {
+@@ -3325,6 +3856,9 @@
+         data_type: u32,
+         pixels: CustomAutoRooterGuard<Option<ArrayBufferView>>,
+     ) -> Fallible<()> {
++        if self.is_lost() {
++            return Ok(());
++        }
+         self.base.TexImage2D(
+             no_gc,
+             target,
+@@ -3350,6 +3884,9 @@
+         data_type: u32,
+         source: TexImageSource,
+     ) -> ErrorResult {
++        if self.is_lost() {
++            return Ok(());
++        }
+         self.base.TexImage2D_(
+             no_gc,
+             target,
+@@ -3375,6 +3912,9 @@
+         type_: u32,
+         pbo_offset: i64,
+     ) -> Fallible<()> {
++        if self.is_lost() {
++            return Ok(());
++        }
+         let pixel_unpack_buffer = match self.bound_pixel_unpack_buffer.get() {
+             Some(pixel_unpack_buffer) => pixel_unpack_buffer,
+             None => {
+@@ -3463,6 +4003,9 @@
+         type_: u32,
+         source: TexImageSource,
+     ) -> Fallible<()> {
++        if self.is_lost() {
++            return Ok(());
++        }
+         if self.bound_pixel_unpack_buffer.get().is_some() {
+             self.base.webgl_error(InvalidOperation);
+             return Ok(());
+@@ -3539,6 +4082,9 @@
+         src_data: CustomAutoRooterGuard<ArrayBufferView>,
+         src_offset: u32,
+     ) -> Fallible<()> {
++        if self.is_lost() {
++            return Ok(());
++        }
+         if self.bound_pixel_unpack_buffer.get().is_some() {
+             self.base.webgl_error(InvalidOperation);
+             return Ok(());
+@@ -3656,6 +4202,9 @@
+         data_type: u32,
+         pixels: CustomAutoRooterGuard<Option<ArrayBufferView>>,
+     ) -> Fallible<()> {
++        if self.is_lost() {
++            return Ok(());
++        }
+         self.base.TexSubImage2D(
+             no_gc, target, level, xoffset, yoffset, width, height, format, data_type, pixels,
+         )
+@@ -3673,6 +4222,9 @@
+         data_type: u32,
+         source: TexImageSource,
+     ) -> ErrorResult {
++        if self.is_lost() {
++            return Ok(());
++        }
+         self.base.TexSubImage2D_(
+             no_gc, target, level, xoffset, yoffset, format, data_type, source,
+         )
+@@ -3680,16 +4232,25 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
+     fn TexParameterf(&self, target: u32, name: u32, value: f32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.TexParameterf(target, name, value)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
+     fn TexParameteri(&self, target: u32, name: u32, value: i32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.TexParameteri(target, name, value)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.6>
+     fn CheckFramebufferStatus(&self, target: u32) -> u32 {
++        if self.is_lost() {
++            return constants::FRAMEBUFFER_UNSUPPORTED;
++        }
+         let fb_slot = match target {
+             constants::FRAMEBUFFER | constants::DRAW_FRAMEBUFFER => {
+                 self.base.get_draw_framebuffer_slot()
+@@ -3708,6 +4269,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.7>
+     fn RenderbufferStorage(&self, target: u32, internal_format: u32, width: i32, height: i32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base
+             .RenderbufferStorage(target, internal_format, width, height)
+     }
+@@ -3726,6 +4290,9 @@
+         mask: u32,
+         filter: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         bitflags! {
+             struct BlitFrameBufferFlags: u32 {
+                 const DEPTH = constants::DEPTH_BUFFER_BIT;
+@@ -3838,6 +4405,9 @@
+         renderbuffertarget: u32,
+         rb: Option<&WebGLRenderbuffer>,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         if let Some(rb) = rb {
+             handle_potential_webgl_error!(self.base, self.base.validate_ownership(rb), return);
+         }
+@@ -3869,6 +4439,9 @@
+         texture: Option<&WebGLTexture>,
+         level: i32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         if let Some(texture) = texture {
+             handle_potential_webgl_error!(self.base, self.base.validate_ownership(texture), return);
+         }
+@@ -3891,6 +4464,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn GetAttachedShaders(&self, program: &WebGLProgram) -> Option<Vec<DomRoot<WebGLShader>>> {
++        if self.is_lost() {
++            return None;
++        }
+         self.base.GetAttachedShaders(program)
+     }
+ 
+@@ -3903,6 +4479,9 @@
+         count: i32,
+         primcount: i32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.validate_uniform_block_for_draw();
+         self.validate_vertex_attribs_for_draw(cx);
+         handle_potential_webgl_error!(
+@@ -3922,6 +4501,9 @@
+         offset: i64,
+         primcount: i32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.validate_uniform_block_for_draw();
+         self.validate_vertex_attribs_for_draw(cx);
+         handle_potential_webgl_error!(
+@@ -3942,6 +4524,9 @@
+         type_: u32,
+         offset: i64,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         if end < start {
+             self.base.webgl_error(InvalidValue);
+             return;
+@@ -3957,6 +4542,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.9>
+     fn VertexAttribDivisor(&self, cx: &mut JSContext, index: u32, divisor: u32) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.vertex_attrib_divisor(cx, index, divisor);
+     }
+ 
+@@ -3967,6 +4555,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.12>
+     fn DeleteQuery(&self, query: Option<&WebGLQuery>) {
++        if self.is_lost() {
++            return;
++        }
+         if let Some(query) = query {
+             handle_potential_webgl_error!(self.base, self.base.validate_ownership(query), return);
+ 
+@@ -3991,6 +4582,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.12>
+     fn IsQuery(&self, query: Option<&WebGLQuery>) -> bool {
++        if self.is_lost() {
++            return false;
++        }
+         match query {
+             Some(query) => self.base.validate_ownership(query).is_ok() && query.is_valid(),
+             None => false,
+@@ -4004,6 +4598,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.13>
+     fn DeleteSampler(&self, sampler: Option<&WebGLSampler>) {
++        if self.is_lost() {
++            return;
++        }
+         if let Some(sampler) = sampler {
+             handle_potential_webgl_error!(self.base, self.base.validate_ownership(sampler), return);
+             for slot in self.samplers.iter() {
+@@ -4017,6 +4614,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.13>
+     fn IsSampler(&self, sampler: Option<&WebGLSampler>) -> bool {
++        if self.is_lost() {
++            return false;
++        }
+         match sampler {
+             Some(sampler) => self.base.validate_ownership(sampler).is_ok() && sampler.is_valid(),
+             None => false,
+@@ -4025,6 +4625,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.12>
+     fn BeginQuery(&self, target: u32, query: &WebGLQuery) {
++        if self.is_lost() {
++            return;
++        }
+         handle_potential_webgl_error!(self.base, self.base.validate_ownership(query), return);
+ 
+         let active_query = match target {
+@@ -4050,6 +4653,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.12>
+     fn EndQuery(&self, target: u32) {
++        if self.is_lost() {
++            return;
++        }
+         let active_query = match target {
+             constants::ANY_SAMPLES_PASSED | constants::ANY_SAMPLES_PASSED_CONSERVATIVE => {
+                 self.occlusion_query.take()
+@@ -4073,6 +4679,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.12>
+     fn GetQuery(&self, target: u32, pname: u32) -> Option<DomRoot<WebGLQuery>> {
++        if self.is_lost() {
++            return None;
++        }
+         if pname != constants::CURRENT_QUERY {
+             self.base.webgl_error(InvalidEnum);
+             return None;
+@@ -4103,6 +4712,9 @@
+         pname: u32,
+         mut retval: MutableHandleValue,
+     ) {
++        if self.is_lost() {
++            return retval.set(NullValue());
++        }
+         handle_potential_webgl_error!(
+             self.base,
+             self.base.validate_ownership(query),
+@@ -4128,6 +4740,9 @@
+         condition: u32,
+         flags: u32,
+     ) -> Option<DomRoot<WebGLSync>> {
++        if self.is_lost() {
++            return None;
++        }
+         if flags != 0 {
+             self.base.webgl_error(InvalidValue);
+             return None;
+@@ -4142,6 +4757,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.14>
+     fn IsSync(&self, sync: Option<&WebGLSync>) -> bool {
++        if self.is_lost() {
++            return false;
++        }
+         match sync {
+             Some(sync) => {
+                 // Returns false if the sync was generated by a different
+@@ -4172,6 +4790,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.14>
+     fn ClientWaitSync(&self, sync: &WebGLSync, flags: u32, timeout: u64) -> u32 {
++        if self.is_lost() {
++            return constants::WAIT_FAILED;
++        }
+         if !sync.is_valid() {
+             self.base.webgl_error(InvalidOperation);
+             return constants::WAIT_FAILED;
+@@ -4198,6 +4819,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.14>
+     fn WaitSync(&self, sync: &WebGLSync, flags: u32, timeout: i64) {
++        if self.is_lost() {
++            return;
++        }
+         if !sync.is_valid() {
+             self.base.webgl_error(InvalidOperation);
+             return;
+@@ -4224,6 +4848,9 @@
+         pname: u32,
+         mut retval: MutableHandleValue,
+     ) {
++        if self.is_lost() {
++            return retval.set(NullValue());
++        }
+         if !sync.is_valid() {
+             self.base.webgl_error(InvalidOperation);
+             return retval.set(NullValue());
+@@ -4253,6 +4880,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.14>
+     fn DeleteSync(&self, sync: Option<&WebGLSync>) {
++        if self.is_lost() {
++            return;
++        }
+         if let Some(sync) = sync {
+             handle_potential_webgl_error!(self.base, self.base.validate_ownership(sync), return);
+             sync.delete(Operation::Infallible);
+@@ -4261,6 +4891,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.13>
+     fn BindSampler(&self, unit: u32, sampler: Option<&WebGLSampler>) {
++        if self.is_lost() {
++            return;
++        }
+         if let Some(sampler) = sampler {
+             handle_potential_webgl_error!(self.base, self.base.validate_ownership(sampler), return);
+ 
+@@ -4279,11 +4912,17 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.17>
+     fn BindVertexArray(&self, array: Option<&WebGLVertexArrayObject>) {
++        if self.is_lost() {
++            return;
++        }
+         self.base.bind_vertex_array_webgl2(array);
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.13>
+     fn SamplerParameteri(&self, sampler: &WebGLSampler, pname: u32, param: i32) {
++        if self.is_lost() {
++            return;
++        }
+         handle_potential_webgl_error!(self.base, self.base.validate_ownership(sampler), return);
+         let param = WebGLSamplerValue::GLenum(param as u32);
+         let result = sampler.set_parameter(&self.base, pname, param);
+@@ -4294,6 +4933,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.13>
+     fn SamplerParameterf(&self, sampler: &WebGLSampler, pname: u32, param: f32) {
++        if self.is_lost() {
++            return;
++        }
+         handle_potential_webgl_error!(self.base, self.base.validate_ownership(sampler), return);
+         let param = WebGLSamplerValue::Float(param);
+         let result = sampler.set_parameter(&self.base, pname, param);
+@@ -4310,6 +4952,9 @@
+         pname: u32,
+         mut retval: MutableHandleValue,
+     ) {
++        if self.is_lost() {
++            return retval.set(NullValue());
++        }
+         handle_potential_webgl_error!(
+             self.base,
+             self.base.validate_ownership(sampler),
+@@ -4337,6 +4982,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
+     fn DeleteTransformFeedback(&self, tf: Option<&WebGLTransformFeedback>) {
++        if self.is_lost() {
++            return;
++        }
+         if let Some(tf) = tf {
+             handle_potential_webgl_error!(self.base, self.base.validate_ownership(tf), return);
+             if tf.is_active() {
+@@ -4350,6 +4998,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
+     fn IsTransformFeedback(&self, tf: Option<&WebGLTransformFeedback>) -> bool {
++        if self.is_lost() {
++            return false;
++        }
+         match tf {
+             Some(tf) => {
+                 // Returns false if the transform feedback was generated by a different
+@@ -4381,6 +5032,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
+     fn BindTransformFeedback(&self, target: u32, tf: Option<&WebGLTransformFeedback>) {
++        if self.is_lost() {
++            return;
++        }
+         if target != constants::TRANSFORM_FEEDBACK {
+             self.base.webgl_error(InvalidEnum);
+             return;
+@@ -4416,6 +5070,9 @@
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
+     #[expect(non_snake_case)]
+     fn BeginTransformFeedback(&self, primitiveMode: u32) {
++        if self.is_lost() {
++            return;
++        }
+         match primitiveMode {
+             constants::POINTS | constants::LINES | constants::TRIANGLES => {},
+             _ => {
+@@ -4450,6 +5107,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
+     fn EndTransformFeedback(&self) {
++        if self.is_lost() {
++            return;
++        }
+         if let Some(current_tf) = self.current_transform_feedback.get() {
+             if !current_tf.is_active() {
+                 self.base.webgl_error(InvalidOperation);
+@@ -4461,6 +5121,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
+     fn ResumeTransformFeedback(&self) {
++        if self.is_lost() {
++            return;
++        }
+         if let Some(current_tf) = self.current_transform_feedback.get() {
+             if !current_tf.is_active() || !current_tf.is_paused() {
+                 self.base.webgl_error(InvalidOperation);
+@@ -4472,6 +5135,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
+     fn PauseTransformFeedback(&self) {
++        if self.is_lost() {
++            return;
++        }
+         if let Some(current_tf) = self.current_transform_feedback.get() {
+             if !current_tf.is_active() || current_tf.is_paused() {
+                 self.base.webgl_error(InvalidOperation);
+@@ -4489,6 +5155,9 @@
+         varyings: Vec<DOMString>,
+         bufferMode: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         // Spec: If program was generated by a different WebGL2RenderingContext
+         // than this one, generates an INVALID_OPERATION error.
+         if let Err(error) = self.base.validate_ownership(program) {
+@@ -4534,6 +5203,9 @@
+         program: &WebGLProgram,
+         index: u32,
+     ) -> Option<DomRoot<WebGLActiveInfo>> {
++        if self.is_lost() {
++            return None;
++        }
+         // Spec: If program was generated by a different WebGL2RenderingContext,
+         // generate INVALID_OPERATION and return null.
+         if let Err(error) = self.base.validate_ownership(program) {
+@@ -4567,6 +5239,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.16>
+     fn BindBufferBase(&self, target: u32, index: u32, buffer: Option<&WebGLBuffer>) {
++        if self.is_lost() {
++            return;
++        }
+         let (generic_slot, indexed_bindings) = match target {
+             constants::TRANSFORM_FEEDBACK_BUFFER => (
+                 &self.bound_transform_feedback_buffer,
+@@ -4621,6 +5296,9 @@
+         offset: i64,
+         size: i64,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         let (generic_slot, indexed_bindings) = match target {
+             constants::TRANSFORM_FEEDBACK_BUFFER => (
+                 &self.bound_transform_feedback_buffer,
+@@ -4692,6 +5370,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.16>
+     fn GetUniformIndices(&self, program: &WebGLProgram, names: Vec<DOMString>) -> Option<Vec<u32>> {
++        if self.is_lost() {
++            return None;
++        }
+         handle_potential_webgl_error!(
+             self.base,
+             self.base.validate_ownership(program),
+@@ -4714,6 +5395,9 @@
+         pname: u32,
+         mut rval: MutableHandleValue,
+     ) {
++        if self.is_lost() {
++            return rval.set(NullValue());
++        }
+         handle_potential_webgl_error!(
+             self.base,
+             self.base.validate_ownership(program),
+@@ -4744,6 +5428,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.16>
+     fn GetUniformBlockIndex(&self, program: &WebGLProgram, block_name: DOMString) -> u32 {
++        if self.is_lost() {
++            return constants::INVALID_INDEX;
++        }
+         handle_potential_webgl_error!(
+             self.base,
+             self.base.validate_ownership(program),
+@@ -4765,6 +5452,9 @@
+         pname: u32,
+         mut retval: MutableHandleValue,
+     ) {
++        if self.is_lost() {
++            return retval.set(NullValue());
++        }
+         handle_potential_webgl_error!(
+             self.base,
+             self.base.validate_ownership(program),
+@@ -4803,6 +5493,9 @@
+         program: &WebGLProgram,
+         block_index: u32,
+     ) -> Option<DOMString> {
++        if self.is_lost() {
++            return None;
++        }
+         handle_potential_webgl_error!(
+             self.base,
+             self.base.validate_ownership(program),
+@@ -4818,6 +5511,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.16>
+     fn UniformBlockBinding(&self, program: &WebGLProgram, block_index: u32, block_binding: u32) {
++        if self.is_lost() {
++            return;
++        }
+         handle_potential_webgl_error!(self.base, self.base.validate_ownership(program), return);
+ 
+         if block_binding >= self.base.limits().max_uniform_buffer_bindings {
+@@ -4838,6 +5534,9 @@
+         values: Float32ArrayOrUnrestrictedFloatSequence,
+         src_offset: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         let array = match values {
+             Float32ArrayOrUnrestrictedFloatSequence::Float32Array(v) => {
+                 v.to_vec().unwrap_or_default()
+@@ -4862,6 +5561,9 @@
+         values: Int32ArrayOrLongSequence,
+         src_offset: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         let array = match values {
+             Int32ArrayOrLongSequence::Int32Array(v) => v.to_vec().unwrap_or_default(),
+             Int32ArrayOrLongSequence::LongSequence(v) => v,
+@@ -4884,6 +5586,9 @@
+         values: Uint32ArrayOrUnsignedLongSequence,
+         src_offset: u32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         let array = match values {
+             Uint32ArrayOrUnsignedLongSequence::Uint32Array(v) => v.to_vec().unwrap_or_default(),
+             Uint32ArrayOrUnsignedLongSequence::UnsignedLongSequence(v) => v,
+@@ -4900,6 +5605,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.11>
+     fn ClearBufferfi(&self, buffer: u32, draw_buffer: i32, depth: f32, stencil: i32) {
++        if self.is_lost() {
++            return;
++        }
+         if buffer != constants::DEPTH_STENCIL {
+             return self.base.webgl_error(InvalidEnum);
+         }
+@@ -4921,6 +5629,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.4>
+     fn InvalidateFramebuffer(&self, target: u32, attachments: Vec<u32>) {
++        if self.is_lost() {
++            return;
++        }
+         if !self.valid_fb_attachment_values(target, &attachments) {
+             return;
+         }
+@@ -4939,6 +5650,9 @@
+         width: i32,
+         height: i32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         if !self.valid_fb_attachment_values(target, &attachments) {
+             return;
+         }
+@@ -4967,6 +5681,9 @@
+         level: i32,
+         layer: i32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         if let Some(tex) = texture {
+             handle_potential_webgl_error!(self.base, self.base.validate_ownership(tex), return);
+         }
+@@ -4997,6 +5714,9 @@
+         pname: u32,
+         mut retval: MutableHandleValue,
+     ) {
++        if self.is_lost() {
++            return retval.set(NullValue());
++        }
+         if target != constants::RENDERBUFFER {
+             self.base.webgl_error(InvalidEnum);
+             return retval.set(NullValue());
+@@ -5040,12 +5760,18 @@
+         width: i32,
+         height: i32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.base
+             .renderbuffer_storage(target, samples, internal_format, width, height)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.4>
+     fn ReadBuffer(&self, src: u32) {
++        if self.is_lost() {
++            return;
++        }
+         match src {
+             constants::BACK | constants::NONE => {},
+             _ if self.base.valid_color_attachment_enum(src) => {},
+@@ -5067,6 +5793,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.11>
+     fn DrawBuffers(&self, buffers: Vec<u32>) {
++        if self.is_lost() {
++            return;
++        }
+         if let Some(fb) = self.base.get_draw_framebuffer_slot().get() {
+             handle_potential_webgl_error!(self.base, fb.set_draw_buffers(buffers))
+         } else {
+@@ -5093,6 +5822,9 @@
+         width: i32,
+         height: i32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.tex_storage(2, target, levels, internal_format, width, height, 1)
+     }
+ 
+@@ -5106,6 +5838,9 @@
+         height: i32,
+         depth: i32,
+     ) {
++        if self.is_lost() {
++            return;
++        }
+         self.tex_storage(3, target, levels, internal_format, width, height, depth)
+     }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webglbuffer.rs b/servo-script/dom/webgl/webglbuffer.rs
+--- a/servo-script/dom/webgl/webglbuffer.rs
++++ b/servo-script/dom/webgl/webglbuffer.rs
+@@ -8,7 +8,6 @@
+ use dom_struct::dom_struct;
+ use js::context::JSContext;
+ use script_bindings::reflector::{DomObject, reflect_dom_object};
+-use script_bindings::weakref::WeakRef;
+ use servo_base::generic_channel;
+ use servo_canvas_traits::webgl::{
+     WebGLBufferId, WebGLCommand, WebGLError, WebGLResult, webgl_channel,
+@@ -20,6 +19,7 @@
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::webgl::webglobject::WebGLObject;
++use crate::dom::webgl::webglrenderingcontext::WebGLContextRef;
+ use crate::dom::webgl::webglrenderingcontext::{Operation, WebGLRenderingContext};
+ 
+ fn target_is_copy_buffer(target: u32) -> bool {
+@@ -33,7 +33,7 @@
+     id: WebGLBufferId,
+     marked_for_deletion: Cell<bool>,
+     attached_counter: Cell<u32>,
+-    context: WeakRef<WebGLRenderingContext>,
++    context: WebGLContextRef,
+ }
+ 
+ impl DroppableWebGLBuffer {
+@@ -41,7 +41,7 @@
+         id: WebGLBufferId,
+         marked_for_deletion: Cell<bool>,
+         attached_counter: Cell<u32>,
+-        context: WeakRef<WebGLRenderingContext>,
++        context: WebGLContextRef,
+     ) -> Self {
+         Self {
+             id,
+@@ -131,7 +131,7 @@
+                 id,
+                 Default::default(),
+                 Default::default(),
+-                WeakRef::new(context),
++                WebGLContextRef::new(context),
+             ),
+         }
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webglframebuffer.rs b/servo-script/dom/webgl/webglframebuffer.rs
 --- a/servo-script/dom/webgl/webglframebuffer.rs
 +++ b/servo-script/dom/webgl/webglframebuffer.rs
+@@ -11,7 +11,6 @@
+ use js::context::JSContext;
+ use script_bindings::cell::DomRefCell;
+ use script_bindings::reflector::reflect_dom_object;
+-use script_bindings::weakref::WeakRef;
+ use servo_canvas_traits::webgl::{
+     WebGLCommand, WebGLError, WebGLFramebufferBindingRequest, WebGLFramebufferId,
+     WebGLRenderbufferId, WebGLResult, WebGLTextureId, WebGLVersion, webgl_channel,
+@@ -27,6 +26,7 @@
+ use crate::dom::bindings::root::{Dom, DomRoot};
+ use crate::dom::webgl::webglobject::WebGLObject;
+ use crate::dom::webgl::webglrenderbuffer::WebGLRenderbuffer;
++use crate::dom::webgl::webglrenderingcontext::WebGLContextRef;
+ use crate::dom::webgl::webglrenderingcontext::{Operation, WebGLRenderingContext};
+ use crate::dom::webgl::webgltexture::WebGLTexture;
+ #[cfg(feature = "webxr")]
+@@ -94,14 +94,14 @@
+     #[no_trace]
+     id: WebGLFramebufferId,
+     is_deleted: Cell<bool>,
+-    context: WeakRef<WebGLRenderingContext>,
++    context: WebGLContextRef,
+ }
+ 
+ impl DroppableWebGLFramebuffer {
+     fn new(
+         id: WebGLFramebufferId,
+         is_deleted: Cell<bool>,
+-        context: WeakRef<WebGLRenderingContext>,
++        context: WebGLContextRef,
+     ) -> Self {
+         Self {
+             id,
+@@ -184,7 +184,7 @@
+             is_initialized: Cell::new(false),
+             #[cfg(feature = "webxr")]
+             xr_session: Default::default(),
+-            droppable: DroppableWebGLFramebuffer::new(id, Cell::new(false), WeakRef::new(context)),
++            droppable: DroppableWebGLFramebuffer::new(id, Cell::new(false), WebGLContextRef::new(context)),
+         }
+     }
+ 
 @@ -317,6 +317,10 @@
                  texture: att_tex,
                  level,
@@ -30941,9 +33343,105 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ][..];
          let empty_color_constrains = &[][..];
          let extra_color_constraints = match self.webgl_version {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webglprogram.rs b/servo-script/dom/webgl/webglprogram.rs
+--- a/servo-script/dom/webgl/webglprogram.rs
++++ b/servo-script/dom/webgl/webglprogram.rs
+@@ -25,6 +25,7 @@
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::webgl::webglactiveinfo::WebGLActiveInfo;
+ use crate::dom::webgl::webglobject::WebGLObject;
++use crate::dom::webgl::webglrenderingcontext::WebGLContextRef;
+ use crate::dom::webgl::webglrenderingcontext::{Operation, WebGLRenderingContext};
+ use crate::dom::webgl::webglshader::WebGLShader;
+ use crate::dom::webgl::webgluniformlocation::WebGLUniformLocation;
+@@ -34,7 +35,7 @@
+ struct DroppableWebGLProgram {
+     #[no_trace]
+     id: WebGLProgramId,
+-    context: WeakRef<WebGLRenderingContext>,
++    context: WebGLContextRef,
+     fragment_shader: Option<WeakRef<WebGLShader>>,
+     vertex_shader: Option<WeakRef<WebGLShader>>,
+     marked_for_deletion: bool,
+@@ -45,7 +46,7 @@
+     fn new(id: WebGLProgramId, context: &WebGLRenderingContext) -> Self {
+         Self {
+             id,
+-            context: WeakRef::new(context),
++            context: WebGLContextRef::new(context),
+             fragment_shader: None,
+             vertex_shader: None,
+             marked_for_deletion: Default::default(),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webglquery.rs b/servo-script/dom/webgl/webglquery.rs
+--- a/servo-script/dom/webgl/webglquery.rs
++++ b/servo-script/dom/webgl/webglquery.rs
+@@ -7,7 +7,6 @@
+ use dom_struct::dom_struct;
+ use js::context::JSContext;
+ use script_bindings::reflector::reflect_dom_object;
+-use script_bindings::weakref::WeakRef;
+ use servo_canvas_traits::webgl::WebGLError::*;
+ use servo_canvas_traits::webgl::{WebGLCommand, WebGLQueryId, webgl_channel};
+ 
+@@ -16,12 +15,13 @@
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::webgl::webglobject::WebGLObject;
++use crate::dom::webgl::webglrenderingcontext::WebGLContextRef;
+ use crate::dom::webgl::webglrenderingcontext::{Operation, WebGLRenderingContext};
+ use crate::dom::webglrenderingcontext::capture_webgl_backtrace;
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableWebGLQuery {
+-    context: WeakRef<WebGLRenderingContext>,
++    context: WebGLContextRef,
+     #[no_trace]
+     gl_id: WebGLQueryId,
+     marked_for_deletion: Cell<bool>,
+@@ -71,7 +71,7 @@
+             query_result_available: Cell::new(None),
+             query_result: Cell::new(0),
+             droppable: DroppableWebGLQuery {
+-                context: WeakRef::new(context),
++                context: WebGLContextRef::new(context),
+                 gl_id: id,
+                 marked_for_deletion: Cell::new(false),
+             },
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webglrenderbuffer.rs b/servo-script/dom/webgl/webglrenderbuffer.rs
 --- a/servo-script/dom/webgl/webglrenderbuffer.rs
 +++ b/servo-script/dom/webgl/webglrenderbuffer.rs
+@@ -8,7 +8,6 @@
+ use dom_struct::dom_struct;
+ use js::context::JSContext;
+ use script_bindings::reflector::reflect_dom_object;
+-use script_bindings::weakref::WeakRef;
+ use servo_canvas_traits::webgl::{
+     GlType, InternalFormatIntVec, WebGLCommand, WebGLError, WebGLRenderbufferId, WebGLResult,
+     WebGLVersion, webgl_channel,
+@@ -22,12 +21,13 @@
+ use crate::dom::bindings::root::{DomRoot, MutNullableDom};
+ use crate::dom::webgl::webglframebuffer::WebGLFramebuffer;
+ use crate::dom::webgl::webglobject::WebGLObject;
++use crate::dom::webgl::webglrenderingcontext::WebGLContextRef;
+ use crate::dom::webgl::webglrenderingcontext::{Operation, WebGLRenderingContext};
+ use crate::dom::webglrenderingcontext::capture_webgl_backtrace;
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableWebGLRenderbuffer {
+-    context: WeakRef<WebGLRenderingContext>,
++    context: WebGLContextRef,
+     #[no_trace]
+     id: WebGLRenderbufferId,
+     is_deleted: Cell<bool>,
+@@ -100,7 +100,7 @@
+             is_initialized: Cell::new(false),
+             attached_framebuffer: Default::default(),
+             droppable: DroppableWebGLRenderbuffer {
+-                context: WeakRef::new(context),
++                context: WebGLContextRef::new(context),
+                 id,
+                 is_deleted: Cell::new(false),
+             },
 @@ -248,6 +248,40 @@
  ) -> WebGLResult<u32> {
      let webgl_version = context.webgl_version();
@@ -30988,7 +33486,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webglrenderingcontext.rs b/servo-script/dom/webgl/webglrenderingcontext.rs
 --- a/servo-script/dom/webgl/webglrenderingcontext.rs
 +++ b/servo-script/dom/webgl/webglrenderingcontext.rs
-@@ -46,8 +46,8 @@
+@@ -3,7 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use std::borrow::Cow;
+-use std::cell::Cell;
++use std::cell::{Cell, RefCell};
+ use std::rc::Rc;
+ use std::{cmp, ptr};
+ 
+@@ -24,6 +24,7 @@
+     AssociatedMemory, Reflector, reflect_weak_referenceable_dom_object,
+ };
+ use serde::{Deserialize, Serialize};
++use script_bindings::weakref::WeakRef;
+ use servo_base::generic_channel::GenericSharedMemory;
+ use servo_base::{Epoch, generic_channel};
+ use servo_canvas_traits::webgl::WebGLError::*;
+@@ -46,8 +47,8 @@
  use crate::dom::bindings::codegen::Bindings::WEBGLDebugRendererInfoBinding::WEBGLDebugRendererInfoConstants;
  use crate::dom::bindings::codegen::Bindings::WebGL2RenderingContextBinding::WebGL2RenderingContextConstants;
  use crate::dom::bindings::codegen::Bindings::WebGLRenderingContextBinding::{
@@ -30999,8 +33514,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use crate::dom::bindings::codegen::UnionTypes::{
      ArrayBufferViewOrArrayBuffer, Float32ArrayOrUnrestrictedFloatSequence,
-@@ -61,6 +61,9 @@
- use crate::dom::bindings::root::{DomOnceCell, DomRoot, MutNullableDom};
+@@ -58,9 +59,12 @@
+ use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
+ use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::bindings::reflector::DomGlobal;
+-use crate::dom::bindings::root::{DomOnceCell, DomRoot, MutNullableDom};
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
  use crate::dom::bindings::str::DOMString;
  use crate::dom::event::{Event, EventBubbles, EventCancelable};
 +use crate::dom::bindings::refcounted::Trusted;
@@ -31009,7 +33528,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[cfg(feature = "webgl_backtrace")]
  use crate::dom::globalscope::GlobalScope;
  use crate::dom::node::NodeTraits;
-@@ -171,6 +174,30 @@
+@@ -159,18 +163,69 @@
+     Infallible,
+ }
+ 
++/// (kweb) A WebGL object's way back to its context, for deleting what it holds: only
++/// while the context still has the GL context the object was made in. After a loss
++/// the old GL context is gone with the object's GL name, and the same name may mean
++/// something else in the new one.
++#[derive(JSTraceable, MallocSizeOf)]
++pub(crate) struct WebGLContextRef {
++    context: WeakRef<WebGLRenderingContext>,
++    #[no_trace]
++    id: WebGLContextId,
++}
++
++impl WebGLContextRef {
++    pub(crate) fn new(context: &WebGLRenderingContext) -> Self {
++        Self {
++            context: WeakRef::new(context),
++            id: context.context_id(),
++        }
++    }
++
++    pub(crate) fn root(&self) -> Option<DomRoot<WebGLRenderingContext>> {
++        self.context
++            .root()
++            .filter(|context| context.context_id() == self.id)
++    }
++}
++
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableWebGLRenderingContext {
++    /// (kweb) In a cell: a lost context gets a fresh GL context (see `replace_gl_context`).
+     #[no_trace]
+-    webgl_sender: WebGLMsgSender,
++    webgl_sender: RefCell<WebGLMsgSender>,
+ }
+ 
+ impl Drop for DroppableWebGLRenderingContext {
+     fn drop(&mut self) {
+-        let _ = self.webgl_sender.send_remove();
++        let _ = self.webgl_sender.borrow().send_remove();
      }
  }
  
@@ -31040,7 +33600,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[dom_struct]
  pub(crate) struct WebGLRenderingContext {
      reflector_: Reflector<AssociatedMemory>,
-@@ -212,6 +239,12 @@
+@@ -204,14 +259,24 @@
+     size: Cell<Size2D<u32>>,
+     extension_manager: WebGLExtensions,
+     capabilities: Capabilities,
+-    default_vao: DomOnceCell<WebGLVertexArrayObjectOES>,
++    default_vao: MutNullableDom<WebGLVertexArrayObjectOES>,
+     current_vao: MutNullableDom<WebGLVertexArrayObjectOES>,
+-    default_vao_webgl2: DomOnceCell<WebGLVertexArrayObject>,
++    default_vao_webgl2: MutNullableDom<WebGLVertexArrayObject>,
+     current_vao_webgl2: MutNullableDom<WebGLVertexArrayObject>,
+     textures: Textures,
      #[no_trace]
      api_type: GlType,
      droppable: DroppableWebGLRenderingContext,
@@ -31050,16 +33620,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    restorable: Cell<bool>,
 +    /// (kweb) EXT_depth_clamp's DEPTH_CLAMP_EXT, which `capabilities` has no place for.
 +    depth_clamp: Cell<bool>,
++    /// (kweb) What the context was made with, to make it again after a loss.
++    #[no_trace]
++    #[ignore_malloc_size_of = "Defined in servo_canvas_traits"]
++    attributes: GLContextAttributes,
  }
  
  impl WebGLRenderingContext {
-@@ -286,10 +319,104 @@
+@@ -284,12 +349,201 @@
+                 textures: Textures::new(max_combined_texture_image_units),
+                 api_type: ctx_data.api_type,
                  droppable: DroppableWebGLRenderingContext {
-                     webgl_sender: ctx_data.sender,
+-                    webgl_sender: ctx_data.sender,
++                    webgl_sender: RefCell::new(ctx_data.sender),
                  },
 +                lost: Cell::new(false),
 +                restorable: Cell::new(false),
 +                depth_clamp: Cell::new(false),
++                attributes: attrs,
              }
          })
      }
@@ -31102,17 +33680,43 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .is_enabled::<crate::dom::webgl::extensions::ext::extsrgb::EXTsRGB>()
 +    }
 +
-+    /// (kweb) WEBGL_lose_context's `loseContext()`, as Firefox does it: lost at once
-+    /// (`isContextLost()`, `CONTEXT_LOST_WEBGL` once from `getError()`), then a
-+    /// cancelable "webglcontextlost" event at the canvas; preventing its default lets
-+    /// `restoreContext()` bring it back. GL calls made meanwhile are not refused.
++    /// (kweb) Whether the context is lost: then its methods do nothing and return
++    /// their defaults (WebGL's context-lost rule).
++    pub(crate) fn is_lost(&self) -> bool {
++        self.lost.get()
++    }
++
++    /// (kweb) Whether an extension object may act: not while the context is lost, and
++    /// not if the loss disabled it (an object from before the loss stays dead even
++    /// after `getExtension` gives a new one).
++    pub(crate) fn extension_usable(&self, name: &str, object: *mut JSObject) -> bool {
++        !self.lost.get() && self.extension_manager.is_current_instance(name, object)
++    }
++
++    /// (kweb) An error from WEBGL_lose_context, which may record one even while lost.
++    fn lose_context_error(&self) {
++        if self.last_error.get().is_none() {
++            self.last_error.set(Some(InvalidOperation));
++        }
++    }
++
++    /// (kweb) WEBGL_lose_context's `loseContext()`, after WebGL's "lose the context":
++    /// lost at once (`isContextLost()`, `CONTEXT_LOST_WEBGL` once from `getError()`,
++    /// every other method doing nothing), all objects made so far invalidated and all
++    /// extensions but WEBGL_lose_context disabled; then a cancelable "webglcontextlost"
++    /// event at the canvas, whose prevented default lets `restoreContext()` work. As
++    /// Firefox does, the GL context goes with everything made in it: a fresh one shows
++    /// an empty canvas meanwhile, and objects of the old one fail ownership checks.
 +    pub(crate) fn lose_context_by_extension(&self) {
 +        if self.lost.get() {
-+            return self.webgl_error(InvalidOperation);
++            return self.lose_context_error();
 +        }
 +        self.lost.set(true);
 +        self.restorable.set(false);
 +        self.last_error.set(Some(WebGLError::ContextLost));
++        self.extension_manager.disable_all_except("WEBGL_LOSE_CONTEXT");
++        self.replace_gl_context();
++        self.mark_as_dirty();
 +        let context = Trusted::new(self);
 +        self.global().task_manager().dom_manipulation_task_source().queue(
 +            task!(webgl_context_lost: move |cx| {
@@ -31124,23 +33728,91 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        );
 +    }
 +
-+    /// (kweb) WEBGL_lose_context's `restoreContext()`, see `lose_context_by_extension`.
++    /// (kweb) WEBGL_lose_context's `restoreContext()`: INVALID_OPERATION unless the
++    /// context was lost and the "webglcontextlost" event has had its default prevented.
++    /// Restoring makes a new GL context again (nothing made while lost survives),
++    /// returns all state to a new context's, then fires "webglcontextrestored".
 +    pub(crate) fn restore_context_by_extension(&self) {
-+        if !self.lost.get() {
-+            return self.webgl_error(InvalidOperation);
++        if !self.lost.get() || !self.restorable.get() {
++            return self.lose_context_error();
 +        }
-+        if !self.restorable.get() {
-+            return;
-+        }
++        self.restorable.set(false);
 +        let context = Trusted::new(self);
 +        self.global().task_manager().dom_manipulation_task_source().queue(
 +            task!(webgl_context_restored: move |cx| {
 +                let context = context.root();
++                if !context.lost.get() || !context.replace_gl_context() {
++                    return;
++                }
++                context.reset_state();
 +                context.lost.set(false);
-+                context.restorable.set(false);
++                context.last_error.set(None);
++                context.mark_as_dirty();
 +                context.event_target().fire_event(cx, Atom::from("webglcontextrestored"));
 +            }),
 +        );
++    }
++
++    /// (kweb) Puts a new GL context, made as the first was, behind this one: the
++    /// canvas shows the new one and the old one goes with all it held. Objects keep
++    /// the id of the context they were made in, so the old ones are told apart.
++    fn replace_gl_context(&self) -> bool {
++        let global = self.global();
++        let Some(window) = global.downcast::<Window>() else {
++            return false;
++        };
++        let Some(webgl_chan) = window.webgl_chan() else {
++            return false;
++        };
++        let (sender, receiver) = webgl_channel().unwrap();
++        if webgl_chan
++            .send(WebGLMsg::CreateContext(
++                window.webview_id().into(),
++                self.webgl_version,
++                self.size.get(),
++                self.attributes,
++                sender,
++            ))
++            .is_err()
++        {
++            return false;
++        }
++        let Ok(Ok(ctx_data)) = receiver.recv() else {
++            error!("WebGL: could not make a new context after a loss");
++            return false;
++        };
++        let new_id = ctx_data.sender.context_id();
++        let old = self.droppable.webgl_sender.replace(ctx_data.sender);
++        let _ = old.send_replace(new_id);
++        true
++    }
++
++    /// (kweb) The state of a new context, for a restored one (the GL side is new
++    /// already; WebGL 2's own state follows lazily, see its `is_lost`).
++    fn reset_state(&self) {
++        let size = self.size.get();
++        self.texture_packing_alignment.set(4);
++        self.texture_unpacking_settings
++            .set(TextureUnpacking::CONVERT_COLORSPACE);
++        self.texture_unpacking_alignment.set(4);
++        self.texture_unpack_layout.set(Default::default());
++        self.bound_draw_framebuffer.set(None);
++        self.bound_read_framebuffer.set(None);
++        self.bound_renderbuffer.set(None);
++        self.bound_buffer_array.set(None);
++        self.current_program.set(None);
++        for attrib in self.current_vertex_attribs.borrow_mut().iter_mut() {
++            *attrib = VertexAttrib::Float(0f32, 0f32, 0f32, 1f32);
++        }
++        self.current_scissor.set((0, 0, size.width, size.height));
++        self.current_clear_color.set((0.0, 0.0, 0.0, 0.0));
++        self.capabilities.value.set(Default::default());
++        self.default_vao.set(None);
++        self.current_vao.set(None);
++        self.default_vao_webgl2.set(None);
++        self.current_vao_webgl2.set(None);
++        self.textures.reset();
++        self.depth_clamp.set(false);
 +    }
 +
 +    /// (kweb) The canvas, as the target of the context's events.
@@ -31158,7 +33830,79 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      pub(crate) fn new(
          cx: &mut JSContext,
-@@ -997,6 +1124,14 @@
+@@ -335,7 +589,7 @@
+     }
+ 
+     pub(crate) fn set_image_key(&self, image_key: ImageKey) {
+-        self.droppable.webgl_sender.set_image_key(image_key);
++        self.droppable.webgl_sender.borrow().set_image_key(image_key);
+     }
+ 
+     pub(crate) fn update_rendering(&self, canvas_epoch: Epoch) -> bool {
+@@ -480,8 +734,8 @@
+     pub(crate) fn current_vao(&self, cx: &mut JSContext) -> DomRoot<WebGLVertexArrayObjectOES> {
+         self.current_vao.or_init(|| {
+             DomRoot::from_ref(
+-                self.default_vao
+-                    .init_once(|| WebGLVertexArrayObjectOES::new(cx, self, None)),
++                &*self.default_vao
++                    .or_init(|| WebGLVertexArrayObjectOES::new(cx, self, None)),
+             )
+         })
+     }
+@@ -489,8 +743,8 @@
+     pub(crate) fn current_vao_webgl2(&self, cx: &mut JSContext) -> DomRoot<WebGLVertexArrayObject> {
+         self.current_vao_webgl2.or_init(|| {
+             DomRoot::from_ref(
+-                self.default_vao_webgl2
+-                    .init_once(|| WebGLVertexArrayObject::new(cx, self, None)),
++                &*self.default_vao_webgl2
++                    .or_init(|| WebGLVertexArrayObject::new(cx, self, None)),
+             )
+         })
+     }
+@@ -500,8 +754,8 @@
+     }
+ 
+     #[inline]
+-    pub(crate) fn sender(&self) -> &WebGLMsgSender {
+-        &self.droppable.webgl_sender
++    pub(crate) fn sender(&self) -> std::cell::Ref<'_, WebGLMsgSender> {
++        self.droppable.webgl_sender.borrow()
+     }
+ 
+     #[inline]
+@@ -509,6 +763,7 @@
+         let result = self
+             .droppable
+             .webgl_sender
++            .borrow()
+             .send(command, capture_webgl_backtrace());
+         if matches!(fallibility, Operation::Infallible) {
+             result.expect("Operation failed");
+@@ -534,6 +789,10 @@
+             std::panic::Location::caller()
+         );
+ 
++        // (kweb) A lost context records no errors (WebGL's context-lost rule).
++        if self.lost.get() {
++            return;
++        }
+         // If an error has been detected no further errors must be
+         // recorded until `getError` has been called
+         if self.last_error.get().is_none() {
+@@ -591,6 +850,10 @@
+         if self != &*context {
+             return Err(WebGLError::InvalidOperation);
+         }
++        // (kweb) Made before the context was lost: invalidated.
++        if object.upcast().context_id() != self.context_id() {
++            return Err(WebGLError::InvalidOperation);
++        }
+         Ok(())
+     }
+ 
+@@ -997,6 +1260,14 @@
              .extension_manager
              .effective_type(data_type.as_gl_constant());
  
@@ -31173,7 +33917,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match source {
              TexSource::Pixels(pixels) => {
                  // TODO(emilio): convert colorspace if requested.
-@@ -1082,6 +1217,12 @@
+@@ -1082,6 +1353,12 @@
              .extension_manager
              .effective_type(data_type.as_gl_constant());
  
@@ -31186,7 +33930,84 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO(emilio): convert colorspace if requested.
          self.send_command(WebGLCommand::TexSubImage2D {
              target: target.as_gl_constant(),
-@@ -2308,6 +2449,15 @@
+@@ -2109,7 +2386,7 @@
+     type ID = WebGLContextId;
+ 
+     fn context_id(&self) -> Self::ID {
+-        self.droppable.webgl_sender.context_id()
++        self.droppable.webgl_sender.borrow().context_id()
+     }
+ 
+     fn canvas(&self) -> Option<RootedHTMLCanvasElementOrOffscreenCanvas> {
+@@ -2121,6 +2398,7 @@
+         let (sender, receiver) = webgl_channel().unwrap();
+         self.droppable
+             .webgl_sender
++            .borrow()
+             .send_resize(size, sender)
+             .unwrap();
+         // FIXME(#21718) The backend is allowed to choose a size smaller than
+@@ -2255,11 +2533,17 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
+     fn Flush(&self) {
++        if self.lost.get() {
++            return;
++        }
+         self.send_command(WebGLCommand::Flush);
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
+     fn Finish(&self) {
++        if self.lost.get() {
++            return;
++        }
+         let (sender, receiver) = webgl_channel().unwrap();
+         self.send_command(WebGLCommand::Finish(sender));
+         receiver.recv().unwrap()
+@@ -2267,6 +2551,10 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.1>
+     fn DrawingBufferWidth(&self) -> i32 {
++        // (kweb) No drawing buffer while lost, as in Firefox.
++        if self.lost.get() {
++            return 0;
++        }
+         let (sender, receiver) = webgl_channel().unwrap();
+         self.send_command(WebGLCommand::DrawingBufferWidth(sender));
+         receiver.recv().unwrap()
+@@ -2274,6 +2562,10 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.1>
+     fn DrawingBufferHeight(&self) -> i32 {
++        // (kweb) No drawing buffer while lost, as in Firefox.
++        if self.lost.get() {
++            return 0;
++        }
+         let (sender, receiver) = webgl_channel().unwrap();
+         self.send_command(WebGLCommand::DrawingBufferHeight(sender));
+         receiver.recv().unwrap()
+@@ -2287,6 +2579,9 @@
+         parameter: u32,
+         mut retval: MutableHandleValue,
+     ) {
++        if self.lost.get() {
++            return retval.set(NullValue());
++        }
+         let buffer = match self.bound_buffer(cx, target) {
+             Ok(buffer) => buffer,
+             Err(error) => {
+@@ -2299,6 +2594,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn GetParameter(&self, cx: &mut JSContext, parameter: u32, mut retval: MutableHandleValue) {
++        if self.lost.get() {
++            return retval.set(NullValue());
++        }
+         if !self
+             .extension_manager
+             .is_get_parameter_name_enabled(parameter)
+@@ -2308,6 +2606,15 @@
          }
  
          match parameter {
@@ -31202,7 +34023,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              constants::ARRAY_BUFFER_BINDING => {
                  self.bound_buffer_array.get().to_jsval(cx, retval);
                  return;
-@@ -2406,6 +2556,17 @@
+@@ -2406,6 +2713,17 @@
                  "WebGL 1.0".to_jsval(cx, retval);
                  return;
              },
@@ -31220,7 +34041,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              constants::RENDERER | constants::VENDOR => {
                  "Mozilla/Servo".to_jsval(cx, retval);
                  return;
-@@ -2419,7 +2580,12 @@
+@@ -2419,7 +2737,12 @@
                  };
                  let (sender, receiver) = webgl_channel().unwrap();
                  self.send_command(WebGLCommand::GetParameterString(param, sender));
@@ -31234,7 +34055,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return;
              },
              constants::SHADING_LANGUAGE_VERSION => {
-@@ -2677,7 +2843,7 @@
+@@ -2568,6 +2891,9 @@
+         pname: u32,
+         mut retval: MutableHandleValue,
+     ) {
++        if self.lost.get() {
++            return retval.set(NullValue());
++        }
+         let texture_slot = match self
+             .textures
+             .active_texture_slot(target, self.webgl_version())
+@@ -2657,6 +2983,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.2>
+     fn GetContextAttributes(&self) -> Option<WebGLContextAttributes> {
++        if self.lost.get() {
++            return None;
++        }
+         let (sender, receiver) = webgl_channel().unwrap();
+ 
+         // If the send does not succeed, assume context lost
+@@ -2664,6 +2993,7 @@
+         if self
+             .droppable
+             .webgl_sender
++            .borrow()
+             .send(WebGLCommand::GetContextAttributes(sender), backtrace)
+             .is_err()
+         {
+@@ -2677,7 +3007,7 @@
              antialias: attrs.antialias,
              depth: attrs.depth,
              failIfMajorPerformanceCaveat: false,
@@ -31243,7 +34092,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              premultipliedAlpha: attrs.premultiplied_alpha,
              preserveDrawingBuffer: attrs.preserve_drawing_buffer,
              stencil: attrs.stencil,
-@@ -2686,7 +2852,8 @@
+@@ -2686,11 +3016,15 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.13>
      fn IsContextLost(&self) -> bool {
@@ -31253,10 +34102,329 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.14>
-@@ -3269,6 +3436,10 @@
+     fn GetSupportedExtensions(&self) -> Option<Vec<DOMString>> {
++        if self.lost.get() {
++            return None;
++        }
+         self.extension_manager
+             .init_once(|| self.get_gl_extensions());
+         let extensions = self.extension_manager.get_supported_extensions();
+@@ -2709,6 +3043,9 @@
+         name: DOMString,
+         rval: MutableHandleObject,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         self.extension_manager
+             .init_once(|| self.get_gl_extensions());
+         self.extension_manager
+@@ -2717,6 +3054,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn ActiveTexture(&self, texture: u32) {
++        if self.lost.get() {
++            return;
++        }
+         if let Err(error) = self.textures.set_active_unit_enum(texture) {
+             return self.webgl_error(error);
+         }
+@@ -2725,11 +3065,17 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn BlendColor(&self, r: f32, g: f32, b: f32, a: f32) {
++        if self.lost.get() {
++            return;
++        }
+         self.send_command(WebGLCommand::BlendColor(r, g, b, a));
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn BlendEquation(&self, mode: u32) {
++        if self.lost.get() {
++            return;
++        }
+         if let Err(error) = self.validate_blend_mode(mode) {
+             return self.webgl_error(error);
+         }
+@@ -2738,6 +3084,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn BlendEquationSeparate(&self, mode_rgb: u32, mode_alpha: u32) {
++        if self.lost.get() {
++            return;
++        }
+         if let Err(error) = self.validate_blend_mode(mode_rgb) {
+             return self.webgl_error(error);
+         }
+@@ -2749,6 +3098,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn BlendFunc(&self, src_factor: u32, dest_factor: u32) {
++        if self.lost.get() {
++            return;
++        }
+         // From the WebGL 1.0 spec, 6.13: Viewport Depth Range:
+         //
+         //     A call to blendFunc will generate an INVALID_OPERATION error if one of the two
+@@ -2766,6 +3118,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn BlendFuncSeparate(&self, src_rgb: u32, dest_rgb: u32, src_alpha: u32, dest_alpha: u32) {
++        if self.lost.get() {
++            return;
++        }
+         // From the WebGL 1.0 spec, 6.13: Viewport Depth Range:
+         //
+         //     A call to blendFuncSeparate will generate an INVALID_OPERATION error if srcRGB is
+@@ -2785,6 +3140,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn AttachShader(&self, program: &WebGLProgram, shader: &WebGLShader) {
++        if self.lost.get() {
++            return;
++        }
+         if let Err(error) = self.validate_ownership(program) {
+             return self.webgl_error(error);
+         }
+@@ -2798,6 +3156,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn DetachShader(&self, program: &WebGLProgram, shader: &WebGLShader) {
++        if self.lost.get() {
++            return;
++        }
+         if let Err(error) = self.validate_ownership(program) {
+             return self.webgl_error(error);
+         }
+@@ -2811,6 +3172,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn BindAttribLocation(&self, program: &WebGLProgram, index: u32, name: DOMString) {
++        if self.lost.get() {
++            return;
++        }
+         if let Err(error) = self.validate_ownership(program) {
+             return self.webgl_error(error);
+         }
+@@ -2821,6 +3185,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.5>
+     fn BindBuffer(&self, cx: &mut JSContext, target: u32, buffer: Option<&WebGLBuffer>) {
++        if self.lost.get() {
++            return;
++        }
+         let current_vao;
+         let slot = match target {
+             constants::ARRAY_BUFFER => &self.bound_buffer_array,
+@@ -2835,6 +3202,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.6>
+     fn BindFramebuffer(&self, target: u32, framebuffer: Option<&WebGLFramebuffer>) {
++        if self.lost.get() {
++            return;
++        }
+         if let Err(error) = self.validate_new_framebuffer_binding(framebuffer) {
+             return self.webgl_error(error);
+         }
+@@ -2848,6 +3218,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.7>
+     fn BindRenderbuffer(&self, target: u32, renderbuffer: Option<&WebGLRenderbuffer>) {
++        if self.lost.get() {
++            return;
++        }
+         if let Some(rb) = renderbuffer &&
+             let Err(error) = self.validate_ownership(rb)
+         {
+@@ -2880,6 +3253,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
+     fn BindTexture(&self, target: u32, texture: Option<&WebGLTexture>) {
++        if self.lost.get() {
++            return;
++        }
+         if let Some(texture) = texture &&
+             let Err(error) = self.validate_ownership(texture)
+         {
+@@ -2906,6 +3282,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
+     fn GenerateMipmap(&self, target: u32) {
++        if self.lost.get() {
++            return;
++        }
+         let texture_slot = match self
+             .textures
+             .active_texture_slot(target, self.webgl_version())
+@@ -2929,6 +3308,9 @@
+         data: Option<ArrayBufferViewOrArrayBuffer>,
+         usage: u32,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         let usage = match self.buffer_usage(usage) {
+             Ok(usage) => usage,
+             Err(error) => return self.webgl_error(error),
+@@ -2942,6 +3324,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.5>
+     fn BufferData(&self, cx: &mut JSContext, target: u32, size: i64, usage: u32) {
++        if self.lost.get() {
++            return;
++        }
+         let usage = match self.buffer_usage(usage) {
+             Ok(usage) => usage,
+             Err(error) => return self.webgl_error(error),
+@@ -2961,6 +3346,9 @@
+         offset: i64,
+         data: ArrayBufferViewOrArrayBuffer,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         let bound_buffer = match self.bound_buffer(cx, target) {
+             Ok(bound_buffer) => bound_buffer,
+             Err(error) => return self.webgl_error(error),
+@@ -2980,6 +3368,9 @@
+         border: i32,
+         data: CustomAutoRooterGuard<ArrayBufferView>,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         let data = data.as_slice_safe(no_gc).unwrap_or(&[]);
+         self.compressed_tex_image_2d(target, level, internal_format, width, height, border, data)
+     }
+@@ -2997,6 +3388,9 @@
+         format: u32,
+         data: CustomAutoRooterGuard<ArrayBufferView>,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         let data = data.as_slice_safe(no_gc).unwrap_or(&[]);
+         self.compressed_tex_sub_image_2d(
+             target, level, xoffset, yoffset, width, height, format, data,
+@@ -3015,6 +3409,9 @@
+         height: i32,
+         border: i32,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         if let Err(error) = self.validate_read_framebuffer() {
+             return self.webgl_error(error);
+         }
+@@ -3123,6 +3520,9 @@
+         width: i32,
+         height: i32,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         if let Err(error) = self.validate_read_framebuffer() {
+             return self.webgl_error(error);
+         }
+@@ -3184,6 +3584,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
+     fn Clear(&self, mask: u32) {
++        if self.lost.get() {
++            return;
++        }
+         if let Err(error) = self.validate_framebuffer() {
+             return self.webgl_error(error);
+         }
+@@ -3202,27 +3605,42 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn ClearColor(&self, red: f32, green: f32, blue: f32, alpha: f32) {
++        if self.lost.get() {
++            return;
++        }
+         self.current_clear_color.set((red, green, blue, alpha));
+         self.send_command(WebGLCommand::ClearColor(red, green, blue, alpha));
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn ClearDepth(&self, depth: f32) {
++        if self.lost.get() {
++            return;
++        }
+         self.send_command(WebGLCommand::ClearDepth(depth))
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn ClearStencil(&self, stencil: i32) {
++        if self.lost.get() {
++            return;
++        }
+         self.send_command(WebGLCommand::ClearStencil(stencil))
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn ColorMask(&self, r: bool, g: bool, b: bool, a: bool) {
++        if self.lost.get() {
++            return;
++        }
+         self.send_command(WebGLCommand::ColorMask(r, g, b, a))
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn CullFace(&self, mode: u32) {
++        if self.lost.get() {
++            return;
++        }
+         match mode {
+             constants::FRONT | constants::BACK | constants::FRONT_AND_BACK => {
+                 self.send_command(WebGLCommand::CullFace(mode))
+@@ -3233,6 +3651,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn FrontFace(&self, mode: u32) {
++        if self.lost.get() {
++            return;
++        }
+         match mode {
+             constants::CW | constants::CCW => self.send_command(WebGLCommand::FrontFace(mode)),
+             _ => self.webgl_error(InvalidEnum),
+@@ -3240,6 +3661,9 @@
+     }
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn DepthFunc(&self, func: u32) {
++        if self.lost.get() {
++            return;
++        }
+         match func {
+             constants::NEVER |
+             constants::LESS |
+@@ -3255,11 +3679,17 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn DepthMask(&self, flag: bool) {
++        if self.lost.get() {
++            return;
++        }
+         self.send_command(WebGLCommand::DepthMask(flag))
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn DepthRange(&self, near: f32, far: f32) {
++        if self.lost.get() {
++            return;
++        }
+         // https://www.khronos.org/registry/webgl/specs/latest/1.0/#VIEWPORT_DEPTH_RANGE
+         if near > far {
+             return self.webgl_error(InvalidOperation);
+@@ -3269,6 +3699,13 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn Enable(&self, cap: u32) {
++        if self.lost.get() {
++            return;
++        }
 +        if cap == DEPTH_CLAMP_EXT && self.depth_clamp_enabled() {
 +            self.depth_clamp.set(true);
 +            return self.send_command(WebGLCommand::Enable(cap));
@@ -31264,10 +34432,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let changed = match self.capabilities.set(cap, true) {
              Ok(changed) => changed,
              Err(error) => return self.webgl_error(error),
-@@ -3280,6 +3451,10 @@
+@@ -3280,6 +3717,13 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn Disable(&self, cap: u32) {
++        if self.lost.get() {
++            return;
++        }
 +        if cap == DEPTH_CLAMP_EXT && self.depth_clamp_enabled() {
 +            self.depth_clamp.set(false);
 +            return self.send_command(WebGLCommand::Disable(cap));
@@ -31275,7 +34446,156 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let changed = match self.capabilities.set(cap, false) {
              Ok(changed) => changed,
              Err(error) => return self.webgl_error(error),
-@@ -3596,6 +3771,8 @@
+@@ -3291,6 +3735,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn CompileShader(&self, shader: &WebGLShader) {
++        if self.lost.get() {
++            return;
++        }
+         if let Err(error) = self.validate_ownership(shader) {
+             return self.webgl_error(error);
+         }
+@@ -3344,6 +3791,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.5>
+     fn DeleteBuffer(&self, cx: &mut JSContext, buffer: Option<&WebGLBuffer>) {
++        if self.lost.get() {
++            return;
++        }
+         let buffer = match buffer {
+             Some(buffer) => buffer,
+             None => return,
+@@ -3364,6 +3814,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.6>
+     fn DeleteFramebuffer(&self, framebuffer: Option<&WebGLFramebuffer>) {
++        if self.lost.get() {
++            return;
++        }
+         if let Some(framebuffer) = framebuffer {
+             // https://immersive-web.github.io/webxr/#opaque-framebuffer
+             // Can opaque framebuffers be deleted?
+@@ -3389,6 +3842,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.7>
+     fn DeleteRenderbuffer(&self, renderbuffer: Option<&WebGLRenderbuffer>) {
++        if self.lost.get() {
++            return;
++        }
+         if let Some(renderbuffer) = renderbuffer {
+             if let Err(error) = self.validate_ownership(renderbuffer) {
+                 return self.webgl_error(error);
+@@ -3408,6 +3864,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
+     fn DeleteTexture(&self, texture: Option<&WebGLTexture>) {
++        if self.lost.get() {
++            return;
++        }
+         if let Some(texture) = texture {
+             if let Err(error) = self.validate_ownership(texture) {
+                 return self.webgl_error(error);
+@@ -3445,6 +3904,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn DeleteProgram(&self, program: Option<&WebGLProgram>) {
++        if self.lost.get() {
++            return;
++        }
+         if let Some(program) = program {
+             if let Err(error) = self.validate_ownership(program) {
+                 return self.webgl_error(error);
+@@ -3455,6 +3917,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn DeleteShader(&self, shader: Option<&WebGLShader>) {
++        if self.lost.get() {
++            return;
++        }
+         if let Some(shader) = shader {
+             if let Err(error) = self.validate_ownership(shader) {
+                 return self.webgl_error(error);
+@@ -3465,6 +3930,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
+     fn DrawArrays(&self, cx: &mut JSContext, mode: u32, first: i32, count: i32) {
++        if self.lost.get() {
++            return;
++        }
+         if let Err(error) = self.draw_arrays_instanced(cx, mode, first, count, 1) {
+             self.webgl_error(error);
+         }
+@@ -3472,6 +3940,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
+     fn DrawElements(&self, cx: &mut JSContext, mode: u32, count: i32, type_: u32, offset: i64) {
++        if self.lost.get() {
++            return;
++        }
+         if let Err(error) = self.draw_elements_instanced(cx, mode, count, type_, offset, 1) {
+             self.webgl_error(error);
+         }
+@@ -3479,6 +3950,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn EnableVertexAttribArray(&self, cx: &mut JSContext, attrib_id: u32) {
++        if self.lost.get() {
++            return;
++        }
+         if attrib_id >= self.limits.max_vertex_attribs {
+             return self.webgl_error(InvalidValue);
+         }
+@@ -3495,6 +3969,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn DisableVertexAttribArray(&self, cx: &mut JSContext, attrib_id: u32) {
++        if self.lost.get() {
++            return;
++        }
+         if attrib_id >= self.limits.max_vertex_attribs {
+             return self.webgl_error(InvalidValue);
+         }
+@@ -3516,6 +3993,9 @@
+         program: &WebGLProgram,
+         index: u32,
+     ) -> Option<DomRoot<WebGLActiveInfo>> {
++        if self.lost.get() {
++            return None;
++        }
+         handle_potential_webgl_error!(self, self.validate_ownership(program), return None);
+         match program.get_active_uniform(cx, index) {
+             Ok(ret) => Some(ret),
+@@ -3533,12 +4013,18 @@
+         program: &WebGLProgram,
+         index: u32,
+     ) -> Option<DomRoot<WebGLActiveInfo>> {
++        if self.lost.get() {
++            return None;
++        }
+         handle_potential_webgl_error!(self, self.validate_ownership(program), return None);
+         handle_potential_webgl_error!(self, program.get_active_attrib(cx, index).map(Some), None)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn GetAttribLocation(&self, program: &WebGLProgram, name: DOMString) -> i32 {
++        if self.lost.get() {
++            return -1;
++        }
+         handle_potential_webgl_error!(self, self.validate_ownership(program), return -1);
+         handle_potential_webgl_error!(self, program.get_attrib_location(name), -1)
+     }
+@@ -3552,6 +4038,9 @@
+         pname: u32,
+         mut retval: MutableHandleValue,
+     ) {
++        if self.lost.get() {
++            return retval.set(NullValue());
++        }
+         // Check if currently bound framebuffer is non-zero as per spec.
+         if let Some(fb) = self.bound_draw_framebuffer.get() {
+             // Opaque framebuffers cannot have their attachments inspected
+@@ -3596,6 +4085,8 @@
              constants::FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE |
              constants::FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE |
              constants::FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL => true,
@@ -31284,7 +34604,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => false,
          };
  
-@@ -3610,14 +3787,14 @@
+@@ -3610,14 +4101,14 @@
                      pname,
                      constants::FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE |
                          constants::FRAMEBUFFER_ATTACHMENT_OBJECT_NAME
@@ -31301,17 +34621,712 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
              _ => matches!(pname, constants::FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE),
          };
-@@ -4005,6 +4182,9 @@
+@@ -3669,6 +4160,9 @@
+         pname: u32,
+         mut retval: MutableHandleValue,
+     ) {
++        if self.lost.get() {
++            return retval.set(NullValue());
++        }
+         // We do not check to see if the renderbuffer came from an opaque framebuffer
+         // https://github.com/immersive-web/webxr/issues/862
+         let target_matches = target == constants::RENDERBUFFER;
+@@ -3712,6 +4206,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn GetProgramInfoLog(&self, program: &WebGLProgram) -> Option<DOMString> {
++        if self.lost.get() {
++            return None;
++        }
+         handle_potential_webgl_error!(self, self.validate_ownership(program), return None);
+         match program.get_info_log() {
+             Ok(value) => Some(DOMString::from(value)),
+@@ -3730,6 +4227,9 @@
+         param: u32,
+         mut retval: MutableHandleValue,
+     ) {
++        if self.lost.get() {
++            return retval.set(NullValue());
++        }
+         handle_potential_webgl_error!(
+             self,
+             self.validate_ownership(program),
+@@ -3769,6 +4269,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn GetShaderInfoLog(&self, shader: &WebGLShader) -> Option<DOMString> {
++        if self.lost.get() {
++            return None;
++        }
+         handle_potential_webgl_error!(self, self.validate_ownership(shader), return None);
+         Some(shader.info_log())
+     }
+@@ -3781,6 +4284,9 @@
+         param: u32,
+         mut retval: MutableHandleValue,
+     ) {
++        if self.lost.get() {
++            return retval.set(NullValue());
++        }
+         handle_potential_webgl_error!(
+             self,
+             self.validate_ownership(shader),
+@@ -3808,6 +4314,9 @@
+         shader_type: u32,
+         precision_type: u32,
+     ) -> Option<DomRoot<WebGLShaderPrecisionFormat>> {
++        if self.lost.get() {
++            return None;
++        }
+         match shader_type {
+             constants::FRAGMENT_SHADER | constants::VERTEX_SHADER => (),
+             _ => {
+@@ -3853,6 +4362,9 @@
+         program: &WebGLProgram,
+         name: DOMString,
+     ) -> Option<DomRoot<WebGLUniformLocation>> {
++        if self.lost.get() {
++            return None;
++        }
+         handle_potential_webgl_error!(self, self.validate_ownership(program), return None);
+         handle_potential_webgl_error!(self, program.get_uniform_location(cx, name), None)
+     }
+@@ -3865,6 +4377,9 @@
+         param: u32,
+         mut retval: MutableHandleValue,
+     ) {
++        if self.lost.get() {
++            return retval.set(NullValue());
++        }
+         let mut get_attrib = |cx: &mut JSContext, data: Ref<'_, VertexAttribData>| {
+             if param == constants::CURRENT_VERTEX_ATTRIB {
+                 let attrib = self.current_vertex_attribs.borrow()[index as usize];
+@@ -3953,6 +4468,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn GetVertexAttribOffset(&self, cx: &mut JSContext, index: u32, pname: u32) -> i64 {
++        if self.lost.get() {
++            return 0;
++        }
+         if pname != constants::VERTEX_ATTRIB_ARRAY_POINTER {
+             self.webgl_error(InvalidEnum);
+             return 0;
+@@ -3981,6 +4499,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn Hint(&self, target: u32, mode: u32) {
++        if self.lost.get() {
++            return;
++        }
+         if target != constants::GENERATE_MIPMAP_HINT &&
+             !self.extension_manager.is_hint_target_enabled(target)
+         {
+@@ -3998,6 +4519,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.5>
+     fn IsBuffer(&self, buffer: Option<&WebGLBuffer>) -> bool {
++        if self.lost.get() {
++            return false;
++        }
+         buffer.is_some_and(|buf| {
+             self.validate_ownership(buf).is_ok() && buf.target().is_some() && !buf.is_deleted()
+         })
+@@ -4005,11 +4529,20 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn IsEnabled(&self, cap: u32) -> bool {
++        if self.lost.get() {
++            return false;
++        }
 +        if cap == DEPTH_CLAMP_EXT && self.depth_clamp_enabled() {
 +            return self.depth_clamp.get();
 +        }
          handle_potential_webgl_error!(self, self.capabilities.is_enabled(cap), false)
      }
  
-@@ -5182,6 +5362,9 @@
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.6>
+     fn IsFramebuffer(&self, frame_buffer: Option<&WebGLFramebuffer>) -> bool {
++        if self.lost.get() {
++            return false;
++        }
+         frame_buffer.is_some_and(|buf| {
+             self.validate_ownership(buf).is_ok() && buf.target().is_some() && !buf.is_deleted()
+         })
+@@ -4017,11 +4550,17 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn IsProgram(&self, program: Option<&WebGLProgram>) -> bool {
++        if self.lost.get() {
++            return false;
++        }
+         program.is_some_and(|p| self.validate_ownership(p).is_ok() && !p.is_deleted())
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.7>
+     fn IsRenderbuffer(&self, render_buffer: Option<&WebGLRenderbuffer>) -> bool {
++        if self.lost.get() {
++            return false;
++        }
+         render_buffer.is_some_and(|buf| {
+             self.validate_ownership(buf).is_ok() && buf.ever_bound() && !buf.is_deleted()
+         })
+@@ -4029,11 +4568,17 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn IsShader(&self, shader: Option<&WebGLShader>) -> bool {
++        if self.lost.get() {
++            return false;
++        }
+         shader.is_some_and(|s| self.validate_ownership(s).is_ok() && !s.is_deleted())
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
+     fn IsTexture(&self, texture: Option<&WebGLTexture>) -> bool {
++        if self.lost.get() {
++            return false;
++        }
+         texture.is_some_and(|tex| {
+             self.validate_ownership(tex).is_ok() && tex.target().is_some() && !tex.is_invalid()
+         })
+@@ -4041,6 +4586,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn LineWidth(&self, width: f32) {
++        if self.lost.get() {
++            return;
++        }
+         if width.is_nan() || width <= 0f32 {
+             return self.webgl_error(InvalidValue);
+         }
+@@ -4053,6 +4601,9 @@
+     ///
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn PixelStorei(&self, param_name: u32, param_value: i32) {
++        if self.lost.get() {
++            return;
++        }
+         let mut texture_settings = self.texture_unpacking_settings.get();
+         match param_name {
+             constants::UNPACK_FLIP_Y_WEBGL => {
+@@ -4095,6 +4646,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn PolygonOffset(&self, factor: f32, units: f32) {
++        if self.lost.get() {
++            return;
++        }
+         self.send_command(WebGLCommand::PolygonOffset(factor, units))
+     }
+ 
+@@ -4110,6 +4664,9 @@
+         pixel_type: u32,
+         mut pixels: CustomAutoRooterGuard<Option<ArrayBufferView>>,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         handle_potential_webgl_error!(self, self.validate_read_framebuffer(), return);
+ 
+         let pixels =
+@@ -4207,11 +4764,17 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn SampleCoverage(&self, value: f32, invert: bool) {
++        if self.lost.get() {
++            return;
++        }
+         self.send_command(WebGLCommand::SampleCoverage(value, invert));
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.4>
+     fn Scissor(&self, x: i32, y: i32, width: i32, height: i32) {
++        if self.lost.get() {
++            return;
++        }
+         if width < 0 || height < 0 {
+             return self.webgl_error(InvalidValue);
+         }
+@@ -4225,6 +4788,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn StencilFunc(&self, func: u32, ref_: i32, mask: u32) {
++        if self.lost.get() {
++            return;
++        }
+         match func {
+             constants::NEVER |
+             constants::LESS |
+@@ -4240,6 +4806,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn StencilFuncSeparate(&self, face: u32, func: u32, ref_: i32, mask: u32) {
++        if self.lost.get() {
++            return;
++        }
+         match face {
+             constants::FRONT | constants::BACK | constants::FRONT_AND_BACK => (),
+             _ => return self.webgl_error(InvalidEnum),
+@@ -4262,11 +4831,17 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn StencilMask(&self, mask: u32) {
++        if self.lost.get() {
++            return;
++        }
+         self.send_command(WebGLCommand::StencilMask(mask))
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn StencilMaskSeparate(&self, face: u32, mask: u32) {
++        if self.lost.get() {
++            return;
++        }
+         match face {
+             constants::FRONT | constants::BACK | constants::FRONT_AND_BACK => {
+                 self.send_command(WebGLCommand::StencilMaskSeparate(face, mask))
+@@ -4277,6 +4852,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn StencilOp(&self, fail: u32, zfail: u32, zpass: u32) {
++        if self.lost.get() {
++            return;
++        }
+         if self.validate_stencil_actions(fail) &&
+             self.validate_stencil_actions(zfail) &&
+             self.validate_stencil_actions(zpass)
+@@ -4289,6 +4867,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+     fn StencilOpSeparate(&self, face: u32, fail: u32, zfail: u32, zpass: u32) {
++        if self.lost.get() {
++            return;
++        }
+         match face {
+             constants::FRONT | constants::BACK | constants::FRONT_AND_BACK => (),
+             _ => return self.webgl_error(InvalidEnum),
+@@ -4306,6 +4887,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn LinkProgram(&self, program: &WebGLProgram) {
++        if self.lost.get() {
++            return;
++        }
+         handle_potential_webgl_error!(self, self.validate_ownership(program), return);
+         if program.is_deleted() {
+             return self.webgl_error(InvalidValue);
+@@ -4315,18 +4899,27 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn ShaderSource(&self, shader: &WebGLShader, source: DOMString) {
++        if self.lost.get() {
++            return;
++        }
+         handle_potential_webgl_error!(self, self.validate_ownership(shader), return);
+         shader.set_source(source)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn GetShaderSource(&self, shader: &WebGLShader) -> Option<DOMString> {
++        if self.lost.get() {
++            return None;
++        }
+         handle_potential_webgl_error!(self, self.validate_ownership(shader), return None);
+         Some(shader.source())
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform1f(&self, location: Option<&WebGLUniformLocation>, val: f32) {
++        if self.lost.get() {
++            return;
++        }
+         self.with_location(location, |location| {
+             match location.type_() {
+                 constants::BOOL | constants::FLOAT => {},
+@@ -4339,6 +4932,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform1i(&self, location: Option<&WebGLUniformLocation>, val: i32) {
++        if self.lost.get() {
++            return;
++        }
+         self.with_location(location, |location| {
+             match location.type_() {
+                 constants::BOOL | constants::INT => {},
+@@ -4359,6 +4955,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform1iv(&self, location: Option<&WebGLUniformLocation>, val: Int32ArrayOrLongSequence) {
++        if self.lost.get() {
++            return;
++        }
+         self.uniform1iv(location, val, 0, 0)
+     }
+ 
+@@ -4368,11 +4967,17 @@
+         location: Option<&WebGLUniformLocation>,
+         val: Float32ArrayOrUnrestrictedFloatSequence,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         self.uniform1fv(location, val, 0, 0)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform2f(&self, location: Option<&WebGLUniformLocation>, x: f32, y: f32) {
++        if self.lost.get() {
++            return;
++        }
+         self.with_location(location, |location| {
+             match location.type_() {
+                 constants::BOOL_VEC2 | constants::FLOAT_VEC2 => {},
+@@ -4389,11 +4994,17 @@
+         location: Option<&WebGLUniformLocation>,
+         val: Float32ArrayOrUnrestrictedFloatSequence,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         self.uniform2fv(location, val, 0, 0)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform2i(&self, location: Option<&WebGLUniformLocation>, x: i32, y: i32) {
++        if self.lost.get() {
++            return;
++        }
+         self.with_location(location, |location| {
+             match location.type_() {
+                 constants::BOOL_VEC2 | constants::INT_VEC2 => {},
+@@ -4406,11 +5017,17 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform2iv(&self, location: Option<&WebGLUniformLocation>, val: Int32ArrayOrLongSequence) {
++        if self.lost.get() {
++            return;
++        }
+         self.uniform2iv(location, val, 0, 0)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform3f(&self, location: Option<&WebGLUniformLocation>, x: f32, y: f32, z: f32) {
++        if self.lost.get() {
++            return;
++        }
+         self.with_location(location, |location| {
+             match location.type_() {
+                 constants::BOOL_VEC3 | constants::FLOAT_VEC3 => {},
+@@ -4427,11 +5044,17 @@
+         location: Option<&WebGLUniformLocation>,
+         val: Float32ArrayOrUnrestrictedFloatSequence,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         self.uniform3fv(location, val, 0, 0)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform3i(&self, location: Option<&WebGLUniformLocation>, x: i32, y: i32, z: i32) {
++        if self.lost.get() {
++            return;
++        }
+         self.with_location(location, |location| {
+             match location.type_() {
+                 constants::BOOL_VEC3 | constants::INT_VEC3 => {},
+@@ -4444,11 +5067,17 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform3iv(&self, location: Option<&WebGLUniformLocation>, val: Int32ArrayOrLongSequence) {
++        if self.lost.get() {
++            return;
++        }
+         self.uniform3iv(location, val, 0, 0)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform4i(&self, location: Option<&WebGLUniformLocation>, x: i32, y: i32, z: i32, w: i32) {
++        if self.lost.get() {
++            return;
++        }
+         self.with_location(location, |location| {
+             match location.type_() {
+                 constants::BOOL_VEC4 | constants::INT_VEC4 => {},
+@@ -4461,11 +5090,17 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform4iv(&self, location: Option<&WebGLUniformLocation>, val: Int32ArrayOrLongSequence) {
++        if self.lost.get() {
++            return;
++        }
+         self.uniform4iv(location, val, 0, 0)
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn Uniform4f(&self, location: Option<&WebGLUniformLocation>, x: f32, y: f32, z: f32, w: f32) {
++        if self.lost.get() {
++            return;
++        }
+         self.with_location(location, |location| {
+             match location.type_() {
+                 constants::BOOL_VEC4 | constants::FLOAT_VEC4 => {},
+@@ -4482,6 +5117,9 @@
+         location: Option<&WebGLUniformLocation>,
+         val: Float32ArrayOrUnrestrictedFloatSequence,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         self.uniform4fv(location, val, 0, 0)
+     }
+ 
+@@ -4492,6 +5130,9 @@
+         transpose: bool,
+         val: Float32ArrayOrUnrestrictedFloatSequence,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         self.uniform_matrix_2fv(location, transpose, val, 0, 0)
+     }
+ 
+@@ -4502,6 +5143,9 @@
+         transpose: bool,
+         val: Float32ArrayOrUnrestrictedFloatSequence,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         self.uniform_matrix_3fv(location, transpose, val, 0, 0)
+     }
+ 
+@@ -4512,6 +5156,9 @@
+         transpose: bool,
+         val: Float32ArrayOrUnrestrictedFloatSequence,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         self.uniform_matrix_4fv(location, transpose, val, 0, 0)
+     }
+ 
+@@ -4523,6 +5170,9 @@
+         location: &WebGLUniformLocation,
+         mut rval: MutableHandleValue,
+     ) {
++        if self.lost.get() {
++            return rval.set(NullValue());
++        }
+         handle_potential_webgl_error!(
+             self,
+             self.uniform_check_program(program, location),
+@@ -4596,6 +5246,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn UseProgram(&self, program: Option<&WebGLProgram>) {
++        if self.lost.get() {
++            return;
++        }
+         if let Some(program) = program {
+             handle_potential_webgl_error!(self, self.validate_ownership(program), return);
+             if program.is_deleted() || !program.is_linked() {
+@@ -4616,6 +5269,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn ValidateProgram(&self, program: &WebGLProgram) {
++        if self.lost.get() {
++            return;
++        }
+         handle_potential_webgl_error!(self, self.validate_ownership(program), return);
+         if let Err(e) = program.validate() {
+             self.webgl_error(e);
+@@ -4624,6 +5280,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn VertexAttrib1f(&self, _cx: &mut JSContext, indx: u32, x: f32) {
++        if self.lost.get() {
++            return;
++        }
+         self.vertex_attrib(indx, x, 0f32, 0f32, 1f32)
+     }
+ 
+@@ -4634,6 +5293,9 @@
+         indx: u32,
+         v: Float32ArrayOrUnrestrictedFloatSequence,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         let values = match v {
+             Float32ArrayOrUnrestrictedFloatSequence::Float32Array(v) => {
+                 v.to_vec().unwrap_or_default()
+@@ -4649,6 +5311,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn VertexAttrib2f(&self, _cx: &mut JSContext, indx: u32, x: f32, y: f32) {
++        if self.lost.get() {
++            return;
++        }
+         self.vertex_attrib(indx, x, y, 0f32, 1f32)
+     }
+ 
+@@ -4659,6 +5324,9 @@
+         indx: u32,
+         v: Float32ArrayOrUnrestrictedFloatSequence,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         let values = match v {
+             Float32ArrayOrUnrestrictedFloatSequence::Float32Array(v) => {
+                 v.to_vec().unwrap_or_default()
+@@ -4674,6 +5342,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn VertexAttrib3f(&self, _cx: &mut JSContext, indx: u32, x: f32, y: f32, z: f32) {
++        if self.lost.get() {
++            return;
++        }
+         self.vertex_attrib(indx, x, y, z, 1f32)
+     }
+ 
+@@ -4684,6 +5355,9 @@
+         indx: u32,
+         v: Float32ArrayOrUnrestrictedFloatSequence,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         let values = match v {
+             Float32ArrayOrUnrestrictedFloatSequence::Float32Array(v) => {
+                 v.to_vec().unwrap_or_default()
+@@ -4699,6 +5373,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
+     fn VertexAttrib4f(&self, _cx: &mut JSContext, indx: u32, x: f32, y: f32, z: f32, w: f32) {
++        if self.lost.get() {
++            return;
++        }
+         self.vertex_attrib(indx, x, y, z, w)
+     }
+ 
+@@ -4709,6 +5386,9 @@
+         indx: u32,
+         v: Float32ArrayOrUnrestrictedFloatSequence,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         let values = match v {
+             Float32ArrayOrUnrestrictedFloatSequence::Float32Array(v) => {
+                 v.to_vec().unwrap_or_default()
+@@ -4733,6 +5413,9 @@
+         stride: i32,
+         offset: i64,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         let kind = VertexAttribPointerKind::Float { normalized };
+         let res = match self.webgl_version() {
+             WebGLVersion::WebGL1 => self
+@@ -4747,6 +5430,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.4>
+     fn Viewport(&self, x: i32, y: i32, width: i32, height: i32) {
++        if self.lost.get() {
++            return;
++        }
+         if width < 0 || height < 0 {
+             return self.webgl_error(InvalidValue);
+         }
+@@ -4768,6 +5454,9 @@
+         data_type: u32,
+         pixels: CustomAutoRooterGuard<Option<ArrayBufferView>>,
+     ) -> ErrorResult {
++        if self.lost.get() {
++            return Ok(());
++        }
+         if !self.extension_manager.is_tex_type_enabled(data_type) {
+             self.webgl_error(InvalidEnum);
+             return Ok(());
+@@ -4911,6 +5600,9 @@
+         data_type: u32,
+         source: TexImageSource,
+     ) -> ErrorResult {
++        if self.lost.get() {
++            return Ok(());
++        }
+         if !self.extension_manager.is_tex_type_enabled(data_type) {
+             self.webgl_error(InvalidEnum);
+             return Ok(());
+@@ -5002,6 +5694,9 @@
+         data_type: u32,
+         pixels: CustomAutoRooterGuard<Option<ArrayBufferView>>,
+     ) -> ErrorResult {
++        if self.lost.get() {
++            return Ok(());
++        }
+         let validator = TexImage2DValidator::new(
+             self, target, level, format, width, height, 0, format, data_type,
+         );
+@@ -5100,6 +5795,9 @@
+         data_type: u32,
+         source: TexImageSource,
+     ) -> ErrorResult {
++        if self.lost.get() {
++            return Ok(());
++        }
+         let pixels = match self.get_image_pixels(no_gc, source)? {
+             Some(pixels) => pixels,
+             None => return Ok(()),
+@@ -5136,16 +5834,25 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
+     fn TexParameterf(&self, target: u32, name: u32, value: f32) {
++        if self.lost.get() {
++            return;
++        }
+         self.tex_parameter(target, name, TexParameterValue::Float(value))
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
+     fn TexParameteri(&self, target: u32, name: u32, value: i32) {
++        if self.lost.get() {
++            return;
++        }
+         self.tex_parameter(target, name, TexParameterValue::Int(value))
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.6>
+     fn CheckFramebufferStatus(&self, target: u32) -> u32 {
++        if self.lost.get() {
++            return constants::FRAMEBUFFER_UNSUPPORTED;
++        }
+         // From the GLES 2.0.25 spec, 4.4 ("Framebuffer Objects"):
+         //
+         //    "If target is not FRAMEBUFFER, INVALID_ENUM is
+@@ -5164,6 +5871,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.7>
+     fn RenderbufferStorage(&self, target: u32, internal_format: u32, width: i32, height: i32) {
++        if self.lost.get() {
++            return;
++        }
+         self.renderbuffer_storage(target, 0, internal_format, width, height)
+     }
+ 
+@@ -5175,6 +5885,9 @@
+         renderbuffertarget: u32,
+         rb: Option<&WebGLRenderbuffer>,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         if let Some(rb) = rb {
+             handle_potential_webgl_error!(self, self.validate_ownership(rb), return);
+         }
+@@ -5182,6 +5895,9 @@
          if target != constants::FRAMEBUFFER || renderbuffertarget != constants::RENDERBUFFER {
              return self.webgl_error(InvalidEnum);
          }
@@ -31321,7 +35336,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          match self.bound_draw_framebuffer.get() {
              Some(fb) => handle_potential_webgl_error!(self, fb.renderbuffer(attachment, rb)),
-@@ -5211,7 +5394,16 @@
+@@ -5198,6 +5914,9 @@
+         texture: Option<&WebGLTexture>,
+         level: i32,
+     ) {
++        if self.lost.get() {
++            return;
++        }
+         if let Some(texture) = texture {
+             handle_potential_webgl_error!(self, self.validate_ownership(texture), return);
+         }
+@@ -5211,7 +5930,16 @@
          //     "level specifies the mipmap level of the texture image
          //      to be attached to the framebuffer and must be
          //      0. Otherwise, INVALID_VALUE is generated."
@@ -31339,7 +35364,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return self.webgl_error(InvalidValue);
          }
  
-@@ -5266,6 +5458,9 @@
+@@ -5226,6 +5954,9 @@
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
+     fn GetAttachedShaders(&self, program: &WebGLProgram) -> Option<Vec<DomRoot<WebGLShader>>> {
++        if self.lost.get() {
++            return None;
++        }
+         handle_potential_webgl_error!(self, self.validate_ownership(program), return None);
+         handle_potential_webgl_error!(self, program.attached_shaders().map(Some), None)
+     }
+@@ -5266,6 +5997,9 @@
      }
  }
  
@@ -31349,9 +35384,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  macro_rules! capabilities {
      ($name:ident, $next:ident, $($rest:ident,)*) => {
          capabilities!($name, $next, $($rest,)* [$name = 1;]);
+@@ -5314,6 +6048,17 @@
+ }
+ 
+ impl Textures {
++    /// (kweb) Nothing bound, unit 0 active, as in a new context.
++    fn reset(&self) {
++        self.active_unit.set(0);
++        for unit in self.units.iter() {
++            unit.tex_2d.set(None);
++            unit.tex_cube_map.set(None);
++            unit.tex_2d_array.set(None);
++            unit.tex_3d.set(None);
++        }
++    }
++
+     fn new(max_combined_textures: u32) -> Self {
+         Self {
+             active_unit: Default::default(),
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webglsampler.rs b/servo-script/dom/webgl/webglsampler.rs
 --- a/servo-script/dom/webgl/webglsampler.rs
 +++ b/servo-script/dom/webgl/webglsampler.rs
+@@ -7,7 +7,6 @@
+ use dom_struct::dom_struct;
+ use js::context::JSContext;
+ use script_bindings::reflector::reflect_dom_object;
+-use script_bindings::weakref::WeakRef;
+ use servo_canvas_traits::webgl::WebGLError::*;
+ use servo_canvas_traits::webgl::{WebGLCommand, WebGLSamplerId, webgl_channel};
+ 
+@@ -15,12 +14,13 @@
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::webgl::webglobject::WebGLObject;
++use crate::dom::webgl::webglrenderingcontext::WebGLContextRef;
+ use crate::dom::webgl::webglrenderingcontext::{Operation, WebGLRenderingContext};
+ use crate::dom::webglrenderingcontext::capture_webgl_backtrace;
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableWebGLSampler {
+-    context: WeakRef<WebGLRenderingContext>,
++    context: WebGLContextRef,
+     #[no_trace]
+     gl_id: WebGLSamplerId,
+     marked_for_deletion: Cell<bool>,
 @@ -65,7 +65,8 @@
      GLenum(u32),
  }
@@ -31377,6 +35453,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          },
          WebGLSamplerValue::Float(_) => matches!(
              pname,
+@@ -114,7 +121,7 @@
+         Self {
+             webgl_object: WebGLObject::new_inherited(context),
+             droppable: DroppableWebGLSampler {
+-                context: WeakRef::new(context),
++                context: WebGLContextRef::new(context),
+                 gl_id: id,
+                 marked_for_deletion: Cell::new(false),
+             },
 @@ -166,7 +173,11 @@
          if !self.is_valid() {
              return Err(InvalidOperation);
@@ -31393,6 +35478,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webglshader.rs b/servo-script/dom/webgl/webglshader.rs
 --- a/servo-script/dom/webgl/webglshader.rs
 +++ b/servo-script/dom/webgl/webglshader.rs
+@@ -14,7 +14,6 @@
+ use script_bindings::cell::DomRefCell;
+ use script_bindings::domstring::TracedDOMString;
+ use script_bindings::reflector::reflect_weak_referenceable_dom_object;
+-use script_bindings::weakref::WeakRef;
+ use servo_canvas_traits::webgl::{
+     GLLimits, GlType, WebGLCommand, WebGLError, WebGLResult, WebGLSLVersion, WebGLShaderId,
+     WebGLVersion, webgl_channel,
+@@ -34,6 +33,7 @@
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::bindings::str::DOMString;
++use crate::dom::webgl::webglrenderingcontext::WebGLContextRef;
+ 
+ #[derive(Clone, Copy, Debug, JSTraceable, MallocSizeOf, PartialEq)]
+ pub(crate) enum ShaderCompilationStatus {
+@@ -44,7 +44,7 @@
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableWebGLShader {
+-    context: WeakRef<WebGLRenderingContext>,
++    context: WebGLContextRef,
+     #[no_trace]
+     id: WebGLShaderId,
+     marked_for_deletion: Cell<bool>,
 @@ -83,11 +83,18 @@
      attached_counter: Cell<u32>,
      compilation_status: Cell<ShaderCompilationStatus>,
@@ -31412,7 +35522,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn new_inherited(context: &WebGLRenderingContext, id: WebGLShaderId, shader_type: u32) -> Self {
          GLSLANG_INITIALIZATION.call_once(|| ::mozangle::shaders::initialize().unwrap());
          Self {
-@@ -102,6 +109,7 @@
+@@ -98,10 +105,11 @@
+             attached_counter: Cell::new(0),
+             compilation_status: Cell::new(ShaderCompilationStatus::NotCompiled),
+             droppable: DroppableWebGLShader {
+-                context: WeakRef::new(context),
++                context: WebGLContextRef::new(context),
                  id,
                  marked_for_deletion: Cell::new(false),
              },
@@ -31442,10 +35557,71 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // NOTE: At this point we should be pretty sure that the compilation in the paint thread
                  // will succeed.
                  // It could be interesting to retrieve the info log from the paint thread though
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webglsync.rs b/servo-script/dom/webgl/webglsync.rs
+--- a/servo-script/dom/webgl/webglsync.rs
++++ b/servo-script/dom/webgl/webglsync.rs
+@@ -7,7 +7,6 @@
+ use dom_struct::dom_struct;
+ use js::context::JSContext;
+ use script_bindings::reflector::reflect_dom_object;
+-use script_bindings::weakref::WeakRef;
+ use servo_canvas_traits::webgl::{WebGLCommand, WebGLSyncId, webgl_channel};
+ 
+ use crate::dom::bindings::codegen::Bindings::WebGL2RenderingContextBinding::WebGL2RenderingContextConstants as constants;
+@@ -15,12 +14,13 @@
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::webgl::webglobject::WebGLObject;
++use crate::dom::webgl::webglrenderingcontext::WebGLContextRef;
+ use crate::dom::webgl::webglrenderingcontext::{Operation, WebGLRenderingContext};
+ use crate::dom::webglrenderingcontext::capture_webgl_backtrace;
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableWebGLSync {
+-    context: WeakRef<WebGLRenderingContext>,
++    context: WebGLContextRef,
+     #[no_trace]
+     sync_id: WebGLSyncId,
+     marked_for_deletion: Cell<bool>,
+@@ -72,7 +72,7 @@
+             client_wait_status: Cell::new(None),
+             sync_status: Cell::new(None),
+             droppable: DroppableWebGLSync {
+-                context: WeakRef::new(context),
++                context: WebGLContextRef::new(context),
+                 sync_id,
+                 marked_for_deletion: Cell::new(false),
+             },
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webgltexture.rs b/servo-script/dom/webgl/webgltexture.rs
 --- a/servo-script/dom/webgl/webgltexture.rs
 +++ b/servo-script/dom/webgl/webgltexture.rs
-@@ -392,7 +392,8 @@
+@@ -25,6 +25,7 @@
+ use crate::dom::webgl::validations::types::TexImageTarget;
+ use crate::dom::webgl::webglframebuffer::WebGLFramebuffer;
+ use crate::dom::webgl::webglobject::WebGLObject;
++use crate::dom::webgl::webglrenderingcontext::WebGLContextRef;
+ use crate::dom::webgl::webglrenderingcontext::{Operation, WebGLRenderingContext};
+ use crate::dom::webglrenderingcontext::capture_webgl_backtrace;
+ #[cfg(feature = "webxr")]
+@@ -52,7 +53,7 @@
+ #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableWebGLTexture {
+-    context: WeakRef<WebGLRenderingContext>,
++    context: WebGLContextRef,
+     #[no_trace]
+     id: WebGLTextureId,
+     is_deleted: Cell<bool>,
+@@ -145,7 +146,7 @@
+             image_info_array: DomRefCell::new([None; MAX_LEVEL_COUNT * MAX_FACE_COUNT]),
+             attached_framebuffer: Default::default(),
+             droppable: DroppableWebGLTexture {
+-                context: WeakRef::new(context),
++                context: WebGLContextRef::new(context),
+                 id,
+                 is_deleted: Cell::new(false),
+                 #[cfg(feature = "webxr")]
+@@ -392,7 +393,8 @@
                      return Ok(());
                  },
                  constants::TEXTURE_WRAP_R => match int_value as u32 {
@@ -31455,7 +35631,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          self.upcast()
                              .send_command(WebGLCommand::TexParameteri(target, param, int_value));
                          return Ok(());
-@@ -417,7 +418,8 @@
+@@ -417,7 +419,8 @@
                  _ => Err(WebGLError::InvalidEnum),
              },
              constants::TEXTURE_WRAP_S | constants::TEXTURE_WRAP_T => match int_value as u32 {
@@ -31465,7 +35641,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      context.send_command(WebGLCommand::TexParameteri(target, param, int_value));
                      Ok(())
                  },
-@@ -520,6 +522,38 @@
+@@ -520,6 +523,38 @@
          true
      }
  
@@ -31504,7 +35680,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn face_index_for_target(&self, target: &TexImageTarget) -> u8 {
          match *target {
              TexImageTarget::CubeMapPositiveX => 0,
-@@ -694,6 +728,13 @@
+@@ -694,6 +729,13 @@
      }
  }
  
@@ -31518,6 +35694,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[derive(Clone, Copy, Debug, JSTraceable, MallocSizeOf)]
  pub(crate) enum TexCompressionValidation {
      None,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webgltransformfeedback.rs b/servo-script/dom/webgl/webgltransformfeedback.rs
+--- a/servo-script/dom/webgl/webgltransformfeedback.rs
++++ b/servo-script/dom/webgl/webgltransformfeedback.rs
+@@ -7,18 +7,18 @@
+ use dom_struct::dom_struct;
+ use js::context::JSContext;
+ use script_bindings::reflector::reflect_dom_object;
+-use script_bindings::weakref::WeakRef;
+ use servo_canvas_traits::webgl::{WebGLCommand, webgl_channel};
+ 
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::webgl::webglobject::WebGLObject;
++use crate::dom::webgl::webglrenderingcontext::WebGLContextRef;
+ use crate::dom::webgl::webglrenderingcontext::{Operation, WebGLRenderingContext};
+ use crate::dom::webglrenderingcontext::capture_webgl_backtrace;
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableWebGLTransformFeedback {
+-    context: WeakRef<WebGLRenderingContext>,
++    context: WebGLContextRef,
+     id: u32,
+     marked_for_deletion: Cell<bool>,
+ }
+@@ -75,7 +75,7 @@
+             is_active: Cell::new(false),
+             is_paused: Cell::new(false),
+             droppable: DroppableWebGLTransformFeedback {
+-                context: WeakRef::new(context),
++                context: WebGLContextRef::new(context),
+                 id,
+                 marked_for_deletion: Cell::new(false),
+             },
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/history.rs b/servo-script/dom/window/history.rs
 --- a/servo-script/dom/window/history.rs
 +++ b/servo-script/dom/window/history.rs

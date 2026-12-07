@@ -20,7 +20,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgl/webgl_thread.rs b/servo-webgl/webgl_thread.rs
 --- a/servo-webgl/webgl_thread.rs
 +++ b/servo-webgl/webgl_thread.rs
-@@ -633,6 +633,9 @@
+@@ -393,6 +393,9 @@
+             WebGLMsg::RemoveContext(ctx_id) => {
+                 self.remove_webgl_context(ctx_id);
+             },
++            WebGLMsg::ReplaceContext(old_id, new_id) => {
++                self.replace_webgl_context(old_id, new_id);
++            },
+             WebGLMsg::WebGLCommand(ctx_id, command, backtrace) => {
+                 self.handle_webgl_command(ctx_id, command, backtrace);
+             },
+@@ -633,6 +636,9 @@
              })
          };
  
@@ -30,7 +40,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
          let limits = GLLimits::detect(&gl, webgl_version);
  
          let size = clamp_viewport(&gl, requested_size);
-@@ -2577,6 +2580,39 @@
+@@ -775,6 +781,27 @@
+         }
+     }
+ 
++    /// (kweb) Moves the canvas image of `old_id` to `new_id` (now showing the new
++    /// context's surface), then removes `old_id` with everything made in it.
++    fn replace_webgl_context(&mut self, old_id: WebGLContextId, new_id: WebGLContextId) {
++        let image_key = self
++            .cached_context_info
++            .get_mut(&old_id)
++            .and_then(|info| info.image_key.take());
++        if let Some(image_key) = image_key {
++            let image_data = self.external_image_data(new_id);
++            match self.cached_context_info.get_mut(&new_id) {
++                Some(info) => {
++                    info.image_key = Some(image_key);
++                    self.paint_api
++                        .update_image(image_key, info.image_descriptor(), image_data, None);
++                },
++                None => self.paint_api.delete_image(image_key),
++            }
++        }
++        self.remove_webgl_context(old_id);
++    }
++
+     /// Removes a WebGLContext and releases attached resources.
+     fn remove_webgl_context(&mut self, context_id: WebGLContextId) {
+         {
+@@ -2577,6 +2604,39 @@
                      .collect();
                  unsafe { gl.draw_buffers(&buffers) }
              },
@@ -70,7 +108,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
          }
  
          // If debug asertions are enabled, then check the error state.
-@@ -3448,3 +3484,63 @@
+@@ -3448,3 +3508,63 @@
          };
      }
  }

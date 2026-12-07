@@ -1,7 +1,30 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas-traits/webgl.rs b/servo-canvas-traits/webgl.rs
 --- a/servo-canvas-traits/webgl.rs
 +++ b/servo-canvas-traits/webgl.rs
-@@ -595,6 +595,18 @@
+@@ -128,6 +128,9 @@
+     ),
+     /// Drops a WebGLContext.
+     RemoveContext(WebGLContextId),
++    /// (kweb) Hands the first context's canvas image to the second one, then drops the
++    /// first: a lost WebGL context gets a fresh one behind the same canvas.
++    ReplaceContext(WebGLContextId, WebGLContextId),
+     /// Runs a WebGLCommand in a specific WebGLContext.
+     WebGLCommand(WebGLContextId, WebGLCommand, WebGLCommandBacktrace),
+     /// Runs a WebXRCommand (WebXR layers need to be created in the WebGL
+@@ -237,6 +240,12 @@
+     pub fn send_remove(&self) -> WebGLSendResult {
+         self.sender.send(WebGLMsg::RemoveContext(self.ctx_id))
+     }
++
++    /// (kweb) Replaces this context by `new`, see `WebGLMsg::ReplaceContext`.
++    #[inline]
++    pub fn send_replace(&self, new: WebGLContextId) -> WebGLSendResult {
++        self.sender.send(WebGLMsg::ReplaceContext(self.ctx_id, new))
++    }
+ }
+ 
+ #[derive(Deserialize, Serialize)]
+@@ -595,6 +604,18 @@
      FramebufferTextureLayer(u32, u32, Option<WebGLTextureId>, i32, i32),
      ReadBuffer(u32),
      DrawBuffers(Vec<u32>),
@@ -20,7 +43,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
  }
  
  /// WebXR layer management
-@@ -922,6 +934,9 @@
+@@ -922,6 +943,9 @@
              UnpackSkipImages = gl::UNPACK_SKIP_IMAGES,
              UnpackSkipPixels = gl::UNPACK_SKIP_PIXELS,
              UnpackSkipRows = gl::UNPACK_SKIP_ROWS,
@@ -30,7 +53,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          }),
          UInt(ParameterUInt {
              StencilBackValueMask = gl::STENCIL_BACK_VALUE_MASK,
-@@ -942,6 +957,8 @@
+@@ -942,6 +966,8 @@
              MaxTextureMaxAnisotropyExt = gl::MAX_TEXTURE_MAX_ANISOTROPY_EXT,
              PolygonOffsetFactor = gl::POLYGON_OFFSET_FACTOR,
              PolygonOffsetUnits = gl::POLYGON_OFFSET_UNITS,
@@ -39,7 +62,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              SampleCoverageValue = gl::SAMPLE_COVERAGE_VALUE,
          }),
          Float2(ParameterFloat2 {
-@@ -1036,6 +1053,71 @@
+@@ -1036,6 +1062,71 @@
  mod gl_ext_constants {
      pub const COMPRESSED_RGB_ETC1_WEBGL: u32 = 0x8D64;
  
@@ -111,7 +134,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
      pub const ALPHA16F_ARB: u32 = 0x881C;
      pub const ALPHA32F_ARB: u32 = 0x8816;
      pub const LUMINANCE16F_ARB: u32 = 0x881E;
-@@ -1070,6 +1152,67 @@
+@@ -1070,6 +1161,67 @@
          CompressedRgbaS3tcDxt3 = gl::COMPRESSED_RGBA_S3TC_DXT3_EXT,
          CompressedRgbaS3tcDxt5 = gl::COMPRESSED_RGBA_S3TC_DXT5_EXT,
          CompressedRgbEtc1 = gl_ext_constants::COMPRESSED_RGB_ETC1_WEBGL,
@@ -179,7 +202,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          R8 = gl::R8,
          R8SNorm = gl::R8_SNORM,
          R16f = gl::R16F,
-@@ -1156,6 +1299,8 @@
+@@ -1156,6 +1308,8 @@
              TexFormat::RG | TexFormat::RGInteger => 2,
              TexFormat::RGB | TexFormat::RGBInteger => 3,
              TexFormat::RGBA | TexFormat::RGBAInteger => 4,
@@ -188,7 +211,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              _ => 1,
          }
      }
-@@ -1170,6 +1315,10 @@
+@@ -1170,6 +1324,10 @@
                  gl::COMPRESSED_RGBA_S3TC_DXT3_EXT |
                  gl::COMPRESSED_RGBA_S3TC_DXT5_EXT |
                  gl_ext_constants::COMPRESSED_RGB_ETC1_WEBGL
@@ -199,7 +222,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          )
      }
  
-@@ -1185,7 +1334,9 @@
+@@ -1185,7 +1343,9 @@
                  TexFormat::RGB |
                  TexFormat::RGBA |
                  TexFormat::Luminance |
@@ -210,7 +233,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          )
      }
  
-@@ -1251,6 +1402,11 @@
+@@ -1251,6 +1411,11 @@
              TexFormat::Luminance16f => TexFormat::Luminance,
              TexFormat::LuminanceAlpha32f => TexFormat::LuminanceAlpha,
              TexFormat::LuminanceAlpha16f => TexFormat::LuminanceAlpha,
@@ -222,7 +245,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              _ => self,
          }
      }
-@@ -1363,6 +1519,69 @@
+@@ -1363,6 +1528,69 @@
              TexFormat::CompressedRgbaS3tcDxt1 |
              TexFormat::CompressedRgbaS3tcDxt3 |
              TexFormat::CompressedRgbaS3tcDxt5 => &[TexDataType::UnsignedByte][..],
@@ -292,7 +315,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              _ => &[][..],
          }
      }
-@@ -1370,6 +1589,10 @@
+@@ -1370,6 +1598,10 @@
      pub fn required_webgl_version(self) -> WebGLVersion {
          match self {
              TexFormat::DepthComponent |
@@ -303,7 +326,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              TexFormat::Alpha |
              TexFormat::RGB |
              TexFormat::RGBA |
-@@ -1379,6 +1602,57 @@
+@@ -1379,6 +1611,57 @@
              TexFormat::CompressedRgbaS3tcDxt1 |
              TexFormat::CompressedRgbaS3tcDxt3 |
              TexFormat::CompressedRgbaS3tcDxt5 => WebGLVersion::WebGL1,
