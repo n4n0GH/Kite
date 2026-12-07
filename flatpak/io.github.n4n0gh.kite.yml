@@ -100,9 +100,12 @@ modules:
         CXXFLAGS: -I/app/include -I/app/include/QtWebEngineCore -I/app/include/QtWebEngineQuick
         RUSTFLAGS: -L native=/app/lib
         # kweb: Servo's SpiderMonkey as it is published (kweb-sources.json), not
-        # downloaded by its build, and libclang from the LLVM extension.
+        # downloaded by its build, and libclang from the LLVM extension. bindgen asks the
+        # clang program where clang's own headers (stddef.h) are; it isn't on the PATH, so
+        # it is named (WebGL's shader translator, mozangle, needs them).
         MOZJS_ARCHIVE: /run/build/kite/kweb-sources/libmozjs-x86_64-unknown-linux-gnu.tar.gz
         LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
+        CLANG_PATH: /usr/lib/sdk/llvm22/bin/clang
     build-commands:
       - |
         mkdir -p qt/lib
