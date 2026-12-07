@@ -35,6 +35,15 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.0" date="2026-12-07">
+      <description>
+        <p>Kite 1.0.0 brings kweb, Kite's own web engine, written in Rust on Servo, as an experiment beside QtWebEngine. It is off unless you turn it on in Settings under Browsing, or for one tab from the command palette. It takes Kite's settings, content blocking, extensions' content scripts, plugins, private windows and container tabs, and has its own PDF viewer, WebGL, media controls and developer tools. QtWebEngine stays the default.</p>
+        <p>New plugin, Translate: select text and choose Translate Selection from the context menu. It is translated on your computer with Firefox's translation models, downloaded once per pair of languages.</p>
+        <p>Cookies are kept encrypted on disk, with the key in KDE Wallet, so a copy of your profile logs no one in to your accounts. Saved logins go to KDE Wallet too, unless you chose where they are kept.</p>
+        <p>Each profile has a cache of its own. A container's cookies, site data and cache can be cleared from Settings, and a removed container leaves nothing behind.</p>
+        <p>Fixed: windows could be made smaller than what is in them; pages took a still mouse for a moving one, which threw monkeytype.com out of its typing mode; Continue with Google did nothing.</p>
+      </description>
+    </release>
     <release version="0.10.19" date="2026-11-27">
       <description>
         <p>Ctrl+S saves the page straight into your downloads folder and tells you where it went. Ctrl+Shift+S opens Save Page As, which starts in the folder and with the kind of file you used last.</p>

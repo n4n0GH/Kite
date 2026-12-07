@@ -5,7 +5,7 @@ members = ["crates/kite-core", "crates/kite", "crates/kweb", "crates/kweb-mse"]
 exclude = ["third_party"]
 
 [workspace.package]
-version = "0.10.19"
+version = "1.0.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 

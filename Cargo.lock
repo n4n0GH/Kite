@@ -4393,7 +4393,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kite"
-version = "0.10.19"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4420,7 +4420,7 @@ dependencies = [
 
 [[package]]
 name = "kite-core"
-version = "0.10.19"
+version = "1.0.0"
 dependencies = [
  "adblock",
  "ammonia",
@@ -4476,7 +4476,7 @@ dependencies = [
 
 [[package]]
 name = "kweb"
-version = "0.10.19"
+version = "1.0.0"
 dependencies = [
  "dpi",
  "env_logger",
@@ -4501,7 +4501,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-mse"
-version = "0.10.19"
+version = "1.0.0"
 dependencies = [
  "cc",
  "glib",
