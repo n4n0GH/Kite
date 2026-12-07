@@ -52,7 +52,7 @@ QQC2.Menu {
                 mediaType: mediaType === ContextMenuRequest.MediaTypeImage ? "image" : mediaType === ContextMenuRequest.MediaTypeVideo ? "video" : mediaType === ContextMenuRequest.MediaTypeAudio ? "audio" : undefined}
         // (In a page kweb shows: the plugins' entries, and the extensions' if they run there.)
         const extensionsHere = !tab.shownByKweb || !!tab.app.setting("engine.kwebExtensions")
-        extItems = tab.isExtensionPage ? [] : tab.window.pluginContextItems(Object.assign({linkIsImage: linkIsImage}, info)).concat(extensionsHere ? JSON.parse(Extensions.menus(JSON.stringify(Object.assign({incognito: tab.window.privateMode}, info)))) : [])
+        extItems = tab.isExtensionPage ? [] : tab.window.pluginContextItems(Object.assign({linkIsImage: linkIsImage, position: {x: request.position.x, y: request.position.y}}, info)).concat(extensionsHere ? JSON.parse(Extensions.menus(JSON.stringify(Object.assign({incognito: tab.window.privateMode}, info)))) : [])
         popup()
     }
 

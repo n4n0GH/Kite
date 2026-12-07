@@ -1,0 +1,23 @@
+{
+    "id": "translate",
+    "name": "Translate",
+    "description": "Translate selected text from the page's context menu, on your computer: Firefox's translation models, run by Kite, so nothing you translate is sent anywhere. The models for a pair of languages (about 20 to 25 MB each way) are downloaded from Mozilla once, when you first need them.",
+    "icon": "translate",
+    "defaultEnabled": false,
+    "app": "plugins/translate/TranslateApp.qml",
+    "window": "plugins/translate/TranslateWindow.qml",
+    "settingsPage": "plugins/translate/TranslateSettings.qml",
+    "actions": [
+        {
+            "id": "translate.selection",
+            "group": "Page",
+            "name": "Translate selection",
+            "keys": [],
+            "icon": "translate"
+        }
+    ],
+    "settings": {
+        "target": "",
+        "askBeforeDownload": true
+    }
+}

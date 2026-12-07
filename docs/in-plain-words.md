@@ -107,7 +107,7 @@ Kite has two kinds of add-on, and the difference matters:
 
 | | Extension | Plugin |
 |---|---|---|
-| What it is | A Firefox WebExtension, from addons.mozilla.org or a file | A piece of Kite itself. Six come with Kite (Mouse Gestures, Vim Keys, Picture-in-Picture, Plasma Integration, Reader View, YouTube Download); others install from a file |
+| What it is | A Firefox WebExtension, from addons.mozilla.org or a file | A piece of Kite itself. Seven come with Kite (Mouse Gestures, Vim Keys, Picture-in-Picture, Plasma Integration, Reader View, YouTube Download, Translate); others install from a file |
 | What it may do | What its permissions allow, from rooms of its own | Anything Kite can: read every page, saved logins, history |
 | Will it keep working | Yes, the API is a stable one | No promise, since it uses Kite's insides |
 

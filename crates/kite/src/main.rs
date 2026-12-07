@@ -16,6 +16,7 @@ mod kwebview;
 mod native_hosts;
 mod passwords;
 mod ytdlp;
+mod translator;
 mod rpc;
 mod startpage;
 mod state;

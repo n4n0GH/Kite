@@ -93,7 +93,7 @@ fn main() {
         // (As above: the QML singleton WindowActivation.)
         .cpp_file("cpp/activation.h")
         .cpp_file("cpp/activation.cpp")
-        .files(["src/browser.rs", "src/extensions.rs", "src/passwords.rs", "src/formfill.rs", "src/ytdlp.rs"])
+        .files(["src/browser.rs", "src/extensions.rs", "src/passwords.rs", "src/formfill.rs", "src/ytdlp.rs", "src/translator.rs"])
         .build();
 
     // QtWebEngineQuick::initialize() and QQuickWebEngineProfile — link the

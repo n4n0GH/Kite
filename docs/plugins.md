@@ -1,7 +1,7 @@
 # Native plugins
 
 Plugins are optional features that run as part of Kite. Mouse Gestures, Vim Keys,
-Picture-in-Picture, Plasma Integration, Reader View and YouTube Download are plugins that ship with Kite, in `crates/kite/plugins/`. Anyone can write one and
+Picture-in-Picture, Plasma Integration, Reader View, YouTube Download and Translate are plugins that ship with Kite, in `crates/kite/plugins/`. Anyone can write one and
 hand it out as a file, and users install it with **Settings → Plugins & Extensions → Install Plugin
 from File…**. Users switch plugins on and off there. The toolbar's extensions panel lists those that are on, with a button to their settings.
 
@@ -112,8 +112,9 @@ something on and off can say which it is now with an `actionChecked(id)` functio
 `false` (`undefined` for the rest): the command palette shows it as On or Off.
 
 To add to a page's context menu, give it a `contextItems(info)` function. `info` says what the menu was
-opened on (`linkUrl`, `srcUrl`, `mediaType`, `selectionText`, `editable`, `pageUrl`), and it returns a list
-of `{title, iconName, run}` or `{title, iconName, children}`.
+opened on (`linkUrl`, `srcUrl`, `mediaType`, `selectionText`, `editable`, `pageUrl`) and where (`position`,
+`{x, y}` in the tab's `pageArea`), and it returns a list of `{title, iconName, run}` or
+`{title, iconName, children}`.
 
 To put a button in the address bar, give it a `locationButtons` property: a list of
 `{icon, text, highlighted, run(button)}`, kept up to date (for `win.currentTab`, say). `run` gets the
@@ -166,6 +167,13 @@ file (`--ignore-config`: yt-dlp reads one from the folder it saves to, and such 
 to run; the user's own yt-dlp configuration is left out with it). So the most a plugin can make
 it do is save a YouTube video; it can't be turned into a way to run something else. Adding a tool means
 adding a runner like it in Rust (`crates/kite/src/ytdlp.rs`), not a general one.
+
+`Translator` (in `org.kde.kite`, `crates/kite/src/translator.rs`) is the same idea for the Translate
+plugin, though it starts no program: it translates text between two languages on the computer
+(`kite_core::translate`, Firefox's models run by the `fxtranslate` engine), lists and removes the models
+on disk, and downloads the models Mozilla's list names for a pair of languages, from where the list
+says, checked against its hashes, into Kite's own folder for them. A plugin can't make it fetch an
+address or write a file of its choosing.
 
 ### Page scripts
 
@@ -388,6 +396,7 @@ The existing plugins are the best reference:
 | `plugins/vim-keys/` | Frames, updating already open tabs, its own `VimBar.qml`, and a page script built from several files |
 | `plugins/plasma-integration/` | A page script in the page's own world beside one in Kite's, context menu items, and talking to the desktop (`kite_core::plasma`) |
 | `plugins/youtube-download/` | An address bar button with a popup (`locationButtons`), work shared by all windows in its app item (`app.pluginAppItem`), and a tool-locked runner (`YtDownloader`, `crates/kite/src/ytdlp.rs`) instead of a general one |
+| `plugins/translate/` | A context menu item (`contextItems`, placed by `info.position`), a panel over the page in `tab.pageArea`, an engine shared by all windows in its app item, and a bounded runner that isn't a program (`Translator`) |
 | `plugins/reader-view/` | A part in every tab (`win.tabOpened`, `tab.pageArea`), scripts run in pages only when needed (`Browser.pluginFile`), a settings page sharing its controls with the page's, and a service Kite keeps for it (`kite:reader`, `kite_core::reader`) |
 
 If a plugin needs something Kite doesn't offer, add it to Kite (a hook in `BrowserWindow.qml`, say) and

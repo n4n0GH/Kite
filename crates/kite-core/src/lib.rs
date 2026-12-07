@@ -45,6 +45,7 @@ pub mod shared;
 pub mod sitesettings;
 pub mod standin;
 pub mod startpage;
+pub mod translate;
 pub mod util;
 pub mod webext;
 pub mod welcome;

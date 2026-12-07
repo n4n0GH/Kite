@@ -33,6 +33,10 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 ammonia = "4.2.4"
 tempfile = "3"
+# Offline translation (the Translate plugin): Firefox's models, Firefox's engine in Rust.
+# Pinned: the engine is young, and a version can change what every model outputs.
+fxtranslate = { version = "=0.5.0", default-features = false, features = ["fast", "download", "icu-segmenter"] }
+whatlang = "0.18"
 
 [dev-dependencies]
 tempfile = "3"
