@@ -140,6 +140,14 @@ pub fn delete_cookie(json: &str) {
     let c = CString::new(json).unwrap_or_default();
     unsafe { kite_cpp_delete_cookie(c.as_ptr()) }
 }
+/// QtWebEngine's cookies of the profile (glue.cpp's `cookieJson` each).
+pub fn all_cookies() -> Vec<serde_json::Value> {
+    extern "C" {
+        fn kite_cpp_all_cookies() -> *const c_char;
+    }
+    serde_json::from_str(unsafe { s(kite_cpp_all_cookies()) }).unwrap_or_default()
+}
+
 pub fn delete_all_cookies() {
     unsafe { kite_cpp_delete_all_cookies() }
     crate::sealed::clear("");

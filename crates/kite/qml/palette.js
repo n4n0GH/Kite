@@ -137,7 +137,7 @@ const ACTION_ICONS = {
     saveSession: "document-save", manageSessions: "configure", tabSearch: "search", commandPalette: "search", newWindow: "window-new", newPrivateWindow: "view-private", fullScreen: "view-fullscreen", quit: "application-exit",
     focusAddress: "go-jump-locationbar", searchWeb: "search", back: "go-previous", forward: "go-next", home: "go-home", reload: "view-refresh",
     reloadBypass: "view-refresh", find: "edit-find", findNext: "go-down-search", findPrevious: "go-up-search", zoomIn: "zoom-in", zoomOut: "zoom-out",
-    zoomReset: "zoom-original", viewSource: "text-html", pageInfo: "documentinfo", print: "document-print", switchEngine: "preferences-system-windows-effect-flipswitch", savePage: "document-save", savePageAs: "document-save-as", openFile: "document-open", devTools: "utilities-terminal",
+    zoomReset: "zoom-original", viewSource: "text-html", pageInfo: "documentinfo", print: "document-print", switchEngine: "preferences-system-windows-effect-flipswitch", copyCookiesToKweb: "edit-copy", savePage: "document-save", savePageAs: "document-save-as", openFile: "document-open", devTools: "utilities-terminal",
     bookmarkPage: "bookmark-new", bookmarkAllTabs: "bookmarks", bookmarksSidebar: "view-sidetree",
     historySidebar: "view-sidetree", bookmarksLibrary: "bookmarks-organize", historyLibrary: "document-open-recent", downloads: "download", addons: "kite-extension", settings: "settings-configure",
 }

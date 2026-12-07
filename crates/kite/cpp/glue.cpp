@@ -493,6 +493,18 @@ extern "C" void kite_cpp_delete_all_cookies()
 // All cookies of the primary profile (for deleting a site's cookies).
 static QList<QNetworkCookie> g_cookies;
 
+// All cookies of the primary profile, as a JSON array of cookieJson (for handing them to
+// kweb: kwebview.rs copy_cookies).
+extern "C" const char *kite_cpp_all_cookies()
+{
+    static thread_local QByteArray out;
+    QJsonArray list;
+    for (const QNetworkCookie &c : g_cookies)
+        list.append(QJsonDocument::fromJson(cookieJson(c)).object());
+    out = QJsonDocument(list).toJson(QJsonDocument::Compact);
+    return out.constData();
+}
+
 // Delete the cookies of the given hosts and their subdomains (a JSON array).
 extern "C" void kite_cpp_delete_cookies_of(const char *hostsJson)
 {

@@ -10,6 +10,8 @@ name = "kite"
 path = "src/main.rs"
 
 [dependencies]
+# (Cookies handed to kweb carry their expiry as an HTTP date: kwebview.rs.)
+httpdate = "1"
 kite-core = { path = "../kite-core" }
 kweb = { path = "../kweb", optional = true }
 cxx = "1"

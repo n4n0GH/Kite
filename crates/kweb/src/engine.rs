@@ -399,6 +399,16 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         }
                     }
                 },
+                Cmd::SetCookies(cookies) => {
+                    let sites = servo.site_data_manager();
+                    let mut set = 0;
+                    for (url, line) in cookies {
+                        let (Ok(url), Ok(cookie)) = (Url::parse(&url), cookie::Cookie::parse(line)) else { continue };
+                        sites.set_cookie_for_url(url, cookie.into_owned(), None);
+                        set += 1;
+                    }
+                    log::info!("kweb: {set} cookies put into the jar");
+                },
                 Cmd::ClearSites(hosts) => {
                     let sites = servo.site_data_manager();
                     let all = StorageType::all();

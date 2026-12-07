@@ -4404,6 +4404,7 @@ dependencies = [
  "directories",
  "env_logger",
  "getrandom 0.2.17",
+ "httpdate",
  "kite-core",
  "kweb",
  "libc",
@@ -4478,6 +4479,7 @@ dependencies = [
 name = "kweb"
 version = "1.0.0"
 dependencies = [
+ "cookie 0.18.3",
  "dpi",
  "env_logger",
  "euclid",

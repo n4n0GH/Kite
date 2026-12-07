@@ -35,6 +35,8 @@ serde_json = "1"
 servo-net-traits = "0.8.0"
 # (For what the network says of a request, for developer tools: its `kweb_observer`.)
 servo-net = "0.8.0"
+# (Servo's cookie type, for cookies handed in: set_cookies.)
+cookie = "0.18"
 http = "1"
 # (For painting on the graphics card: a rendering context of kweb's own, `gpu.rs`. The
 # versions are Servo's, so that the types are the ones its interface takes.)

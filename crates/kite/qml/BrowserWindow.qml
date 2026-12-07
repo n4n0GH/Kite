@@ -994,6 +994,11 @@ QQC2.ApplicationWindow {
         toast(ok ? "Opening " + url + " in another app" : "No app here can open " + url, ok ? "document-open" : "dialog-error")
     }
 
+    // What QtWebEngine is logged in to, kweb is too (its cookies copied into kweb's jar).
+    function copyCookiesToKweb() {
+        const n = Browser.copyCookiesToKweb()
+        toast(n > 0 ? n + " cookies copied to kweb. Reload kweb tabs to use them." : "QtWebEngine has no cookies to copy.", "edit-copy")
+    }
     function toast(message, icon, ms) { toastLabel.text = message; toastIcon.source = icon; toastBox.opacity = 1; toastTimer.interval = ms || 4000; toastTimer.restart() }
     function downloadStarted(id) { _downloadsHere.push(id); downloadsNew = downloadsNew.concat([id]); if (downloadsButton) downloadsButton.pulse() }
 
@@ -1133,6 +1138,7 @@ QQC2.ApplicationWindow {
         case "pageInfo": if (t) app.showPageInfo(t); break
         case "print": printTab(); break
         case "switchEngine": if (t) t.switchEngine(); break
+        case "copyCookiesToKweb": copyCookiesToKweb(); break
         case "savePage": savePage(false); break
         case "savePageAs": savePage(true); break
         case "openFile": openDialog.open(); break

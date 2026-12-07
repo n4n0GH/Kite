@@ -367,6 +367,7 @@ pub(crate) enum Cmd {
     ClearData,
     Clear { cookies_and_storage: bool, cache: bool },
     ClearSites(Vec<String>),
+    SetCookies(Vec<(String, String)>),
     ClearContainer { name: String, cookies_and_storage: bool, cache: bool },
     Shutdown(Sender<()>),
 }
@@ -609,6 +610,13 @@ impl Engine {
     /// Servo keeps them by: `example.com` for `www.example.com`), and of names under them.
     pub fn clear_sites(&self, hosts: Vec<String>) {
         let _ = self.tx.send(Cmd::ClearSites(hosts));
+    }
+
+    /// Puts cookies into the jar (of what isn't private or a container's): each a
+    /// `Set-Cookie` line and the address it is set from. Taken as from HTTP, so
+    /// `HttpOnly` ones are kept; one the address may not set is dropped.
+    pub fn set_cookies(&self, cookies: Vec<(String, String)>) {
+        let _ = self.tx.send(Cmd::SetCookies(cookies));
     }
 
     /// What `clear` does, for a container's own set (`new_view`'s `container`): through

@@ -144,6 +144,61 @@ pub(crate) fn clear_sites(hosts: Vec<String>) {
 }
 static PENDING_SITES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// QtWebEngine's cookies (of the profile, not of private windows or containers) into
+/// kweb's jar, so what one is logged in to the other is too: now, or as kweb starts.
+/// Each as glue.cpp's `cookieJson` tells it. How many were handed over.
+pub(crate) fn copy_cookies(cookies: &[serde_json::Value]) -> usize {
+    let lines: Vec<(String, String)> = cookies.iter().filter_map(set_cookie_line).collect();
+    let n = lines.len();
+    if n == 0 {
+        return 0;
+    }
+    if STARTED.get().is_some() {
+        engine().set_cookies(lines);
+    } else {
+        PENDING_COOKIES.lock().unwrap().extend(lines);
+    }
+    n
+}
+static PENDING_COOKIES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// A cookie as QtWebEngine tells it, as a `Set-Cookie` line and the address it comes
+/// from: a host's own (no leading dot) without a domain, so it stays the host's; one
+/// for the session without an expiry.
+fn set_cookie_line(c: &serde_json::Value) -> Option<(String, String)> {
+    let name = c["name"].as_str().filter(|n| !n.is_empty())?;
+    let value = c["value"].as_str().unwrap_or("");
+    let domain = c["domain"].as_str().filter(|d| !d.is_empty())?;
+    if name.contains([';', '\r', '\n']) || value.contains([';', '\r', '\n']) || domain.contains(['/', ';', ' ']) {
+        return None;
+    }
+    let host = domain.trim_start_matches('.');
+    let secure = c["secure"].as_bool().unwrap_or(false);
+    let path = c["path"].as_str().filter(|p| p.starts_with('/') && !p.contains(';')).unwrap_or("/");
+    let mut line = format!("{name}={value}; Path={path}");
+    if domain.starts_with('.') {
+        line.push_str(&format!("; Domain={host}"));
+    }
+    if secure {
+        line.push_str("; Secure");
+    }
+    if c["httpOnly"].as_bool().unwrap_or(false) {
+        line.push_str("; HttpOnly");
+    }
+    line.push_str(match c["sameSite"].as_str() {
+        Some("strict") => "; SameSite=Strict",
+        Some("no_restriction") => "; SameSite=None",
+        _ => "; SameSite=Lax",
+    });
+    let session = c["session"].as_bool().unwrap_or(true);
+    let expires = c["expirationDate"].as_f64().unwrap_or(0.0) as i64;
+    if !session && expires > 0 {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(expires as u64);
+        line.push_str(&format!("; Expires={}", httpdate::fmt_http_date(at)));
+    }
+    Some((format!("{}://{host}{path}", if secure { "https" } else { "http" }), line))
+}
+
 /// A page was visited (in a tab of either engine): links to it are visited ones now.
 pub(crate) fn add_visited_link(url: &str) {
     kweb::add_visited(url)
@@ -255,6 +310,10 @@ fn engine() -> &'static kweb::Engine {
         sites.extend(a.privacy.session_cookie_hosts());
         if !sites.is_empty() {
             engine.clear_sites(sites);
+        }
+        let cookies = std::mem::take(&mut *PENDING_COOKIES.lock().unwrap());
+        if !cookies.is_empty() {
+            engine.set_cookies(cookies);
         }
         engine
     })
@@ -1012,5 +1071,26 @@ mod tests {
         assert_eq!(resource_type("iframe", false), "subFrame");
         assert_eq!(resource_type("style", false), "stylesheet");
         assert_eq!(resource_type("", false), "xhr");
+    }
+}
+
+#[cfg(test)]
+mod cookie_copy_tests {
+    use super::set_cookie_line;
+
+    #[test]
+    fn cookies_keep_their_scope() {
+        let domain = serde_json::json!({"name": "SID", "value": "abc", "domain": ".google.com", "path": "/", "secure": true,
+            "httpOnly": true, "session": false, "expirationDate": 1893456000.0, "sameSite": "no_restriction"});
+        let (url, line) = set_cookie_line(&domain).unwrap();
+        assert_eq!(url, "https://google.com/");
+        assert_eq!(line, "SID=abc; Path=/; Domain=google.com; Secure; HttpOnly; SameSite=None; Expires=Tue, 01 Jan 2030 00:00:00 GMT");
+        let host = serde_json::json!({"name": "__Host-x", "value": "1", "domain": "accounts.google.com", "path": "/", "secure": true,
+            "httpOnly": false, "session": true, "expirationDate": 0.0, "sameSite": "lax"});
+        let (url, line) = set_cookie_line(&host).unwrap();
+        assert_eq!(url, "https://accounts.google.com/");
+        assert_eq!(line, "__Host-x=1; Path=/; Secure; SameSite=Lax");
+        let bad = serde_json::json!({"name": "a", "value": "x; Domain=evil.com", "domain": "example.com"});
+        assert!(set_cookie_line(&bad).is_none());
     }
 }

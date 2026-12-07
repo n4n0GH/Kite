@@ -51,6 +51,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "cookiesSealed"]
         fn cookies_sealed(self: &Browser) -> bool;
+        /// QtWebEngine's cookies into kweb's jar (kwebview.rs copy_cookies): how many.
+        #[qinvokable]
+        #[cxx_name = "copyCookiesToKweb"]
+        fn copy_cookies_to_kweb(self: &Browser) -> i32;
         /// A test switch: whether `KITE_TEST_<name>` is set (to anything but "" or "0").
         #[qinvokable]
         #[cxx_name = "testSwitch"]
@@ -1173,6 +1177,16 @@ impl qobject::Browser {
     }
     fn cookies_sealed(&self) -> bool {
         crate::sealed::sealed()
+    }
+    fn copy_cookies_to_kweb(&self) -> i32 {
+        #[cfg(feature = "kweb")]
+        {
+            let n = crate::kwebview::copy_cookies(&crate::ffi::all_cookies());
+            log::info!("cookies: {n} of QtWebEngine's handed to kweb");
+            return n as i32;
+        }
+        #[allow(unreachable_code)]
+        0
     }
     fn test_switch(&self, name: &QString) -> bool {
         std::env::var(format!("KITE_TEST_{}", name.to_string())).is_ok_and(|v| !v.is_empty() && v != "0")

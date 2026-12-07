@@ -42,7 +42,9 @@ native messaging hosts (KeePassXC's, say), importing from other browsers' profil
   from the command palette ("Switch this tab's engine"); the address bar shows which engine has the
   page. It takes Kite's settings, content blocking, extensions' content scripts, plugins, private
   windows and containers, and has its own PDF viewer, WebGL, media controls and developer tools.
-  Sites it can't show yet can be left to QtWebEngine. What works and what doesn't:
+  Sites it can't show yet can be left to QtWebEngine. The two keep cookies apart; "Copy
+  QtWebEngine's cookies to kweb" (command palette, or Settings → Privacy → Cookies) logs kweb in
+  to what QtWebEngine is logged in to. What works and what doesn't:
   [docs/kweb.md](docs/kweb.md).
 * **Tree-style tabs (optional, for vertical lists):** links open as children of their tab,
   shown nested with guide lines; trees collapse, move and close as a whole, and dragging a tab
