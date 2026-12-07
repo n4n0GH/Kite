@@ -1508,10 +1508,20 @@ ManagerWindow {
                                 }
                             }
                             QQC2.ToolButton {
+                                icon.name: "edit-clear-history"
+                                text: "Clear this container's cookies, site data and cache"
+                                display: QQC2.AbstractButton.IconOnly
+                                onClicked: { Browser.clearContainerData(modelData.id); w.app.toast("Cleared what " + modelData.name + " kept", "edit-clear-history") }
+                                QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                            }
+                            QQC2.ToolButton {
                                 icon.name: "edit-delete"
                                 text: "Remove container"
                                 display: QQC2.AbstractButton.IconOnly
-                                onClicked: containerEditor.save(containerEditor.list.filter((_, i) => i !== index))
+                                onClicked: {
+                                    Browser.containerRemoved(modelData.id)
+                                    containerEditor.save(containerEditor.list.filter((_, i) => i !== index))
+                                }
                                 QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                             }
                         }
@@ -1526,7 +1536,7 @@ ManagerWindow {
                             containerEditor.save(l)
                         }
                     }
-                    Hint { text: "Removing a container closes nothing: its open tabs act as normal tabs after Kite restarts." }
+                    Hint { text: "Removing a container clears its cookies, site data and cache, and what is left of it goes when Kite next starts. It closes nothing: its open tabs act as normal tabs after Kite restarts. “Clear Recent History” below clears the containers too." }
                 }
             }
             SectionHeader { text: "Clear Recent History" }

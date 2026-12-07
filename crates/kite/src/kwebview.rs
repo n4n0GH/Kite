@@ -119,6 +119,17 @@ pub(crate) fn clear(cookies_and_storage: bool, cache: bool) {
     }
 }
 
+/// A container's cookies and storage and/or cache (containers.rs): through the engine
+/// while it runs, else in its files.
+pub(crate) fn clear_container(id: &str, cookies_and_storage: bool, cache: bool) {
+    if STARTED.get().is_some() {
+        engine().clear_container(id, cookies_and_storage, cache);
+    } else {
+        let dir = kweb::Engine::container_dir(&app().shared.profile.root.join("kweb"), id);
+        kweb::Engine::clear_stored(&dir, cookies_and_storage, cache);
+    }
+}
+
 /// Sites whose cookies are deleted (one in Settings, those kept "until Kite closes"): kweb
 /// forgets theirs too, now or as it starts.
 pub(crate) fn clear_sites(hosts: Vec<String>) {
@@ -227,7 +238,7 @@ fn engine() -> &'static kweb::Engine {
             request_filter: Some(filter),
             clipboard: Some(Arc::new(DesktopClipboard)),
             acid3_rules,
-            schemes: vec![("moz-extension".to_owned(), Arc::new(extension_file))],
+            schemes: vec![("moz-extension".to_owned(), Arc::new(extension_file)), ("kite".to_owned(), Arc::new(reader_page))],
             enable: Vec::new(),
             back_forward_pages: Some(back_forward_pages),
             painting,
@@ -302,6 +313,21 @@ pub unsafe extern "C" fn kweb_view_take_gpu_frame(h: *mut KwebHandle, release_fe
 ///
 /// Not the extension's API (`__kite__/`): an extension's page in a frame of a kweb page
 /// would have no line to the runtime, so it isn't served one.
+/// Reader view's page (`kite:reader?…`, the reader-view plugin), the only page of Kite's
+/// that kweb shows: a static one, cleaned and without scripts (kite_core::reader), and
+/// in kweb of no origin with rights of its own. Only as the page a tab goes to, at
+/// Kite's asking (or back to it), never in a frame or from a web page.
+fn reader_page(request: &kweb::SchemeRequest) -> Option<kweb::SchemeAnswer> {
+    if request.method != "GET" || request.destination != "document" || !request.url.starts_with("kite:reader?") {
+        return None;
+    }
+    if !(request.initiator.is_empty() || request.initiator == "null") {
+        return None;
+    }
+    let (status, mime, body) = crate::ffi::serve(request.url, "", false);
+    (status == 200).then(|| kweb::SchemeAnswer { mime, body, headers: vec![("cache-control".to_owned(), "no-store".to_owned())] })
+}
+
 fn extension_file(request: &kweb::SchemeRequest) -> Option<kweb::SchemeAnswer> {
     if request.method != "GET" || request.initiator.is_empty() || request.url.contains("/__kite__/") {
         return None;

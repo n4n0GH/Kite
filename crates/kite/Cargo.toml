@@ -38,3 +38,6 @@ kweb = ["dep:kweb"]
 
 [build-dependencies]
 cxx-qt-build = { version = "0.10", features = ["link_qt_object_files"] }
+
+[dev-dependencies]
+tempfile = "3"

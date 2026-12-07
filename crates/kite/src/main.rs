@@ -7,6 +7,7 @@
 //! * qml/: the user interface (Kirigami / QtQuick, QtWebEngine views).
 
 mod browser;
+mod containers;
 mod crash;
 mod extensions;
 mod ffi;

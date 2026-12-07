@@ -392,6 +392,13 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         servo.network_manager().clear_cache();
                     }
                 },
+                Cmd::ClearContainer { name, cookies_and_storage, cache } => {
+                    if !servo.site_data_manager().clear_container(&name, cookies_and_storage, cache) {
+                        if let Some(profile) = &core.config.profile_dir {
+                            crate::Engine::clear_stored(&crate::Engine::container_dir(profile, &name), cookies_and_storage, cache);
+                        }
+                    }
+                },
                 Cmd::ClearSites(hosts) => {
                     let sites = servo.site_data_manager();
                     let all = StorageType::all();

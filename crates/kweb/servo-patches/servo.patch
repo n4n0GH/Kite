@@ -10,7 +10,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  use storage_traits::StorageThreads;
  #[cfg(feature = "multiprocess")]
  use style::global_style_data::StyleThreadPool;
-@@ -1069,6 +1069,39 @@
+@@ -1069,6 +1069,41 @@
          });
  
          let protocols = Arc::new(protocols);
@@ -44,13 +44,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
 +                    protocols.clone(),
 +                );
 +                let storage = new_storage_thread_group(mem_profiler_chan.clone(), dir, false, "container");
-+                (net_traits::ResourceThreads::new(core), storage)
++                let threads = (net_traits::ResourceThreads::new(core), storage);
++                crate::site_data_manager::CONTAINER_SETS.lock().unwrap().insert(name.to_owned(), threads.clone());
++                threads
 +            })
 +        };
          let (public_resource_threads, private_resource_threads, async_runtime) =
              new_resource_threads(
                  devtools_sender.clone(),
-@@ -1081,11 +1114,17 @@
+@@ -1081,11 +1116,17 @@
                  protocols.clone(),
              );
  
@@ -69,7 +71,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  
          create_constellation(
              embedder_to_constellation_receiver,
-@@ -1103,6 +1142,7 @@
+@@ -1103,6 +1144,7 @@
              async_runtime,
              public_storage_threads.clone(),
              private_storage_threads.clone(),
@@ -77,7 +79,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          );
  
          net::connector::prewarm_tls();
-@@ -1328,6 +1368,7 @@
+@@ -1328,6 +1370,7 @@
      async_runtime: Box<dyn net_traits::AsyncRuntime>,
      public_storage_threads: StorageThreads,
      private_storage_threads: StorageThreads,
@@ -85,7 +87,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  ) {
      // Global configuration options, parsed from the command line.
      let opts = opts::get();
-@@ -1359,6 +1400,7 @@
+@@ -1359,6 +1402,7 @@
          private_resource_threads,
          public_storage_threads,
          private_storage_threads,
@@ -96,10 +98,51 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/site_data_manager.rs b/servo/site_data_manager.rs
 --- a/servo/site_data_manager.rs
 +++ b/servo/site_data_manager.rs
-@@ -228,6 +228,27 @@
+@@ -95,6 +95,11 @@
+ ///
+ /// Note: Network layer state (such as the HTTP cache) is intentionally not
+ /// handled by `SiteDataManager`. That functionality lives in `NetworkManager`.
++/// (kweb) The container sets made this session, by name (servo.rs makes them for the
++/// constellation), for `SiteDataManager::clear_container`.
++pub(crate) static CONTAINER_SETS: std::sync::LazyLock<std::sync::Mutex<FxHashMap<String, (ResourceThreads, StorageThreads)>>> =
++    std::sync::LazyLock::new(Default::default);
++
+ pub struct SiteDataManager {
+     public_resource_threads: ResourceThreads,
+     private_resource_threads: ResourceThreads,
+@@ -228,6 +233,56 @@
          }
      }
  
++    /// (kweb) Forgets the cookies and web storage (`cookies_and_storage`) and/or the cache
++    /// of a container's set (made this session; `false` if it wasn't, its files then not
++    /// in use: the embedder deletes them).
++    pub fn clear_container(&self, name: &str, cookies_and_storage: bool, cache: bool) -> bool {
++        let Some((resource_threads, storage_threads)) = CONTAINER_SETS.lock().unwrap().get(name).cloned() else {
++            return false;
++        };
++        if cookies_and_storage {
++            resource_threads.clear_cookies();
++            for kind in [WebStorageType::Local, WebStorageType::Session] {
++                let sites: Vec<String> = storage_threads
++                    .webstorage_origins(kind)
++                    .iter()
++                    .filter_map(|origin| ServoUrl::parse(&origin.name).ok())
++                    .filter_map(|url| registered_domain_name(&url))
++                    .map(|domain| domain.to_string())
++                    .collect();
++                let sites: Vec<&str> = sites.iter().map(String::as_str).collect();
++                if !sites.is_empty() {
++                    storage_threads.clear_webstorage_for_sites(kind, &sites);
++                }
++            }
++        }
++        if cache {
++            resource_threads.clear_cache();
++        }
++        true
++    }
++
 +    /// (kweb) Forgets all that private browsing kept: its cookies, web storage and cache
 +    /// (as the last private webview closes). The public set is not touched.
 +    pub fn clear_private_data(&self) {

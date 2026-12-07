@@ -22,6 +22,9 @@ QtObject {
     property WebEngineProfilePrototype _proto: WebEngineProfilePrototype {
         storageName: Browser.isPrivate() ? "" : "default"
         persistentStoragePath: Browser.webEnginePath()
+        // The disk cache, this profile's own (Browser.webEngineCachePath: QtWebEngine's
+        // default is named by storageName alone, shared by all profiles).
+        cachePath: Browser.isPrivate() ? "" : Browser.webEngineCachePath() + "/default"
         persistentCookiesPolicy: WebEngineProfile.AllowPersistentCookies
         persistentPermissionsPolicy: WebEngineProfile.StoreOnDisk
     }
@@ -48,7 +51,8 @@ QtObject {
     function containerProfile(id) {
         if (containerProfiles[id]) return containerProfiles[id]
         // Next to the main profile's storage: <profile>/webengine-containers/<id>
-        const proto = _containerProto.createObject(app, {storageName: "container-" + id, persistentStoragePath: Browser.webEnginePath() + "-containers/" + id})
+        const proto = _containerProto.createObject(app, {storageName: "container-" + id, persistentStoragePath: Browser.webEnginePath() + "-containers/" + id,
+                                                         cachePath: Browser.webEngineCachePath() + "/container-" + id})
         const p = proto.instance()
         containerProfiles[id] = p
         Browser.hookContainerProfiles()

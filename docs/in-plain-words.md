@@ -169,7 +169,10 @@ Everything is under `~/.local/share/kite/` (for the Flatpak,
 | `bookmarks.json` | The bookmarks |
 | `session.json` | The windows and tabs of last time, and closed ones |
 | `extensions/` | The extensions and what they stored |
-| `webengine/` | Chromium's own: cookies, cache, what sites stored |
+| `webengine/` | Chromium's own: cookies, what sites stored |
+| `kweb/` | kweb's own, the same |
+
+Pages' caches are kept apart, under `~/.cache/kde/kite/profiles/<profile>/`.
 
 The log is `logs/<profile>/kite.log`, with `last-crash.txt` beside it after a crash.
 

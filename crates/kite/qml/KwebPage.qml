@@ -287,7 +287,7 @@ KwebView {
     }
     onIconChanged: wt.window.setTabProperty(wt.tabId, "icon", icon.toString())
     onLoadStarted: u => {
-        scrolled = {x: 0, y: 0, width: 0, height: 0, viewWidth: 0, viewHeight: 0}
+        scrolled = {x: 0, y: 0, width: 0, height: 0, viewWidth: 0, viewHeight: 0, left: 0, top: 0, boxWidth: 0, boxHeight: 0}
         barWidth = "auto"; barColor = null
         wt.navEvent("onBeforeNavigate", {url: u.toString(), parentFrameId: -1})
         wt.loadsStarted++
@@ -382,7 +382,10 @@ KwebView {
             if (world !== 1 || !top) return
             const parts = text.split(" ")
             const n = parts.slice(0, 6).map(Number)
-            if (n.length === 6 && n.every(isFinite)) scrolled = {x: n[0], y: n[1], width: n[2], height: n[3], viewWidth: n[4], viewHeight: n[5]}
+            // (And where in the window what scrolls is: the page, or the box in its place.)
+            const box = parts.slice(8, 12).map(Number)
+            const at = box.length === 4 && box.every(isFinite) ? box : [0, 0, n[4], n[5]]
+            if (n.length === 6 && n.every(isFinite)) scrolled = {x: n[0], y: n[1], width: n[2], height: n[3], viewWidth: n[4], viewHeight: n[5], left: at[0], top: at[1], boxWidth: at[2], boxHeight: at[3]}
             // The page's `scrollbar-width` and the handle's colour from `scrollbar-color`.
             barWidth = ["thin", "none"].includes(parts[6]) ? parts[6] : "auto"
             const c = (parts[7] || "").split(",").map(Number)
@@ -443,16 +446,22 @@ KwebView {
     // the overlay scroll bars of QtWebEngine's pages do: a thin grey handle that shows
     // when the page scrolls or the pointer comes to the edge, widens under the pointer,
     // can be dragged, and goes again. With "appearance.overlayScrollbars" off they stay.
-    // (For the page itself. What scrolls inside a page has none yet.)
-    property var scrolled: ({x: 0, y: 0, width: 0, height: 0, viewWidth: 0, viewHeight: 0})
+    // For the page itself, or the large box that scrolls in its place (pdf.js's viewer),
+    // drawn along that box. Smaller boxes that scroll inside a page have none.
+    property var scrolled: ({x: 0, y: 0, width: 0, height: 0, viewWidth: 0, viewHeight: 0, left: 0, top: 0, boxWidth: 0, boxHeight: 0})
     // What the page asks of its scroll bars: "auto", "thin" or "none", and a colour or null.
     property string barWidth: "auto"
     property var barColor: null
     readonly property bool overlayBars: !!wt.app.setting("appearance.overlayScrollbars")
     function scrollPageTo(x, y) {
         page.runJavaScript("(e => e && e.scrollTo({left: " + Math.round(x) + ", top: " + Math.round(y)
-                           + ", behavior: 'instant'}))(document.scrollingElement || document.documentElement)", 1)
+                           + ", behavior: 'instant'}))((globalThis.__kiteScrollTarget && globalThis.__kiteScrollTarget()) || document.scrollingElement || document.documentElement)", 1)
     }
+    // Where the bars go: along what scrolls, in the view's units.
+    readonly property real _z: page.zoomFactor > 0 ? page.zoomFactor : 1
+    readonly property rect barBox: scrolled.boxWidth > 0 && scrolled.boxHeight > 0
+        ? Qt.rect(scrolled.left * _z, scrolled.top * _z, scrolled.boxWidth * _z, scrolled.boxHeight * _z)
+        : Qt.rect(0, 0, width, height)
     component PageScrollBar: Item {
         id: bar
         property bool vertical: true
@@ -510,7 +519,9 @@ KwebView {
     PageScrollBar {
         vertical: true
         z: 10
-        anchors { top: parent.top; bottom: parent.bottom; right: parent.right; bottomMargin: horizontalBar.needed ? 12 : 0 }
+        x: Math.min(page.barBox.x + page.barBox.width, page.width) - width
+        y: page.barBox.y
+        height: Math.min(page.barBox.height, page.height - y) - (horizontalBar.needed ? 12 : 0)
         width: 14
         at: page.scrolled.y; length: page.scrolled.height; shown: page.scrolled.viewHeight
         onMoved: to => page.scrollPageTo(page.scrolled.x, to)
@@ -519,7 +530,9 @@ KwebView {
         id: horizontalBar
         vertical: false
         z: 10
-        anchors { left: parent.left; right: parent.right; bottom: parent.bottom; rightMargin: 12 }
+        x: page.barBox.x
+        y: Math.min(page.barBox.y + page.barBox.height, page.height) - height
+        width: Math.min(page.barBox.width, page.width - x) - 12
         height: 14
         at: page.scrolled.x; length: page.scrolled.width; shown: page.scrolled.viewWidth
         onMoved: to => page.scrollPageTo(to, page.scrolled.y)

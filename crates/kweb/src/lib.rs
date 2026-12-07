@@ -367,6 +367,7 @@ pub(crate) enum Cmd {
     ClearData,
     Clear { cookies_and_storage: bool, cache: bool },
     ClearSites(Vec<String>),
+    ClearContainer { name: String, cookies_and_storage: bool, cache: bool },
     Shutdown(Sender<()>),
 }
 
@@ -602,6 +603,18 @@ impl Engine {
     /// Servo keeps them by: `example.com` for `www.example.com`), and of names under them.
     pub fn clear_sites(&self, hosts: Vec<String>) {
         let _ = self.tx.send(Cmd::ClearSites(hosts));
+    }
+
+    /// What `clear` does, for a container's own set (`new_view`'s `container`): through
+    /// the engine if one of its views was opened, else in its files.
+    pub fn clear_container(&self, name: &str, cookies_and_storage: bool, cache: bool) {
+        let _ = self.tx.send(Cmd::ClearContainer { name: name.to_owned(), cookies_and_storage, cache });
+    }
+
+    /// Where a container's set keeps what it holds, in `profile_dir` (as Servo names it).
+    pub fn container_dir(profile_dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+        let name: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        profile_dir.join("containers").join(name)
     }
 
     /// What `clear` does, for an engine that isn't running: the files it keeps them in,

@@ -841,6 +841,15 @@ extern "C" void kite_cpp_hook_container_profiles()
     }
 }
 
+// A container tab's profile, if one of its tabs was opened this session (Main.qml
+// containerProfile()), else null.
+QObject *kiteContainerProfile(const QString &id)
+{
+    if (!g_engine || g_engine->rootObjects().isEmpty()) return nullptr;
+    const QVariantMap profiles = g_engine->rootObjects().first()->property("containerProfiles").toMap();
+    return profiles.value(id).value<QObject *>();
+}
+
 extern "C" void kite_init_dns();
 
 extern "C" int kite_bootstrap(int argc, char **argv, const char *version)

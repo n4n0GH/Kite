@@ -318,12 +318,20 @@ profiles/<name>/
     downloads.json    download history
     adblock/          filter subscriptions
     extensions/       registry.json, storage.db and the unpacked extensions
-    webengine/        Chromium's storage: cookies, cache, local storage
+    webengine/        Chromium's storage: cookies, local storage
+    webengine-containers/<id>/   the same, a container's
+    kweb/             kweb's: cookie jar, local storage (kweb/containers/<id>/: a container's)
+    containers-removed.json      removed containers, whose folders go at the next start
 profiles.json             the picker's choices: ask at startup, the profile picked last, the default profile's name
 logs/<profile>/           kite.log, kite.prev.log, last-crash.txt (logs/private/ for --private)
 native-messaging-hosts/   Kite's own native messaging manifests
 plugins/<id>/             plugins installed from a file
 ```
+
+QtWebEngine's disk caches are in Kite's cache folder (`~/.cache/kde/kite/`, as Qt names it),
+one per profile: `profiles/<name>/QtWebEngine/default` and `…/container-<id>`. (QtWebEngine
+names its default by the profile's `storageName` alone, which made all of Kite's profiles share
+one cache; the old shared `QtWebEngine/default` and `container-*` are removed at start.)
 
 ## Building and testing
 

@@ -39236,7 +39236,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worlds.rs b/servo-script/dom/worlds.rs
 --- a/servo-script/dom/worlds.rs
 +++ b/servo-script/dom/worlds.rs
-@@ -0,0 +1,389 @@
+@@ -0,0 +1,390 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -39530,7 +39530,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        return;
 +    }
 +    let url = document.url();
-+    if !matches!(url.scheme(), "http" | "https" | "file") {
++    // (kweb: and `kite:`, where the only page is Kite's reader view: its own scripts.)
++    if !matches!(url.scheme(), "http" | "https" | "file" | "kite") {
 +        return;
 +    }
 +    let window = document.window();

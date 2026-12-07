@@ -14,6 +14,7 @@
 #include <QSslCertificate>
 #include <QSslKey>
 #include <QSslSocket>
+#include <QStandardPaths>
 #include <QUrlQuery>
 #include <QVariant>
 #include <QWebEngineCertificateError>
@@ -502,6 +503,20 @@ extern "C" void kite_cpp_apply_dns(int mode, const char *server)
 extern "C" void kite_cpp_clear_http_cache()
 {
     if (g_profile) g_profile->clearHttpCache();
+}
+
+QObject *kiteContainerProfile(const QString &id); // bootstrap.cpp
+
+// A container's cookies and/or cache, through its profile if one of its tabs was opened
+// this session: 1 then, 0 when it wasn't (its files are not in use, and Rust deletes
+// them instead).
+extern "C" int kite_cpp_clear_container(const char *id, int cookies, int cache)
+{
+    auto *profile = static_cast<QQuickWebEngineProfile *>(kiteContainerProfile(QString::fromUtf8(id)));
+    if (!profile) return 0;
+    if (cookies) profile->cookieStore()->deleteAllCookies();
+    if (cache) profile->clearHttpCache();
+    return 1;
 }
 
 // The site a host belongs to: example.co.uk for www.example.co.uk. "" for what has

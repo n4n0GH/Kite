@@ -283,7 +283,8 @@ Item {
         heldUrl = ""
         crashed = false
         certError = null
-        if (wantsKweb && kwebAllowed && /^https?:/i.test(u)) { showWithKweb(u); return }
+        // (Reader view's page too: a static one kweb serves, kwebview.rs reader_page.)
+        if (wantsKweb && kwebAllowed && (/^https?:/i.test(u) || u.startsWith("kite:reader?"))) { showWithKweb(u); return }
         leaveKweb()
         web.url = u
     }
@@ -332,7 +333,7 @@ Item {
     // ---- reader view (the reader-view plugin; kite_core::reader shows its pages) ----
     // An article at a kite:reader address is one step in the tab's history (Back
     // returns to the page). Everything but the view itself sees the page it came from.
-    readonly property bool isReader: web.url.toString().startsWith("kite:reader?")
+    readonly property bool isReader: view.url.toString().startsWith("kite:reader?")
     // Where plugins put what they show over the page (the view and Kite's own overlays are in it).
     readonly property alias pageArea: viewHolder
     // Whether the page looks like an article (the plugin tells; the address bar offers it).

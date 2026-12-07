@@ -827,6 +827,23 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   buffers, clip control, depth clamp, context loss and the rest; see the patch README).
   Not done: `OVR_multiview2`, which this card's driver lacks and Firefox does not offer
   here either.
+- Sanitizing containers (2026-12-07), in both engines: Settings has a button per
+  container clearing its cookies, site data and cache; removing a container clears those
+  at once and its folders go at the next start (QtWebEngine's `webengine-containers/<id>`
+  and cache, kweb's `kweb/containers/<id>`), as do those of containers no longer listed;
+  "Clear Recent History" and "clear on exit" clear the containers too. A container in
+  use is cleared through its engine (QtWebEngine: cookies and cache only, it has no call
+  for stored site data), one that isn't by deleting its files. Checked with
+  `target/kite-test/kwebset/containerclear.py`.
+- Scroll bars for pages that scroll a box instead of themselves (2026-12-07): pdf.js's
+  viewer had no handle in kweb. Kite's bars follow the page, or where it doesn't scroll,
+  a scrolling box covering much of the window, and are drawn along it
+  (`js/kweb_scroll.js`, `KwebPage.qml`); smaller boxes that scroll inside a page still
+  have none. Checked with `target/kite-test/kwebset/pdfbar.py`.
+- Reader view in kweb (2026-12-07): its page (`kite:reader`, static and without scripts)
+  is served by kweb too (`kwebview.rs` `reader_page`, only as a page Kite goes to), so a
+  tab kweb shows stays in kweb, back included; Kite's own page scripts run in `kite:`
+  documents (the scroll bars). Checked with `target/kite-test/kwebset/reader.py`.
 - Private windows in kweb (2026-12-07): their pages use Servo's private set of cookies,
   storage and cache (in memory only, never in the profile), as do the pages they open; it
   is forgotten when the last private kweb page closes. History, titles and downloads are

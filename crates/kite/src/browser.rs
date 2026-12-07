@@ -41,6 +41,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "webEnginePath"]
         fn web_engine_path(self: &Browser) -> QString;
+        /// Where this profile's QtWebEngine profiles keep their disk caches (one folder
+        /// each, `default` and `container-<id>`, inside it).
+        #[qinvokable]
+        #[cxx_name = "webEngineCachePath"]
+        fn web_engine_cache_path(self: &Browser) -> QString;
         #[qinvokable]
         #[cxx_name = "kwebAvailable"]
         fn kweb_available(self: &Browser) -> bool;
@@ -915,6 +920,15 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "clearPrivateData"]
         fn clear_private_data(self: Pin<&mut Browser>, json: &QString);
+        /// Clears a container's cookies, site data and cache, in both engines.
+        #[qinvokable]
+        #[cxx_name = "clearContainerData"]
+        fn clear_container_data(self: &Browser, id: &QString);
+        /// A container was removed (Settings): its data is cleared, its folders go at the
+        /// next start.
+        #[qinvokable]
+        #[cxx_name = "containerRemoved"]
+        fn container_removed(self: &Browser, id: &QString);
     }
 
     impl cxx_qt::Threading for Browser {}
@@ -1147,6 +1161,9 @@ impl qobject::Browser {
         };
         apply_setting(&key, &v);
         self.setting_changed(q(&key), js(&v));
+    }
+    fn web_engine_cache_path(&self) -> QString {
+        q(crate::containers::profile_cache_dir(&app().shared.profile.name).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default())
     }
     fn web_engine_path(&self) -> QString {
         q(app().shared.profile.webengine_dir().to_string_lossy())
@@ -2826,6 +2843,12 @@ impl qobject::Browser {
 
     // ---- privacy ------------------------------------------------------------
     /// {history, cookies, cache, downloads, closedTabs, siteSettings, since(ms)}
+    fn clear_container_data(&self, id: &QString) {
+        crate::containers::clear(&id.to_string(), true, true);
+    }
+    fn container_removed(&self, id: &QString) {
+        crate::containers::removed(&id.to_string());
+    }
     fn clear_private_data(mut self: Pin<&mut Self>, json: &QString) {
         let v = parse(json);
         let a = app();
@@ -2844,6 +2867,13 @@ impl qobject::Browser {
         if v["cache"].as_bool() == Some(true) {
             crate::ffi::clear_http_cache();
         }
+        // The containers' too, as Firefox clears them along.
+        let (cookies, cache) = (v["cookies"].as_bool() == Some(true), v["cache"].as_bool() == Some(true));
+        if cookies || cache {
+            for id in container_ids() {
+                crate::containers::clear(&id, cookies, cache);
+            }
+        }
         if v["downloads"].as_bool() == Some(true) && !keep_traces {
             a.shared.downloads().clear_finished();
         }
@@ -2857,6 +2887,13 @@ impl qobject::Browser {
         self.as_mut().downloads_changed();
         self.as_mut().closed_changed();
     }
+}
+
+/// The ids of the containers in Settings ("privacy.containerList").
+pub(crate) fn container_ids() -> Vec<String> {
+    app().shared.settings().get("privacy.containerList").as_array().map(|list| {
+        list.iter().filter_map(|c| c["id"].as_str().map(str::to_owned)).collect()
+    }).unwrap_or_default()
 }
 
 fn ureq_get(url: &str) -> String {

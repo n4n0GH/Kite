@@ -96,6 +96,15 @@ fn init_app(profile: &str, initial_urls: Vec<String>, private: bool) -> anyhow::
     install_notifyrc();
     let profile = kite_core::Profile::open(profile)?;
     let shared = Shared::open(profile.clone())?;
+    // What removed containers kept, before any container is in use (containers.rs).
+    {
+        let listed: Vec<String> = shared.settings().get("privacy.containerList").as_array().map(|list| {
+            list.iter().filter_map(|c| c["id"].as_str().map(str::to_owned)).collect()
+        }).unwrap_or_default();
+        let cache = crate::containers::profile_cache_dir(&profile.name);
+        crate::containers::tidy(profile.root(), cache.as_deref(), &listed);
+        crate::containers::remove_shared_caches();
+    }
     let runtime = Runtime::new(shared.clone())?;
     if let Err(e) = runtime.blocking.start() {
         log::warn!("blocking webRequest unavailable: {e}");

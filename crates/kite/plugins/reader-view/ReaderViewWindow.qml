@@ -28,8 +28,10 @@ Item {
 
     function toggle(tab) {
         if (tab.isReader) {
-            // (A page kweb showed is with kweb again: the two engines don't share a history.)
-            if (tab.view.canGoBack && !tab.wantsKweb) tab.view.goBack()
+            // (Back in the engine that shows it: kweb shows reader view's page too, after the
+            // page it came from. One kweb showed while the article is QtWebEngine's is loaded
+            // again: the two engines don't share a history.)
+            if (tab.view.canGoBack && (tab.shownByKweb || !tab.wantsKweb)) tab.view.goBack()
             else tab.load(tab.url)
             return
         }
