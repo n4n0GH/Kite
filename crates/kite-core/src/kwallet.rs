@@ -59,6 +59,20 @@ pub fn decode_map(b: &[u8]) -> anyhow::Result<BTreeMap<String, String>> {
 
 // ---- client -----------------------------------------------------------------
 
+/// The bus the wallet is looked for on: the session's. For tests, so a test Kite never
+/// reaches the real wallet: `KITE_TEST_WALLET=none`, no wallet at all;
+/// `KITE_TEST_WALLET_BUS=<address>`, a stand-in's on a private bus (the rest of Kite
+/// stays on the session's).
+fn bus() -> anyhow::Result<Connection> {
+    if std::env::var("KITE_TEST_WALLET").is_ok_and(|v| v == "none") {
+        anyhow::bail!("no wallet (KITE_TEST_WALLET=none)");
+    }
+    if let Ok(address) = std::env::var("KITE_TEST_WALLET_BUS") {
+        return Ok(zbus::blocking::connection::Builder::address(address.as_str())?.build()?);
+    }
+    Ok(Connection::session()?)
+}
+
 pub struct KWallet {
     conn: Connection,
     service: &'static str,
@@ -70,7 +84,7 @@ pub struct KWallet {
 impl KWallet {
     /// Is a KWallet daemon available and enabled?
     pub fn available() -> bool {
-        let Ok(conn) = Connection::session() else { return false };
+        let Ok(conn) = bus() else { return false };
         SERVICES.iter().any(|(s, p)| {
             conn.call_method(Some(*s), *p, Some("org.kde.KWallet"), "isEnabled", &())
                 .ok()
@@ -87,7 +101,7 @@ impl KWallet {
 
     /// Open the network wallet on another folder (created when missing).
     pub fn open_folder(window_id: i64, folder: &'static str) -> anyhow::Result<Self> {
-        let conn = Connection::session()?;
+        let conn = bus()?;
         let mut last_err = anyhow::anyhow!("KWallet is not available");
         for (service, path) in SERVICES {
             let wallet: String = match conn.call_method(Some(service), path, Some("org.kde.KWallet"), "networkWallet", &()) {
@@ -137,6 +151,22 @@ impl KWallet {
 
     pub fn write(&self, key: &str, map: &BTreeMap<String, String>) -> anyhow::Result<()> {
         let rc: i32 = self.call("writeMap", &(self.handle, self.folder, key, encode_map(map), APP_ID))?;
+        if rc != 0 {
+            anyhow::bail!("KWallet refused to store the entry ({rc})");
+        }
+        Ok(())
+    }
+
+    /// A password entry of the folder; None when there is none.
+    pub fn read_password(&self, key: &str) -> anyhow::Result<Option<String>> {
+        if !self.call::<bool>("hasEntry", &(self.handle, self.folder, key, APP_ID))? {
+            return Ok(None);
+        }
+        Ok(Some(self.call::<String>("readPassword", &(self.handle, self.folder, key, APP_ID))?))
+    }
+
+    pub fn write_password(&self, key: &str, value: &str) -> anyhow::Result<()> {
+        let rc: i32 = self.call("writePassword", &(self.handle, self.folder, key, value, APP_ID))?;
         if rc != 0 {
             anyhow::bail!("KWallet refused to store the entry ({rc})");
         }

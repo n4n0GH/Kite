@@ -166,6 +166,20 @@ impl PasswordStore {
         Ok(())
     }
 
+    /// Whether a storage was ever chosen for this profile (a profile that never chose is
+    /// moved to KDE Wallet when there is one; Kite's own `Passwords`).
+    pub fn chosen(&self, db: &Connection) -> bool {
+        Self::meta(db, "backend").is_some()
+    }
+
+    /// Plain text, as chosen (or the wallet refused): not to be moved on its own.
+    pub fn keep_plain(&self, db: &Connection) -> anyhow::Result<()> {
+        if self.backend(db) == Backend::Plain {
+            Self::set_meta(db, "backend", "plain")?;
+        }
+        Ok(())
+    }
+
     pub fn backend(&self, db: &Connection) -> Backend {
         match Self::meta(db, "backend").as_deref() {
             Some("encrypted") => Backend::Encrypted,
@@ -258,6 +272,9 @@ impl PasswordStore {
                 // Wallet entries are left in place (Falkon may still use them).
                 self.wallet = None;
                 self.key = None;
+                if target == Backend::Plain {
+                    Self::set_meta(db, "backend", "plain")?;
+                }
                 if target == Backend::Encrypted {
                     self.set_master_password(db, None, master.ok_or_else(|| anyhow::anyhow!("a master password is required"))?)?;
                 }

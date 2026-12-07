@@ -443,6 +443,32 @@ extern "C" const char *kite_cpp_file_name_filters(const char *accepted_json)
     return out.constData();
 }
 
+extern "C" KiteBuf kite_sealed_cookies(const char *store);
+extern "C" int kite_cookies_sealed();
+extern "C" void kite_sealed_cookie_event(const char *store, const char *json, int removed);
+
+// Cookies sealed on disk (sealed.rs): a profile keeping them in memory only is given
+// its stored ones back as it is made, and every change is told to Kite, which writes
+// them sealed. With sealing off but sealed ones left, they are given back too:
+// QtWebEngine keeps them itself from then on.
+static void restoreSealedCookies(QQuickWebEngineProfile *profile, const QByteArray &store)
+{
+    const QJsonArray list = QJsonDocument::fromJson(takeBuf(kite_sealed_cookies(store.constData()))).array();
+    for (const QJsonValue &v : list) {
+        QUrl origin;
+        const QNetworkCookie c = cookieFromJson(v.toObject(), &origin);
+        profile->cookieStore()->setCookie(c, origin);
+    }
+    if (!kite_cookies_sealed()) return;
+    auto *cookies = profile->cookieStore();
+    QObject::connect(cookies, &QWebEngineCookieStore::cookieAdded, profile, [store](const QNetworkCookie &c) {
+        kite_sealed_cookie_event(store.constData(), cookieJson(c).constData(), 0);
+    });
+    QObject::connect(cookies, &QWebEngineCookieStore::cookieRemoved, profile, [store](const QNetworkCookie &c) {
+        kite_sealed_cookie_event(store.constData(), cookieJson(c).constData(), 1);
+    });
+}
+
 extern "C" void kite_cpp_set_cookie(const char *json)
 {
     if (!g_profile) return;
@@ -644,6 +670,16 @@ void kite_install_profile_hooks(QObject *profileObject, int kind)
         return policy == 0 || (policy == 1 && !request.thirdParty);
     });
     if (kind == 1) { g_offTheRecordProfile = profileObject; return; }
+    // (A container's storage is named "container-<id>", Main.qml.)
+    if (kind == 0) {
+        restoreSealedCookies(profile, QByteArray());
+    } else {
+        const QString storage = profileObject->property("storageName").toString();
+        if (storage.startsWith(QLatin1String("container-")) && storage.size() > 10)
+            restoreSealedCookies(profile, storage.mid(10).toUtf8());
+        else
+            qWarning("Kite: a container profile without its name (%s): its cookies aren't kept", qPrintable(storage));
+    }
     if (kind == 2) return;
 
     g_profile = profile;

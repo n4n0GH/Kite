@@ -310,10 +310,18 @@ and late-rendered ones) in the privileged bridge world, Kite offers to save or
 update, and fills saved logins automatically or from the key icon in the
 location bar. HTTP authentication can be remembered too.
 
-* **Storage:** Falkon's plain `autofill` table (Falkon-compatible), encrypted
-  with a master password (Argon2id + XChaCha20-Poly1305; key only in memory), or
-  **KDE Wallet** over D-Bus, using Falkon's `FalkonPasswords` folder so both
-  browsers share logins. Switching storage moves saved logins along.
+* **Storage:** **KDE Wallet** over D-Bus, using Falkon's `FalkonPasswords` folder
+  so both browsers share logins (where a profile that never chose keeps them, when
+  there is a wallet), encrypted with a master password (Argon2id +
+  XChaCha20-Poly1305; key only in memory), or Falkon's plain `autofill` table
+  (Falkon-compatible; the default only without a wallet). Switching storage moves
+  saved logins along.
+* **Cookies on disk:** sealed (Settings → Privacy → Cookies, on by default), with a
+  random key kept in KDE Wallet (folder `Kite`, "Kite Safe Storage"), as Chrome on
+  Linux keeps its own: a copy of the profile logs no one in without the wallet. In
+  both engines; QtWebEngine keeps cookies in memory and Kite writes them, kweb seals
+  its cookie jar and HTTP-auth cache. Like Chrome's, it doesn't stop a program run by
+  the user, which can ask the open wallet as Kite does.
 * **Password generator:** sign-up and change-password fields offer a strong random
   password (length and symbols configurable; look-alike characters left out), filled
   into the confirmation field too; also in the login editor.

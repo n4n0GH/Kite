@@ -142,6 +142,7 @@ pub fn delete_cookie(json: &str) {
 }
 pub fn delete_all_cookies() {
     unsafe { kite_cpp_delete_all_cookies() }
+    crate::sealed::clear("");
     // (kweb keeps its own: cookies with the storage of the sites, as Firefox clears them.)
     #[cfg(feature = "kweb")]
     crate::kwebview::clear(true, false);
@@ -870,6 +871,7 @@ pub fn hook_container_profiles() {
 pub fn delete_cookies_of(hosts: &[String]) {
     let c = CString::new(serde_json::to_string(hosts).unwrap_or_default()).unwrap_or_default();
     unsafe { kite_cpp_delete_cookies_of(c.as_ptr()) }
+    crate::sealed::remove_hosts("", hosts);
     #[cfg(feature = "kweb")]
     crate::kwebview::clear_sites(hosts.to_vec());
 }
@@ -878,6 +880,7 @@ pub fn delete_session_cookies() {
     let hosts = app().privacy.session_cookie_hosts();
     let c = CString::new(serde_json::to_string(&hosts).unwrap_or_default()).unwrap_or_default();
     unsafe { kite_cpp_delete_cookies_of(c.as_ptr()) }
+    crate::sealed::remove_hosts("", &hosts);
     #[cfg(feature = "kweb")]
     crate::kwebview::clear_sites(hosts);
 }

@@ -521,6 +521,12 @@ pub fn set_send_referer(send: bool) {
     net_traits::site_rules::set_send_referer(send);
 }
 
+/// The key the cookie jars and HTTP-auth caches are sealed with on disk, and whether
+/// to seal them (servo-net `sealed.rs`). Before the engine starts.
+pub fn set_storage_key(key: Option<[u8; 32]>, seal: bool) {
+    net::sealed::set(key, seal);
+}
+
 pub fn set_privacy_signals(do_not_track: bool, global_privacy_control: bool) {
     script::set_privacy_signals(do_not_track, global_privacy_control);
     net::http_loader::set_privacy_headers(do_not_track, global_privacy_control);
@@ -621,8 +627,8 @@ impl Engine {
     /// in `profile_dir` (the folder `Config::profile_dir` names).
     pub fn clear_stored(profile_dir: &std::path::Path, cookies_and_storage: bool, cache: bool) {
         let files: &[&str] = match (cookies_and_storage, cache) {
-            (true, true) => &["cookie_jar.json", "localstorage.json", "webstorage", "clientstorage", "cachestorage"],
-            (true, false) => &["cookie_jar.json", "localstorage.json", "webstorage", "clientstorage"],
+            (true, true) => &["cookie_jar.json", "cookie_jar.json.sealed", "localstorage.json", "webstorage", "clientstorage", "cachestorage"],
+            (true, false) => &["cookie_jar.json", "cookie_jar.json.sealed", "localstorage.json", "webstorage", "clientstorage"],
             (false, true) => &["cachestorage"],
             (false, false) => &[],
         };

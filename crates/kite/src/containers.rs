@@ -77,7 +77,7 @@ const WEBENGINE_SITE_DATA: &[&str] = &[
     "Cookies", "Cookies-journal", "Local Storage", "Session Storage", "IndexedDB", "Service Worker", "WebStorage",
     "File System", "blob_storage", "databases", "Shared Dictionary", "SharedStorage", "shared_proto_db",
     "Trust Tokens", "Trust Tokens-journal", "InterestGroups", "InterestGroups-wal", "Network Persistent State",
-    "TransportSecurity",
+    "TransportSecurity", "Cookies.sealed",
 ];
 
 fn remove(path: &Path) {
@@ -94,6 +94,9 @@ pub(crate) fn clear(id: &str, cookies: bool, cache: bool) {
     // under it: QtWebEngine has no call for that), else its files.
     let c = std::ffi::CString::new(id).unwrap_or_default();
     let in_use = unsafe { kite_cpp_clear_container(c.as_ptr(), cookies as std::ffi::c_int, cache as std::ffi::c_int) } != 0;
+    if cookies {
+        crate::sealed::clear(id);
+    }
     if !in_use {
         let dir = webengine_dir(&root, id);
         if cookies {

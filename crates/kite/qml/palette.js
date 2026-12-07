@@ -51,6 +51,7 @@ const TOGGLES = [
     {page: "browsing", text: "Offer to save addresses typed into forms", key: "browsing.formFillSave"},
     {page: "privacy", text: "Remember browsing history", key: "privacy.saveHistory"},
     {page: "privacy", text: "Clear history, cookies and cache when Kite closes", key: "privacy.clearOnExit"},
+    {page: "privacy", text: "Keep cookies encrypted, with the key in KDE Wallet", key: "privacy.sealCookies"},
     {page: "privacy", prefix: "Private windows", text: "Show often visited sites on the start page", key: "privacy.privateHistoryTiles"},
     {page: "privacy", prefix: "Private windows", text: "Suggest pages from the history in the address bar", key: "privacy.privateHistorySuggestions"},
     {page: "privacy", prefix: "Private windows", text: "Show notifications from pages and downloads", key: "privacy.privateNotifications"},

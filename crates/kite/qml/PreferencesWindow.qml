@@ -1399,6 +1399,8 @@ ManagerWindow {
                 Check { id: siteCookies; text: "Use per-site cookie rules"; key: "privacy.siteCookieRules" }
                 Hint { text: "Allow, block, or keep until Kite closes the cookies of single sites, in Site Settings." }
                 QQC2.Button { text: "Manage Cookies…"; icon.name: "preferences-web-browser-cookies"; onClicked: w.pageStack.push(cookiesPage) }
+                Check { Kirigami.FormData.label: "On disk:"; text: "Keep cookies encrypted, with the key in KDE Wallet"; key: "privacy.sealCookies" }
+                Hint { text: "A copy of your profile then logs no one in to your accounts without your wallet. It doesn't stop a program you run yourself, which can ask the open wallet as Kite does. Takes effect when Kite starts next." + (w.get("privacy.sealCookies") && !Browser.cookiesSealed() ? " Not in effect now: KDE Wallet isn't available, or Kite hasn't started again since this was turned on." : "") }
             }
             SectionHeader { text: "Tracking" }
             Form {

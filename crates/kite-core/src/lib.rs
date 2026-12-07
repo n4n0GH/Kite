@@ -38,6 +38,7 @@ pub mod profiles;
 pub mod reader;
 pub mod screensaver;
 pub mod safebrowsing;
+pub mod sealed;
 pub mod search;
 pub mod session;
 pub mod settings;

@@ -46,6 +46,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "webEngineCachePath"]
         fn web_engine_cache_path(self: &Browser) -> QString;
+        /// QtWebEngine's profiles keep cookies in memory only: Kite keeps them sealed
+        /// (sealed.rs). Decided at start.
+        #[qinvokable]
+        #[cxx_name = "cookiesSealed"]
+        fn cookies_sealed(self: &Browser) -> bool;
         /// A test switch: whether `KITE_TEST_<name>` is set (to anything but "" or "0").
         #[qinvokable]
         #[cxx_name = "testSwitch"]
@@ -1165,6 +1170,9 @@ impl qobject::Browser {
         };
         apply_setting(&key, &v);
         self.setting_changed(q(&key), js(&v));
+    }
+    fn cookies_sealed(&self) -> bool {
+        crate::sealed::sealed()
     }
     fn test_switch(&self, name: &QString) -> bool {
         std::env::var(format!("KITE_TEST_{}", name.to_string())).is_ok_and(|v| !v.is_empty() && v != "0")

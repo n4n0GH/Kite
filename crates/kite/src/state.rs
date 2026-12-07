@@ -105,6 +105,15 @@ fn init_app(profile: &str, initial_urls: Vec<String>, private: bool) -> anyhow::
         crate::containers::tidy(profile.root(), cache.as_deref(), &listed);
         crate::containers::remove_shared_caches();
     }
+    // Cookies sealed on disk (sealed.rs): decided before any profile or engine is made.
+    crate::sealed::init(profile.root(), shared.settings().get_bool("privacy.sealCookies"), private);
+    {
+        let trouble = crate::sealed::trouble();
+        let mut notice = STARTUP_NOTICE.lock().unwrap_or_else(|e| e.into_inner());
+        if !trouble.is_empty() && notice.is_empty() {
+            *notice = trouble;
+        }
+    }
     let runtime = Runtime::new(shared.clone())?;
     if let Err(e) = runtime.blocking.start() {
         log::warn!("blocking webRequest unavailable: {e}");

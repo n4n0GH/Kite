@@ -119,6 +119,7 @@ pub fn defaults() -> Map<String, Value> {
         "privacy.saveHistory": true,
         "privacy.cookies": "noThirdParty",    // "all" | "noThirdParty" | "none"
         "privacy.clearOnExit": false,
+        "privacy.sealCookies": true,          // cookies sealed on disk, the key in KDE Wallet (from the next start)
         "privacy.sendReferer": true,
         // Tracking protection (Settings → Privacy)
         "privacy.globalPrivacyControl": true,  // Sec-GPC header, navigator.globalPrivacyControl

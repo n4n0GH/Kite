@@ -157,7 +157,15 @@ impl cxx_qt::Initialize for qobject::Passwords {
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let ok = kite_core::kwallet::KWallet::available();
-            let _ = thread.queue(move |mut o| o.as_mut().set_kwallet_available(ok));
+            let _ = thread.queue(move |mut o| {
+                o.as_mut().set_kwallet_available(ok);
+                // A profile that never chose where logins are kept keeps them in KDE
+                // Wallet when there is one, not in plain text (what it saved so far moves
+                // along). If the wallet refuses, plain text it stays, as if chosen.
+                if ok && !with_store(|s, db| s.chosen(db)) {
+                    o.adopt_wallet();
+                }
+            });
         });
         // Using KWallet: open it right away so autofill works (as Falkon does).
         if *self.backend() == q("kwallet") {
@@ -198,6 +206,25 @@ impl qobject::Passwords {
         self.as_mut().set_locked(locked);
         self.as_mut().set_encrypted(backend == Backend::Encrypted);
         self.as_mut().set_backend(q(backend_name(backend)));
+    }
+
+    fn adopt_wallet(mut self: Pin<&mut Self>) {
+        if *self.wallet_opening() {
+            return;
+        }
+        log::info!("passwords: none chosen, so they go to KDE Wallet");
+        self.as_mut().set_wallet_opening(true);
+        open_wallet_then(self.qt_thread(), |mut o, r| {
+            let r = r.and_then(|_| with_store(|s, db| s.set_backend(db, Backend::KWallet, None)).map_err(|e| e.to_string()));
+            if let Err(e) = &r {
+                log::warn!("passwords: kept in plain text, KDE Wallet: {e}");
+                with_store(|s, db| {
+                    let _ = s.keep_plain(db);
+                });
+            }
+            o.as_mut().refresh();
+            o.as_mut().changed();
+        });
     }
 
     fn open_wallet(mut self: Pin<&mut Self>) {

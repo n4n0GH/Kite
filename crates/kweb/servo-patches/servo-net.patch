@@ -1,3 +1,22 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/Cargo.toml b/servo-net/Cargo.toml
+--- a/servo-net/Cargo.toml
++++ b/servo-net/Cargo.toml
+@@ -77,6 +77,15 @@
+ version = "1.0"
+ features = ["serde"]
+ 
++[dependencies.chacha20poly1305]
++version = "0.10"
++
++[dependencies.getrandom]
++version = "0.2"
++
++[dependencies.serde_json]
++version = "1"
++
+ [dependencies.chrono]
+ version = "0.4"
+ features = ["serde"]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/connector.rs b/servo-net/connector.rs
 --- a/servo-net/connector.rs
 +++ b/servo-net/connector.rs
@@ -1086,7 +1105,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/lib.rs b/servo-net/lib.rs
 --- a/servo-net/lib.rs
 +++ b/servo-net/lib.rs
-@@ -18,6 +18,7 @@
+@@ -18,10 +18,12 @@
  pub mod http_cache;
  pub mod http_loader;
  pub mod image_cache;
@@ -1094,6 +1113,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  pub mod local_directory_listing;
  pub mod protocols;
  pub mod request_interceptor;
+ pub mod resource_thread;
++pub mod sealed;
+ pub mod subresource_integrity;
+ #[cfg(feature = "test-util")]
+ pub mod test_util;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/request_interceptor.rs b/servo-net/request_interceptor.rs
 --- a/servo-net/request_interceptor.rs
 +++ b/servo-net/request_interceptor.rs
@@ -1117,3 +1141,165 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        }
      }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/resource_thread.rs b/servo-net/resource_thread.rs
+--- a/servo-net/resource_thread.rs
++++ b/servo-net/resource_thread.rs
+@@ -207,9 +207,10 @@
+     let mut auth_cache = AuthCache::default();
+     let mut cookie_jar = CookieStorage::new(150);
+     if let Some(config_dir) = config_dir {
+-        servo_base::read_json_from_file(&mut auth_cache, config_dir, "auth_cache.json");
++        // (kweb: the jar and the HTTP-auth cache sealed with the embedder's key, sealed.rs.)
++        crate::sealed::read_json(&mut auth_cache, config_dir, "auth_cache.json");
+         servo_base::read_json_from_file(&mut hsts_list, config_dir, "hsts_list.json");
+-        servo_base::read_json_from_file(&mut cookie_jar, config_dir, "cookie_jar.json");
++        crate::sealed::read_json(&mut cookie_jar, config_dir, "cookie_jar.json");
+     }
+ 
+     let override_manager = CertificateErrorOverrideManager::new();
+@@ -665,9 +666,9 @@
+             CoreResourceMsg::Exit(sender) => {
+                 if let Some(ref config_dir) = self.config_dir {
+                     let auth_cache = http_state.auth_cache.read();
+-                    servo_base::write_json_to_file(&*auth_cache, config_dir, "auth_cache.json");
++                    crate::sealed::write_json(&*auth_cache, config_dir, "auth_cache.json");
+                     let jar = http_state.cookie_jar.read();
+-                    servo_base::write_json_to_file(&*jar, config_dir, "cookie_jar.json");
++                    crate::sealed::write_json(&*jar, config_dir, "cookie_jar.json");
+                     let hsts = http_state.hsts_list.read();
+                     servo_base::write_json_to_file(&*hsts, config_dir, "hsts_list.json");
+                 }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/sealed.rs b/servo-net/sealed.rs
+--- a/servo-net/sealed.rs
++++ b/servo-net/sealed.rs
+@@ -0,0 +1,130 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! kweb: the cookie jar and the HTTP-auth cache sealed on disk, with a key the embedder
++//! gives (Kite keeps it in KDE Wallet). Same format as Kite's own sealed files
++//! (kite-core `sealed.rs`): `KITESEAL1\n`, a 24-byte nonce, XChaCha20-Poly1305
++//! ciphertext of the JSON, the file's name as associated data. Kept beside the plain
++//! file as `<name>.sealed`.
++//!
++//! - With a key: the newer of the sealed and the plain file is read (a run without the
++//!   key wrote the plain one); when sealing, the sealed one is written and the plain
++//!   one removed; when not, the plain one is written and the sealed one removed.
++//! - Without a key: the plain file only; a sealed one is left alone for a run that has
++//!   the key.
++
++use std::path::{Path, PathBuf};
++use std::sync::RwLock;
++
++use chacha20poly1305::aead::{Aead, KeyInit, Payload};
++use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
++use log::warn;
++use serde::Serialize;
++use serde::de::DeserializeOwned;
++
++const MAGIC: &[u8] = b"KITESEAL1\n";
++
++static KEY: RwLock<Option<([u8; 32], bool)>> = RwLock::new(None);
++
++/// The key, and whether to seal what is written. Set before the resource threads start.
++pub fn set(key: Option<[u8; 32]>, seal: bool) {
++    *KEY.write().unwrap_or_else(|e| e.into_inner()) = key.map(|k| (k, seal));
++}
++
++fn key() -> Option<([u8; 32], bool)> {
++    *KEY.read().unwrap_or_else(|e| e.into_inner())
++}
++
++fn sealed_path(dir: &Path, name: &str) -> PathBuf {
++    dir.join(format!("{name}.sealed"))
++}
++
++fn open(key: &[u8; 32], name: &str, data: &[u8]) -> Option<Vec<u8>> {
++    let rest = data.strip_prefix(MAGIC)?;
++    if rest.len() < 24 {
++        return None;
++    }
++    let (nonce, ct) = rest.split_at(24);
++    XChaCha20Poly1305::new(Key::from_slice(key))
++        .decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad: name.as_bytes() })
++        .ok()
++}
++
++fn seal(key: &[u8; 32], name: &str, plain: &[u8]) -> Vec<u8> {
++    let mut nonce = [0u8; 24];
++    getrandom::getrandom(&mut nonce).expect("system RNG");
++    let ct = XChaCha20Poly1305::new(Key::from_slice(key))
++        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad: name.as_bytes() })
++        .expect("encryption cannot fail");
++    let mut out = MAGIC.to_vec();
++    out.extend_from_slice(&nonce);
++    out.extend(ct);
++    out
++}
++
++fn modified(path: &Path) -> Option<std::time::SystemTime> {
++    std::fs::metadata(path).and_then(|m| m.modified()).ok()
++}
++
++/// In place of `servo_base::read_json_from_file`.
++pub fn read_json<T: DeserializeOwned>(data: &mut T, dir: &Path, name: &str) {
++    let plain = dir.join(name);
++    let sealed = sealed_path(dir, name);
++    if let Some((key, _)) = key() {
++        let sealed_is_newer = match (modified(&sealed), modified(&plain)) {
++            (Some(s), Some(p)) => s >= p,
++            (Some(_), None) => true,
++            _ => false,
++        };
++        if sealed_is_newer {
++            match std::fs::read(&sealed).ok().and_then(|bytes| open(&key, name, &bytes)) {
++                Some(json) => match serde_json::from_slice(&json) {
++                    Ok(decoded) => *data = decoded,
++                    Err(e) => warn!("could not read the sealed {name}: {e}"),
++                },
++                None => warn!("the sealed {name} does not open with this key"),
++            }
++            return;
++        }
++    }
++    servo_base::read_json_from_file(data, dir, name);
++}
++
++/// In place of `servo_base::write_json_to_file`.
++pub fn write_json<T: Serialize>(data: &T, dir: &Path, name: &str) {
++    let plain = dir.join(name);
++    let sealed = sealed_path(dir, name);
++    match key() {
++        Some((key, true)) => {
++            let json = match serde_json::to_vec(data) {
++                Ok(json) => json,
++                Err(e) => return warn!("could not write {name}: {e}"),
++            };
++            let tmp = dir.join(format!("{name}.sealed.tmp"));
++            let written = {
++                use std::io::Write;
++                use std::os::unix::fs::OpenOptionsExt;
++                std::fs::OpenOptions::new()
++                    .write(true)
++                    .create(true)
++                    .truncate(true)
++                    .mode(0o600)
++                    .open(&tmp)
++                    .and_then(|mut f| f.write_all(&seal(&key, name, &json)).and_then(|_| f.sync_all()))
++                    .and_then(|_| std::fs::rename(&tmp, &sealed))
++            };
++            match written {
++                Ok(()) => {
++                    let _ = std::fs::remove_file(&plain);
++                },
++                Err(e) => warn!("could not write the sealed {name}: {e}"),
++            }
++        },
++        Some((_, false)) => {
++            servo_base::write_json_to_file(data, dir, name);
++            let _ = std::fs::remove_file(&sealed);
++        },
++        None => servo_base::write_json_to_file(data, dir, name),
++    }
++}

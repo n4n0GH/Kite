@@ -22,10 +22,12 @@ QtObject {
     property WebEngineProfilePrototype _proto: WebEngineProfilePrototype {
         storageName: Browser.isPrivate() ? "" : "default"
         persistentStoragePath: Browser.webEnginePath()
+        // Cookies in memory only when Kite keeps them sealed on disk (sealed.rs, glue.cpp
+        // restoreSealedCookies).
         // The disk cache, this profile's own (Browser.webEngineCachePath: QtWebEngine's
         // default is named by storageName alone, shared by all profiles).
         cachePath: Browser.isPrivate() ? "" : Browser.webEngineCachePath() + "/default"
-        persistentCookiesPolicy: WebEngineProfile.AllowPersistentCookies
+        persistentCookiesPolicy: Browser.cookiesSealed() ? WebEngineProfile.NoPersistentCookies : WebEngineProfile.AllowPersistentCookies
         persistentPermissionsPolicy: WebEngineProfile.StoreOnDisk
     }
     property WebEngineProfilePrototype _privateProto: WebEngineProfilePrototype {}
@@ -44,7 +46,7 @@ QtObject {
     readonly property var containerProfiles: ({})
     property Component _containerProto: Component {
         WebEngineProfilePrototype {
-            persistentCookiesPolicy: WebEngineProfile.AllowPersistentCookies
+            persistentCookiesPolicy: Browser.cookiesSealed() ? WebEngineProfile.NoPersistentCookies : WebEngineProfile.AllowPersistentCookies
             persistentPermissionsPolicy: WebEngineProfile.StoreOnDisk
         }
     }

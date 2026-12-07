@@ -272,6 +272,21 @@ The saved `.json` can be imported in Settings → General. It leaves out what an
 as window positions and the download folder, and drops values of the wrong type. `.original` has
 everything, byte for byte.
 
+### Cookies sealed on disk
+
+`privacy.sealCookies` (on by default), decided once at start (`sealed.rs`, `kite_core::sealed`).
+With a key from KDE Wallet (folder `Kite`, entry "Kite Safe Storage", made when first needed),
+QtWebEngine's profiles keep cookies in memory only (`NoPersistentCookies`, Main.qml). glue.cpp
+`restoreSealedCookies` gives each profile its stored cookies as it is made and tells Kite every
+change; a thread writes the stores that changed every 3 s, and `main` once more after the event
+loop. QtWebEngine's own `Cookies` database is taken in and deleted at start. kweb gets the same key
+(`kweb::set_storage_key`) and seals its jar. Without a key (no wallet, or it refused) QtWebEngine
+keeps cookies itself as before, the sealed files are left, and the next start with the key takes
+in what was set meanwhile; the first window says why sites have logged you out. Clearing goes to
+the sealed store at once (`sealed::clear`, `remove_hosts`), since QtWebEngine's own telling of it
+may come after Kite has gone. Tests never reach the real wallet: `KITE_TEST_WALLET=none`, or
+`KITE_TEST_WALLET_BUS` for a stand-in on a private bus (`kwallet.rs`).
+
 ## Things that will bite you
 
 | Trap | Why |
@@ -318,9 +333,10 @@ profiles/<name>/
     downloads.json    download history
     adblock/          filter subscriptions
     extensions/       registry.json, storage.db and the unpacked extensions
-    webengine/        Chromium's storage: cookies, local storage
+    webengine/        Chromium's storage: local storage; cookies in Cookies.sealed (sealed.rs) or,
+                      unsealed, Chromium's own Cookies database
     webengine-containers/<id>/   the same, a container's
-    kweb/             kweb's: cookie jar, local storage (kweb/containers/<id>/: a container's)
+    kweb/             kweb's: cookie jar (cookie_jar.json.sealed), local storage (kweb/containers/<id>/: a container's)
     containers-removed.json      removed containers, whose folders go at the next start
 profiles.json             the picker's choices: ask at startup, the profile picked last, the default profile's name
 logs/<profile>/           kite.log, kite.prev.log, last-crash.txt (logs/private/ for --private)

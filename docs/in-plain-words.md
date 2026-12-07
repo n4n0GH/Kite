@@ -172,6 +172,9 @@ Everything is under `~/.local/share/kite/` (for the Flatpak,
 | `webengine/` | Chromium's own: cookies, what sites stored |
 | `kweb/` | kweb's own, the same |
 
+Cookies are kept encrypted, with the key in KDE Wallet, so a copy of these folders logs
+no one in to your accounts. What sites stored otherwise isn't.
+
 Pages' caches are kept apart, under `~/.cache/kde/kite/profiles/<profile>/`.
 
 The log is `logs/<profile>/kite.log`, with `last-crash.txt` beside it after a crash.

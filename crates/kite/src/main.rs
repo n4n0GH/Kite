@@ -8,6 +8,7 @@
 
 mod browser;
 mod containers;
+mod sealed;
 mod crash;
 mod extensions;
 mod ffi;
@@ -391,6 +392,7 @@ fn main() {
     ffi::set_wheel_pixels(state::app().shared.settings().get_i64("web.wheelScrollPixels"));
     let version = concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast();
     let code = unsafe { kite_bootstrap((argv.len() - 1) as c_int, argv.as_mut_ptr(), version) };
+    sealed::save_all(true);
     crash::clean_exit();
     if private {
         let _ = std::fs::remove_dir_all(state::app().shared.profile.root());
