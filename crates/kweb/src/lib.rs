@@ -362,6 +362,8 @@ impl Shared {
 pub(crate) enum Cmd {
     /// Servo has work to do.
     Wake,
+    /// (Test hook, KWEB_MEMORY_REPORT=<file>) Servo's memory report, summed by part, to the file.
+    MemoryReport(std::path::PathBuf),
     NewView { id: u64, shared: Arc<Shared>, width: u32, height: u32, scale: f32, url: String, dark: Option<bool>, private: bool, container: Option<String> },
     View(u64, ViewCmd),
     ClearData,
@@ -635,9 +637,9 @@ impl Engine {
     /// in `profile_dir` (the folder `Config::profile_dir` names).
     pub fn clear_stored(profile_dir: &std::path::Path, cookies_and_storage: bool, cache: bool) {
         let files: &[&str] = match (cookies_and_storage, cache) {
-            (true, true) => &["cookie_jar.json", "cookie_jar.json.sealed", "localstorage.json", "webstorage", "clientstorage", "cachestorage"],
+            (true, true) => &["cookie_jar.json", "cookie_jar.json.sealed", "localstorage.json", "webstorage", "clientstorage", "cachestorage", "http-cache.sqlite3", "http-cache.sqlite3-wal", "http-cache.sqlite3-shm"],
             (true, false) => &["cookie_jar.json", "cookie_jar.json.sealed", "localstorage.json", "webstorage", "clientstorage"],
-            (false, true) => &["cachestorage"],
+            (false, true) => &["cachestorage", "http-cache.sqlite3", "http-cache.sqlite3-wal", "http-cache.sqlite3-shm"],
             (false, false) => &[],
         };
         for name in files {

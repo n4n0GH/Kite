@@ -22,7 +22,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/discard.rs b/servo-pixels/discard.rs
 --- a/servo-pixels/discard.rs
 +++ b/servo-pixels/discard.rs
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,336 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -80,7 +80,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    /// The keys each display list's owner (a pipeline) draws.
 +    drawn: HashMap<u64, HashSet<ImageKey>>,
 +    clock: u64,
++    /// The owners in a hidden tab, with since when ([`set_hidden`]).
++    hidden: HashMap<u64, std::time::Instant>,
 +}
++
++/// How long a tab is hidden before the pictures only it draws are let go of
++/// ([`set_hidden`]).
++pub const HIDDEN_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 +
 +static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(Default::default);
 +
@@ -126,6 +132,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +        registry.clock += 1;
 +        let clock = registry.clock;
 +        let old = if keys.is_empty() {
++            registry.hidden.remove(&owner);
 +            registry.drawn.remove(&owner).unwrap_or_default()
 +        } else {
 +            registry.drawn.insert(owner, keys.clone()).unwrap_or_default()
@@ -172,17 +179,122 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +        .spawn(|| {
 +            std::thread::sleep(std::time::Duration::from_secs(2));
 +            PENDING.store(false, Ordering::Release);
-+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
-+            {
-+                unsafe extern "C" {
-+                    fn malloc_trim(pad: usize) -> std::ffi::c_int;
++            // Twice: WebRender lets go of its share of a hidden tab's pictures only later
++            // (with its next transaction), after the first.
++            for wait in [0, 8] {
++                std::thread::sleep(std::time::Duration::from_secs(wait));
++                #[cfg(all(target_os = "linux", target_env = "gnu"))]
++                {
++                    unsafe extern "C" {
++                        fn malloc_trim(pad: usize) -> std::ffi::c_int;
++                    }
++                    #[allow(unsafe_code)]
++                    unsafe {
++                        malloc_trim(0)
++                    };
 +                }
-+                #[allow(unsafe_code)]
-+                unsafe {
-+                    malloc_trim(0)
-+                };
 +            }
 +        });
++}
++
++/// These owners (a tab's pipelines) were hidden or shown. Pictures that only hidden tabs
++/// draw are let go of once those have been hidden for [`HIDDEN_AFTER`], whatever the
++/// budget (the decoded pixels of a tab in the background were kept for as long as it
++/// was open, as Chromium does not); shown again, its pictures are decoded and put back
++/// (they show a moment later).
++pub fn set_hidden(owners: &[u64], hidden: bool) {
++    let mut newly_hidden = false;
++    let hooks = {
++        let mut registry = registry();
++        let registry = &mut *registry;
++        let mut hooks = Vec::new();
++        if hidden {
++            let now = std::time::Instant::now();
++            for owner in owners {
++                if !registry.hidden.contains_key(owner) {
++                    registry.hidden.insert(*owner, now);
++                    newly_hidden = true;
++                }
++            }
++        } else {
++            for owner in owners {
++                registry.hidden.remove(owner);
++            }
++            let keys: HashSet<ImageKey> = owners
++                .iter()
++                .filter_map(|owner| registry.drawn.get(owner))
++                .flatten()
++                .copied()
++                .collect();
++            for key in keys {
++                if let Some(entry) = registry.entries.get_mut(&key) {
++                    if !entry.in_webrender {
++                        entry.in_webrender = true;
++                        hooks.push(entry.put_back.clone());
++                    }
++                }
++            }
++        }
++        log::debug!("pictures: {} owners {}, {} put back", owners.len(), if hidden { "hidden" } else { "shown" }, hooks.len());
++        hooks
++    };
++    hooks.into_iter().for_each(|hook| hook());
++    if newly_hidden {
++        let _ = std::thread::Builder::new()
++            .name("ImageHidden".into())
++            .spawn(|| {
++                std::thread::sleep(HIDDEN_AFTER + std::time::Duration::from_secs(1));
++                let_go_hidden();
++            });
++    }
++}
++
++/// Lets go of the pictures that only tabs hidden for [`HIDDEN_AFTER`] draw.
++fn let_go_hidden() {
++    let hooks = {
++        let mut registry = registry();
++        let registry = &mut *registry;
++        let now = std::time::Instant::now();
++        let long_hidden: HashSet<u64> = registry
++            .hidden
++            .iter()
++            .filter(|(_, since)| now.duration_since(**since) >= HIDDEN_AFTER)
++            .map(|(owner, _)| *owner)
++            .collect();
++        if long_hidden.is_empty() {
++            return;
++        }
++        let drawn_elsewhere: HashSet<ImageKey> = registry
++            .drawn
++            .iter()
++            .filter(|(owner, _)| !long_hidden.contains(owner))
++            .flat_map(|(_, keys)| keys.iter().copied())
++            .collect();
++        let only_hidden: HashSet<ImageKey> = registry
++            .drawn
++            .iter()
++            .filter(|(owner, _)| long_hidden.contains(owner))
++            .flat_map(|(_, keys)| keys.iter().copied())
++            .filter(|key| !drawn_elsewhere.contains(key))
++            .collect();
++        let mut hooks = Vec::new();
++        for key in only_hidden {
++            let Some(entry) = registry.entries.get_mut(&key) else {
++                continue;
++            };
++            if entry.in_webrender && entry.pixels.upgrade().is_some_and(|pixels| pixels.let_go()) {
++                entry.in_webrender = false;
++                hooks.push(entry.take_out.clone());
++            }
++        }
++        log::debug!("pictures: {} let go of, of tabs hidden {}s ({} owners)", hooks.len(), HIDDEN_AFTER.as_secs(), long_hidden.len());
++        hooks
++    };
++    let let_go = !hooks.is_empty();
++    hooks.into_iter().for_each(|hook| hook());
++    if let_go {
++        give_back_soon();
++    }
 +}
 +
 +/// Whether a display list draws the picture now (for [`Hook`]s putting it back).

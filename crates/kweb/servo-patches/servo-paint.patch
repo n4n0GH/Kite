@@ -130,7 +130,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          }
      }
  
-@@ -1050,6 +1102,13 @@
+@@ -1050,6 +1102,17 @@
              return warn!("Could not find WebView for incoming display list");
          };
  
@@ -140,11 +140,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +            discard_owner(display_list_info.pipeline_id.into()),
 +            image_keys_drawn(&built_display_list),
 +        );
++        // (A page that came into a tab already hidden: hidden from now.)
++        if webview_renderer.hidden() {
++            pixels::discard::set_hidden(&[discard_owner(display_list_info.pipeline_id.into())], true);
++        }
 +
          let old_scale = webview_renderer.device_pixels_per_page_pixel();
          let pipeline_id = display_list_info.pipeline_id;
          let details = webview_renderer.ensure_pipeline_details(pipeline_id.into());
-@@ -1153,8 +1212,30 @@
+@@ -1153,8 +1216,30 @@
  
      pub(crate) fn update_images(&mut self, updates: SmallVec<[ImageUpdate; 1]>) {
          let mut txn = Transaction::new();
@@ -175,7 +179,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
                  ImageUpdate::AddImage(key, description, data, is_animated_image) => {
                      txn.add_image(
                          key,
-@@ -1172,6 +1253,13 @@
+@@ -1172,6 +1257,13 @@
                      self.frame_delayer.delete_image(key);
                      self.animation_image_cache.remove(&key);
                  },
@@ -189,7 +193,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
                  ImageUpdate::UpdateImage(key, desc, data, epoch) => {
                      if let Some(epoch) = epoch {
                          self.frame_delayer.update_image(key, epoch);
-@@ -1206,6 +1294,8 @@
+@@ -1206,9 +1298,17 @@
  
              self.screenshot_taker
                  .prepare_screenshot_requests_for_render(&*self);
@@ -198,7 +202,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          }
  
          self.send_transaction(txn);
-@@ -1255,8 +1345,17 @@
++        // (kweb) A frame drawn while a picture was let go of left it out of the scene
++        // altogether (a hidden tab's, shown again before its pictures were decoded): a new
++        // frame alone doesn't bring it back, a new scene does.
++        if put_back {
++            self.send_root_pipeline_display_list();
++        }
+     }
+ 
+     pub(crate) fn delay_new_frames_for_canvas(
+@@ -1255,8 +1355,17 @@
  
          let mut transaction = Transaction::new();
  
@@ -216,7 +229,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              ..Default::default()
          };
          transaction.add_font_instance(
-@@ -1712,3 +1811,38 @@
+@@ -1352,6 +1461,13 @@
+         if !webview_renderer.set_hidden(hidden) {
+             return Ok(());
+         }
++        // (kweb) A tab in the background lets go of its pictures after a while.
++        let owners: Vec<u64> = webview_renderer
++            .pipelines
++            .keys()
++            .map(|pipeline_id| discard_owner((*pipeline_id).into()))
++            .collect();
++        pixels::discard::set_hidden(&owners, hidden);
+         self.send_root_pipeline_display_list();
+         Ok(())
+     }
+@@ -1712,3 +1828,38 @@
  
      fn deregister(&self) {}
  }

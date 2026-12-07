@@ -72,6 +72,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          }
      }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/disk_cache.rs b/servo-net/disk_cache.rs
+--- a/servo-net/disk_cache.rs
++++ b/servo-net/disk_cache.rs
+@@ -110,9 +110,16 @@
+     /// TODO: Implement WAL and other sqlite pragma.
+     pub(crate) fn new(
+         cache_assignment: HttpCacheAssignment,
++        dir: Option<&std::path::Path>,
+     ) -> (Option<Arc<DiskCache>>, MemoryCacheLifecycle) {
+         // For private browsing we currently do not want to store any disk cache.
+-        let disk_cache_path = storage_dir();
++        // (kweb) In the folder of the set of threads (`dir`: the profile's, or a
++        // container's own), when there is one: without it Servo kept no cache on disk
++        // unless a path was set by preference, one for every set alike.
++        let disk_cache_path = match dir {
++            Some(dir) if !servo_config::opts::get().temporary_storage => Some(dir.join("http-cache.sqlite3")),
++            _ => storage_dir(),
++        };
+ 
+         if let Some(disk_cache_path) = disk_cache_path &&
+             cache_assignment == HttpCacheAssignment::Public
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/fetch/methods.rs b/servo-net/fetch/methods.rs
 --- a/servo-net/fetch/methods.rs
 +++ b/servo-net/fetch/methods.rs
@@ -106,6 +127,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          return false;
      }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/http_cache.rs b/servo-net/http_cache.rs
+--- a/servo-net/http_cache.rs
++++ b/servo-net/http_cache.rs
+@@ -316,10 +316,15 @@
+ impl HttpCache {
+     /// Create a new HttpCache with [`HttpCacheAssignment`]
+     pub fn new(assignment: HttpCacheAssignment) -> Self {
++        Self::new_in(assignment, None)
++    }
++
++    /// (kweb) The same, with its cache on disk in `dir` (DiskCache::new).
++    pub fn new_in(assignment: HttpCacheAssignment, dir: Option<&std::path::Path>) -> Self {
+         let size = pref!(network_http_cache_size)
+             .try_into()
+             .expect("http_cache_size needs to fit into u64");
+-        let (disk_cache, lifecycle) = DiskCache::new(assignment);
++        let (disk_cache, lifecycle) = DiskCache::new(assignment, dir);
+         let memory_cache = Cache::with(
+             size,
+             size as u64,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/http_loader.rs b/servo-net/http_loader.rs
 --- a/servo-net/http_loader.rs
 +++ b/servo-net/http_loader.rs
@@ -1157,6 +1198,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      }
  
      let override_manager = CertificateErrorOverrideManager::new();
+@@ -219,7 +220,7 @@
+         auth_cache: RwLock::new(auth_cache),
+         cors_cache: RwLock::new(CorsCache::default()),
+         history_states: RwLock::new(FxHashMap::default()),
+-        http_cache: HttpCache::new(HttpCacheAssignment::Public),
++        http_cache: HttpCache::new_in(HttpCacheAssignment::Public, config_dir),
+         client: create_http_client(create_tls_config(
+             ca_certificates.clone(),
+             ignore_certificate_errors,
 @@ -665,9 +666,9 @@
              CoreResourceMsg::Exit(sender) => {
                  if let Some(ref config_dir) = self.config_dir {

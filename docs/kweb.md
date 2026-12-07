@@ -622,11 +622,39 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   WebRender; the heap is trimmed after. A picture drawn again is decoded again in the
   background and shows a moment later; a canvas drawing one decodes it at once. The same
   scroll grows Kite by about 330 MB; DuckDuckGo's image results, scrolled through, by
-  430 MB (QtWebEngine 570 MB). The responses kept in memory by the HTTP cache are 512
-  (Servo: 5000), the others go to the cache on disk. `kwebt/imgmem.py [lazy] [qt]`
-  prints the memory and checks that a picture let go of draws the same into a canvas.
-  Not done: a page in a tab not shown keeps its pictures (its display list draws them);
-  pictures are still decoded as soon as they load, though a page may never show them.
+  430 MB (QtWebEngine 570 MB). `kwebt/imgmem.py [lazy] [qt]` prints the memory and
+  checks that a picture let go of draws the same into a canvas. Not done: pictures are
+  still decoded as soon as they load, though a page may never show them.
+- A tab in the background gives memory back (2026-12-07). After 30 s hidden, the
+  pictures only hidden tabs draw are let go of whatever the budget (shown again, they are
+  decoded and the painter builds a new scene, so they show a moment later: a frame drawn
+  while they were missing had left them out), and a script thread whose pages are all in
+  the background (hidden tabs, pages kept for Back) has a shrinking collection, which
+  drops compiled code and the parser's and compilers' kept memory, as Firefox does for
+  inactive tabs; the heap is trimmed twice after. `kwebset/hiddenpics.py`: 36 photos of
+  800×600, malloc's memory in use falls by about 55 MB while hidden.
+- The HTTP cache keeps 128 responses in memory (Servo: 5000; kweb had 512, about 20 MB
+  with five sites) and the rest on disk, in the profile's `http-cache.sqlite3` (a
+  container's in its own folder; none for private windows). Servo kept a cache on disk
+  only where a preference named a file, which kweb never did: what left the memory
+  cache was fetched again.
+- A tab in the background runs its timers as Chromium does (2026-12-07): they wake at
+  whole seconds, so many timers make one wake-up a second, and after five minutes hidden
+  chains of timers (nested five deep, or intervals) wake once a minute. Not a page
+  playing sound; not workers. Timers held back run at once when the tab is shown again.
+  Servo's own throttling made each timer wait at least a second, apart.
+  `kwebset/bgtimers.py`.
+- A kweb tab keeps no QtWebEngine view (2026-12-07). Each tab had one, hidden, and
+  QtWebEngine kept a renderer process for them (about 60 MB). The view is made when the
+  tab shows a page QtWebEngine has to (Kite's own pages, extensions' pages, files) and
+  let go of a few seconds after kweb takes the tab, once its page is quiet: let go of at
+  once, a reply to a script call still on its way to it crashed Kite (QtWebEngine 6.10).
+  `kwebset/lazyqt.py`.
+- An IntersectionObserver in a frame that loses its box (`display: none`, as ad frames
+  on mobile.de) no longer takes the page's script down, and a page whose script fails
+  no longer takes Kite with it: its layout removed its fonts from WebRender while its
+  last picture was still on the screen, and WebRender's next frame failed
+  (`has_font`). `site/iohidden1.html`.
 - DuckDuckGo's image results are drawn at once (2026-12-05: only after a scroll). Its
   filter bar had a box of `height: 100%` as high as the window, and the results were
   below it: the page was laid out in quirks mode, set by a document that `DOMParser` made
@@ -1671,4 +1699,23 @@ On the development machine (24 threads), debug build with optimised dependencies
 | Wikipedia article in `shot`: load finished | 0.42 s |
 | Kite with one kweb tab on a Wikipedia article: memory of Kite's own process | 0.97 GB |
 
-Speed against QtWebEngine has not been measured.
+Against QtWebEngine (2026-12-07, `target/kite-test/membench/classic.py` with browsers
+`kite,kweb`: the 1.0.1 AppImage on a headless KWin; five sites, Wikipedia, GitHub, MDN,
+BBC News and the Guardian; three rounds):
+
+| | QtWebEngine | kweb |
+|---|---|---|
+| Start to a local page's load | 1.61 s | 1.67 s |
+| Memory with the five sites, all processes | 774 MB | 1,021 MB |
+| Processor while idle (one core = 100 %) | 9.4 % | 46 % |
+| Processor time to load them | 10.6 s | 34.9 s |
+| Speedometer 3.1 | 23.7 | 14.4 |
+
+The idle processor time was two pages in view, Wikipedia's animated banner and the
+Guardian, mostly their script; the other three idle at about 0 in both. Where kweb's
+memory went, by heaptrack (malloc 419 MB): SpiderMonkey 89 MB (and its own GC heap
+73 MB), style 59, decoded pictures 56, Kite's own interface 55 (as with QtWebEngine),
+layout 30, DOM 26, fonts and shaping 25 (web fonts and caches; files are mapped), HTTP
+responses 23, the GPU driver 17, WebRender 12.5. Servo's own memory report can't be used
+in Kite: it assumes jemalloc's answers for its blocks and reads nonsense under glibc's
+malloc. `KWEB_MEMORY_REPORT=<file>` writes malloc's own counts every 15 s.

@@ -31,6 +31,17 @@ pub(crate) fn spawn(config: Config) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let waker = tx.clone();
     let for_views = tx.clone();
+    // A test hook: Servo's own memory report (what each part holds), every 15 s, into
+    // this file (memory_report).
+    if let Some(path) = std::env::var_os("KWEB_MEMORY_REPORT") {
+        let tx = tx.clone();
+        let _ = std::thread::Builder::new().name("kweb-memreport".into()).spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(15));
+            if tx.send(Cmd::MemoryReport(path.clone().into())).is_err() {
+                return;
+            }
+        });
+    }
     std::thread::Builder::new()
         .name("kweb".into())
         .spawn(move || run(config, rx, waker, for_views))
@@ -116,9 +127,10 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         }
     }
     // The responses kept in memory, by count (Servo's 5000 held a long session's
-    // pictures and scripts in memory however large); those that go out of it are kept
-    // in the cache on disk.
-    preferences.network_http_cache_size = 512;
+    // pictures and scripts in memory however large; 512 held about 20 MB with five
+    // sites); those that go out of it are kept in the cache on disk, the profile's
+    // `http-cache.sqlite3` (servo-net disk_cache.rs; a container's in its own folder).
+    preferences.network_http_cache_size = 128;
     if let Some(pages) = config.back_forward_pages {
         preferences.session_history_max_length = pages as i64;
     }
@@ -370,6 +382,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     let _ = done.send(());
                     return;
                 },
+                Cmd::MemoryReport(path) => memory_report(&servo, path),
                 Cmd::ClearData => {
                     let sites = servo.site_data_manager();
                     sites.clear_cookies(None);
@@ -1191,4 +1204,34 @@ impl servo::protocol_handler::ProtocolHandler for OwnScheme {
     fn is_secure(&self) -> bool {
         true
     }
+}
+
+/// (Test hook) What malloc holds (glibc's mallinfo2: in use, free but kept, mapped
+/// apart), into `path`. (Servo's own memory report assumes jemalloc's answers for its
+/// blocks; under glibc's malloc it reads nonsense and faults, so it isn't asked.)
+fn memory_report(_servo: &Servo, path: std::path::PathBuf) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct MallInfo2 {
+        arena: usize,
+        ordblks: usize,
+        smblks: usize,
+        hblks: usize,
+        hblkhd: usize,
+        usmblks: usize,
+        fsmblks: usize,
+        uordblks: usize,
+        fordblks: usize,
+        keepcost: usize,
+    }
+    extern "C" {
+        fn mallinfo2() -> MallInfo2;
+    }
+    let m = unsafe { mallinfo2() };
+    let mb = |v: usize| v as f64 / 1048576.0;
+    let out = format!(
+        "malloc arenas {:.1} MB: in use {:.1} MB, free but kept {:.1} MB ({} free chunks); mmapped blocks {:.1} MB ({})\n",
+        mb(m.arena), mb(m.uordblks), mb(m.fordblks), m.ordblks, mb(m.hblkhd), m.hblks
+    );
+    let _ = std::fs::write(&path, out);
 }

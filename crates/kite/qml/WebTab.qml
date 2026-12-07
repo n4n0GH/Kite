@@ -24,6 +24,64 @@ Item {
     // The page as its engine shows it: QtWebEngine's view, or kweb's while that shows
     // the tab (see "kweb" below). Both answer to the same names.
     readonly property var view: kwebLoader.item || web
+    // QtWebEngine's view (made when wanted, qtWanted), or `noWeb` in its place.
+    readonly property var web: qtLoader.item || noWeb
+    // Whether the tab has QtWebEngine's view: from the start unless kweb is to show its
+    // pages; made when a page goes to QtWebEngine (load), let go when kweb takes over.
+    property bool qtWanted: !wantsKweb
+    // In place of QtWebEngine's view while the tab has none: what is asked of a view,
+    // answered as an empty one would (no page, nothing to go back to), so menus,
+    // shortcuts and plugins asking a tab waiting for kweb get nowhere, without errors.
+    // QtWebEngine's view let go once kweb has the tab: not at once, as replies to
+    // runJavaScript calls of the page it had (Kite's own pages ask often) can still be on
+    // their way, and one arriving for a view gone takes Kite down (QtWebEngine 6.10,
+    // WebContentsAdapter::didRunJavaScript). Its page is about:blank by then.
+    Timer {
+        id: qtRelease
+        interval: 4000
+        onTriggered: {
+            if (!wt.shownByKweb || !qtLoader.item) return
+            if (qtLoader.item.loading) { restart(); return }
+            wt.qtWanted = false
+        }
+    }
+    QtObject {
+        id: noWeb
+        property url url: ""
+        property string title: ""
+        property url icon: ""
+        property bool loading: false
+        property int loadProgress: 0
+        property bool canGoBack: false
+        property bool canGoForward: false
+        property real zoomFactor: 1
+        property bool audioMuted: false
+        property bool recentlyAudible: false
+        property bool activeFocus: false
+        property bool visible: false
+        property int width: 0
+        property int height: 0
+        property var mainFrame: null
+        property var history: null
+        property int lifecycleState: WebEngineView.LifecycleState.Active
+        readonly property var profile: wt.app.profileFor(wt.window.privateMode, wt.container)
+        readonly property point pointer: Qt.point(-1, -1)
+        readonly property bool pointerInside: false
+        function runJavaScript(code, world, then) {}
+        function forceActiveFocus() {}
+        function reload() {}
+        function reloadAndBypassCache() {}
+        function stop() {}
+        function goBack() {}
+        function goForward() {}
+        function goBackOrForward(i) {}
+        function triggerWebAction(a) {}
+        function findText(t, f, then) { if (typeof f === "function") f({numberOfMatches: 0, activeMatch: 0}); else if (then) then({numberOfMatches: 0, activeMatch: 0}) }
+        function printToPdf() {}
+        function save() {}
+        function fullScreenCancelled() {}
+        function grabToImage() { return false }
+    }
     property string pendingUrl: ""
     // A web page load held until app.networkReady.
     property string heldUrl: ""
@@ -33,8 +91,8 @@ Item {
     // Where the pointer is over the page (view coordinates), for the link
     // preview to keep out of its way: of the view that shows the page (the
     // QtWebEngine view is hidden while kweb shows the tab, and its watch saw nothing).
-    readonly property point pointer: kwebLoader.item ? kwebLoader.item.pointer : pointerWatch.point.position
-    readonly property bool pointerInside: kwebLoader.item ? kwebLoader.item.pointerInside : pointerWatch.hovered
+    readonly property point pointer: kwebLoader.item ? kwebLoader.item.pointer : qtLoader.item ? qtLoader.item.pointer : Qt.point(-1, -1)
+    readonly property bool pointerInside: kwebLoader.item ? kwebLoader.item.pointerInside : qtLoader.item ? qtLoader.item.pointerInside : false
     // (Reader view: the page the article is from, for everything but the view
     // itself: the address bar, bookmarks, the saved session, extensions.)
     property string url: heldUrl !== "" ? heldUrl : pendingUrl !== "" ? pendingUrl : sourceOf(view.url.toString())
@@ -286,6 +344,7 @@ Item {
         // (Reader view's page too: a static one kweb serves, kwebview.rs reader_page.)
         if (wantsKweb && kwebAllowed && (/^https?:/i.test(u) || u.startsWith("kite:reader?"))) { showWithKweb(u); return }
         leaveKweb()
+        qtWanted = true
         web.url = u
     }
 
@@ -307,6 +366,8 @@ Item {
         // onNavigationRequested does for QtWebEngine's pages).
         if (u) app.prepareAdblock(app.profileFor(false, ""), u, false)
         if (web.url.toString() !== "" && web.url.toString() !== "about:blank") web.url = "about:blank"
+        // QtWebEngine's view goes, emptied first and once quiet (qtRelease).
+        if (qtLoader.item) qtRelease.restart()
         if (kwebLoader.item) kwebLoader.item.url = u
         else if (adopt) kwebLoader.setSource("KwebPage.qml", {wt: wt, adopt: adopt})
         else kwebLoader.setSource("KwebPage.qml", {wt: wt, url: u})
@@ -368,7 +429,7 @@ Item {
     readonly property bool inPip: app.pipTab === wt
     // Move the page into `item` (the picture-in-picture window), or back
     // (null).
-    function moveViewTo(item) { web.parent = item ? item : viewHolder }
+    function moveViewTo(item) { if (qtLoader.item) qtLoader.item.parent = item ? item : qtLoader }
 
     // ---- unloading inactive tabs ("tabs.unloadInactive") ----
     // An unloaded tab keeps its place, title, icon and history; Chromium
@@ -850,7 +911,15 @@ Item {
                 anchors.fill: parent
             }
 
-            WebEngineView {
+            // QtWebEngine's view: made when the tab needs it (Kite's own pages, extensions'
+            // pages, files, kweb off), let go once kweb shows the tab (qtWanted). Without it
+            // the tab has `noWeb` in its place: a kweb tab keeps no hidden QtWebEngine page,
+            // nor the renderer it needs.
+            Loader {
+                id: qtLoader
+                anchors.fill: parent
+                active: wt.qtWanted
+                sourceComponent: WebEngineView {
                 // A local file may not read other local files (Chrome's default; Qt's is on).
                 settings.localContentCanAccessFileUrls: false
                 id: web
@@ -861,6 +930,8 @@ Item {
                 anchors.fill: parent
                 // Passive: the page still gets every hover event.
                 HoverHandler { id: pointerWatch }
+                readonly property point pointer: pointerWatch.point.position
+                readonly property bool pointerInside: pointerWatch.hovered
                 profile: wt.app.profileFor(wt.window.privateMode, wt.container)
                 // Split view: clicking into a pane makes it the active one.
                 onActiveFocusChanged: {
@@ -1236,6 +1307,7 @@ Item {
                         return
                     }
                     wt.app.logConsole(wt.isExtensionPage || source.startsWith("userscript:kite:"), "tab " + wt.tabId, level, message, source, line, wt.window.privateMode)
+                }
                 }
             }
 
