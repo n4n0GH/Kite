@@ -97,7 +97,7 @@ QT_QML=$("$QMAKE" -query QT_INSTALL_QML)
 # newer one: look at what changed upstream, try it with KITE_TOOLS_UNCHECKED=1, then put
 # its checksum here.
 declare -A TOOL_SHA256=(
-    [linuxdeploy-x86_64.AppImage]=df908b19f1ed1cdafa79508d415aa12d6c56ce4d56d4149aa8c09286718706e5
+    [linuxdeploy-x86_64.AppImage]=36afdc02a991409fc418c110ecc23b1d0e89b792b437551d64a165c585efb0a1
     [linuxdeploy-plugin-qt-x86_64.AppImage]=cfc1055b2b9dbc08412b579f20990b7b41a17b61beaa5847dc9477c96c9e9617
     [runtime-x86_64]=617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46
 )
