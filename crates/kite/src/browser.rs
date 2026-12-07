@@ -1052,11 +1052,19 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         "adblock.enabled" => a.adblock.set_enabled(v.as_bool().unwrap_or(true)),
         "adblock.allowlist" => a.adblock.set_allowlist(serde_json::from_value(v.clone()).unwrap_or_default()),
         "web.doNotTrack" => a.do_not_track.store(v.as_bool().unwrap_or(false), std::sync::atomic::Ordering::Relaxed),
-        "privacy.sendReferer" => a.send_referer.store(v.as_bool().unwrap_or(true), std::sync::atomic::Ordering::Relaxed),
+        "privacy.sendReferer" => {
+            a.send_referer.store(v.as_bool().unwrap_or(true), std::sync::atomic::Ordering::Relaxed);
+            #[cfg(feature = "kweb")]
+            kweb::set_send_referer(v.as_bool().unwrap_or(true));
+        }
         "privacy.cookies" => a.cookie_policy.store(crate::state::cookie_policy(v.as_str().unwrap_or("all")), std::sync::atomic::Ordering::Relaxed),
         "privacy.dnsOverHttps" | "privacy.dnsServer" => crate::ffi::apply_dns(),
         "browsing.safeBrowsing" | "browsing.safeBrowsingKey" => crate::state::safe_browsing_changed(),
         "web.wheelScrollPixels" => crate::ffi::set_wheel_pixels(v.as_i64().unwrap_or(0)),
+        #[cfg(feature = "kweb")]
+        "web.languages" => crate::kwebview::languages_changed(),
+        #[cfg(feature = "kweb")]
+        "web.javascript" => kweb::set_scripts_enabled(v.as_bool().unwrap_or(true)),
         k if k.starts_with("privacy.") => a.privacy.apply(k, v),
         _ => {}
     }

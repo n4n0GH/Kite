@@ -1022,7 +1022,7 @@ ManagerWindow {
             Hint { visible: Browser.kwebAvailable(); text: "kweb runs Firefox's JavaScript engine and tells sites it is a current Firefox; shops and their bot checks turn away browsers they don't know. Off: it names itself Servo. Applies when Kite is next started." }
             Hint { visible: Browser.kwebAvailable(); text: "Off: kweb paints on the processor, which is slower on pages that move, and the same on every computer. Applies when Kite is next started." }
             Hint { visible: Browser.kwebAvailable(); text: "Four things Acid3 tests have since been changed in the standards: which names a script may give an element or a doctype, which error a malformed name gives, and whether a page's root element counts as a first child. On: kweb scores 100 on Acid3. Off: kweb follows today's standards, as Chrome and Firefox do, and scores 96. Applies when Kite is next started." }
-            Hint { visible: Browser.kwebAvailable(); text: "kweb is Kite's own engine, built on Servo. Many sites don't work in it yet, and extensions, content scripts, downloads, find and printing don't either. Applies to tabs opened from now on; a single tab is switched with “Switch this tab's engine” in the command palette or the “kweb” mark in the address bar. Private windows and container tabs always use QtWebEngine." }
+            Hint { visible: Browser.kwebAvailable(); text: "kweb is Kite's own engine, built on Servo. Many sites don't work in it yet. Its pages follow the proxy, the content blocker, cookie rules, clearing data, Do Not Track, Global Privacy Control, https-only, Safe Browsing, removing tracking parameters, the Referer, languages, user agents, JavaScript and images settings, as QtWebEngine's do. Not yet: extensions (but for their content scripts, below), find, printing, saved logins and addresses, spell checking, fingerprint protection, forced dark mode, local storage turned off, DNS over HTTPS, WebRTC and pointer lock. Applies to tabs opened from now on; a single tab is switched with “Switch this tab's engine” in the command palette or the “kweb” mark in the address bar. Private windows and container tabs always use QtWebEngine." }
             // (Its lists and rules are on the Content Blocking page, listed while this is on.)
             Check { Kirigami.FormData.label: "Content blocking:"; text: "Block ads and trackers"; key: "adblock.enabled" }
             UserAgentField {
@@ -1031,7 +1031,7 @@ ManagerWindow {
                 Component.onCompleted: load(w.get("web.userAgent"))
                 onEdited: w.set("web.userAgent", value)
             }
-            Hint { text: "What Kite tells sites it is. Kite's default leaves out “QtWebEngine”, which few browsers send and so would make you easier to recognise; some sites need it to work, though. Sites can also have one of their own, in Site Settings." }
+            Hint { text: "What Kite tells sites it is. Kite's default leaves out “QtWebEngine”, which few browsers send and so would make you easier to recognise; some sites need it to work, though. In kweb, the default is its Firefox identity (above), and one chosen here applies there too, from when Kite is next started. Sites can also have one of their own, in Site Settings, in both engines." }
             QQC2.TextField {
                 Kirigami.FormData.label: "Languages for pages:"
                 Layout.fillWidth: true

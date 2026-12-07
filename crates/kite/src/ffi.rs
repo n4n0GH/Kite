@@ -142,9 +142,14 @@ pub fn delete_cookie(json: &str) {
 }
 pub fn delete_all_cookies() {
     unsafe { kite_cpp_delete_all_cookies() }
+    // (kweb keeps its own: cookies with the storage of the sites, as Firefox clears them.)
+    #[cfg(feature = "kweb")]
+    crate::kwebview::clear(true, false);
 }
 pub fn clear_http_cache() {
     unsafe { kite_cpp_clear_http_cache() }
+    #[cfg(feature = "kweb")]
+    crate::kwebview::clear(false, true);
 }
 
 pub fn site_of(host: &str) -> String {
@@ -541,7 +546,7 @@ fn blocked_for_child(url: &str) -> Option<kite_core::parental::Blocked> {
 /// Where Kite itself sends a page load instead: to the page for a site blocked in a
 /// child's profile, to a warning about a dangerous site, without tracking parameters,
 /// over https (privacy.*).
-fn builtin_page_redirect(url: &str) -> Option<String> {
+pub(crate) fn builtin_page_redirect(url: &str) -> Option<String> {
     let a = app();
     let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     // A child's profile: sites it's kept from get a page saying so.
@@ -865,12 +870,16 @@ pub fn hook_container_profiles() {
 pub fn delete_cookies_of(hosts: &[String]) {
     let c = CString::new(serde_json::to_string(hosts).unwrap_or_default()).unwrap_or_default();
     unsafe { kite_cpp_delete_cookies_of(c.as_ptr()) }
+    #[cfg(feature = "kweb")]
+    crate::kwebview::clear_sites(hosts.to_vec());
 }
 
 pub fn delete_session_cookies() {
-    let hosts = serde_json::to_string(&app().privacy.session_cookie_hosts()).unwrap_or_default();
-    let c = CString::new(hosts).unwrap_or_default();
+    let hosts = app().privacy.session_cookie_hosts();
+    let c = CString::new(serde_json::to_string(&hosts).unwrap_or_default()).unwrap_or_default();
     unsafe { kite_cpp_delete_cookies_of(c.as_ptr()) }
+    #[cfg(feature = "kweb")]
+    crate::kwebview::clear_sites(hosts);
 }
 
 /// Send the Global Privacy Control header ("privacy.globalPrivacyControl").

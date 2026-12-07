@@ -1,0 +1,191 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/lib.rs b/servo-net-traits/lib.rs
+--- a/servo-net-traits/lib.rs
++++ b/servo-net-traits/lib.rs
+@@ -64,6 +64,8 @@
+ pub mod request;
+ pub(crate) mod resource_fetch_timing;
+ pub mod response;
++pub mod site_rules;
++pub mod user_agents;
+ pub use resource_fetch_timing::{
+     RedirectEndValue, RedirectStartValue, ResourceAttribute, ResourceFetchTiming,
+     ResourceFetchTimingContainer, ResourceTimeValue, ResourceTimingType,
+@@ -1445,6 +1447,11 @@
+         return;
+     }
+ 
++    // (kweb) The embedder's languages, as its other engine's pages are asked for them.
++    if let Some(languages) = site_rules::accept_language() {
++        headers.insert(header::ACCEPT_LANGUAGE, languages);
++        return;
++    }
+     // To reduce fingerprinting we set only a single language.
+     headers.insert(header::ACCEPT_LANGUAGE, get_current_locale().1.clone());
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/site_rules.rs b/servo-net-traits/site_rules.rs
+--- a/servo-net-traits/site_rules.rs
++++ b/servo-net-traits/site_rules.rs
+@@ -0,0 +1,91 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) What the embedder decides about cookies and the Referer header, as for the
++//! pages of its other engine: whether a site's cookies are kept and sent (its own rule,
++//! else a policy: all, none from third parties, none), and whether requests say where
++//! they come from.
++//!
++//! A cookie is a third party's when its site isn't the site of the page shown at the
++//! top of its webview, which the network side notes as each top-level page loads.
++//! Plain statics: kweb runs Servo in one process.
++
++use std::collections::HashMap;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::{Arc, LazyLock, RwLock};
++
++use servo_base::id::WebViewId;
++use servo_url::ServoUrl;
++
++/// Whether the cookies of a host may be kept and sent: `(host, third_party)`.
++type CookieFilter = Arc<dyn Fn(&str, bool) -> bool + Send + Sync>;
++
++static COOKIES: RwLock<Option<CookieFilter>> = RwLock::new(None);
++static TOP_HOSTS: LazyLock<RwLock<HashMap<WebViewId, String>>> = LazyLock::new(Default::default);
++static SEND_REFERER: AtomicBool = AtomicBool::new(true);
++
++/// The embedder's rule for cookies (None: all are kept and sent).
++pub fn set_cookie_filter(filter: Option<CookieFilter>) {
++    *COOKIES.write().unwrap() = filter;
++}
++
++/// The host of the page a webview shows at the top (as it starts loading).
++pub fn set_top_level_host(webview: WebViewId, host: &str) {
++    TOP_HOSTS.write().unwrap().insert(webview, host.to_owned());
++}
++
++/// Whether cookies may be kept from or sent with `url`, in a page of `webview`.
++pub fn cookies_allowed(webview: Option<WebViewId>, url: &ServoUrl) -> bool {
++    let Some(filter) = COOKIES.read().unwrap().clone() else {
++        return true;
++    };
++    let host = url.host_str().unwrap_or("");
++    let top = webview.and_then(|webview| TOP_HOSTS.read().unwrap().get(&webview).cloned());
++    let third_party = top.is_some_and(|top| {
++        crate::pub_domains::reg_suffix(&top) != crate::pub_domains::reg_suffix(host)
++    });
++    filter(host, third_party)
++}
++
++/// Whether requests send the `Referer` header (the embedder's setting; on by default).
++pub fn set_send_referer(send: bool) {
++    SEND_REFERER.store(send, Ordering::Relaxed);
++}
++
++pub fn send_referer() -> bool {
++    SEND_REFERER.load(Ordering::Relaxed)
++}
++
++static LANGUAGES: RwLock<Option<(Vec<String>, http::HeaderValue)>> = RwLock::new(None);
++
++/// The languages pages are asked for in (the embedder's list, most wanted first) and the
++/// `Accept-Language` header that says them; None: the system's one language.
++pub fn set_languages(languages: Option<(Vec<String>, String)>) {
++    *LANGUAGES.write().unwrap() = languages
++        .filter(|(list, _)| !list.is_empty())
++        .and_then(|(list, header)| Some((list, http::HeaderValue::from_str(&header).ok()?)));
++}
++
++/// The embedder's languages, if it set them (`navigator.languages`).
++pub fn languages() -> Option<Vec<String>> {
++    LANGUAGES.read().unwrap().as_ref().map(|(list, _)| list.clone())
++}
++
++/// The embedder's `Accept-Language`, if it set one.
++pub fn accept_language() -> Option<http::HeaderValue> {
++    LANGUAGES.read().unwrap().as_ref().map(|(_, header)| header.clone())
++}
++
++static SCRIPTS_OFF: AtomicBool = AtomicBool::new(false);
++
++/// Whether pages' own scripts run (the embedder's "JavaScript" switch; on by default):
++/// off, documents are as without scripting (HTML's "scripting is disabled", the way a
++/// sandboxed frame without `allow-scripts` is), `<noscript>` included.
++pub fn set_scripts_enabled(enabled: bool) {
++    SCRIPTS_OFF.store(!enabled, Ordering::Relaxed);
++}
++
++pub fn scripts_enabled() -> bool {
++    !SCRIPTS_OFF.load(Ordering::Relaxed)
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/user_agents.rs b/servo-net-traits/user_agents.rs
+--- a/servo-net-traits/user_agents.rs
++++ b/servo-net-traits/user_agents.rs
+@@ -0,0 +1,68 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) A user agent for each webview, so that one chosen for a site (by the embedder)
++//! is what its pages send and see, everywhere at once: the requests of the page, its
++//! frames and workers, and their `navigator`. The `user_agent` preference stays what
++//! all the rest gets.
++//!
++//! The network side decides it: a top-level page's request (destination "document")
++//! takes the user agent the embedder names for the host it goes to, or the preference,
++//! and makes it the webview's; every other request of the webview sends the webview's.
++//! A page keeps the one it was loaded with, and gives it back to its webview when it is
++//! shown again from the back/forward cache (which makes no request).
++//!
++//! Plain statics: kweb runs Servo in one process.
++
++use std::collections::HashMap;
++use std::sync::{Arc, LazyLock, RwLock};
++
++use servo_base::id::WebViewId;
++
++type SiteUserAgents = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
++
++static SITES: RwLock<Option<SiteUserAgents>> = RwLock::new(None);
++static WEBVIEWS: LazyLock<RwLock<HashMap<WebViewId, String>>> = LazyLock::new(Default::default);
++
++/// The embedder's choice of user agent by host (None: the preference).
++pub fn set_site_user_agents(sites: Option<SiteUserAgents>) {
++    *SITES.write().unwrap() = sites;
++}
++
++/// The user agent for a top-level page at `host`: the embedder's for the site, else the
++/// preference.
++pub fn user_agent_for_site(host: &str) -> String {
++    let chosen = SITES.read().unwrap().as_ref().and_then(|sites| sites(host));
++    chosen
++        .filter(|ua| !ua.trim().is_empty() && ua.parse::<http::HeaderValue>().is_ok())
++        .unwrap_or_else(|| servo_config::pref!(user_agent))
++}
++
++/// Makes `user_agent` the webview's (a top-level page loading, or shown again).
++pub fn set_webview_user_agent(webview: WebViewId, user_agent: String) {
++    let mut webviews = WEBVIEWS.write().unwrap();
++    if user_agent == servo_config::pref!(user_agent) {
++        webviews.remove(&webview);
++    } else {
++        webviews.insert(webview, user_agent);
++    }
++}
++
++/// The webview's user agent (the preference for none, or one without a choice).
++pub fn user_agent_for_webview(webview: Option<WebViewId>) -> String {
++    webview
++        .and_then(|webview| WEBVIEWS.read().unwrap().get(&webview).cloned())
++        .unwrap_or_else(|| servo_config::pref!(user_agent))
++}
++
++/// A webview is gone.
++pub fn forget_webview(webview: WebViewId) {
++    WEBVIEWS.write().unwrap().remove(&webview);
++}
++
++/// Which browser a user agent names, for the values that follow it (`navigator`'s, and
++/// whether the page is shown what only Firefox has).
++pub fn names_firefox(user_agent: &str) -> bool {
++    user_agent.contains("Firefox/") && !user_agent.contains("Servo/")
++}

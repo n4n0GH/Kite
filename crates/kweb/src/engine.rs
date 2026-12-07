@@ -159,6 +159,25 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     if let Some(user_agent) = &config.user_agent {
         preferences.user_agent = user_agent.clone();
     }
+    net_traits::user_agents::set_site_user_agents(config.site_user_agent.clone());
+    net_traits::site_rules::set_cookie_filter(config.cookie_filter.clone());
+    // The proxy (Servo's connector, servo-net/connector.rs: HTTP CONNECT or SOCKS5).
+    let env = |names: &[&str]| names.iter().find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()));
+    let (http, https, no) = match &config.proxy {
+        // (Never this computer itself, as Chromium has it.)
+        Some(address) => (address.clone(), address.clone(), "localhost,127.0.0.1,::1".to_owned()),
+        None => {
+            let all = env(&["all_proxy", "ALL_PROXY"]);
+            (
+                env(&["http_proxy", "HTTP_PROXY"]).or_else(|| all.clone()).unwrap_or_default(),
+                env(&["https_proxy", "HTTPS_PROXY"]).or(all).unwrap_or_default(),
+                env(&["no_proxy", "NO_PROXY"]).unwrap_or_default(),
+            )
+        },
+    };
+    preferences.network_http_proxy_uri = http;
+    preferences.network_https_proxy_uri = https;
+    preferences.network_http_no_proxy = no;
     script::set_acid3_rules(config.acid3_rules);
     // Downloads (`downloads.rs`), on their way in the profile's folder for them.
     if let Some(profile) = &config.profile_dir {
@@ -167,6 +186,11 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     script::downloads::set_download_sink(Box::new(crate::downloads::sink));
     // Tooltips: told to the view only when its text changes (the script thread tells
     // each change of the element under the pointer).
+    script::load_errors::set_load_error_sink(Box::new(|id, url, certificate| {
+        if let Some(shared) = crate::downloads::view(id) {
+            shared.push(Event::LoadFailed { url, certificate });
+        }
+    }));
     script::tooltips::set_tooltip_sink(Box::new(|id, text| {
         static LAST: std::sync::Mutex<Vec<(servo::WebViewId, Option<String>)>> = std::sync::Mutex::new(Vec::new());
         let Some(shared) = crate::downloads::view(id) else { return };
@@ -352,6 +376,37 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
                     sites.clear_site_data(&names, all);
                     servo.network_manager().clear_cache();
+                },
+                Cmd::Clear { cookies_and_storage, cache } => {
+                    let sites = servo.site_data_manager();
+                    if cookies_and_storage {
+                        sites.clear_cookies(None);
+                        let all = StorageType::all();
+                        let names: Vec<String> = sites.site_data(all).iter().map(|s| s.name()).collect();
+                        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                        sites.clear_site_data(&names, all);
+                    }
+                    if cache {
+                        servo.network_manager().clear_cache();
+                    }
+                },
+                Cmd::ClearSites(hosts) => {
+                    let sites = servo.site_data_manager();
+                    let all = StorageType::all();
+                    // A site of the host's (its own, or one it is under), or one under it.
+                    let matches = |site: &str| {
+                        hosts.iter().any(|host| {
+                            let host = host.trim_start_matches('.');
+                            site == host || host.ends_with(&format!(".{site}")) || site.ends_with(&format!(".{host}"))
+                        })
+                    };
+                    let known: Vec<String> = sites.site_data(all).iter().map(|s| s.name()).collect();
+                    let names: Vec<String> = known.iter().filter(|name| matches(name)).cloned().collect();
+                    log::debug!("kweb: forgetting the data of {names:?} (asked for {hosts:?}; there is data of {known:?})");
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    if !names.is_empty() {
+                        sites.clear_site_data(&names, all);
+                    }
                 },
                 Cmd::NewView { id, shared, width, height, scale, url, dark } => {
                     core.open(&servo, id, shared, width, height, scale, &url, dark)
@@ -825,7 +880,7 @@ impl WebViewDelegate for Delegate {
         }
         let request = load.request();
         let referrer = request.referrer_url.as_ref().map(|u| u.as_str().to_owned());
-        let block = self.core.config.request_filter.as_ref().is_some_and(|filter| {
+        let verdict = self.core.config.request_filter.as_ref().map_or(crate::Verdict::Allow, |filter| {
             filter(&Request {
                 url: request.url.as_str(),
                 method: request.method.as_str(),
@@ -839,13 +894,40 @@ impl WebViewDelegate for Delegate {
             method: request.method.as_str().to_owned(),
             kind: request.destination.as_str().to_owned(),
             main_frame: request.is_for_main_frame,
-            blocked: block,
+            blocked: matches!(verdict, crate::Verdict::Block | crate::Verdict::Divert(_)),
         });
-        if block {
-            let url = request.url.clone().into_url();
-            load.intercept(WebResourceResponse::new(url)).cancel();
+        let url = request.url.clone().into_url();
+        let main_frame = request.is_for_main_frame;
+        match verdict {
+            // A load that is dropped goes on as asked.
+            crate::Verdict::Allow => {},
+            crate::Verdict::Block => load.intercept(WebResourceResponse::new(url)).cancel(),
+            crate::Verdict::Divert(to) => {
+                load.intercept(WebResourceResponse::new(url)).cancel();
+                if main_frame {
+                    self.shared.push(Event::Diverted(to));
+                }
+            },
+            // (servo-net's request_interceptor.rs takes this answer as "go there instead".)
+            crate::Verdict::Rewrite(to) => match http::HeaderValue::from_str(&to) {
+                Ok(location) => {
+                    let mut answer = WebResourceResponse::new(url).status_code(http::StatusCode::TEMPORARY_REDIRECT);
+                    answer.headers.insert(http::header::LOCATION, location);
+                    answer.headers.insert("kweb-rewrite", http::HeaderValue::from_static("1"));
+                    load.intercept(answer).finish();
+                },
+                Err(_) => load.intercept(WebResourceResponse::new(url)).cancel(),
+            },
+            crate::Verdict::Respond { mime, body } => {
+                let mut answer = WebResourceResponse::new(url);
+                if let Ok(kind) = http::HeaderValue::from_str(&mime) {
+                    answer.headers.insert(http::header::CONTENT_TYPE, kind);
+                }
+                let mut intercepted = load.intercept(answer);
+                intercepted.send_body_data(body);
+                intercepted.finish();
+            },
         }
-        // A load that is dropped goes on as asked.
     }
 
     fn show_embedder_control(&self, _: WebView, control: EmbedderControl) {

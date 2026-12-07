@@ -589,6 +589,10 @@ void KwebView::pump()
             Q_EMIT requestStarted(e.value(QLatin1String("url")).toString(), e.value(QLatin1String("method")).toString(),
                                   e.value(QLatin1String("kind")).toString(), e.value(QLatin1String("main")).toBool(),
                                   e.value(QLatin1String("blocked")).toBool());
+        } else if (t == QLatin1String("loadfailed")) {
+            Q_EMIT loadFailed(e.value(QLatin1String("url")).toString(), e.value(QLatin1String("certificate")).toBool());
+        } else if (t == QLatin1String("divert")) {
+            Q_EMIT diverted(e.value(QLatin1String("url")).toString());
         } else if (t == QLatin1String("net")) {
             Q_EMIT networkEvent(e.toVariantMap());
         } else if (t == QLatin1String("message")) {

@@ -155,6 +155,11 @@ Q_SIGNALS:
     // `blocked`: the content blocker refused it. (kweb says no more of a request: not
     // how it ended.)
     void requestStarted(const QString &url, const QString &method, const QString &kind, bool main, bool blocked);
+    // A page load Kite sends elsewhere (a warning page of its own): show that instead.
+    void diverted(const QString &url);
+    // The page couldn't be loaded (kweb shows an error page): its address, and whether the
+    // server's certificate was why.
+    void loadFailed(const QString &url, bool certificate);
     // What the network says of a request while it is watched (watchNetwork):
     // {phase: "answered" | "finished" | "failed", id, …}.
     void networkEvent(const QVariantMap &event);

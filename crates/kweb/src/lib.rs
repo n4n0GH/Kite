@@ -40,8 +40,25 @@ pub mod keys {
     pub use servo::{Code, Key, KeyState, Location, Modifiers, NamedKey};
 }
 
-/// What to ask of a request before it is sent; `true` blocks it.
-pub type RequestFilter = Arc<dyn Fn(&Request) -> bool + Send + Sync>;
+/// What to ask of a request before it is sent.
+pub type RequestFilter = Arc<dyn Fn(&Request) -> Verdict + Send + Sync>;
+
+/// What becomes of a request (`RequestFilter`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Verdict {
+    /// As the page asked.
+    Allow,
+    /// Not sent.
+    Block,
+    /// To this address instead, in place of the one asked for (an upgrade to https, an
+    /// address without tracking parameters): the page sees the new address.
+    Rewrite(String),
+    /// Answered with this instead (a content blocker's harmless stand-in).
+    Respond { mime: String, body: Vec<u8> },
+    /// A top-level page that isn't loaded: the embedder shows this address instead
+    /// (`Event::Diverted`), a warning of its own, say. Elsewhere: blocked.
+    Divert(String),
+}
 
 /// A request a page is about to make.
 pub struct Request<'a> {
@@ -68,6 +85,18 @@ pub struct Config {
     pub profile_dir: Option<PathBuf>,
     /// The User-Agent header; None for the engine's own.
     pub user_agent: Option<String>,
+    /// The proxy pages' requests go through: an address (`http://host:port`,
+    /// `socks5h://host:port`; SOCKS5 with `h` looks names up through it too), "" for
+    /// none, or None for the environment's (`http_proxy`, `https_proxy`, `all_proxy`,
+    /// `no_proxy`, as other programs take it).
+    pub proxy: Option<String>,
+    /// A user agent of its own for a site, by host (None: `user_agent`): what a top-level
+    /// page there, its requests, frames and workers send and say (the network side
+    /// decides it, net_traits::user_agents).
+    pub site_user_agent: Option<std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>,
+    /// Whether a host's cookies are kept and sent: `(host, third_party)`, where a third
+    /// party's are those of a site other than the page shown at the top. None: all are.
+    pub cookie_filter: Option<std::sync::Arc<dyn Fn(&str, bool) -> bool + Send + Sync>>,
     /// Asked for every request, on the engine's thread.
     pub request_filter: Option<RequestFilter>,
     /// Follow the rules of the time of the Acid3 test (2008) in the four places where
@@ -176,6 +205,12 @@ pub enum Event {
     /// The page asked for something from the network (also what the request filter then
     /// refused: `blocked`). `kind`: what it is for ("document", "script", "image", …).
     Request { url: String, method: String, kind: String, main_frame: bool, blocked: bool },
+    /// A page load the request filter sent elsewhere (`Verdict::Divert`): the embedder is
+    /// to show this address in the view's place.
+    Diverted(String),
+    /// The page at the top couldn't be loaded (the view shows an error page in its place):
+    /// its address, and whether the server's certificate was the reason.
+    LoadFailed { url: String, certificate: bool },
     /// A script in one of the page's worlds wrote to its console (a world's console is
     /// its own: the page neither sees these lines nor can write one). This is how a
     /// browser's scripts talk to it. `top`: from the page itself, not from a frame in
@@ -330,6 +365,8 @@ pub(crate) enum Cmd {
     NewView { id: u64, shared: Arc<Shared>, width: u32, height: u32, scale: f32, url: String, dark: Option<bool> },
     View(u64, ViewCmd),
     ClearData,
+    Clear { cookies_and_storage: bool, cache: bool },
+    ClearSites(Vec<String>),
     Shutdown(Sender<()>),
 }
 
@@ -462,6 +499,25 @@ pub fn set_smooth_scrolling(on: bool) {
 /// headers on every request, as Firefox has them. Both off unless said otherwise. Can be
 /// called at any time, from any thread. (Built in, not a page script: a script's getter
 /// on `navigator` is told from a native one, which bot checks look for.)
+/// The languages pages are asked for, most wanted first, and the `Accept-Language` header
+/// saying them (`navigator.languages` follows); None: the system's one language. Can be
+/// called at any time.
+pub fn set_languages(languages: Option<(Vec<String>, String)>) {
+    net_traits::site_rules::set_languages(languages);
+}
+
+/// Whether pages' own scripts run (on as it starts). Can be called at any time: pages
+/// loaded from then on follow it.
+pub fn set_scripts_enabled(enabled: bool) {
+    net_traits::site_rules::set_scripts_enabled(enabled);
+}
+
+/// Whether requests send the `Referer` header, saying the page they come from (on as it
+/// starts). Can be called at any time.
+pub fn set_send_referer(send: bool) {
+    net_traits::site_rules::set_send_referer(send);
+}
+
 pub fn set_privacy_signals(do_not_track: bool, global_privacy_control: bool) {
     script::set_privacy_signals(do_not_track, global_privacy_control);
     net::http_loader::set_privacy_headers(do_not_track, global_privacy_control);
@@ -524,6 +580,33 @@ impl Engine {
     /// Forgets cookies, storage and the cache of all sites.
     pub fn clear_data(&self) {
         let _ = self.tx.send(Cmd::ClearData);
+    }
+
+    /// Forgets the cookies and the storage of all sites (as Firefox's "Cookies and site
+    /// data"), and/or the cache.
+    pub fn clear(&self, cookies_and_storage: bool, cache: bool) {
+        let _ = self.tx.send(Cmd::Clear { cookies_and_storage, cache });
+    }
+
+    /// Forgets the cookies and storage of the sites of these hosts (a site being what
+    /// Servo keeps them by: `example.com` for `www.example.com`), and of names under them.
+    pub fn clear_sites(&self, hosts: Vec<String>) {
+        let _ = self.tx.send(Cmd::ClearSites(hosts));
+    }
+
+    /// What `clear` does, for an engine that isn't running: the files it keeps them in,
+    /// in `profile_dir` (the folder `Config::profile_dir` names).
+    pub fn clear_stored(profile_dir: &std::path::Path, cookies_and_storage: bool, cache: bool) {
+        let files: &[&str] = match (cookies_and_storage, cache) {
+            (true, true) => &["cookie_jar.json", "localstorage.json", "webstorage", "clientstorage", "cachestorage"],
+            (true, false) => &["cookie_jar.json", "localstorage.json", "webstorage", "clientstorage"],
+            (false, true) => &["cachestorage"],
+            (false, false) => &[],
+        };
+        for name in files {
+            let path = profile_dir.join(name);
+            let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        }
     }
 
     /// Stops the engine and waits until it has wound down (a few seconds at most): a

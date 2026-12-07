@@ -41,6 +41,23 @@ impl kweb::Clipboard for DesktopClipboard {
 
 /// What kind of thing a request is for, in the names the blocker knows (the ones
 /// glue.cpp gives QtWebEngine's requests).
+/// What a `data:` address holds: its type and its bytes.
+fn data_url(url: &str) -> Option<(String, Vec<u8>)> {
+    use base64::Engine as _;
+    let (head, payload) = url.strip_prefix("data:")?.split_once(',')?;
+    let (mime, base64) = match head.strip_suffix(";base64") {
+        Some(mime) => (mime, true),
+        None => (head, false),
+    };
+    let mime = if mime.is_empty() { "text/plain".to_owned() } else { mime.to_owned() };
+    let body = if base64 {
+        base64::engine::general_purpose::STANDARD.decode(payload.trim()).ok()?
+    } else {
+        percent_encoding::percent_decode_str(payload).collect()
+    };
+    Some((mime, body))
+}
+
 fn resource_type(destination: &str, main_frame: bool) -> &'static str {
     match destination {
         "document" if main_frame => "mainFrame",
@@ -84,6 +101,38 @@ pub(crate) fn history_removed() {
     }
 }
 
+/// The languages for pages (Settings → Browsing), as QtWebEngine's pages are asked for
+/// them: the `Accept-Language` header and `navigator.languages`.
+pub(crate) fn languages_changed() {
+    let languages = kite_core::util::page_languages(&app().shared.settings().get_str("web.languages"));
+    let header = kite_core::util::accept_language_header(&languages);
+    kweb::set_languages((!languages.is_empty()).then_some((languages, header)));
+}
+
+/// Clearing cookies (with site storage) and/or the cache (Settings → Privacy, on quitting)
+/// reaches kweb's own store: through the engine while it runs, else in its files.
+pub(crate) fn clear(cookies_and_storage: bool, cache: bool) {
+    if STARTED.get().is_some() {
+        engine().clear(cookies_and_storage, cache);
+    } else {
+        kweb::Engine::clear_stored(&app().shared.profile.root.join("kweb"), cookies_and_storage, cache);
+    }
+}
+
+/// Sites whose cookies are deleted (one in Settings, those kept "until Kite closes"): kweb
+/// forgets theirs too, now or as it starts.
+pub(crate) fn clear_sites(hosts: Vec<String>) {
+    if hosts.is_empty() {
+        return;
+    }
+    if STARTED.get().is_some() {
+        engine().clear_sites(hosts);
+    } else {
+        PENDING_SITES.lock().unwrap().extend(hosts);
+    }
+}
+static PENDING_SITES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 /// A page was visited (in a tab of either engine): links to it are visited ones now.
 pub(crate) fn add_visited_link(url: &str) {
     kweb::add_visited(url)
@@ -98,7 +147,32 @@ fn engine() -> &'static kweb::Engine {
         // blocked isn't followed here yet: they don't run in kweb's pages.)
         let filter: kweb::RequestFilter = Arc::new(|request: &kweb::Request| {
             let kind = resource_type(request.destination, request.main_frame);
-            matches!(app().adblock.check(request.url, request.referrer.unwrap_or(""), kind), kite_core::adblock::Verdict::Block)
+            // A page load goes where Kite sends it, as QtWebEngine's do (ffi.rs): a warning
+            // about a dangerous site (a page of Kite's, which QtWebEngine shows), without
+            // tracking parameters, over https.
+            if kind == "mainFrame" && (request.url.starts_with("http:") || request.url.starts_with("https:")) {
+                if let Some(to) = crate::ffi::builtin_page_redirect(request.url) {
+                    return if to.starts_with("kite:") { kweb::Verdict::Divert(to) } else { kweb::Verdict::Rewrite(to) };
+                }
+            }
+            // Pictures not loaded (Settings → Browsing, "Load images"), as QtWebEngine has it.
+            if kind == "image" && !app().shared.settings().get_bool("web.autoloadImages") {
+                return kweb::Verdict::Block;
+            }
+            match app().adblock.check(request.url, request.referrer.unwrap_or(""), kind) {
+                kite_core::adblock::Verdict::Block => kweb::Verdict::Block,
+                kite_core::adblock::Verdict::Allow => kweb::Verdict::Allow,
+                // A harmless stand-in for what was asked (a script that does nothing, a
+                // transparent picture), as QtWebEngine's pages get it.
+                kite_core::adblock::Verdict::Redirect(to) if to.starts_with("http") => kweb::Verdict::Rewrite(to),
+                kite_core::adblock::Verdict::Redirect(to) if kind != "xhr" && kind != "mainFrame" && kind != "subFrame" => {
+                    match data_url(&to) {
+                        Some((mime, body)) => kweb::Verdict::Respond { mime, body },
+                        None => kweb::Verdict::Block,
+                    }
+                }
+                kite_core::adblock::Verdict::Redirect(_) => kweb::Verdict::Block,
+            }
         });
         // (Each read on its own: the settings are behind a mutex, and a guard taken in
         // the call below would be held to its end.)
@@ -112,14 +186,44 @@ fn engine() -> &'static kweb::Engine {
         } else {
             kweb::Painting::Software
         };
-        let user_agent = a
-            .shared
-            .settings()
-            .get_bool("engine.kwebFirefoxIdentity")
-            .then(kite_core::util::firefox_user_agent_now);
-        kweb::Engine::start(kweb::Config {
+        // The user agent: one the user chose (Settings → Browsing) as with QtWebEngine;
+        // else kweb's Firefox identity, or Servo's own without it. Kite's default there
+        // ("reads like Chrome") and "Kite, naming QtWebEngine" are QtWebEngine's own,
+        // not kweb's.
+        let chosen = a.shared.settings().get_str("web.userAgent");
+        let chosen = chosen.trim();
+        let user_agent = if !chosen.is_empty() && chosen != kite_core::util::QTWEBENGINE_USER_AGENT {
+            Some(chosen.to_owned())
+        } else {
+            a.shared.settings().get_bool("engine.kwebFirefoxIdentity").then(kite_core::util::firefox_user_agent_now)
+        };
+        // The proxy (Settings → Privacy), as QtWebEngine's pages and Kite's own requests
+        // take it: that one, none, or the environment's ("system"). One that can't be used
+        // goes nowhere (kite_core::net), as for them.
+        let route = kite_core::net::route();
+        let proxy = match (&route, route.proxy_address()) {
+            (_, Some(address)) => Some(address),
+            (kite_core::net::Route::Direct, _) => Some(String::new()),
+            _ => None,
+        };
+        let engine = kweb::Engine::start(kweb::Config {
             profile_dir: Some(a.shared.profile.root.join("kweb")),
             user_agent,
+            proxy,
+            // A site's own (Site Settings), as QtWebEngine's pages get it.
+            site_user_agent: Some(Arc::new(|host: &str| app().privacy.site_user_agent(host))),
+            // Cookies as QtWebEngine's pages have them (glue.cpp's cookie filter): the site's
+            // own rule (allow, block, allow until Kite closes), else the policy (Settings →
+            // Privacy: all, none from third parties, none).
+            cookie_filter: Some(Arc::new(|host: &str, third_party: bool| match app().privacy.cookie_rule(host) {
+                1 | 3 => true,
+                2 => false,
+                _ => match app().cookie_policy.load(std::sync::atomic::Ordering::Relaxed) {
+                    0 => true,
+                    1 => !third_party,
+                    _ => false,
+                },
+            })),
             request_filter: Some(filter),
             clipboard: Some(Arc::new(DesktopClipboard)),
             acid3_rules,
@@ -130,7 +234,18 @@ fn engine() -> &'static kweb::Engine {
             // (PDF documents with pdf.js, as QtWebEngine shows them with its own viewer:
             // Settings → "PDF documents: Show in the tab".)
             pdf_viewer_off: !a.shared.settings().get_bool("web.pdfViewer"),
-        })
+        });
+        kweb::set_send_referer(a.send_referer.load(std::sync::atomic::Ordering::Relaxed));
+        languages_changed();
+        kweb::set_scripts_enabled(a.shared.settings().get_bool("web.javascript"));
+        // Sites whose cookies were deleted before it ran, and those kept "until Kite
+        // closes" (left over from a session that didn't end normally, as for QtWebEngine).
+        let mut sites = std::mem::take(&mut *PENDING_SITES.lock().unwrap());
+        sites.extend(a.privacy.session_cookie_hosts());
+        if !sites.is_empty() {
+            engine.clear_sites(sites);
+        }
+        engine
     })
 }
 
@@ -351,6 +466,8 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
             kweb::Event::Favicon => json!({"t": "favicon"}),
             kweb::Event::FullScreen(on) => json!({"t": "fullscreen", "on": on}),
             kweb::Event::Console { level, message } => json!({"t": "console", "level": level, "message": message}),
+            kweb::Event::Diverted(url) => json!({"t": "divert", "url": url}),
+            kweb::Event::LoadFailed { url, certificate } => json!({"t": "loadfailed", "url": url, "certificate": certificate}),
             kweb::Event::Request { url, method, kind, main_frame, blocked } => {
                 json!({"t": "request", "url": url, "method": method, "kind": kind, "main": main_frame, "blocked": blocked})
             }

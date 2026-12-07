@@ -8933,19 +8933,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/servo-net-traits/servo-net-traits-0.8.0.crate",
-    "sha256": "80e6ac24573425319af0ac9dbc3ec7eec925b9da656902a15815506fd5e3e417",
-    "dest": "cargo/vendor/servo-net-traits-0.8.0"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"80e6ac24573425319af0ac9dbc3ec7eec925b9da656902a15815506fd5e3e417\", \"files\": {}}",
-    "dest": "cargo/vendor/servo-net-traits-0.8.0",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/servo-profile/servo-profile-0.8.0.crate",
     "sha256": "85efc0b53b5d8e7a9729a19ea006abf064959aaa9209da55c4829a23f085e054",
     "dest": "cargo/vendor/servo-profile-0.8.0"

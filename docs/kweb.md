@@ -827,6 +827,32 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   buffers, clip control, depth clamp, context loss and the rest; see the patch README).
   Not done: `OVR_multiview2`, which this card's driver lacks and Firefox does not offer
   here either.
+- Kite's settings in kweb's pages (2026-12-07): an audit found many that kweb ignored.
+  Now they apply as for QtWebEngine's pages:
+  - the proxy (HTTP, and SOCKS5, which Servo lacked);
+  - clearing cookies, site data and the cache (Settings, on quitting, a site's own, "until
+    Kite closes");
+  - HTTPS-only, with Kite's page offering http when the upgrade fails;
+  - removing tracking parameters, and Safe Browsing's warning;
+  - the content blocker's stand-ins;
+  - the cookie policy and sites' cookie rules (third parties judged by the tab's
+    top-level site, `document.cookie` included);
+  - the `Referer` switch, and the page languages (`Accept-Language`, `navigator.languages`);
+  - the JavaScript and images switches;
+  - the user agent chosen for all sites (from the next start) and a site's own: requests,
+    frames, workers and `navigator` all say the same, and a page from the back/forward
+    cache gets its own back.
+  What kweb lacks is named in Settings under the kweb switch. Checked with
+  `target/kite-test/kwebset/` (`serve.py`, a CONNECT/SOCKS5 `proxy.py`, `check.py`) and
+  `target/kite-test/ua/`. Not checked end to end: Safe Browsing's warning (the code path is
+  the same as for HTTPS-only's). In a brand-new profile the first page can load before
+  the content blocker is built, in either engine (pages wait only for the extension
+  runtime).
+- Cloudflare's check spinning on "Verifying…" for ever (4chan's captcha, 2026-12-07): a
+  dedicated worker's message events carried the page's origin instead of `""` (HTML standard,
+  Firefox, Chromium), and Cloudflare's challenge worker only runs what it's sent when the
+  origin is `""`. Fixed in Servo; the check now gets to "Verify you are human" as in Firefox.
+  Checked with `target/kite-test/site/workermsg1.html`.
 - WebGL context loss as the WebGL spec has it (2026-12-07): while a context is lost
   (`WEBGL_lose_context`) its methods do nothing and give their defaults (null, false, 0;
   -1 from `getAttribLocation`, `FRAMEBUFFER_UNSUPPORTED`, `INVALID_INDEX`,

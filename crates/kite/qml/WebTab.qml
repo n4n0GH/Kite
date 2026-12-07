@@ -1053,8 +1053,9 @@ Item {
                     if (!request.isMainFrame || !/^kite:(dangerous|https-only)\?/.test(web.url.toString())) return
                     const target = Browser.allowFromWarning(u)
                     if (target === "") return
-                    // Not from inside this handler (that re-enters Chromium).
-                    Qt.callLater(() => { web.url = target })
+                    // Not from inside this handler (that re-enters Chromium). (Through the
+                    // tab: a tab kweb shows goes back to kweb.)
+                    Qt.callLater(() => { wt.load(target) })
                 }
 
                 onFileDialogRequested: request => {

@@ -318,6 +318,18 @@ KwebView {
         wt.window.openTab("", {kwebAdopt: token, background: !wt.shownInPane || (userLink && !inFront && !newWindow && !wt.app.setting("tabs.switchToNewTabFromLink")), index: wt.window.linkTabIndex(wt), openerTabId: wt.tabId, fromLink: true})
     }
     onWindowCloseRequested: wt.close()
+    // A page load Kite sends to a page of its own (a warning about a dangerous site): the
+    // tab shows it, with QtWebEngine as Kite's pages are.
+    onDiverted: url => Qt.callLater(() => wt.load(url))
+    // HTTPS-only upgraded this page and the secure version failed: the plain http page is
+    // offered instead, as for QtWebEngine's pages (WebTab.qml).
+    // (kweb's error page has the address asked for, the http one: the upgrade was made
+    // inside the request, kwebview.rs.)
+    onLoadFailed: (url, certificate) => {
+        const secure = url.replace(/^http:/, "https:")
+        if (!certificate && Browser.httpsUpgradeFailed(secure))
+            Qt.callLater(() => wt.load("kite:https-only?url=" + encodeURIComponent(secure.replace(/^https:/, "http:"))))
+    }
     // A file the page saves: Kite decides where it goes as for any download
     // (Main.onDownloadRequested), with an object that answers as QtWebEngine's does.
     onDownloadRequested: info => {

@@ -1,7 +1,28 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/connector.rs b/servo-net/connector.rs
 --- a/servo-net/connector.rs
 +++ b/servo-net/connector.rs
-@@ -668,6 +668,10 @@
+@@ -636,6 +636,20 @@
+ 
+     fn call(&mut self, req: Destination) -> Self::Future {
+         match self.matcher.intercept(&req) {
++            // (kweb) A SOCKS5 proxy ("socks5h": it looks the names up too), as the
++            // embedder's proxy setting may name one; hyper's matcher knows the scheme,
++            // the tunnel below is HTTP CONNECT only.
++            Some(intercept) if matches!(intercept.uri().scheme_str(), Some("socks5" | "socks5h")) => {
++                let remote_names = intercept.uri().scheme_str() == Some("socks5h");
++                let socks = hyper_util::client::legacy::connect::proxy::SocksV5::new(
++                    intercept.uri().clone(),
++                    self.client.clone(),
++                )
++                .local_dns(!remote_names)
++                .call(req)
++                .map_err(|error| ConnectionError::ProxyError(BoxError::from(error)));
++                Box::pin(socks)
++            },
+             Some(intercept) => {
+                 let mut tunnel = Tunnel::new(intercept.uri().clone(), self.client.clone());
+                 let final_tunnel = if let Some(auth) = intercept.basic_auth() {
+@@ -668,6 +682,10 @@
  
      Client::builder(TokioExecutor {})
          .http1_title_case_headers(true)
@@ -12,6 +33,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          // This is necessary to allow hyper to perform various background tasks for HTTP/2.
          .timer(TokioTimer::new())
          // This is necessary for hyper to reap unused idle keep-alive connections.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/cookie_storage.rs b/servo-net/cookie_storage.rs
+--- a/servo-net/cookie_storage.rs
++++ b/servo-net/cookie_storage.rs
+@@ -110,11 +110,11 @@
+             // This is safe because higher-level cookie accessors always call
+             // `remove_expired_cookies_for_url` / `remove_all_expired_cookies`.
+             // Consider whether we should instead delete the entries directly.
+-            if let Some(cookies) = self.cookies_map.get_mut(site) {
+-                for cookie in cookies.iter_mut() {
+-                    cookie.set_expiry_time_in_past();
+-                }
+-            }
++            // (kweb) Gone, not only expired: an expired cookie is still written to the jar
++            // on disk, value and all, until something reads that site's cookies again,
++            // and these are cookies the user asked to be rid of (a site's "until Kite
++            // closes", or cleared in Settings).
++            self.cookies_map.remove(site);
+         }
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/fetch/methods.rs b/servo-net/fetch/methods.rs
 --- a/servo-net/fetch/methods.rs
 +++ b/servo-net/fetch/methods.rs
@@ -192,7 +233,73 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              fetch_params.timing_info.inner().mark_timing_check_failed();
          }
          fetch_result.return_internal = false;
-@@ -1692,6 +1797,16 @@
+@@ -1495,7 +1600,9 @@
+         Referrer::Client(ref http_request_referrer) => {
+             // Step 8.11.1: Let referrerValue be httpRequest’s referrer, serialized and isomorphic
+             // encoded.
+-            if let Ok(referer) = http_request_referrer.as_str().parse::<Referer>() {
++            if !net_traits::site_rules::send_referer() {
++                // (kweb) The embedder's choice: no request says where it comes from.
++            } else if let Ok(referer) = http_request_referrer.as_str().parse::<Referer>() {
+                 // Step 8.11.2: Append (`Referer`, referrerValue) to httpRequest’s header list.
+                 http_request.headers.typed_insert(referer);
+             } else {
+@@ -1525,9 +1632,31 @@
+     // Step 8.15: If httpRequest’s header list does not contain `User-Agent`, then user agents
+     // should append (`User-Agent`, default `User-Agent` value) to httpRequest’s header list.
+     if !http_request.headers.contains_key(header::USER_AGENT) {
+-        http_request
+-            .headers
+-            .typed_insert::<UserAgent>(context.user_agent.parse().unwrap());
++        // (kweb) The webview's user agent: a top-level page's request takes the one chosen
++        // for the site it goes to (see net_traits::user_agents) and makes it the webview's,
++        // so the page's other requests, its frames, workers and `navigator` all say the same.
++        let user_agent = match (http_request.target_webview_id, http_request.destination) {
++            (Some(webview), Destination::Document) => {
++                // (And the site whose cookies are first-party in this webview from now on.)
++                net_traits::site_rules::set_top_level_host(
++                    webview,
++                    http_request.current_url().host_str().unwrap_or(""),
++                );
++                let user_agent = net_traits::user_agents::user_agent_for_site(
++                    http_request.current_url().host_str().unwrap_or(""),
++                );
++                net_traits::user_agents::set_webview_user_agent(webview, user_agent.clone());
++                user_agent
++            },
++            (webview @ Some(_), _) => net_traits::user_agents::user_agent_for_webview(webview),
++            (None, _) => context.user_agent.clone(),
++        };
++        match user_agent.parse::<UserAgent>() {
++            Ok(user_agent) => http_request.headers.typed_insert(user_agent),
++            Err(_) => http_request
++                .headers
++                .typed_insert::<UserAgent>(context.user_agent.parse().unwrap()),
++        }
+     }
+ 
+     // Steps 8.16 to 8.18
+@@ -1556,11 +1685,14 @@
+         // Substep 1
+         // TODO http://mxr.mozilla.org/servo/source/components/net/http_loader.rs#504
+         // XXXManishearth http_loader has block_cookies: support content blocking here too
+-        set_request_cookies(
+-            &current_url,
+-            &mut http_request.headers,
+-            &context.state.cookie_jar,
+-        );
++        // (kweb: only if the embedder lets the site have cookies, see net_traits::site_rules.)
++        if net_traits::site_rules::cookies_allowed(http_request.target_webview_id, &current_url) {
++            set_request_cookies(
++                &current_url,
++                &mut http_request.headers,
++                &context.state.cookie_jar,
++            );
++        }
+         // Substep 2
+         if !http_request.headers.contains_key(header::AUTHORIZATION) {
+             // Substep 3
+@@ -1692,6 +1824,16 @@
      let http_request = &mut http_fetch_params.request;
      let mut response = response.unwrap();
  
@@ -209,7 +316,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 11. Set response’s URL list to a clone of httpRequest’s URL list.
      response.url_list = http_request
          .url_list
-@@ -2270,7 +2385,16 @@
+@@ -2170,6 +2312,8 @@
+ 
+     // Step 1: Let request be fetchParams’s request.
+     let request = &mut fetch_params.request;
++    // (kweb) Whose page this is for, for the embedder's cookie rules (below).
++    let cookies_webview = request.target_webview_id;
+ 
+     // TODO Step 2. If request’s client is offline, then return a network error.
+ 
+@@ -2270,7 +2414,16 @@
              // This will only get the headers, the body is read later
              let (response_stream, msg) = match response_future.await {
                  Ok(wrapped_response) => wrapped_response,
@@ -227,7 +343,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              };
              (response_stream, msg)
          },
-@@ -2335,6 +2459,16 @@
+@@ -2335,6 +2488,16 @@
      response.referrer = request.referrer.to_url().cloned();
      response.referrer_policy = request.referrer_policy;
  
@@ -244,7 +360,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let response_body = response.body.clone();
  
      // We're about to spawn a future to be waited on here
-@@ -2424,6 +2558,8 @@
+@@ -2424,6 +2587,8 @@
                  #[cfg(feature = "devtools")]
                  let devtools_response_body =
                      devtools_chan.is_some().then(|| completed_body.clone());
@@ -253,7 +369,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  *body = ResponseBody::Done(completed_body);
                  #[cfg(feature = "devtools")]
                  send_response_values_to_devtools(
-@@ -2435,6 +2571,9 @@
+@@ -2435,6 +2600,9 @@
                      devtools_chan,
                  );
                  timing_ptr2.set_attribute(ResourceAttribute::ResponseEnd);
@@ -263,7 +379,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _ = done_sender2.send(Data::Done);
                  future::ready(Ok(()))
              })
-@@ -2454,6 +2593,9 @@
+@@ -2454,6 +2622,9 @@
                  };
                  *body = ResponseBody::Done(completed_body);
                  timing_ptr3.set_attribute(ResourceAttribute::ResponseEnd);
@@ -273,6 +389,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _ = done_sender3.send(Data::Done);
              }),
      );
+@@ -2475,7 +2646,7 @@
+ 
+     // TODO this step isn't possible yet
+     // Step 15
+-    if credentials_flag {
++    if credentials_flag && net_traits::site_rules::cookies_allowed(cookies_webview, &url) {
+         set_cookies_from_headers(&url, &response.headers, &context.state.cookie_jar);
+     }
+     context
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/image_cache.rs b/servo-net/image_cache.rs
 --- a/servo-net/image_cache.rs
 +++ b/servo-net/image_cache.rs
@@ -969,3 +1094,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  pub mod local_directory_listing;
  pub mod protocols;
  pub mod request_interceptor;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/request_interceptor.rs b/servo-net/request_interceptor.rs
+--- a/servo-net/request_interceptor.rs
++++ b/servo-net/request_interceptor.rs
+@@ -84,5 +84,19 @@
+                 WebResourceResponseMsg::DoNotIntercept => break,
+             }
+         }
++
++        // (kweb) An answer marked `kweb-rewrite` with a `Location`: not a response, but
++        // the request goes on to that address instead, in place (as HSTS has it one step
++        // before): an upgrade to https, an address without tracking parameters. A real
++        // redirect from the embedder would not be followed here (that is http_fetch's).
++        let rewrite = response.as_ref().and_then(|answer| {
++            answer.headers.get("kweb-rewrite")?;
++            let location = answer.headers.get(http::header::LOCATION)?.to_str().ok()?;
++            servo_url::ServoUrl::parse(location).ok()
++        });
++        if let Some(url) = rewrite {
++            *request.current_url_mut() = url;
++            *response = None;
++        }
+     }
+ }

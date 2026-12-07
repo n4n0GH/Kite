@@ -109,6 +109,12 @@
   },
   {
     "type": "file",
+    "url": "https://static.crates.io/crates/servo-net-traits/servo-net-traits-0.8.0.crate",
+    "sha256": "80e6ac24573425319af0ac9dbc3ec7eec925b9da656902a15815506fd5e3e417",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
     "url": "https://github.com/mozilla/pdf.js/releases/download/v6.5.438/pdfjs-6.5.438-dist.zip",
     "sha256": "fcbe9ba21d9911843e3502adc178a7f549a524a4055f887bedc942e5490c6ba1",
     "dest": "kweb-sources"
