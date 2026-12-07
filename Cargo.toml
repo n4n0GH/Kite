@@ -44,6 +44,9 @@ servo-script = { path = "third_party/servo/servo-script" }
 servo-script-bindings = { path = "third_party/servo/servo-script-bindings" }
 servo-webgl = { path = "third_party/servo/servo-webgl" }
 servo-net-traits = { path = "third_party/servo/servo-net-traits" }
+servo = { path = "third_party/servo/servo" }
+servo-constellation = { path = "third_party/servo/servo-constellation" }
+servo-storage = { path = "third_party/servo/servo-storage" }
 stylo = { path = "third_party/servo/stylo" }
 stylo_atoms = { path = "third_party/servo/stylo_atoms" }
 webrender = { path = "third_party/servo/webrender" }

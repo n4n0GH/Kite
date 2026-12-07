@@ -56,6 +56,8 @@ struct Page {
     context: Rc<dyn RenderingContext>,
     shared: Arc<Shared>,
     controls: Controls,
+    /// Browsing privately (`Engine::new_view`; or opened by a page that is).
+    private: bool,
 }
 
 struct Core {
@@ -408,12 +410,17 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         sites.clear_site_data(&names, all);
                     }
                 },
-                Cmd::NewView { id, shared, width, height, scale, url, dark } => {
-                    core.open(&servo, id, shared, width, height, scale, &url, dark)
+                Cmd::NewView { id, shared, width, height, scale, url, dark, private, container } => {
+                    core.open(&servo, id, shared, width, height, scale, &url, dark, private, container)
                 },
                 Cmd::View(id, ViewCmd::Close) => {
-                    if let Some(page) = core.pages.borrow_mut().remove(&id) {
+                    let closed = core.pages.borrow_mut().remove(&id);
+                    if let Some(page) = closed {
                         watch_network(page.webview.id(), None);
+                        // The last private view: what private browsing kept goes with it.
+                        if page.private && !core.pages.borrow().values().any(|other| other.private) {
+                            servo.site_data_manager().clear_private_data();
+                        }
                     }
                 },
                 Cmd::View(id, cmd) => {
@@ -441,6 +448,8 @@ impl Core {
         scale: f32,
         url: &str,
         dark: Option<bool>,
+        private: bool,
+        container: Option<String>,
     ) {
         let Some((context, handoff)) = new_context(width, height, self.config.painting) else {
             shared.push(Event::Crashed("kweb could not make a surface to paint on".into()));
@@ -452,7 +461,9 @@ impl Core {
         let mut builder = WebViewBuilder::new(servo, context.clone())
             .hidpi_scale_factor(Scale::new(scale))
             .delegate(delegate)
-            .clipboard_delegate(Rc::new(ClipboardBridge(self.config.clipboard.clone())));
+            .clipboard_delegate(Rc::new(ClipboardBridge(self.config.clipboard.clone())))
+            .private(private)
+            .container(container);
         // Given to the builder: a load asked for right after the view is made can get lost.
         match Url::parse(url) {
             Ok(url) => builder = builder.url(url),
@@ -464,7 +475,7 @@ impl Core {
         }
         webview.set_focused(true);
         crate::downloads::register_view(webview.id(), &shared);
-        self.pages.borrow_mut().insert(id, Page { webview, context, shared, controls });
+        self.pages.borrow_mut().insert(id, Page { webview, context, shared, controls, private });
     }
 }
 
@@ -839,15 +850,24 @@ impl WebViewDelegate for Delegate {
         *shared.gpu.lock().unwrap() = handoff.clone();
         let controls = Controls::default();
         let delegate = Rc::new(Delegate { core: self.core.clone(), shared: shared.clone(), context: context.clone(), handoff, wanted: Cell::new(true), controls: controls.clone() });
+        // (A container's page opens one of the same container; a private one, a private
+        // one: Servo makes that so from the opener.)
         let webview = request
             .builder(context.clone())
+            .container(net_traits::site_rules::container_of_webview(parent.id()))
             .hidpi_scale_factor(parent.hidpi_scale_factor())
             .delegate(delegate)
             .clipboard_delegate(Rc::new(ClipboardBridge(self.core.config.clipboard.clone())))
             .build();
+        // (Servo makes it private as its opener is; kweb notes it for the scripts, which
+        // ask net_traits, and for clearing when the last private view goes.)
+        let private = net_traits::site_rules::is_private_webview(parent.id());
+        if private {
+            net_traits::site_rules::set_private_webview(webview.id());
+        }
         let id = crate::next_id();
         crate::downloads::register_view(webview.id(), &shared);
-        self.core.pages.borrow_mut().insert(id, Page { webview, context, shared: shared.clone(), controls });
+        self.core.pages.borrow_mut().insert(id, Page { webview, context, shared: shared.clone(), controls, private });
         let user_link = script::take_user_opened_link();
         self.shared.push(Event::Opened {
             view: View { id, shared, tx: self.core.tx.clone() },

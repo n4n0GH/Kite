@@ -37,7 +37,7 @@ struct KiteBuf { unsigned char *ptr; size_t len; size_t cap; };
 void kite_buf_free(KiteBuf b);
 int kweb_available();
 void kweb_shutdown();
-KwebHandle *kweb_view_new(const char *url, quint32 width, quint32 height, float scale, int dark, void (*notify)(void *), void *ctx);
+KwebHandle *kweb_view_new(const char *url, quint32 width, quint32 height, float scale, int dark, int privateBrowsing, const char *container, void (*notify)(void *), void *ctx);
 KwebHandle *kweb_view_adopt(quint64 token, void (*notify)(void *), void *ctx);
 void kweb_view_refuse(quint64 token);
 void kweb_view_free(KwebHandle *view);
@@ -359,7 +359,7 @@ void KwebView::start()
         m_view = kweb_view_adopt(m_adopt.toULongLong(), notifyView, this);
         if (m_view) kweb_view_resize(m_view, quint32(qMax(1.0, width() * s)), quint32(qMax(1.0, height() * s)), float(s));
     } else {
-        m_view = kweb_view_new(m_url.toString(QUrl::FullyEncoded).toUtf8().constData(), quint32(qMax(1.0, width() * s)), quint32(qMax(1.0, height() * s)), float(s), m_dark, notifyView, this);
+        m_view = kweb_view_new(m_url.toString(QUrl::FullyEncoded).toUtf8().constData(), quint32(qMax(1.0, width() * s)), quint32(qMax(1.0, height() * s)), float(s), m_dark, m_private, m_container.toUtf8().constData(), notifyView, this);
     }
     if (!m_view) return;
     tellScreen();

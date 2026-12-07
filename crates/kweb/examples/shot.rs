@@ -56,6 +56,7 @@ fn main() {
                         "end" => kweb::When::End,
                         _ => kweb::When::Idle,
                     },
+                    in_private: true,
                 })
             })
             .collect();
@@ -67,7 +68,10 @@ fn main() {
     // (KWEB_SCALE: the scale of the screen, 1.25 say; width and height are the
     // screen's own pixels.)
     let scale = std::env::var("KWEB_SCALE").ok().and_then(|scale| scale.parse().ok()).unwrap_or(1.0);
-    let view = engine.new_view(width, height, scale, &url, None);
+    // (KWEB_PRIVATE=1: a private view.)
+    // (KWEB_CONTAINER=name: a view of that container.)
+    let container = std::env::var("KWEB_CONTAINER").ok();
+    let view = engine.new_view(width, height, scale, &url, None, std::env::var_os("KWEB_PRIVATE").is_some(), container.as_deref());
     let (tx, rx) = channel();
     view.set_notify(Some(Box::new(move || {
         let _ = tx.send(());

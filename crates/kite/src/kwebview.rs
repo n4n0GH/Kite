@@ -414,8 +414,9 @@ unsafe fn text<'a>(p: *const c_char) -> &'a str {
 /// A new view. `notify(ctx)` is called on the engine's thread whenever there are events;
 /// after `kweb_view_free` it is not called again.
 #[no_mangle]
-pub unsafe extern "C" fn kweb_view_new(url: *const c_char, width: u32, height: u32, scale: f32, dark: c_int, notify: extern "C" fn(*mut c_void), ctx: *mut c_void) -> *mut KwebHandle {
-    let view = engine().new_view(width, height, scale, text(url), Some(dark != 0));
+pub unsafe extern "C" fn kweb_view_new(url: *const c_char, width: u32, height: u32, scale: f32, dark: c_int, private: c_int, container: *const c_char, notify: extern "C" fn(*mut c_void), ctx: *mut c_void) -> *mut KwebHandle {
+    let container = text(container);
+    let view = engine().new_view(width, height, scale, text(url), Some(dark != 0), private != 0, (!container.is_empty()).then_some(container));
     let _ = STARTED.set(());
     watch(&view, notify, ctx);
     Box::into_raw(Box::new(KwebHandle { view, net: Default::default() }))
@@ -778,6 +779,8 @@ pub(crate) fn set_user_scripts(list: &str, site: bool) {
             source: s["sourceCode"].as_str().unwrap_or("").to_owned(),
             world: s["worldId"].as_u64().unwrap_or(0) as u32,
             all_frames: s["runsOnSubFrames"].as_bool().unwrap_or(false),
+            // (Kite's own run in private windows' pages; an extension's only if allowed there.)
+            in_private: s["inPrivate"].as_bool().unwrap_or(true),
             when: match s["injectionPoint"].as_u64() {
                 Some(0) => kweb::When::Start,
                 Some(1) => kweb::When::End,

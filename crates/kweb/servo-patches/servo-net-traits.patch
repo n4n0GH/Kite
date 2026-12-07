@@ -25,7 +25,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/site_rules.rs b/servo-net-traits/site_rules.rs
 --- a/servo-net-traits/site_rules.rs
 +++ b/servo-net-traits/site_rules.rs
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,126 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -116,6 +116,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +
 +pub fn scripts_enabled() -> bool {
 +    !SCRIPTS_OFF.load(Ordering::Relaxed)
++}
++
++static PRIVATE_WEBVIEWS: LazyLock<RwLock<std::collections::HashSet<WebViewId>>> = LazyLock::new(Default::default);
++
++/// A webview the embedder made private (`WebViewBuilder::private`): its pages keep their
++/// cookies, storage and cache in Servo's private, in-memory set, never on disk. Told
++/// before the constellation hears of the webview, which asks `is_private_webview`.
++pub fn set_private_webview(webview: WebViewId) {
++    PRIVATE_WEBVIEWS.write().unwrap().insert(webview);
++}
++
++pub fn is_private_webview(webview: WebViewId) -> bool {
++    PRIVATE_WEBVIEWS.read().unwrap().contains(&webview)
++}
++
++/// A webview is gone.
++pub fn forget_private_webview(webview: WebViewId) {
++    PRIVATE_WEBVIEWS.write().unwrap().remove(&webview);
++}
++
++static CONTAINER_WEBVIEWS: LazyLock<RwLock<HashMap<WebViewId, String>>> = LazyLock::new(Default::default);
++
++/// A webview of a container (`WebViewBuilder::container`): its pages, and those they
++/// open, have the container's own cookies, storage and cache (the constellation's
++/// threads for it). Told before the constellation hears of the webview.
++pub fn set_container_webview(webview: WebViewId, container: &str) {
++    CONTAINER_WEBVIEWS.write().unwrap().insert(webview, container.to_owned());
++}
++
++pub fn container_of_webview(webview: WebViewId) -> Option<String> {
++    CONTAINER_WEBVIEWS.read().unwrap().get(&webview).cloned()
++}
++
++pub fn forget_container_webview(webview: WebViewId) {
++    CONTAINER_WEBVIEWS.write().unwrap().remove(&webview);
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/user_agents.rs b/servo-net-traits/user_agents.rs
 --- a/servo-net-traits/user_agents.rs

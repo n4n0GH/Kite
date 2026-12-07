@@ -46,6 +46,12 @@ class KwebView : public QQuickItem
     // `scrollTo({behavior: "smooth"})`) is ("web.smoothScrolling", as for QtWebEngine's
     // pages).
     Q_PROPERTY(bool smoothScrolling READ smoothScrolling WRITE setSmoothScrolling)
+    // Browsing privately (a private window's): set before the view is made. Its pages
+    // keep cookies, storage and the cache apart, in memory only.
+    Q_PROPERTY(bool privateBrowsing READ privateBrowsing WRITE setPrivateBrowsing)
+    // The container the view's pages belong to (a container tab's id; "" none): its own
+    // cookies, storage and cache. Set before the view is made.
+    Q_PROPERTY(QString container READ container WRITE setContainer)
 
 public:
     explicit KwebView(QQuickItem *parent = nullptr);
@@ -63,6 +69,10 @@ public:
     QUrl icon() const { return m_icon; }
     bool dark() const { return m_dark; }
     bool smoothScrolling() const { return m_smoothScrolling; }
+    bool privateBrowsing() const { return m_private; }
+    void setPrivateBrowsing(bool on) { m_private = on; }
+    QString container() const { return m_container; }
+    void setContainer(const QString &id) { m_container = id; }
     void setSmoothScrolling(bool smooth);
     void setDark(bool dark);
     QString adopt() const { return m_adopt; }
@@ -224,6 +234,8 @@ private:
     // What of the wheel's notches the page has not been moved by yet (in its own
     // pixels), where the pointer was, and what hands it over bit by bit.
     bool m_smoothScrolling = true;
+    bool m_private = false;
+    QString m_container;
     bool m_watchNetwork = false;
     QPointF m_wheelLeft;
     QPointF m_wheelAt;

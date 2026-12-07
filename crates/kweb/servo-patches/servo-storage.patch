@@ -1,0 +1,25 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/lib.rs b/servo-storage/lib.rs
+--- a/servo-storage/lib.rs
++++ b/servo-storage/lib.rs
+@@ -12,5 +12,5 @@
+ pub use cache_storage::CacheStorageThreadFactory;
+ pub use client_storage::ClientStorageThreadFactory;
+ pub(crate) use indexeddb::IndexedDBThreadFactory;
+-pub use storage_thread::new_storage_threads;
++pub use storage_thread::{new_storage_thread_group, new_storage_threads};
+ pub(crate) use webstorage::WebStorageThreadFactory;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/storage_thread.rs b/servo-storage/storage_thread.rs
+--- a/servo-storage/storage_thread.rs
++++ b/servo-storage/storage_thread.rs
+@@ -17,7 +17,10 @@
+     WebStorageThreadFactory,
+ };
+ 
+-fn new_storage_thread_group(
++/// (kweb) One set of storage threads (client storage, IndexedDB, web storage, the cache
++/// API), keeping what they hold in `config_dir`, or in memory only without one: for a
++/// private set that must not write where the public one does, or a set of its own.
++pub fn new_storage_thread_group(
+     mem_profiler_chan: MemProfilerChan,
+     config_dir: Option<PathBuf>,
+     temporary_storage: bool,

@@ -115,6 +115,24 @@
   },
   {
     "type": "file",
+    "url": "https://static.crates.io/crates/servo/servo-0.8.0.crate",
+    "sha256": "58a502704ce2fee976f20ee6192c575a3a77dfe844431f83cd4946da6e524985",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-constellation/servo-constellation-0.8.0.crate",
+    "sha256": "327d28714f0dcbb946844c83995ca01926d103c2bcbf6c6797f3f09c7893b4ea",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-storage/servo-storage-0.8.0.crate",
+    "sha256": "346be02eac3b3be12d17a806b56076f2cb706adbe2aa1b3331964a77ec3a5856",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
     "url": "https://github.com/mozilla/pdf.js/releases/download/v6.5.438/pdfjs-6.5.438-dist.zip",
     "sha256": "fcbe9ba21d9911843e3502adc178a7f549a524a4055f887bedc942e5490c6ba1",
     "dest": "kweb-sources"

@@ -292,12 +292,13 @@ Item {
     // Kite's own web engine (crates/kweb, on Servo), beside QtWebEngine. A tab is shown
     // by one of them at a time: by kweb if the tab is to be ("engine.kweb", or switched
     // by hand) and the address is a web page's. Kite's own pages, extensions' pages and
-    // files stay with QtWebEngine, as do private windows and container tabs (kweb keeps
-    // one set of cookies) and a child's profile (Browser.kwebAvailable).
+    // files stay with QtWebEngine, as does a child's profile (Browser.kwebAvailable).
+    // Private windows' and container tabs' pages have their own cookies, storage and
+    // cache in kweb too (KwebPage.qml).
     //
     // While kweb shows the tab, QtWebEngine's view is there but empty and hidden. Each
     // engine has its own history: Back doesn't cross from one into the other.
-    readonly property bool kwebAllowed: Browser.kwebAvailable() && !window.privateMode && container === ""
+    readonly property bool kwebAllowed: Browser.kwebAvailable()
     property bool wantsKweb: kwebAllowed && !!app.setting("engine.kweb")
     readonly property bool shownByKweb: kwebLoader.item !== null
     function showWithKweb(u, adopt) {
@@ -313,7 +314,7 @@ Item {
     // The other engine for this tab, from now on, with the page it shows.
     function switchEngine() {
         if (!kwebAllowed) {
-            window.toast(!Browser.kwebAvailable() ? "kweb isn't available in this profile." : "Private windows and container tabs are shown by QtWebEngine.", "dialog-information")
+            window.toast("kweb isn't available in this profile.", "dialog-information")
             return
         }
         const u = url

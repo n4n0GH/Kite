@@ -23,6 +23,11 @@ KwebView {
 
     // A notch of the wheel moves the page in a glide, as in QtWebEngine's pages.
     smoothScrolling: !!wt.app.liveSettings["web.smoothScrolling"]
+    // A private window's page browses privately: its cookies, storage and cache apart and
+    // in memory only, gone when the last private one closes (kweb, Servo's private set).
+    privateBrowsing: !!wt.window.privateMode
+    // A container tab's page: the container's own cookies, storage and cache.
+    container: wt.container || ""
 
     // Where the pointer is over the page (WebTab.pointer), for the link preview to keep
     // out of its way. Passive: the page still gets every hover event.
@@ -273,12 +278,12 @@ KwebView {
     // the site's next page on. Asked again when the page has loaded: right after Kite
     // starts the blocker's lists may not have been read yet.
     function applyBlocker(u) {
-        for (const s of wt.app.prepareAdblock(wt.app.profileFor(false, ""), u, false))
+        for (const s of wt.app.prepareAdblock(wt.app.profileFor(wt.window.privateMode, wt.container), u, wt.window.privateMode))
             if (s.worldId !== 0) page.runInFrames(s.sourceCode, s.worldId)
     }
     onTitleChanged: {
         wt.sendUpdate({title: title})
-        if (!loading) Browser.updateTitle(url.toString(), title, false)
+        if (!loading) Browser.updateTitle(url.toString(), title, wt.window.privateMode)
     }
     onIconChanged: wt.window.setTabProperty(wt.tabId, "icon", icon.toString())
     onLoadStarted: u => {
@@ -296,7 +301,7 @@ KwebView {
         wt.navEvent("onDOMContentLoaded", {url: u.toString()})
         wt.navEvent("onCompleted", {url: u.toString()})
         applyBlocker(u.toString())
-        Browser.recordVisit(u.toString(), title, false)
+        Browser.recordVisit(u.toString(), title, wt.window.privateMode)
         wt.sendUpdate({status: "complete"})
         wt.focusPageAfterLoad()
         wt.window.pageLoaded(wt)
@@ -312,10 +317,10 @@ KwebView {
     onNewViewRequested: (token, userLink, inFront, newWindow) => {
         if (newWindow && !wt.app.setting("tabs.openPopupsInTabs")) {
             const w = wt.app.newWindow({empty: true, privateMode: wt.window.privateMode})
-            w.openTab("", {kwebAdopt: token, background: false, fromLink: true})
+            w.openTab("", {kwebAdopt: token, container: wt.container, background: false, fromLink: true})
             return
         }
-        wt.window.openTab("", {kwebAdopt: token, background: !wt.shownInPane || (userLink && !inFront && !newWindow && !wt.app.setting("tabs.switchToNewTabFromLink")), index: wt.window.linkTabIndex(wt), openerTabId: wt.tabId, fromLink: true})
+        wt.window.openTab("", {kwebAdopt: token, container: wt.container, background: !wt.shownInPane || (userLink && !inFront && !newWindow && !wt.app.setting("tabs.switchToNewTabFromLink")), index: wt.window.linkTabIndex(wt), openerTabId: wt.tabId, fromLink: true})
     }
     onWindowCloseRequested: wt.close()
     // A page load Kite sends to a page of its own (a warning about a dangerous site): the
@@ -335,7 +340,11 @@ KwebView {
     onDownloadRequested: info => {
         const d = Qt.createComponent("KwebDownload.qml").createObject(wt.app, {page: page, kwebId: info.id,
             url: info.url, mimeType: info.mime, suggestedFileName: info.name, totalBytes: info.total})
-        if (d) wt.app.onDownloadRequested(d)
+        if (d) {
+            // (A private window's: kept out of what outlives it, as QtWebEngine's are.)
+            if (wt.window.privateMode) wt.app._privateDownloads.push(d)
+            wt.app.onDownloadRequested(d)
+        }
         else page.cancelDownload(info.id)
     }
     onFullScreenRequested: on => {

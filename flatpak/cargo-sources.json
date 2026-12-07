@@ -8530,19 +8530,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/servo/servo-0.8.0.crate",
-    "sha256": "58a502704ce2fee976f20ee6192c575a3a77dfe844431f83cd4946da6e524985",
-    "dest": "cargo/vendor/servo-0.8.0"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"58a502704ce2fee976f20ee6192c575a3a77dfe844431f83cd4946da6e524985\", \"files\": {}}",
-    "dest": "cargo/vendor/servo-0.8.0",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/servo-allocator/servo-allocator-0.8.0.crate",
     "sha256": "f048cc67956d7ec4f65a2b510b5a60443d3f4eb582218a55b3a736822cc2a5a2",
     "dest": "cargo/vendor/servo-allocator-0.8.0"
@@ -8629,19 +8616,6 @@
     "type": "inline",
     "contents": "{\"package\": \"8aba6f6fa0f5c0370b852a3a9a9b4efb75161a432ef06b727540a1362bf15a94\", \"files\": {}}",
     "dest": "cargo/vendor/servo-config-macro-0.8.0",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/servo-constellation/servo-constellation-0.8.0.crate",
-    "sha256": "327d28714f0dcbb946844c83995ca01926d103c2bcbf6c6797f3f09c7893b4ea",
-    "dest": "cargo/vendor/servo-constellation-0.8.0"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"327d28714f0dcbb946844c83995ca01926d103c2bcbf6c6797f3f09c7893b4ea\", \"files\": {}}",
-    "dest": "cargo/vendor/servo-constellation-0.8.0",
     "dest-filename": ".cargo-checksum.json"
   },
   {
@@ -8980,19 +8954,6 @@
     "type": "inline",
     "contents": "{\"package\": \"c57ab02cc56817713f0a8a18a125c90604f66d20479a2cd6e572874b2b5c4d7b\", \"files\": {}}",
     "dest": "cargo/vendor/servo-script-webcrypto-0.8.0",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/servo-storage/servo-storage-0.8.0.crate",
-    "sha256": "346be02eac3b3be12d17a806b56076f2cb706adbe2aa1b3331964a77ec3a5856",
-    "dest": "cargo/vendor/servo-storage-0.8.0"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"346be02eac3b3be12d17a806b56076f2cb706adbe2aa1b3331964a77ec3a5856\", \"files\": {}}",
-    "dest": "cargo/vendor/servo-storage-0.8.0",
     "dest-filename": ".cargo-checksum.json"
   },
   {

@@ -39236,7 +39236,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worlds.rs b/servo-script/dom/worlds.rs
 --- a/servo-script/dom/worlds.rs
 +++ b/servo-script/dom/worlds.rs
-@@ -0,0 +1,381 @@
+@@ -0,0 +1,389 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -39298,6 +39298,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    pub when: u8,
 +    /// Whether it applies to a document with this address.
 +    pub applies: Arc<dyn Fn(&str) -> bool + Send + Sync>,
++    /// (kweb) Also in the pages of private webviews (net_traits::site_rules): the
++    /// embedder's own scripts are, an extension's only where it may run in private.
++    pub in_private: bool,
 +}
 +
 +static SCRIPTS: RwLock<Option<Arc<Vec<WorldScript>>>> = RwLock::new(None);
@@ -39532,8 +39535,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +    let window = document.window();
 +    let top = window.is_top_level();
++    let private = net_traits::site_rules::is_private_webview(window.webview_id());
 +    for script in scripts.iter() {
-+        if script.when == when && (top || script.all_frames) && (script.applies)(url.as_str()) {
++        if script.when == when &&
++            (top || script.all_frames) &&
++            (script.in_private || !private) &&
++            (script.applies)(url.as_str())
++        {
 +            let _ = run_in_world(cx, window, script.world, &script.source, &script.name, None);
 +        }
 +    }

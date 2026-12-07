@@ -827,6 +827,20 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   buffers, clip control, depth clamp, context loss and the rest; see the patch README).
   Not done: `OVR_multiview2`, which this card's driver lacks and Firefox does not offer
   here either.
+- Private windows in kweb (2026-12-07): their pages use Servo's private set of cookies,
+  storage and cache (in memory only, never in the profile), as do the pages they open; it
+  is forgotten when the last private kweb page closes. History, titles and downloads are
+  kept out as in QtWebEngine's private windows, and extensions' scripts run there only if
+  allowed in private windows. Servo had no way to make a webview private
+  (`WebViewBuilder::private`, patched). Checked with `target/kite-test/kwebset/private.py`
+  (cookies kept apart, a second private window starting empty, no history, nothing on
+  disk). Servo's private set of storage threads had been given the public set's folder,
+  so private local storage was written to disk; now it is kept in memory.
+- Container tabs in kweb (2026-12-07): each container has its own cookies, storage and
+  cache in kweb too, kept in the profile's `kweb/containers/<id>` (Servo got a set of
+  network and storage threads per container, made when first used); pages a container's
+  page opens stay in it. Checked with `target/kite-test/kwebset/containers.py` (three
+  tabs, each seeing only its own cookies, and its own after a restart).
 - Kite's settings in kweb's pages (2026-12-07): an audit found many that kweb ignored.
   Now they apply as for QtWebEngine's pages:
   - the proxy (HTTP, and SOCKS5, which Servo lacked);

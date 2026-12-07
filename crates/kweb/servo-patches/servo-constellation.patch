@@ -1,0 +1,187 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/constellation.rs b/servo-constellation/constellation.rs
+--- a/servo-constellation/constellation.rs
++++ b/servo-constellation/constellation.rs
+@@ -391,6 +391,12 @@
+     /// browsing.
+     pub(crate) private_storage_threads: StorageThreads,
+ 
++    /// (kweb) The network and storage threads of each container (a webview's, as the
++    /// embedder named it: net_traits::site_rules), made when first used, each with its
++    /// own cookies, storage and cache, as the public set has them.
++    pub(crate) container_threads_factory: Option<ContainerThreadsFactory>,
++    pub(crate) container_threads: FxHashMap<String, (ResourceThreads, StorageThreads)>,
++
+     /// A channel for the constellation to send messages to the font
+     /// cache thread.
+     pub(crate) system_font_service: Arc<SystemFontServiceProxy>,
+@@ -536,6 +542,9 @@
+ }
+ 
+ /// State needed to construct a constellation.
++/// (kweb) Makes the network and storage threads of a container, by its name.
++pub type ContainerThreadsFactory = Box<dyn Fn(&str) -> (ResourceThreads, StorageThreads) + Send>;
++
+ pub struct InitialConstellationState {
+     /// A channel through which messages can be sent to the embedder. This is not used by the `Constellation`
+     /// itself but only needed to create an `EventLoop`.
+@@ -571,6 +580,10 @@
+     /// A channel to the storage thread.
+     pub private_storage_threads: StorageThreads,
+ 
++    /// (kweb) What makes a container's own network and storage threads (see
++    /// `container_threads`), if the embedder has containers.
++    pub container_threads: Option<ContainerThreadsFactory>,
++
+     /// A channel to the time profiler thread.
+     pub time_profiler_chan: time::ProfilerChan,
+ 
+@@ -715,6 +728,8 @@
+                     private_resource_threads: state.private_resource_threads,
+                     public_storage_threads: state.public_storage_threads,
+                     private_storage_threads: state.private_storage_threads,
++                    container_threads_factory: state.container_threads,
++                    container_threads: Default::default(),
+                     system_font_service: state.system_font_service,
+                     sw_managers: Default::default(),
+                     message_ports: Default::default(),
+@@ -967,7 +982,7 @@
+             return Ok(event_loop);
+         }
+ 
+-        let event_loop = EventLoop::spawn(self, is_private)?;
++        let event_loop = EventLoop::spawn(self, is_private, webview_id)?;
+         if let Some(registered_domain_name) = registered_domain_name {
+             self.set_event_loop(&event_loop, registered_domain_name, &webview_id);
+         }
+@@ -2875,6 +2890,37 @@
+             warn!("Exit private web storage thread failed ({})", e);
+         }
+ 
++        // (kweb) Each container's threads, waited for one by one: they write their cookies
++        // and storage as they go.
++        for (name, (resource_threads, storage_threads)) in self.container_threads.drain() {
++            debug!("Exiting the threads of container {name}.");
++            if let Some((sender, receiver)) = generic_channel::oneshot() &&
++                resource_threads.send(net_traits::CoreResourceMsg::Exit(sender)).is_ok()
++            {
++                let _ = receiver.recv();
++            }
++            if let Some((sender, receiver)) = generic_channel::channel() &&
++                generic_channel::GenericSend::send(&storage_threads, ClientStorageThreadMessage::Exit(sender)).is_ok()
++            {
++                let _ = receiver.recv();
++            }
++            if let Some((sender, receiver)) = generic_channel::channel() &&
++                generic_channel::GenericSend::send(&storage_threads, CacheStorageThreadMessage::Exit(sender)).is_ok()
++            {
++                let _ = receiver.recv();
++            }
++            if let Some((sender, receiver)) = generic_channel::channel() &&
++                storage_threads.send(IndexedDBThreadMsg::Sync(SyncOperation::Exit(sender))).is_ok()
++            {
++                let _ = receiver.recv();
++            }
++            if let Some((sender, receiver)) = generic_channel::channel() &&
++                generic_channel::GenericSend::send(&storage_threads, WebStorageThreadMsg::Exit(sender)).is_ok()
++            {
++                let _ = receiver.recv();
++            }
++        }
++
+         #[cfg(feature = "bluetooth")]
+         {
+             debug!("Exiting bluetooth thread.");
+@@ -3085,6 +3131,8 @@
+         };
+         let viewport_details = browsing_context.viewport_details;
+         let pipeline_id = browsing_context.pipeline_id;
++        // (kweb) The crash page of a private webview stays private.
++        let was_private = browsing_context.is_private;
+ 
+         let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
+             return warn!("failed pipeline is missing");
+@@ -3121,7 +3169,7 @@
+             ..old_load_data.clone()
+         };
+ 
+-        let is_private = false;
++        let is_private = was_private;
+         self.new_pipeline(
+             new_pipeline_id,
+             browsing_context_id,
+@@ -3366,7 +3414,8 @@
+         let pipeline_id = PipelineId::new();
+         let browsing_context_id = BrowsingContextId::from(webview_id);
+         let load_data = LoadData::new_for_new_unrelated_webview(url);
+-        let is_private = false;
++        // (kweb) As the embedder made it (WebViewBuilder::private); Servo had them all public.
++        let is_private = net_traits::site_rules::is_private_webview(webview_id);
+ 
+         // Register this new top-level browsing context id as a webview and set
+         // its focused browsing context to be itself.
+@@ -3411,6 +3460,8 @@
+     #[servo_tracing::instrument(skip_all)]
+     /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
+     fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
++        net_traits::site_rules::forget_private_webview(webview_id);
++        net_traits::site_rules::forget_container_webview(webview_id);
+         debug!("{webview_id}: Closing");
+ 
+         // Step 1. Let browsingContext be traversable's active browsing context.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/event_loop.rs b/servo-constellation/event_loop.rs
+--- a/servo-constellation/event_loop.rs
++++ b/servo-constellation/event_loop.rs
+@@ -18,7 +18,7 @@
+ use script_traits::{InitialScriptState, ScriptThreadMessage};
+ use serde::{Deserialize, Serialize};
+ use servo_base::generic_channel::{GenericReceiver, GenericSender, SendError};
+-use servo_base::id::ScriptEventLoopId;
++use servo_base::id::{ScriptEventLoopId, WebViewId};
+ #[cfg(feature = "multiprocess")]
+ use servo_config::opts::{self, Opts};
+ #[cfg(feature = "multiprocess")]
+@@ -66,6 +66,7 @@
+     pub(crate) fn spawn<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory>(
+         constellation: &mut Constellation<STF, SWF>,
+         is_private: bool,
++        webview_id: WebViewId,
+     ) -> Result<Rc<Self>, SendError> {
+         let (script_chan, script_port) =
+             servo_base::generic_channel::channel().expect("Pipeline script chan");
+@@ -84,6 +85,24 @@
+         } else {
+             constellation.public_storage_threads.clone()
+         };
++        // (kweb) A container's webview: the container's own threads (made when first used).
++        let container = (!is_private)
++            .then(|| net_traits::site_rules::container_of_webview(webview_id))
++            .flatten();
++        let (resource_threads, storage_threads) = match container {
++            Some(name) => match constellation.container_threads.get(&name) {
++                Some(threads) => threads.clone(),
++                None => match constellation.container_threads_factory.as_ref() {
++                    Some(make) => {
++                        let threads = make(&name);
++                        constellation.container_threads.insert(name, threads.clone());
++                        threads
++                    },
++                    None => (resource_threads, storage_threads),
++                },
++            },
++            None => (resource_threads, storage_threads),
++        };
+ 
+         let event_loop_id = ScriptEventLoopId::new();
+         let initial_script_state = InitialScriptState {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/lib.rs b/servo-constellation/lib.rs
+--- a/servo-constellation/lib.rs
++++ b/servo-constellation/lib.rs
+@@ -25,7 +25,7 @@
+ mod serviceworker;
+ mod session_history;
+ 
+-pub use crate::constellation::{Constellation, InitialConstellationState};
++pub use crate::constellation::{Constellation, ContainerThreadsFactory, InitialConstellationState};
+ pub use crate::embedder::ConstellationToEmbedderMsg;
+ pub use crate::event_loop::EventLoop;
+ #[cfg(feature = "multiprocess")]

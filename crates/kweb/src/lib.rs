@@ -12,7 +12,7 @@
 //!
 //! ```no_run
 //! let engine = kweb::Engine::start(kweb::Config::default());
-//! let view = engine.new_view(1024, 768, 1.0, "https://example.org/", None);
+//! let view = engine.new_view(1024, 768, 1.0, "https://example.org/", None, false, None);
 //! view.set_notify(Some(Box::new(|| { /* wake the user interface */ })));
 //! // on the user interface's thread, when woken:
 //! for event in view.take_events() {
@@ -362,7 +362,7 @@ impl Shared {
 pub(crate) enum Cmd {
     /// Servo has work to do.
     Wake,
-    NewView { id: u64, shared: Arc<Shared>, width: u32, height: u32, scale: f32, url: String, dark: Option<bool> },
+    NewView { id: u64, shared: Arc<Shared>, width: u32, height: u32, scale: f32, url: String, dark: Option<bool>, private: bool, container: Option<String> },
     View(u64, ViewCmd),
     ClearData,
     Clear { cookies_and_storage: bool, cache: bool },
@@ -474,6 +474,8 @@ pub struct UserScript {
     /// Also in the frames of a page.
     pub all_frames: bool,
     pub when: When,
+    /// Also in private views' pages (`Engine::new_view`'s `private`).
+    pub in_private: bool,
 }
 
 /// When in a document's life a [`UserScript`] runs.
@@ -542,6 +544,7 @@ pub fn set_user_scripts(scripts: Vec<UserScript>) {
                     When::Idle => 2,
                 },
                 applies: Arc::new(move |address| applies.to(address)),
+                in_private: s.in_private,
             }
         })
         .collect();
@@ -562,7 +565,12 @@ impl Engine {
 
     /// Opens a view of `width` × `height` device pixels showing `url`. `scale` is how many
     /// device pixels make one of the page's; `dark` what `prefers-color-scheme` says.
-    pub fn new_view(&self, width: u32, height: u32, scale: f32, url: &str, dark: Option<bool>) -> View {
+    /// `private`: its pages, and those it opens, keep cookies, storage and the cache apart
+    /// and in memory only (Servo's private set), all of which goes when the last private
+    /// view closes; only scripts `in_private` run in them. `container`: its pages, and those
+    /// it opens, have that container's own cookies, storage and cache, kept in the
+    /// profile's `containers/<name>` folder (not with `private`).
+    pub fn new_view(&self, width: u32, height: u32, scale: f32, url: &str, dark: Option<bool>, private: bool, container: Option<&str>) -> View {
         let id = next_id();
         let shared = Shared::new();
         let _ = self.tx.send(Cmd::NewView {
@@ -573,6 +581,8 @@ impl Engine {
             scale,
             url: url.to_owned(),
             dark,
+            private,
+            container: container.filter(|_| !private).map(str::to_owned),
         });
         View { id, shared, tx: self.tx.clone() }
     }

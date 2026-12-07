@@ -835,8 +835,13 @@ QtObject {
     function installKwebScripts(sites, fromPlugins) {
         if (!Browser.kwebAvailable()) return
         const wanted = []
-        if (setting("engine.kwebExtensions"))
-            for (const s of JSON.parse(Extensions.userScripts(false))) if (s.name !== "kite:bridge") wanted.push(s)
+        if (setting("engine.kwebExtensions")) {
+            // (In private windows' pages only those of extensions allowed there, as for
+            // QtWebEngine's private profile.)
+            const inPrivate = new Set(JSON.parse(Extensions.userScripts(true)).map(s => s.name))
+            for (const s of JSON.parse(Extensions.userScripts(false)))
+                if (s.name !== "kite:bridge") wanted.push(Object.assign({}, s, {inPrivate: inPrivate.has(s.name)}))
+        }
         // (Not "kite:textUnblock": it finds the text under the pointer with
         // document.caretRangeFromPoint, which kweb's pages don't have.)
         // Do Not Track and Global Privacy Control are kweb's own (navigator and headers),

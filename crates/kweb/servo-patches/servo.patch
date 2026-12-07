@@ -1,0 +1,187 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/servo.rs b/servo/servo.rs
+--- a/servo/servo.rs
++++ b/servo/servo.rs
+@@ -92,7 +92,7 @@
+ use servo_media::ServoMedia;
+ use servo_media::player::context::GlContext;
+ use servo_wakelock::DefaultWakeLockDelegate;
+-use storage::new_storage_threads;
++use storage::new_storage_thread_group;
+ use storage_traits::StorageThreads;
+ #[cfg(feature = "multiprocess")]
+ use style::global_style_data::StyleThreadPool;
+@@ -1069,6 +1069,39 @@
+         });
+ 
+         let protocols = Arc::new(protocols);
++        // (kweb) A container's own network and storage threads, made when a container's
++        // webview first needs them (the constellation's `container_threads`), keeping what
++        // they hold in a folder of their own beside the public set's.
++        let container_threads: servo_constellation::ContainerThreadsFactory = {
++            let devtools_sender = devtools_sender.clone();
++            let time_profiler_chan = time_profiler_chan.clone();
++            let mem_profiler_chan = mem_profiler_chan.clone();
++            let embedder_proxy = net_embedder_proxy.clone();
++            let config_dir = opts.config_dir.clone();
++            let ignore_certificate_errors = opts.ignore_certificate_errors;
++            let protocols = protocols.clone();
++            Box::new(move |name: &str| {
++                let dir = config_dir.as_ref().map(|dir| {
++                    let name: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
++                    dir.join("containers").join(name)
++                });
++                if let Some(dir) = &dir {
++                    let _ = std::fs::create_dir_all(dir);
++                }
++                let (core, _) = net::resource_thread::new_core_resource_thread(
++                    devtools_sender.clone(),
++                    time_profiler_chan.clone(),
++                    mem_profiler_chan.clone(),
++                    embedder_proxy.clone(),
++                    dir.clone(),
++                    net::connector::CACertificates::default(),
++                    ignore_certificate_errors,
++                    protocols.clone(),
++                );
++                let storage = new_storage_thread_group(mem_profiler_chan.clone(), dir, false, "container");
++                (net_traits::ResourceThreads::new(core), storage)
++            })
++        };
+         let (public_resource_threads, private_resource_threads, async_runtime) =
+             new_resource_threads(
+                 devtools_sender.clone(),
+@@ -1081,11 +1114,17 @@
+                 protocols.clone(),
+             );
+ 
+-        let (private_storage_threads, public_storage_threads) = new_storage_threads(
++        // (kweb) The private set in memory only: Servo gave it the public set's folder, so
++        // a private page's local storage was written to the same localstorage.json (and
++        // the two sets overwrote each other's).
++        let public_storage_threads = new_storage_thread_group(
+             mem_profiler_chan.clone(),
+             opts.config_dir.clone(),
+             opts.temporary_storage,
++            "public",
+         );
++        let private_storage_threads =
++            new_storage_thread_group(mem_profiler_chan.clone(), None, true, "private");
+ 
+         create_constellation(
+             embedder_to_constellation_receiver,
+@@ -1103,6 +1142,7 @@
+             async_runtime,
+             public_storage_threads.clone(),
+             private_storage_threads.clone(),
++            container_threads,
+         );
+ 
+         net::connector::prewarm_tls();
+@@ -1328,6 +1368,7 @@
+     async_runtime: Box<dyn net_traits::AsyncRuntime>,
+     public_storage_threads: StorageThreads,
+     private_storage_threads: StorageThreads,
++    container_threads: servo_constellation::ContainerThreadsFactory,
+ ) {
+     // Global configuration options, parsed from the command line.
+     let opts = opts::get();
+@@ -1359,6 +1400,7 @@
+         private_resource_threads,
+         public_storage_threads,
+         private_storage_threads,
++        container_threads: Some(container_threads),
+         time_profiler_chan,
+         mem_profiler_chan,
+         #[cfg(feature = "webxr")]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/site_data_manager.rs b/servo/site_data_manager.rs
+--- a/servo/site_data_manager.rs
++++ b/servo/site_data_manager.rs
+@@ -228,6 +228,27 @@
+         }
+     }
+ 
++    /// (kweb) Forgets all that private browsing kept: its cookies, web storage and cache
++    /// (as the last private webview closes). The public set is not touched.
++    pub fn clear_private_data(&self) {
++        self.private_resource_threads.clear_cookies();
++        self.private_resource_threads.clear_cache();
++        for kind in [WebStorageType::Local, WebStorageType::Session] {
++            let sites: Vec<String> = self
++                .private_storage_threads
++                .webstorage_origins(kind)
++                .iter()
++                .filter_map(|origin| ServoUrl::parse(&origin.name).ok())
++                .filter_map(|url| registered_domain_name(&url))
++                .map(|domain| domain.to_string())
++                .collect();
++            let sites: Vec<&str> = sites.iter().map(String::as_str).collect();
++            if !sites.is_empty() {
++                self.private_storage_threads.clear_webstorage_for_sites(kind, &sites);
++            }
++        }
++    }
++
+     /// Clears all cookies from both the public and private cookie jars.
+     ///
+     /// An optional callback is provided for async operation.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/webview.rs b/servo/webview.rs
+--- a/servo/webview.rs
++++ b/servo/webview.rs
+@@ -216,6 +216,14 @@
+             user_content_manager_id,
+         };
+ 
++        // (kweb) Private before the constellation hears of it (net_traits::site_rules).
++        if builder.private {
++            net_traits::site_rules::set_private_webview(new_webview_details.webview_id);
++        }
++        if let Some(container) = &builder.container {
++            net_traits::site_rules::set_container_webview(new_webview_details.webview_id, container);
++        }
++
+         // There are two possibilities here. Either the WebView is a new toplevel
+         // WebView in which case `Self::create_new_webview_responder` is `None` or this
+         // is the response to a `WebViewDelegate::request_create_new` method in which
+@@ -1112,6 +1120,10 @@
+     #[cfg(feature = "gamepad")]
+     gamepad_delegate: Option<Rc<dyn GamepadDelegate>>,
+     geolocation_delegate: Option<Rc<dyn GeolocationDelegate>>,
++    /// (kweb) Whether the webview's pages browse privately (see `private`).
++    private: bool,
++    /// (kweb) The container whose cookies, storage and cache it has (see `container`).
++    container: Option<String>,
+ }
+ 
+ impl WebViewBuilder {
+@@ -1132,6 +1144,8 @@
+             #[cfg(feature = "gamepad")]
+             gamepad_delegate: None,
+             geolocation_delegate: None,
++            private: false,
++            container: None,
+         }
+     }
+ 
+@@ -1200,6 +1214,22 @@
+         self
+     }
+ 
++    /// (kweb) Make the [`WebView`] being created a private one: its pages keep cookies,
++    /// storage and the cache in Servo's private set (in memory only, apart from the
++    /// public one), as do the webviews they open. Servo had no way to ask for that.
++    pub fn private(mut self, private: bool) -> Self {
++        self.private = private;
++        self
++    }
++
++    /// (kweb) Make the [`WebView`] being created one of a container: its pages, and those
++    /// they open, have that container's own cookies, storage and cache (kept where the
++    /// embedder's factory for them says, `InitialConstellationState::container_threads`).
++    pub fn container(mut self, container: Option<String>) -> Self {
++        self.container = container;
++        self
++    }
++
+     /// Create the [`WebView`] using the configuration specified in this [`WebViewBuilder`].
+     pub fn build(self) -> WebView {
+         WebView::new(self)
