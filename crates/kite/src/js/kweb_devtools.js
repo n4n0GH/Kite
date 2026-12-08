@@ -920,12 +920,20 @@
     for (let i = 0; i < labels.length - 1; i++) domains.push('.' + labels.slice(i).join('.'));
     for (const p of paths) for (const d of domains) doc.cookie = name + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=' + p + (d ? '; domain=' + d : '');
   }
-  function storageSet(area, key, value, was) {
+  // A cookie is kept until `expires` (a date the page's Date reads), or for the session
+  // without one.
+  function storageSet(area, key, value, was, expires) {
     return done(() => {
       const renamed = typeof was === 'string' && was !== key;
       if (area === 'cookies') {
+        let until = '';
+        if (expires) {
+          const when = new Date(expires);
+          if (isNaN(when.getTime())) throw new Error('Not a date: ' + expires);
+          until = '; expires=' + when.toUTCString();
+        }
         if (renamed) dropCookie(was);
-        doc.cookie = key + '=' + value + '; path=/';
+        doc.cookie = key + '=' + value + '; path=/' + until;
       } else {
         if (renamed) areaOf(area).removeItem(was);
         areaOf(area).setItem(key, value);
@@ -1053,7 +1061,7 @@
     pick: on => text(pick(on)),
     observe: on => text(observe(on)),
     storage: () => text(storage()),
-    storageSet: (area, key, value, was) => text(storageSet(area, key, value, was)),
+    storageSet: (area, key, value, was, expires) => text(storageSet(area, key, value, was, expires)),
     storageRemove: (area, key) => text(storageRemove(area, key)),
     storageClear: area => text(storageClear(area)),
     perf: () => text(perf()),

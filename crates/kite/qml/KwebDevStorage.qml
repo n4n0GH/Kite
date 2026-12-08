@@ -6,36 +6,49 @@ import org.kde.kite
 
 // The storage of kweb's developer tools (KwebDevTools.qml): what the page's site keeps
 // in localStorage and sessionStorage, and its cookies, to look at, change and remove.
+// A sidebar lists them by kind (Local Storage, Session Storage, Cookies) and name; the
+// one chosen is shown in the middle, its value formatted where it is JSON, and saved
+// with a button (a cookie until a date, or for the session).
 //
 // All of it is read and written through the page, as its own scripts would: so of the
 // cookies only those scripts may see are here (not HttpOnly ones), by name and value
-// alone, and a cookie that is set from here is the session's, for the whole site.
+// alone (the page isn't told when one runs out), and a cookie set from here is for the
+// whole site.
 FocusScope {
     id: st
 
     // The tools (KwebDevTools).
     required property var dev
     property bool shown: false
-    function takeFocus() { view.forceActiveFocus() }
+    function takeFocus() { side.forceActiveFocus() }
 
-    // "local", "session" or "cookies".
-    property string area: "local"
     // As the script's storage() gives it: {origin, local, session, cookies: [[name, value], …], errors}.
     property var held: ({origin: "", local: [], session: [], cookies: [], errors: {}})
     property string heldText: ""
     property string filter: ""
-    readonly property var entries: {
-        const list = held[area] || []
-        const f = filter.toLowerCase()
-        return f === "" ? list : list.filter(e => e[0].toLowerCase().includes(f) || e[1].toLowerCase().includes(f))
+    readonly property var areas: [{area: "local", title: "Local Storage"}, {area: "session", title: "Session Storage"}, {area: "cookies", title: "Cookies"}]
+    // The sidebar's rows: each kind's heading, then its entries (those the filter lets
+    // through), by name.
+    readonly property var rows: {
+        const out = [], f = filter.toLowerCase()
+        for (const a of areas) {
+            const list = held[a.area] || []
+            out.push({kind: "group", area: a.area, title: a.title, count: list.length})
+            for (const e of list)
+                if (f === "" || e[0].toLowerCase().includes(f) || e[1].toLowerCase().includes(f))
+                    out.push({kind: "item", area: a.area, key: e[0]})
+        }
+        return out
     }
-    // The chosen entry, by its name (null: none; a cookie's name can be empty).
+    // The chosen entry: {area, key} (a cookie's name can be empty), or null; a new one
+    // being made: {area, key: null}.
     property var selected: null
-    // The entry being rewritten, and which part of it: "key" or "value".
-    property var editing: null
-    property string editPart: "value"
-    property bool adding: false
+    readonly property var entry: {
+        if (!selected || selected.key === null) return null
+        return (held[selected.area] || []).find(e => e[0] === selected.key) || null
+    }
     property string problem: ""
+    property string saved: ""
 
     function read() {
         dev.call("storage", [], r => {
@@ -48,243 +61,355 @@ FocusScope {
         })
     }
     onShownChanged: if (shown) read()
-    // The page writes to its storage whenever it likes, and says nothing of it.
-    Timer { interval: 2000; repeat: true; running: st.shown && st.visible && st.editing === null && !st.adding; onTriggered: st.read() }
+    // The page writes to its storage whenever it likes, and says nothing of it. (Not
+    // while something is being changed here.)
+    Timer { interval: 2000; repeat: true; running: st.shown && st.visible && !editor.dirty; onTriggered: st.read() }
     Connections {
         target: st.dev
-        function onGenerationChanged() { st.heldText = ""; st.selected = null; st.editing = null; if (st.shown) st.read() }
+        function onGenerationChanged() { st.heldText = ""; st.selected = null; if (st.shown) st.read() }
     }
-    function answer(r) {
+    function answer(r, then) {
         problem = !r ? "The page didn't answer." : r.ok === false ? r.why : ""
+        if (problem === "" && then) then()
+        heldText = ""
         read()
     }
-    function put(key, value, was) {
-        if (key === "" && area !== "cookies") { problem = "An entry needs a name."; return }
-        dev.call("storageSet", [area, key, value, was === undefined ? null : was], answer)
-        selected = key
+    function choose(area, key) {
+        if (editor.dirty && !(selected && selected.area === area && selected.key === key)) editor.dirty = false
+        selected = {area: area, key: key}
+        problem = ""
+        saved = ""
     }
-    function remove(key) { dev.call("storageRemove", [area, key], answer); selected = null }
-    function commit(entry, text) {
-        const part = editPart
-        editing = null
-        view.forceActiveFocus()
-        if (part === "key") { if (text !== entry[0]) put(text, entry[1], entry[0]) }
-        else if (text !== entry[1]) put(entry[0], text, entry[0])
+    function remove(area, key) {
+        dev.call("storageRemove", [area, key], r => answer(r, () => { selected = null }))
     }
     function step(by) {
-        const list = entries
-        let i = list.findIndex(e => e[0] === selected) + by
-        if (list.length === 0) return
-        i = Math.max(0, Math.min(list.length - 1, i))
-        selected = list[i][0]
-        view.positionViewAtIndex(i, ListView.Contain)
+        const items = rows.map((r, i) => [r, i]).filter(p => p[0].kind === "item")
+        if (items.length === 0) return
+        let at = items.findIndex(p => selected && p[0].area === selected.area && p[0].key === selected.key) + by
+        at = Math.max(0, Math.min(items.length - 1, at))
+        choose(items[at][0].area, items[at][0].key)
+        side.positionViewAtIndex(items[at][1], ListView.Contain)
     }
-    readonly property real keyWidth: Math.max(Kirigami.Units.gridUnit * 6, width * 0.32)
 
-    ColumnLayout {
+    QQC2.SplitView {
         anchors.fill: parent
-        spacing: 0
-        QQC2.TabBar {
-            id: areas
-            Layout.fillWidth: true
-            onCurrentIndexChanged: { st.area = ["local", "session", "cookies"][currentIndex]; st.selected = null; st.editing = null; st.adding = false; st.problem = "" }
-            QQC2.TabButton { text: "Local Storage (" + st.held.local.length + ")"; width: implicitWidth }
-            QQC2.TabButton { text: "Session Storage (" + st.held.session.length + ")"; width: implicitWidth }
-            QQC2.TabButton { text: "Cookies (" + st.held.cookies.length + ")"; width: implicitWidth }
-        }
-        Kirigami.Separator { Layout.fillWidth: true }
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.margins: Kirigami.Units.smallSpacing
-            spacing: Kirigami.Units.smallSpacing
-            Kirigami.SearchField {
-                // (Ctrl+F stays the window's.)
-                focusSequences: []
+        orientation: Qt.Horizontal
+
+        // ---- the sidebar ----
+        ColumnLayout {
+            QQC2.SplitView.preferredWidth: Math.max(Kirigami.Units.gridUnit * 11, st.width * 0.3)
+            QQC2.SplitView.minimumWidth: Kirigami.Units.gridUnit * 8
+            spacing: 0
+            RowLayout {
                 Layout.fillWidth: true
-                placeholderText: "Filter…"
-                onTextChanged: st.filter = text.trim()
+                Layout.margins: Kirigami.Units.smallSpacing
+                spacing: 2
+                Kirigami.SearchField {
+                    // (Ctrl+F stays the window's.)
+                    focusSequences: []
+                    Layout.fillWidth: true
+                    placeholderText: "Filter…"
+                    onTextChanged: st.filter = text.trim()
+                }
+                QQC2.ToolButton {
+                    icon.name: "view-refresh"
+                    text: "Read again"
+                    display: QQC2.AbstractButton.IconOnly
+                    onClicked: { st.heldText = ""; st.read() }
+                    QQC2.ToolTip.text: text
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
             }
-            QQC2.ToolButton {
-                icon.name: "list-add"
-                text: "Add"
-                onClicked: { st.adding = true; newKey.text = ""; newValue.text = ""; newKey.forceActiveFocus() }
-            }
-            QQC2.ToolButton {
-                icon.name: "edit-delete"
-                text: "Remove"
-                display: QQC2.AbstractButton.IconOnly
-                enabled: st.selected !== null
-                onClicked: st.remove(st.selected)
-                QQC2.ToolTip.text: "Remove the chosen entry (Delete)"
-                QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-            }
-            QQC2.ToolButton {
-                icon.name: "edit-clear-all"
-                text: "Remove All"
-                display: QQC2.AbstractButton.IconOnly
-                enabled: (st.held[st.area] || []).length > 0
-                onClicked: st.dev.call("storageClear", [st.area], st.answer)
-                QQC2.ToolTip.text: st.area === "cookies" ? "Remove all cookies listed here" : "Remove everything in this storage"
-                QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-            }
-            QQC2.ToolButton {
-                icon.name: "view-refresh"
-                text: "Read again"
-                display: QQC2.AbstractButton.IconOnly
-                onClicked: { st.heldText = ""; st.read() }
-                QQC2.ToolTip.text: text
-                QQC2.ToolTip.visible: hovered
-                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-            }
-        }
-        // A new entry: its name, its value, Enter.
-        RowLayout {
-            visible: st.adding
-            Layout.fillWidth: true
-            Layout.leftMargin: Kirigami.Units.smallSpacing
-            Layout.rightMargin: Kirigami.Units.smallSpacing
-            Layout.bottomMargin: Kirigami.Units.smallSpacing
-            spacing: Kirigami.Units.smallSpacing
-            function done() {
-                if (newKey.text === "" && st.area !== "cookies") { newKey.forceActiveFocus(); return }
-                st.adding = false
-                st.put(newKey.text, newValue.text)
-                view.forceActiveFocus()
-            }
-            QQC2.TextField {
-                id: newKey
-                Layout.preferredWidth: st.keyWidth
-                font.family: st.dev.mono
-                placeholderText: "Name"
-                onAccepted: newValue.forceActiveFocus()
-                Keys.onEscapePressed: { st.adding = false; view.forceActiveFocus() }
-            }
-            QQC2.TextField {
-                id: newValue
+            Kirigami.Separator { Layout.fillWidth: true }
+            ListView {
+                id: side
                 Layout.fillWidth: true
-                font.family: st.dev.mono
-                placeholderText: "Value"
-                onAccepted: parent.done()
-                Keys.onEscapePressed: { st.adding = false; view.forceActiveFocus() }
-            }
-            QQC2.Button { text: "Add"; onClicked: parent.done() }
-        }
-        QQC2.Label {
-            Layout.fillWidth: true
-            Layout.margins: Kirigami.Units.smallSpacing
-            visible: text !== ""
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-            color: Kirigami.Theme.neutralTextColor
-            text: st.problem !== "" ? st.problem : st.held.errors && st.held.errors[st.area] ? "The page may not use this storage: " + st.held.errors[st.area] : ""
-        }
-        Kirigami.Separator { Layout.fillWidth: true }
-        Item {
-            Layout.fillWidth: true
-            Layout.preferredHeight: nameHead.implicitHeight + Kirigami.Units.smallSpacing
-            QQC2.Label { id: nameHead; x: Kirigami.Units.smallSpacing; anchors.verticalCenter: parent.verticalCenter; text: "Name"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
-            QQC2.Label { x: st.keyWidth + Kirigami.Units.smallSpacing * 2; anchors.verticalCenter: parent.verticalCenter; text: "Value"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
-        }
-        Kirigami.Separator { Layout.fillWidth: true }
-        ListView {
-            id: view
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            clip: true
-            focus: true
-            boundsBehavior: Flickable.StopAtBounds
-            reuseItems: false
-            model: st.entries
-            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
-            FontMetrics { id: metrics; font.family: st.dev.mono }
-            Keys.onUpPressed: st.step(-1)
-            Keys.onDownPressed: st.step(1)
-            Keys.onDeletePressed: if (st.selected !== null) st.remove(st.selected)
-            Keys.onReturnPressed: if (st.selected !== null) { st.editPart = "value"; st.editing = st.selected }
-            Keys.onEnterPressed: if (st.selected !== null) { st.editPart = "value"; st.editing = st.selected }
-            Keys.onEscapePressed: st.dev.wt.focusPage()
-            Kirigami.PlaceholderMessage {
-                anchors.centerIn: parent
-                width: parent.width - Kirigami.Units.gridUnit * 4
-                visible: view.count === 0
-                text: st.filter !== "" ? "Nothing matches the filter" : st.area === "cookies" ? "No cookies the page's scripts can see" : "Nothing is kept here"
-                explanation: st.held.origin ? "For " + st.held.origin : ""
-            }
-            delegate: Item {
-                id: entry
-                required property var modelData
-                required property int index
-                readonly property bool chosen: st.selected === modelData[0]
-                readonly property bool edited: st.editing === modelData[0]
-                readonly property color ink: chosen ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
-                width: view.width
-                height: Math.round(metrics.height) + Kirigami.Units.smallSpacing * 2
-                Rectangle {
-                    anchors.fill: parent
-                    color: entry.chosen ? Kirigami.Theme.highlightColor : hover.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.15) : entry.index % 2 ? Qt.alpha(Kirigami.Theme.textColor, 0.03) : "transparent"
-                }
-                HoverHandler { id: hover }
-                TapHandler {
-                    onTapped: { view.forceActiveFocus(); st.selected = entry.modelData[0] }
-                    // A double click rewrites the part it is on.
-                    onDoubleTapped: (point, button) => { st.selected = entry.modelData[0]; st.editPart = point.position.x < valueText.x ? "key" : "value"; st.editing = entry.modelData[0] }
-                }
-                Text {
-                    id: keyText
-                    x: Kirigami.Units.smallSpacing
-                    width: st.keyWidth
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: !(entry.edited && st.editPart === "key")
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    font.family: st.dev.mono
-                    color: entry.chosen ? entry.ink : st.dev.nameColor
-                    text: entry.modelData[0]
-                }
-                Text {
-                    id: valueText
-                    x: st.keyWidth + Kirigami.Units.smallSpacing * 2
-                    width: parent.width - x - Kirigami.Units.gridUnit
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: !(entry.edited && st.editPart === "value")
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                    font.family: st.dev.mono
-                    color: entry.ink
-                    // (One line of it: the whole is there to be edited.)
-                    text: entry.modelData[1].length > 500 ? entry.modelData[1].substring(0, 500).replace(/\s+/g, " ") + "…" : entry.modelData[1].replace(/\s+/g, " ")
-                }
-                Loader {
-                    active: entry.edited
-                    x: st.editPart === "key" ? keyText.x : valueText.x
-                    width: st.editPart === "key" ? keyText.width : valueText.width
-                    anchors.verticalCenter: parent.verticalCenter
-                    sourceComponent: QQC2.TextField {
+                Layout.fillHeight: true
+                clip: true
+                focus: true
+                boundsBehavior: Flickable.StopAtBounds
+                reuseItems: false
+                model: st.rows
+                QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+                FontMetrics { id: metrics; font.family: st.dev.mono }
+                Keys.onUpPressed: st.step(-1)
+                Keys.onDownPressed: st.step(1)
+                Keys.onDeletePressed: if (st.entry) st.remove(st.selected.area, st.selected.key)
+                Keys.onReturnPressed: if (st.entry) valueEdit.forceActiveFocus()
+                Keys.onEscapePressed: st.dev.wt.focusPage()
+                delegate: Item {
+                    id: row
+                    required property var modelData
+                    required property int index
+                    readonly property bool group: modelData.kind === "group"
+                    readonly property bool chosen: !group && !!st.selected && st.selected.area === modelData.area && st.selected.key === modelData.key
+                    width: side.width
+                    height: group ? groupLabel.implicitHeight + Kirigami.Units.smallSpacing * 2 : Math.round(metrics.height) + Kirigami.Units.smallSpacing * 2
+                    Rectangle {
+                        anchors.fill: parent
+                        color: row.group ? Qt.alpha(Kirigami.Theme.textColor, 0.06)
+                             : row.chosen ? Kirigami.Theme.highlightColor : hover.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.15) : "transparent"
+                    }
+                    HoverHandler { id: hover }
+                    TapHandler { enabled: !row.group; onTapped: { side.forceActiveFocus(); st.choose(row.modelData.area, row.modelData.key) } }
+                    // A kind's heading, how many it has, and a button to add one.
+                    RowLayout {
+                        visible: row.group
+                        anchors.fill: parent
+                        anchors.leftMargin: Kirigami.Units.smallSpacing
+                        spacing: Kirigami.Units.smallSpacing
+                        QQC2.Label {
+                            id: groupLabel
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            font.bold: true
+                            text: row.group ? row.modelData.title : ""
+                        }
+                        QQC2.Label {
+                            text: row.group ? String(row.modelData.count) : ""
+                            opacity: 0.6
+                            font: Kirigami.Theme.smallFont
+                        }
+                        QQC2.ToolButton {
+                            icon.name: "edit-clear-all"
+                            text: "Remove all of " + (row.group ? row.modelData.title : "")
+                            display: QQC2.AbstractButton.IconOnly
+                            visible: row.group && row.modelData.count > 0
+                            implicitHeight: groupLabel.implicitHeight + 4
+                            implicitWidth: implicitHeight
+                            onClicked: st.dev.call("storageClear", [row.modelData.area], r => st.answer(r, () => { if (st.selected && st.selected.area === row.modelData.area) st.selected = null }))
+                            QQC2.ToolTip.text: row.group && row.modelData.area === "cookies" ? "Remove all cookies listed here" : text
+                            QQC2.ToolTip.visible: hovered
+                            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                        }
+                        QQC2.ToolButton {
+                            icon.name: "list-add"
+                            text: "Add to " + (row.group ? row.modelData.title : "")
+                            display: QQC2.AbstractButton.IconOnly
+                            implicitHeight: groupLabel.implicitHeight + 4
+                            implicitWidth: implicitHeight
+                            onClicked: { st.choose(row.modelData.area, null); nameField.forceActiveFocus() }
+                            QQC2.ToolTip.text: text
+                            QQC2.ToolTip.visible: hovered
+                            QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                        }
+                    }
+                    // An entry, by its name.
+                    Text {
+                        visible: !row.group
+                        x: Kirigami.Units.gridUnit
+                        width: parent.width - x - Kirigami.Units.smallSpacing
+                        anchors.verticalCenter: parent.verticalCenter
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
                         font.family: st.dev.mono
-                        topPadding: 0
-                        bottomPadding: 0
-                        implicitHeight: entry.height
-                        text: st.editPart === "key" ? entry.modelData[0] : entry.modelData[1]
-                        Component.onCompleted: { forceActiveFocus(); selectAll() }
-                        onAccepted: st.commit(entry.modelData, text)
-                        Keys.onEscapePressed: { st.editing = null; view.forceActiveFocus() }
-                        onActiveFocusChanged: if (!activeFocus && st.editing === entry.modelData[0]) st.editing = null
+                        color: row.chosen ? Kirigami.Theme.highlightedTextColor : st.dev.nameColor
+                        font.italic: !row.group && row.modelData.key === ""
+                        text: row.group ? "" : row.modelData.key === "" ? "(no name)" : row.modelData.key
                     }
                 }
             }
+            Kirigami.Separator { Layout.fillWidth: true }
+            QQC2.Label {
+                Layout.fillWidth: true
+                Layout.margins: Kirigami.Units.smallSpacing
+                font: Kirigami.Theme.smallFont
+                opacity: 0.7
+                elide: Text.ElideMiddle
+                text: st.held.origin || ""
+            }
         }
-        Kirigami.Separator { Layout.fillWidth: true }
-        QQC2.Label {
-            Layout.fillWidth: true
-            Layout.margins: Kirigami.Units.smallSpacing
-            font: Kirigami.Theme.smallFont
-            opacity: 0.75
-            wrapMode: Text.Wrap
-            text: (st.held.origin ? st.held.origin + " — " : "") + (st.area === "cookies"
-                ? "the cookies the page's scripts can see. One set or changed here is kept for the session, for the whole site."
-                : "double-click a name or a value to change it.")
+
+        // ---- the chosen entry ----
+        Item {
+            id: editor
+            QQC2.SplitView.fillWidth: true
+            // Changed here and not saved yet.
+            property bool dirty: false
+            // A new entry (its kind is the chosen one's).
+            readonly property bool making: !!st.selected && st.selected.key === null
+            readonly property string areaTitle: st.selected ? (st.areas.find(a => a.area === st.selected.area) || {title: ""}).title : ""
+            // Whether the value is JSON (an object or a list), shown formatted then.
+            readonly property var asJson: {
+                if (!st.entry) return null
+                const v = st.entry[1].trim()
+                if (!/^[\[{]/.test(v)) return null
+                try { return JSON.parse(v) } catch (e) { return null }
+            }
+            property bool formatted: true
+            // The entry's text in the fields: when another is chosen, or when the page
+            // changed it and nothing here is unsaved.
+            function load() {
+                if (dirty) return
+                nameField.text = st.entry ? st.entry[0] : ""
+                valueEdit.text = !st.entry ? "" : asJson !== null && formatted ? JSON.stringify(asJson, null, 2) : st.entry[1]
+                expiresField.text = ""
+                dirty = false
+            }
+            Connections {
+                target: st
+                function onSelectedChanged() { editor.dirty = false; editor.load() }
+                function onEntryChanged() { editor.load() }
+            }
+            // (Switched: shown afresh, what was changed and not saved let go.)
+            onFormattedChanged: { dirty = false; load() }
+            // What is to be written: the value as it is in the field (JSON shown formatted
+            // is written back as compactly as it came, if it still is JSON).
+            function valueToSave() {
+                const t = valueEdit.text
+                if (asJson !== null && formatted) {
+                    try { return JSON.stringify(JSON.parse(t)) } catch (e) { return null }
+                }
+                return t
+            }
+            function isSave(event) { return event.key === Qt.Key_S && (event.modifiers & Qt.ControlModifier) && !(event.modifiers & Qt.ShiftModifier) }
+            function save() {
+                if (!st.selected) return
+                const area = st.selected.area, was = st.selected.key
+                const name = nameField.text
+                if (name === "" && area !== "cookies") { st.problem = "An entry needs a name."; nameField.forceActiveFocus(); return }
+                const value = valueToSave()
+                if (value === null) { st.problem = "That is no longer JSON: correct it, or switch off “Formatted” to save it as text."; return }
+                st.dev.call("storageSet", [area, name, value, was === null ? null : was, area === "cookies" ? expiresField.text.trim() : ""], r => st.answer(r, () => {
+                    editor.dirty = false
+                    st.selected = {area: area, key: name}
+                    st.saved = "Saved."
+                }))
+            }
+
+            Kirigami.PlaceholderMessage {
+                anchors.centerIn: parent
+                width: parent.width - Kirigami.Units.gridUnit * 4
+                visible: !st.selected || (!st.entry && !editor.making)
+                icon.name: "folder-database"
+                text: !st.selected ? "Choose an entry to see it" : "That entry is gone"
+                explanation: st.held.errors && st.selected && st.held.errors[st.selected.area] ? "The page may not use this storage: " + st.held.errors[st.selected.area] : ""
+            }
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: Kirigami.Units.largeSpacing
+                visible: !!st.entry || editor.making
+                spacing: Kirigami.Units.smallSpacing
+                // Where it is kept.
+                QQC2.Label {
+                    text: editor.making ? "New in " + editor.areaTitle : editor.areaTitle
+                    font: Kirigami.Theme.smallFont
+                    opacity: 0.7
+                }
+                QQC2.TextField {
+                    id: nameField
+                    Keys.onShortcutOverride: event => event.accepted = editor.isSave(event)
+                    Keys.onPressed: event => { if (editor.isSave(event)) { editor.save(); event.accepted = true } }
+                    Layout.fillWidth: true
+                    font.family: st.dev.mono
+                    font.bold: true
+                    placeholderText: "Name"
+                    onTextEdited: editor.dirty = true
+                    onAccepted: valueEdit.forceActiveFocus()
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.largeSpacing
+                    QQC2.Label {
+                        text: "Value"
+                        font: Kirigami.Theme.smallFont
+                        opacity: 0.7
+                    }
+                    Item { Layout.fillWidth: true }
+                    QQC2.Label {
+                        visible: !!st.entry
+                        font: Kirigami.Theme.smallFont
+                        opacity: 0.6
+                        text: st.entry ? st.entry[1].length.toLocaleString(Qt.locale("en_US"), "f", 0) + " characters" : ""
+                    }
+                    QQC2.CheckBox {
+                        visible: editor.asJson !== null
+                        text: "Formatted"
+                        checked: editor.formatted
+                        onToggled: editor.formatted = checked
+                        QQC2.ToolTip.text: "Shown indented as JSON; saved as compactly as it came"
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                }
+                QQC2.ScrollView {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    // (The room left, not its text's height: the buttons below stay in view.)
+                    Layout.preferredHeight: Kirigami.Units.gridUnit * 3
+                    Layout.minimumHeight: Kirigami.Units.gridUnit * 2
+                    QQC2.TextArea {
+                        id: valueEdit
+                        font.family: st.dev.mono
+                        wrapMode: TextEdit.WrapAnywhere
+                        selectByMouse: true
+                        placeholderText: "Value"
+                        onTextChanged: if (activeFocus) editor.dirty = true
+                        background: Rectangle {
+                            color: Kirigami.Theme.backgroundColor
+                            border.color: valueEdit.activeFocus ? Kirigami.Theme.highlightColor : Qt.alpha(Kirigami.Theme.textColor, 0.2)
+                            radius: 3
+                        }
+                        // Ctrl+S saves (taken from the window, whose Ctrl+S saves the page).
+                        Keys.onShortcutOverride: event => event.accepted = editor.isSave(event)
+                        Keys.onPressed: event => { if (editor.isSave(event)) { editor.save(); event.accepted = true } }
+                    }
+                }
+                // A cookie: until when it is kept (empty: for the session).
+                RowLayout {
+                    visible: !!st.selected && st.selected.area === "cookies"
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
+                    QQC2.Label { text: "Keep until" }
+                    QQC2.TextField {
+                        id: expiresField
+                        Keys.onShortcutOverride: event => event.accepted = editor.isSave(event)
+                        Keys.onPressed: event => { if (editor.isSave(event)) { editor.save(); event.accepted = true } }
+                        Layout.fillWidth: true
+                        font.family: st.dev.mono
+                        placeholderText: "the end of the session (or a date: " + new Date(Date.now() + 365 * 86400000).toISOString().substring(0, 10) + ")"
+                        onTextEdited: editor.dirty = true
+                    }
+                }
+                QQC2.Label {
+                    Layout.fillWidth: true
+                    visible: text !== ""
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    color: st.problem !== "" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.positiveTextColor
+                    text: st.problem !== "" ? st.problem : st.saved
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
+                    QQC2.Button {
+                        icon.name: "document-save"
+                        text: editor.making ? "Add" : "Save"
+                        highlighted: editor.dirty
+                        enabled: editor.dirty || editor.making
+                        onClicked: editor.save()
+                        QQC2.ToolTip.text: "Write it to the page's " + (st.selected && st.selected.area === "cookies" ? "cookies" : "storage") + " (Ctrl+S)"
+                        QQC2.ToolTip.visible: hovered
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                    QQC2.Button {
+                        icon.name: "edit-undo"
+                        text: "Revert"
+                        enabled: editor.dirty && !editor.making
+                        onClicked: { editor.dirty = false; editor.load(); st.problem = "" }
+                    }
+                    Item { Layout.fillWidth: true }
+                    QQC2.Button {
+                        icon.name: "edit-delete"
+                        text: "Delete"
+                        visible: !editor.making
+                        onClicked: st.remove(st.selected.area, st.selected.key)
+                    }
+                }
+            }
         }
     }
 }
