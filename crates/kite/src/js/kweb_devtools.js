@@ -1000,10 +1000,50 @@
   // the page could (from the cache where it is there), and said when it has come:
   // {ev: "source", req, text or error}.
   const MAX_SOURCE = 1500000;
-  function sourceText(kind, i, req) {
+  // The page's markup laid out: an element a line, indented by depth; a short text in
+  // the line of its element. What scripts, styles, <pre> and text areas hold stays as
+  // it is.
+  const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
+  const RAW = new Set(['script', 'style', 'pre', 'textarea']);
+  const escText = t => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  function openTag(n) {
+    let s = '<' + n.localName;
+    for (const a of Array.from(n.attributes)) s += ' ' + a.name + (a.value === '' ? '' : '="' + a.value.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '"');
+    return s + '>';
+  }
+  function prettyMarkup(node, depth, out) {
+    const ind = '  '.repeat(depth);
+    for (const c of Array.from(node.childNodes)) {
+      if (out.length > 200000) return;
+      if (c.nodeType === 3) {
+        const t = c.data.replace(/\s+/g, ' ').trim();
+        if (t) out.push(ind + escText(t));
+      } else if (c.nodeType === 8) {
+        out.push(ind + '<!--' + c.data + '-->');
+      } else if (c.nodeType === 1) {
+        const name = c.localName, open = openTag(c), close = '</' + name + '>';
+        if (VOID.has(name)) out.push(ind + open);
+        else if (RAW.has(name)) out.push(ind + open + c.innerHTML + close);
+        else if (c.childNodes.length === 0) out.push(ind + open + close);
+        else if (c.childNodes.length === 1 && c.firstChild.nodeType === 3 && c.firstChild.data.trim().length < 80)
+          out.push(ind + open + escText(c.firstChild.data.replace(/\s+/g, ' ').trim()) + close);
+        else {
+          out.push(ind + open);
+          prettyMarkup(c, depth + 1, out);
+          out.push(ind + close);
+        }
+      }
+    }
+  }
+  function sourceText(kind, i, req, pretty) {
     return attempt(() => {
       if (kind === 'doc') {
         const dt = doc.doctype ? '<!DOCTYPE ' + doc.doctype.name + '>\n' : '';
+        if (pretty) {
+          const out = [];
+          prettyMarkup({childNodes: [doc.documentElement]}, 0, out);
+          return {text: clip(dt + out.join('\n'), MAX_SOURCE), pretty: true};
+        }
         return {text: clip(dt + doc.documentElement.outerHTML, MAX_SOURCE)};
       }
       let url = '';
@@ -1066,7 +1106,7 @@
     storageClear: area => text(storageClear(area)),
     perf: () => text(perf()),
     sources: () => text(sources()),
-    sourceText: (kind, i, req) => text(sourceText(kind, i, req)),
+    sourceText: (kind, i, req, pretty) => text(sourceText(kind, i, req, pretty)),
     // The tools are closed: nothing stays behind.
     bye: () => {
       pick(false);
