@@ -636,6 +636,9 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                 "image": m.image.unwrap_or_default(), "editable": m.editable, "selection": m.selection}),
             kweb::Event::Select(s) => json!({"t": "select", "id": s.id.to_string(), "x": s.x, "y": s.y, "width": s.width, "height": s.height, "multiple": s.multiple,
                 "rows": s.rows.iter().map(|r| json!({"label": r.label, "option": r.option.map_or(-1, |o| o as i64), "disabled": r.disabled, "selected": r.selected, "grouped": r.grouped})).collect::<Vec<_>>()}),
+            kweb::Event::Files(f) => json!({"t": "files", "id": f.id.to_string(), "multiple": f.multiple,
+                // (An extension, or a MIME type kept as one: see servo-script's file_input_type.rs.)
+                "accept": f.extensions.iter().map(|e| if e.contains('/') { e.clone() } else { format!(".{e}") }).collect::<Vec<_>>()}),
             kweb::Event::ControlClosed(id) => json!({"t": "controlClosed", "id": id.to_string()}),
             kweb::Event::Evaluated { id, result } => match result {
                 Ok(value) => json!({"t": "evaluated", "id": id.to_string(), "value": value}),
@@ -835,6 +838,17 @@ pub unsafe extern "C" fn kweb_view_answer_menu(h: *mut KwebHandle, id: u64, acti
         _ => None,
     };
     (*h).view.answer_menu(id, action)
+}
+
+/// The files picked for a file input: `paths` a JSON list of paths, or null (or not a
+/// list) when none were.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_answer_files(h: *mut KwebHandle, id: u64, paths: *const c_char) {
+    let paths = if paths.is_null() { "" } else { std::ffi::CStr::from_ptr(paths).to_str().unwrap_or("") };
+    let paths = serde_json::from_str::<Vec<String>>(paths)
+        .ok()
+        .map(|paths| paths.into_iter().map(std::path::PathBuf::from).collect());
+    (*h).view.answer_files(id, paths)
 }
 
 /// What was chosen in a drop-down list: `count` option numbers, or `keep` to leave it as it was.

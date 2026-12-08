@@ -16545,6 +16545,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/file_input_type.rs b/servo-script/dom/html/form_controls/input_type/file_input_type.rs
+--- a/servo-script/dom/html/form_controls/input_type/file_input_type.rs
++++ b/servo-script/dom/html/form_controls/input_type/file_input_type.rs
+@@ -210,6 +210,10 @@
+         let p = p.trim();
+         if let Some('.') = p.chars().next() {
+             filter.push(FilterPattern(p[1..].to_string()));
++        } else if p.contains('/') {
++            // (kweb) A MIME type stays one (`text/plain`, `image/*`): the embedder's dialog
++            // names it as one kind of file, where its extensions were dozens of kinds.
++            filter.push(FilterPattern(p.to_string()));
+         } else if let Some(exts) = mime_guess::get_mime_extensions_str(p) {
+             for ext in exts {
+                 filter.push(FilterPattern(ext.to_string()));
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/number_input_type.rs b/servo-script/dom/html/form_controls/input_type/number_input_type.rs
 --- a/servo-script/dom/html/form_controls/input_type/number_input_type.rs
 +++ b/servo-script/dom/html/form_controls/input_type/number_input_type.rs

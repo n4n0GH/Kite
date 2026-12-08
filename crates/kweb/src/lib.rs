@@ -187,6 +187,8 @@ pub enum Event {
     ContextMenu(MenuRequest),
     /// A drop-down list was opened.
     Select(SelectRequest),
+    /// A file input (`<input type=file>`) asks for files to be picked.
+    Files(FilesRequest),
     /// The page took back a menu or list it asked for (it went elsewhere, say): what is
     /// shown for it should close. No answer is wanted any more.
     ControlClosed(u64),
@@ -262,6 +264,17 @@ pub struct SelectRequest {
     pub rows: Vec<SelectRow>,
     /// Several options can be chosen at once.
     pub multiple: bool,
+}
+
+/// A file input wants files: to be answered with [`View::answer_files`].
+#[derive(Clone, Debug)]
+pub struct FilesRequest {
+    pub id: u64,
+    /// Several files can be picked.
+    pub multiple: bool,
+    /// The kinds of file the input takes (its `accept`): extensions without the dot, and
+    /// MIME types (`text/plain`); empty for any.
+    pub extensions: Vec<String>,
 }
 
 /// A line of a drop-down list: an option, or the heading of a group of them.
@@ -405,6 +418,7 @@ pub(crate) enum ViewCmd {
     ExitFullScreen,
     AnswerMenu(u64, Option<MenuAction>),
     AnswerSelect(u64, Option<Vec<usize>>),
+    AnswerFiles(u64, Option<Vec<std::path::PathBuf>>),
     WatchNetwork(bool),
     Close,
 }
@@ -826,6 +840,11 @@ impl View {
     /// None to leave the list as it was.
     pub fn answer_select(&self, id: u64, options: Option<Vec<usize>>) {
         self.send(ViewCmd::AnswerSelect(id, options))
+    }
+    /// The files picked for a file input ([`Event::Files`]), or None when the picker was
+    /// closed without any.
+    pub fn answer_files(&self, id: u64, paths: Option<Vec<std::path::PathBuf>>) {
+        self.send(ViewCmd::AnswerFiles(id, paths))
     }
 }
 

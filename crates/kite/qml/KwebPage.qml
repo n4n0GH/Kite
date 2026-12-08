@@ -245,6 +245,23 @@ KwebView {
         _select.open()
         _select.contentItem.forceActiveFocus(Qt.PopupFocusReason)
     }
+    // ---- file inputs ----
+    // Kite's dialog for a page's file input (PageFileDialog.qml, as for QtWebEngine's
+    // pages), given a request of the shape QtWebEngine's has.
+    onFileDialogRequested: request => {
+        const files = {
+            mode: request.multiple ? FileDialogRequest.FileModeOpenMultiple : FileDialogRequest.FileModeOpen,
+            acceptedMimeTypes: request.accept || [],
+            defaultFileName: "",
+            dialogAccept: paths => page.answerFiles(request.id, paths),
+            dialogReject: () => page.answerFiles(request.id, null)
+        }
+        kwebFileDialog.createObject(wt, {request: files, parentWindow: wt.window, app: wt.app, site: Browser.hostOf(page.url.toString())})
+    }
+    Component {
+        id: kwebFileDialog
+        PageFileDialog {}
+    }
     onControlClosed: id => {
         if (_menu && _menu.id === id) { _menu = null; wt.pageContextMenu().close() }
         if (_select && _select.request.id === id) { _select.answered = true; _select.close() }
@@ -268,12 +285,43 @@ KwebView {
                 if (!request.multiple) { answer([row.option]); return }
                 chosen = chosen.includes(row.option) ? chosen.filter(o => o !== row.option) : chosen.concat([row.option])
             }
+            // As wide as its widest row needs: the label in the rows' own font (bold for a
+            // group's heading), the rows' padding, the tick of a list that takes several,
+            // the scrollbar's room, the popup's border, and a little to spare.
             readonly property real widest: {
                 let w = 0
-                for (const r of request.rows) w = Math.max(w, metrics.advanceWidth(r.label) + (r.grouped ? Kirigami.Units.gridUnit : 0))
-                return w + Kirigami.Units.gridUnit * 3
+                for (const r of request.rows)
+                    w = Math.max(w, Math.ceil((r.option < 0 ? boldMetrics : metrics).advanceWidth(r.label)) + (r.grouped ? Kirigami.Units.gridUnit : 0))
+                return w + probe.leftPadding + probe.rightPadding
+                    + (request.multiple ? Math.ceil(metrics.advanceWidth("✓")) + Kirigami.Units.smallSpacing : 0)
+                    + barProbe.implicitWidth + pop.leftPadding + pop.rightPadding + Kirigami.Units.smallSpacing * 2
             }
-            FontMetrics { id: metrics }
+            FontMetrics { id: metrics; font: probe.font }
+            FontMetrics { id: boldMetrics; font.family: probe.font.family; font.pointSize: probe.font.pointSize; font.bold: true }
+            QQC2.ScrollBar { id: barProbe; visible: false; orientation: Qt.Vertical }
+
+            // Typing finds a row, as in Firefox: the letters typed within a second make
+            // up what a row's text starts with; the same letter again goes on to the
+            // next row that starts with it.
+            property string typed: ""
+            Timer { id: typedEnds; interval: 1000; onTriggered: pop.typed = "" }
+            function find(text) {
+                const rows = request.rows
+                const again = typed.length > 0 && [...(typed + text)].every(c => c.toLowerCase() === text.toLowerCase())
+                typed = again ? text : typed + text
+                typedEnds.restart()
+                const start = again || typed.length === 1 ? list.currentIndex + 1 : list.currentIndex
+                for (let k = 0; k < rows.length; k++) {
+                    const i = (start + k) % rows.length
+                    const r = rows[i]
+                    if (r.option < 0 || r.disabled) continue
+                    if (r.label.trim().toLowerCase().startsWith(typed.toLowerCase())) {
+                        list.currentIndex = i
+                        list.positionViewAtIndex(i, ListView.Contain)
+                        return
+                    }
+                }
+            }
             // About a row's height, known before there are rows: a list that waits for
             // its rows to say how high it is stays empty. Once they are there they say.
             QQC2.ItemDelegate { id: probe; visible: false; text: "X" }
@@ -306,15 +354,24 @@ KwebView {
                 Keys.onUpPressed: step(-1)
                 Keys.onReturnPressed: pop.request.multiple ? pop.answer(pop.chosen) : pop.pick(pop.request.rows[currentIndex])
                 Keys.onEnterPressed: pop.request.multiple ? pop.answer(pop.chosen) : pop.pick(pop.request.rows[currentIndex])
-                Keys.onSpacePressed: pop.pick(pop.request.rows[currentIndex])
+                // (A space while typing is part of what is typed.)
+                Keys.onSpacePressed: pop.typed !== "" ? pop.find(" ") : pop.pick(pop.request.rows[currentIndex])
                 Keys.onEscapePressed: pop.close()
-                QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+                Keys.onPressed: event => {
+                    if (event.text.length === 1 && event.text > " " && event.text !== "\u007f"
+                            && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+                        pop.find(event.text)
+                        event.accepted = true
+                    }
+                }
+                QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: bar }
                 delegate: QQC2.ItemDelegate {
                     id: row
                     required property var modelData
                     required property int index
                     readonly property bool heading: modelData.option < 0
-                    width: list.width
+                    // (Beside the scrollbar, not under it.)
+                    width: list.width - (bar.size < 1 ? bar.width : 0)
                     enabled: !modelData.disabled && !heading
                     highlighted: list.currentIndex === index && !heading
                     onHoveredChanged: if (hovered && !heading) list.currentIndex = index

@@ -64,6 +64,7 @@ quint64 kweb_view_evaluate(KwebHandle *view, const char *script, quint32 world, 
 quint64 kweb_view_evaluate_formatted(KwebHandle *view, const char *script, quint32 format);
 void kweb_view_answer_menu(KwebHandle *view, quint64 id, int action);
 void kweb_view_answer_select(KwebHandle *view, quint64 id, const quint32 *options, size_t count, int keep);
+void kweb_view_answer_files(KwebHandle *view, quint64 id, const char *paths);
 void kweb_view_mouse_move(KwebHandle *view, float x, float y);
 void kweb_view_mouse_left(KwebHandle *view);
 void kweb_view_mouse_button(KwebHandle *view, float x, float y, int button, int down);
@@ -452,6 +453,19 @@ void KwebView::answerSelect(const QString &id, const QVariant &options)
     kweb_view_answer_select(m_view, id.toULongLong(), chosen.constData(), size_t(chosen.size()), 0);
 }
 
+void KwebView::answerFiles(const QString &id, const QVariant &paths)
+{
+    if (!m_view) return;
+    const QVariant value = paths.userType() == qMetaTypeId<QJSValue>() ? paths.value<QJSValue>().toVariant() : paths;
+    if (!value.canConvert<QVariantList>() || value.typeId() == QMetaType::QString || value.isNull()) {
+        kweb_view_answer_files(m_view, id.toULongLong(), nullptr);
+        return;
+    }
+    QJsonArray list;
+    for (const QVariant &p : value.toList()) list.append(p.toString());
+    kweb_view_answer_files(m_view, id.toULongLong(), QJsonDocument(list).toJson(QJsonDocument::Compact).constData());
+}
+
 void KwebView::runJavaScript(const QString &code, const QJSValue &a, const QJSValue &b)
 {
     if (!m_view) return;
@@ -625,6 +639,10 @@ void KwebView::pump()
                 if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::selectRequested))) Q_EMIT selectRequested(request);
                 else answerSelect(id, QVariant());
             }
+        } else if (t == QLatin1String("files")) {
+            const QString id = e.value(QLatin1String("id")).toString();
+            if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::fileDialogRequested))) Q_EMIT fileDialogRequested(e.toVariantMap());
+            else answerFiles(id, QVariant());
         } else if (t == QLatin1String("controlClosed")) {
             Q_EMIT controlClosed(e.value(QLatin1String("id")).toString());
         } else if (t == QLatin1String("evaluated")) {

@@ -105,6 +105,13 @@ QtWebEngine showed.
 Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 
 - Pages load and show in a Kite tab, also at a screen scale of 150 %.
+- File inputs (`<input type=file>`, 2026-12-08): Kite's dialog for a page's files
+  (`PageFileDialog.qml`, as for QtWebEngine's pages: the folder used last, the input's
+  kinds of file, one or several files). A cancelled dialog leaves the input as it was.
+  `savedoc/upload.py`, through a stand-in desktop portal. Colour inputs still get no
+  picker.
+- Drop-down lists are as wide as their widest option, their rows end beside the
+  scrollbar, and typing finds an option as in Firefox (`kwebt/select2.py`).
 - Pictures in PNG, JPEG, GIF, WebP, BMP, ICO, SVG and AVIF (2026-12-08: mobile.de sends
   every picture as AVIF, whatever the browser asks for). AVIF is read with Mozilla's
   mp4parse and decoded with rav1d (the Rust port of dav1d, Firefox's decoder, without

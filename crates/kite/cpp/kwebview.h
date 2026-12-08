@@ -119,6 +119,9 @@ public:
     // What was chosen in a drop-down list (selectRequested): the options' numbers.
     // Not a list: the list stays as it was.
     Q_INVOKABLE void answerSelect(const QString &id, const QVariant &options);
+    // The files picked for a file input (fileDialogRequested): a list of paths. Not a
+    // list: none were.
+    Q_INVOKABLE void answerFiles(const QString &id, const QVariant &paths);
     // Closes a view a page opened (newViewRequested) that isn't going to be shown.
     Q_INVOKABLE void refuse(const QString &token);
     // Whether kweb may show pages in this profile.
@@ -156,6 +159,9 @@ Q_SIGNALS:
     // multiple, rows: [{label, option (-1: a group's heading), disabled, selected,
     // grouped}]}. To be answered with answerSelect.
     void selectRequested(const QVariantMap &request);
+    // A file input wants files: {id, multiple, accept: [".png", …] (empty: any)}. To be
+    // answered with answerFiles.
+    void fileDialogRequested(const QVariantMap &request);
     // The page took back the menu or list with this id.
     void controlClosed(const QString &id);
     void fullScreenRequested(bool on);

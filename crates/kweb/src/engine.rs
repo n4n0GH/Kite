@@ -22,7 +22,7 @@ use url::Url;
 
 use crate::{
     Button, Clipboard, Cmd, Config, Edit, Event, Frame, Load, MenuAction, MenuRequest, Request,
-    SelectRequest, SelectRow, Shared, View, ViewCmd, Painting};
+    FilesRequest, SelectRequest, SelectRow, Shared, View, ViewCmd, Painting};
 
 /// The menus and lists a page waits for an answer to, by the number kweb gave them.
 type Controls = Rc<RefCell<HashMap<u64, EmbedderControl>>>;
@@ -672,6 +672,18 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                 select.submit();
             }
         },
+        ViewCmd::AnswerFiles(id, paths) => {
+            let control = controls.borrow_mut().remove(&id);
+            if let Some(EmbedderControl::FilePicker(mut picker)) = control {
+                match paths {
+                    Some(paths) => {
+                        picker.select(&paths);
+                        picker.submit();
+                    },
+                    None => picker.dismiss(),
+                }
+            }
+        },
         ViewCmd::WatchNetwork(watch) => watch_network(webview.id(), watch.then(|| shared.clone())),
         ViewCmd::Close => {},
     }
@@ -1026,7 +1038,12 @@ impl WebViewDelegate for Delegate {
                     multiple: select.allow_select_multiple(),
                 })
             },
-            // Pickers for colours and files, dialogs and input methods are not shown yet.
+            EmbedderControl::FilePicker(picker) => Event::Files(FilesRequest {
+                id,
+                multiple: picker.allow_select_multiple(),
+                extensions: picker.filter_patterns().iter().map(|pattern| pattern.0.clone()).collect(),
+            }),
+            // Pickers for colours, dialogs and input methods are not shown yet.
             // Dropping one answers it with its default (a dismissed dialog, no file), so a
             // page is never left waiting.
             other => {
@@ -1034,7 +1051,7 @@ impl WebViewDelegate for Delegate {
                 return;
             },
         };
-        log::debug!("kweb: control {id} asked for: {}", match &event { Event::ContextMenu(_) => "a context menu", _ => "a list" });
+        log::debug!("kweb: control {id} asked for: {}", match &event { Event::ContextMenu(_) => "a context menu", Event::Files(_) => "files", _ => "a list" });
         self.controls.borrow_mut().insert(id, control);
         self.shared.push(event);
     }
