@@ -3,6 +3,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kite
+import "consolecomplete.js" as Complete
 
 // The console of kweb's developer tools (KwebDevTools.qml): what the page writes to
 // its console, and a line to evaluate code in the page.
@@ -218,6 +219,126 @@ FocusScope {
         errors = 0
         warnings = 0
         dev.call("release", [], null)
+        // (The page's global, kept for completion, was let go with the rest.)
+        globalOid = 0
+    }
+
+    // ---- completing what is typed ----
+    // The names that fit ([{n, f: 1 for a function}]), which is chosen, and where the
+    // name being completed starts in the line. A popup lists them above the line, and
+    // what the chosen one adds shows dimmed after the cursor.
+    property var completions: []
+    property int compIndex: 0
+    property int compStart: 0
+    property bool compOpen: false
+    property int compAsked: 0
+    // The page's global as a kept value of the tools (its number), and the names last
+    // fetched for a path: typing more of a name filters them without asking again.
+    property int globalOid: 0
+    property string cacheKey: "-"
+    property var cacheNames: []
+    // Names the console's own code declared (let, const, class: not on the global).
+    property var declaredNames: []
+    // (Set while the line is changed by the console itself, not typed.)
+    property bool settingText: false
+    function closeCompletion() { compOpen = false; completions = [] }
+    function forgetNames() { cacheKey = "-"; cacheNames = [] }
+    // The page's global, kept by the tools, for `then`.
+    function withGlobal(then) {
+        if (globalOid > 0) { then(globalOid); return }
+        dev.evaluate("globalThis", r => {
+            if (r && r.ok && r.ok.id) { globalOid = r.ok.id; then(globalOid) }
+        })
+    }
+    // Looks at what is typed before the cursor and lists the names that fit. By itself
+    // after a dot or within a name; `manual` (Ctrl+Space, Tab) also for nothing typed.
+    function requestCompletion(manual, retried) {
+        const before = input.text.substring(0, input.cursorPosition)
+        const ctx = Complete.context(before)
+        if (!ctx || (!manual && !ctx.dotted && ctx.prefix === "")) { closeCompletion(); return }
+        // The code typed so far, not run yet: the names it declares, and what they hold
+        // as far as that can be read from what they are set to.
+        const typed = input.text.substring(0, ctx.start)
+        let path = ctx.path, own = []
+        if (path.length === 0) own = Complete.declared(typed)
+        else {
+            const inf = Complete.infer(typed, path[0])
+            if (inf) {
+                path = inf.path.concat(path.slice(1))
+                if (ctx.path.length === 1) own = inf.keys
+            }
+        }
+        const key = path.join("\u0001")
+        const show = names => {
+            let all = own.map(n => [n, 0]).concat(names)
+            if (path.length === 0 && ctx.path.length === 0) {
+                all = declaredNames.map(n => [n, 0]).concat(all)
+                if (!ctx.dotted) all = all.concat(Complete.KEYWORDS.map(k => [k, 0]))
+            }
+            const first = new Set(own.concat(path.length === 0 && ctx.path.length === 0 ? declaredNames : []))
+            const list = Complete.rank(all, ctx.prefix, 300, first)
+            completions = list
+            compStart = ctx.start
+            compIndex = 0
+            compOpen = list.length > 0
+            if (compOpen) placeCompletion()
+        }
+        if (key === cacheKey) { show(cacheNames); return }
+        const req = ++compAsked
+        const take = r => {
+            if (req !== compAsked) return
+            cacheKey = key
+            cacheNames = r && r.names ? r.names : []
+            // (The line may have changed while the page answered.)
+            if (input.text.substring(0, input.cursorPosition) === before) show(cacheNames)
+            else requestCompletion(manual, true)
+        }
+        withGlobal(oid => dev.call("complete", [oid, path], r => {
+            if (req !== compAsked) return
+            if (r && r.gone && !retried) { globalOid = 0; requestCompletion(manual, true); return }
+            if (!(r && r.missing)) { take(r); return }
+            // A name that isn't on the global: a let, const or class (the page's, or
+            // the console's own), which is read by its name (it has no getter to run);
+            // a string or number as an object, for its methods.
+            // (Asked with typeof first: a name that isn't there throws, and the engine
+            // would write that into the console.)
+            const name = path[0]
+            dev.evaluate("typeof " + name + " === 'undefined' ? undefined : " + name, v => {
+                if (req !== compAsked) return
+                const d = v && v.ok
+                if (d && d.id) { dev.call("complete", [d.id, path.slice(1)], take); return }
+                if (d && /^(string|number|boolean|bigint)$/.test(d.t))
+                    dev.evaluate("Object(" + name + ")", w => { if (w && w.ok && w.ok.id) dev.call("complete", [w.ok.id, path.slice(1)], take); else take(null) })
+                else take(null)
+            })
+        }))
+    }
+    // The chosen name in place of what was typed of it (and of the rest of that name
+    // after the cursor).
+    function applyCompletion() {
+        const item = completions[compIndex]
+        if (!item) { closeCompletion(); return }
+        let end = input.cursorPosition
+        while (end < input.text.length && /[\w$]/.test(input.text[end])) end++
+        settingText = true
+        input.remove(compStart, end)
+        input.insert(compStart, item.n)
+        input.cursorPosition = compStart + item.n.length
+        settingText = false
+        closeCompletion()
+    }
+    function moveCompletion(by) {
+        if (completions.length === 0) return
+        compIndex = by === 1 || by === -1 ? (compIndex + by + completions.length) % completions.length
+                                          : Math.max(0, Math.min(completions.length - 1, compIndex + by))
+        compList.positionViewAtIndex(compIndex, ListView.Contain)
+    }
+    // Above the line being typed, at the start of the name (below where there is no room).
+    function placeCompletion() {
+        const r = input.positionToRectangle(compStart)
+        const p = input.mapToItem(con, r.x, r.y)
+        compBox.x = Math.max(0, Math.min(con.width - compBox.width, p.x - Kirigami.Units.smallSpacing - compMark.width))
+        compBox.y = p.y - compBox.height - 2 >= 0 ? p.y - compBox.height - 2 : p.y + r.height + 2
     }
 
     // A line of the page's console.
@@ -255,6 +376,9 @@ FocusScope {
     Connections {
         target: con.dev
         function onNavigating(url) {
+            con.globalOid = 0
+            con.forgetNames()
+            con.closeCompletion()
             if (!con.preserve) con.clear()
             else con.add(con.row("note", "Navigated to " + url))
         }
@@ -288,11 +412,18 @@ FocusScope {
     function run() {
         const code = input.text
         if (code.trim() === "") return
+        closeCompletion()
+        // (What it declares can be completed; what it changed is asked again.)
+        const names = Complete.declared(code).filter(n => declaredNames.indexOf(n) < 0)
+        if (names.length) declaredNames = declaredNames.concat(names)
+        forgetNames()
         if (history.length === 0 || history[history.length - 1] !== code) history.push(code)
         if (history.length > 200) history.shift()
         historyAt = -1
         draft = ""
+        settingText = true
         input.text = ""
+        settingText = false
         add(row("in", code))
         Qt.callLater(view.positionViewAtEnd)
         const from = log.count
@@ -320,11 +451,13 @@ FocusScope {
             historyAt = history.length - 1
         } else {
             historyAt += by
-            if (historyAt >= history.length) { historyAt = -1; input.text = draft; input.cursorPosition = input.length; return }
+            if (historyAt >= history.length) { historyAt = -1; settingText = true; input.text = draft; input.cursorPosition = input.length; settingText = false; return }
             if (historyAt < 0) historyAt = 0
         }
+        settingText = true
         input.text = history[historyAt]
         input.cursorPosition = input.length
+        settingText = false
     }
 
     // Opens a value (its parts become rows under it) or closes it.
@@ -672,8 +805,44 @@ FocusScope {
                     placeholderText: "Evaluate in the page"
                     background: null
                     onCursorRectangleChanged: inputArea.follow()
+                    // Typing asks for names a moment later (once for a burst of keys).
+                    onTextChanged: if (!con.settingText && activeFocus) compTimer.restart()
+                    onCursorPositionChanged: if (con.compOpen && (cursorPosition < con.compStart || !compTimer.running && text.substring(con.compStart, cursorPosition).search(/[^\w$]/) >= 0)) con.closeCompletion()
+                    onActiveFocusChanged: if (!activeFocus) con.closeCompletion()
+                    Timer { id: compTimer; interval: 60; onTriggered: con.requestCompletion(con.compOpen) }
+                    // What the chosen name would add, dimmed after the cursor.
+                    Text {
+                        readonly property var item: con.compOpen ? con.completions[con.compIndex] : null
+                        readonly property string typed: con.compOpen ? input.text.substring(con.compStart, input.cursorPosition) : ""
+                        visible: !!item && item.n.startsWith(typed) && input.cursorPosition === input.length
+                        x: input.cursorRectangle.x
+                        y: input.cursorRectangle.y
+                        height: input.cursorRectangle.height
+                        verticalAlignment: Text.AlignVCenter
+                        textFormat: Text.PlainText
+                        font: input.font
+                        color: con.dev.dimColor
+                        text: visible ? item.n.substring(typed.length) : ""
+                    }
                     Keys.onPressed: event => {
                         const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                        const ctrl = event.modifiers & Qt.ControlModifier
+                        // The list of names, while it is open.
+                        if (con.compOpen) {
+                            if (event.key === Qt.Key_Up) { event.accepted = true; con.moveCompletion(-1); return }
+                            if (event.key === Qt.Key_Down) { event.accepted = true; con.moveCompletion(1); return }
+                            if (event.key === Qt.Key_PageUp) { event.accepted = true; con.moveCompletion(-7); return }
+                            if (event.key === Qt.Key_PageDown) { event.accepted = true; con.moveCompletion(7); return }
+                            if (event.key === Qt.Key_Tab || (enter && !(event.modifiers & Qt.ShiftModifier))
+                                || (event.key === Qt.Key_Right && cursorPosition === length)) { event.accepted = true; con.applyCompletion(); return }
+                            if (event.key === Qt.Key_Escape) { event.accepted = true; con.closeCompletion(); return }
+                        }
+                        if ((event.key === Qt.Key_Space && ctrl) || (event.key === Qt.Key_Tab && !(event.modifiers & Qt.ShiftModifier))) {
+                            event.accepted = true
+                            compTimer.stop()
+                            con.requestCompletion(true)
+                            return
+                        }
                         if (enter && !(event.modifiers & Qt.ShiftModifier)) {
                             event.accepted = true
                             con.run()
@@ -690,6 +859,76 @@ FocusScope {
                             else con.dev.wt.focusPage()
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // The names that fit, above the line being typed.
+    Rectangle {
+        id: compBox
+        visible: con.compOpen
+        z: 100
+        readonly property real rowHeight: compMetrics.height + 4
+        width: Math.min(con.width, Math.max(Kirigami.Units.gridUnit * 12, compMetrics.advanceWidth(con.completions.reduce((m, e) => e.n.length > m.length ? e.n : m, "")) + compMark.width + Kirigami.Units.gridUnit * 2.5))
+        height: Math.min(9, con.completions.length) * rowHeight + 2
+        color: Kirigami.Theme.backgroundColor
+        border.color: Qt.alpha(Kirigami.Theme.textColor, 0.25)
+        radius: 3
+        Kirigami.Theme.colorSet: Kirigami.Theme.View
+        Kirigami.Theme.inherit: false
+        FontMetrics { id: compMetrics; font.family: con.dev.mono }
+        Text { id: compMark; visible: false; font.family: con.dev.mono; text: "ƒ " }
+        ListView {
+            id: compList
+            anchors.fill: parent
+            anchors.margins: 1
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            model: con.completions
+            currentIndex: con.compIndex
+            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+            delegate: Rectangle {
+                id: entry
+                required property var modelData
+                required property int index
+                readonly property bool chosen: index === con.compIndex
+                width: compList.width
+                height: compBox.rowHeight
+                color: chosen ? Kirigami.Theme.highlightColor : entryMouse.containsMouse ? Qt.alpha(Kirigami.Theme.highlightColor, 0.2) : "transparent"
+                Text {
+                    id: mark
+                    x: Kirigami.Units.smallSpacing
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: compMark.width
+                    font.family: con.dev.mono
+                    font.italic: true
+                    color: entry.chosen ? Kirigami.Theme.highlightedTextColor : con.dev.tagColor
+                    text: entry.modelData.f ? "ƒ" : ""
+                }
+                // The name, what was typed of it in bold.
+                Text {
+                    anchors.left: mark.right
+                    anchors.right: parent.right
+                    anchors.rightMargin: Kirigami.Units.smallSpacing
+                    anchors.verticalCenter: parent.verticalCenter
+                    elide: Text.ElideRight
+                    textFormat: Text.StyledText
+                    font.family: con.dev.mono
+                    color: entry.chosen ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+                    text: {
+                        const n = entry.modelData.n
+                        const typed = con.compOpen ? input.text.substring(con.compStart, input.cursorPosition) : ""
+                        const at = typed === "" ? -1 : n.toLowerCase().indexOf(typed.toLowerCase())
+                        const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+                        return at < 0 ? esc(n) : esc(n.substring(0, at)) + "<b>" + esc(n.substring(at, at + typed.length)) + "</b>" + esc(n.substring(at + typed.length))
+                    }
+                }
+                MouseArea {
+                    id: entryMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    onClicked: { con.compIndex = entry.index; con.applyCompletion(); input.forceActiveFocus() }
                 }
             }
         }

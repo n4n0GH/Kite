@@ -1068,11 +1068,51 @@
     }, {error: 'It is no longer there.'});
   }
 
+  // ---- completing what is typed in the console ----
+  // The names a value has, for the console's completion: from a kept value (the page's
+  // global, handed over by the console) along `path`, the names of what that leads to,
+  // its prototypes' too. {names: [[name, 1 for a function]]}, {gone: true} where the kept
+  // value is no longer kept, {names: []} where the path can't be followed. A step is
+  // followed through a data property, or a getter of the browser's own (document.body):
+  // a getter of the page's is not called, as it could do anything. {missing: true} where
+  // the path's first name isn't a property of the value (a let or const of the page).
+  const MAX_NAMES = 3000;
+  function complete(id, path) {
+    const o = objs.get(id);
+    if (!o) return {gone: true};
+    let v = o.v;
+    for (let i = 0; i < path.length; i++) {
+      const k = path[i];
+      if (v === null || v === undefined) return {names: []};
+      let d = null;
+      for (let p = Object(v); p && !d; p = attempt(() => Object.getPrototypeOf(p), null)) d = attempt(() => Object.getOwnPropertyDescriptor(p, k), null);
+      if (!d) return i === 0 ? {names: [], missing: true} : {names: []};
+      if ('value' in d) v = d.value;
+      else if (d.get && attempt(() => /\{\s*\[native code\]\s*\}$/.test(Function.prototype.toString.call(d.get)), false)) {
+        try { v = Reflect.apply(d.get, v, []); } catch (e) { return {names: []}; }
+      } else return {names: []};
+    }
+    if (v === null || v === undefined) return {names: []};
+    const seen = new Set(), names = [];
+    for (let p = Object(v), depth = 0; p && depth < 30 && names.length < MAX_NAMES; p = attempt(() => Object.getPrototypeOf(p), null), depth++) {
+      for (const n of attempt(() => Object.getOwnPropertyNames(p), [])) {
+        if (seen.has(n)) continue;
+        seen.add(n);
+        // (Not an array's or a list's places, nor Kite's own names in the page.)
+        if (/^\d+$/.test(n) || /^__(kdt|kite|kweb)/.test(n)) continue;
+        const d = attempt(() => Object.getOwnPropertyDescriptor(p, n), null);
+        names.push([n, d && typeof d.value === 'function' ? 1 : 0]);
+      }
+    }
+    return {names: names};
+  }
+
   // ---- what the tools call ----
   const text = v => v === undefined ? 'null' : JSON.stringify(v);
   const api = {
     hello: () => text({token: token, url: doc.URL}),
     props: id => text(props(id)),
+    complete: (id, path) => text(complete(id, path || [])),
     getter: (id, key, symbol) => text(getter(id, key, symbol)),
     release: () => { objs.clear(); return 'true'; },
     root: () => text(root()),
