@@ -54,6 +54,8 @@ QQC2.Popup {
             close()
             return
         }
+        // (Extensions' popups are QtWebEngine's pages: started now if it isn't.)
+        if (win && win.app) win.app.ensureQt()
         popup.action = action
         pageWidth = 0
         pageHeight = 0

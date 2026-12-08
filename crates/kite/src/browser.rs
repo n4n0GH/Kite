@@ -286,6 +286,28 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "hookContainerProfiles"]
         fn hook_container_profiles(self: &Browser);
+        /// Save a page kweb shows (`json`: its DOM and resources, KwebPage.qml savePage)
+        /// to `path`: `format` 0 complete, 2 MHTML. The job's number, "" if not started.
+        #[qinvokable]
+        #[cxx_name = "savePageResources"]
+        fn save_page_resources(self: &Browser, json: &QString, path: &QString, format: i32) -> QString;
+        /// A page save's state, as JSON (pagesave.rs `state`).
+        #[qinvokable]
+        #[cxx_name = "pageSaveState"]
+        fn page_save_state(self: &Browser, id: &QString) -> QString;
+        #[qinvokable]
+        #[cxx_name = "cancelPageSave"]
+        fn cancel_page_save(self: &Browser, id: &QString);
+        /// A `data:` address's content written to `path` (a picture a page made, saved
+        /// from kweb's menu). Whether it was.
+        #[qinvokable]
+        #[cxx_name = "writeDataUrl"]
+        fn write_data_url(self: &Browser, url: &QString, path: &QString) -> bool;
+        /// Install the network hooks on the main and private profiles, made late in kweb
+        /// mode (Main.qml ensureQt).
+        #[qinvokable]
+        #[cxx_name = "hookMainProfiles"]
+        fn hook_main_profiles(self: &Browser);
         /// Delete the cookies of sites set to "until Kite closes" (at quit).
         #[qinvokable]
         #[cxx_name = "deleteSessionCookies"]
@@ -1757,6 +1779,32 @@ impl qobject::Browser {
     }
     fn hook_container_profiles(&self) {
         crate::ffi::hook_container_profiles();
+    }
+    fn hook_main_profiles(&self) {
+        crate::ffi::hook_main_profiles();
+    }
+    fn save_page_resources(&self, json: &QString, path: &QString, format: i32) -> QString {
+        let a = app();
+        // (kweb's own user agent: the one its page was fetched with.)
+        let chosen = a.shared.settings().get_str("web.userAgent");
+        let user_agent = if !chosen.trim().is_empty() && chosen.trim() != kite_core::util::QTWEBENGINE_USER_AGENT {
+            chosen.trim().to_owned()
+        } else {
+            kite_core::util::firefox_user_agent_now()
+        };
+        match crate::pagesave::start(&json.to_string(), &path.to_string(), format, user_agent) {
+            0 => QString::default(),
+            id => q(&id.to_string()),
+        }
+    }
+    fn page_save_state(&self, id: &QString) -> QString {
+        q(&crate::pagesave::state(id.to_string().parse().unwrap_or(0)))
+    }
+    fn cancel_page_save(&self, id: &QString) {
+        crate::pagesave::cancel(id.to_string().parse().unwrap_or(0));
+    }
+    fn write_data_url(&self, url: &QString, path: &QString) -> bool {
+        crate::pagesave::data_url_bytes(&url.to_string()).is_some_and(|bytes| std::fs::write(path.to_string(), bytes).is_ok())
     }
     fn delete_session_cookies(&self) {
         crate::ffi::delete_session_cookies();

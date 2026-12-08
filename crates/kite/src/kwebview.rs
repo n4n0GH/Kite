@@ -293,7 +293,7 @@ fn engine() -> &'static kweb::Engine {
             request_filter: Some(filter),
             clipboard: Some(Arc::new(DesktopClipboard)),
             acid3_rules,
-            schemes: vec![("moz-extension".to_owned(), Arc::new(extension_file)), ("kite".to_owned(), Arc::new(reader_page))],
+            schemes: vec![("moz-extension".to_owned(), Arc::new(extension_file)), ("kite".to_owned(), Arc::new(kite_page))],
             enable: Vec::new(),
             back_forward_pages: Some(back_forward_pages),
             painting,
@@ -376,15 +376,39 @@ pub unsafe extern "C" fn kweb_view_take_gpu_frame(h: *mut KwebHandle, release_fe
 /// that kweb shows: a static one, cleaned and without scripts (kite_core::reader), and
 /// in kweb of no origin with rights of its own. Only as the page a tab goes to, at
 /// Kite's asking (or back to it), never in a frame or from a web page.
-fn reader_page(request: &kweb::SchemeRequest) -> Option<kweb::SchemeAnswer> {
-    if request.method != "GET" || request.destination != "document" || !request.url.starts_with("kite:reader?") {
+///
+/// Also the start page (`kite:start`, `kite:newtab`…), when a tab of kweb's opens one (not
+/// in private windows: kweb can't tell which window asks), and its search box
+/// (`kite:search?q=`). Kite's pages have no origin of their own in kweb ("null", as a
+/// sandboxed frame has), so the start page takes an edit only with the run's secret and
+/// carries the sites' icons itself (`startpage::render_for_kweb`); a search from "null"
+/// goes only to a web address, as one from a web page would (`ffi::serve`).
+fn kite_page(request: &kweb::SchemeRequest) -> Option<kweb::SchemeAnswer> {
+    if request.method != "GET" || request.destination != "document" {
         return None;
     }
     if !(request.initiator.is_empty() || request.initiator == "null") {
         return None;
     }
-    let (status, mime, body) = crate::ffi::serve(request.url, "", false);
-    (status == 200).then(|| kweb::SchemeAnswer { mime, body, headers: vec![("cache-control".to_owned(), "no-store".to_owned())] })
+    let page = request.url.strip_prefix("kite:")?.split(['?', '#']).next().unwrap_or("");
+    let no_store = || vec![("cache-control".to_owned(), "no-store".to_owned())];
+    match page {
+        "reader" => {
+            let (status, mime, body) = crate::ffi::serve(request.url, "", false);
+            (status == 200).then(|| kweb::SchemeAnswer { mime, body, headers: no_store() })
+        },
+        "start" | "speeddial" | "newtab" | "home" => Some(kweb::SchemeAnswer {
+            mime: "text/html".into(),
+            body: crate::startpage::render_for_kweb(request.url).into_bytes(),
+            headers: no_store(),
+        }),
+        "search" => {
+            // (As from a page of Kite's that isn't the address bar: a web address only.)
+            let (status, mime, body) = crate::ffi::serve(request.url, "kite:start", false);
+            (status == 200).then(|| kweb::SchemeAnswer { mime, body, headers: no_store() })
+        },
+        _ => None,
+    }
 }
 
 fn extension_file(request: &kweb::SchemeRequest) -> Option<kweb::SchemeAnswer> {

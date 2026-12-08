@@ -28,7 +28,9 @@ Item {
     readonly property var web: qtLoader.item || noWeb
     // Whether the tab has QtWebEngine's view: from the start unless kweb is to show its
     // pages; made when a page goes to QtWebEngine (load), let go when kweb takes over.
-    property bool qtWanted: !wantsKweb
+    // (Set once as the tab is made, not bound to wantsKweb: switching the tab's engine
+    // goes through load(), which makes the profile before the view.)
+    property bool qtWanted: false
     // In place of QtWebEngine's view while the tab has none: what is asked of a view,
     // answered as an empty one would (no page, nothing to go back to), so menus,
     // shortcuts and plugins asking a tab waiting for kweb get nowhere, without errors.
@@ -64,7 +66,8 @@ Item {
         property var mainFrame: null
         property var history: null
         property int lifecycleState: WebEngineView.LifecycleState.Active
-        readonly property var profile: wt.app.profileFor(wt.window.privateMode, wt.container)
+        // (Null while QtWebEngine isn't started: a tab of kweb's doesn't start it.)
+        readonly property var profile: wt.window.privateMode ? wt.app.privateProfile : (wt.app.containerProfiles[wt.container] || wt.app.profile)
         readonly property point pointer: Qt.point(-1, -1)
         readonly property bool pointerInside: false
         function runJavaScript(code, world, then) {}
@@ -341,9 +344,14 @@ Item {
         heldUrl = ""
         crashed = false
         certError = null
-        // (Reader view's page too: a static one kweb serves, kwebview.rs reader_page.)
-        if (wantsKweb && kwebAllowed && (/^https?:/i.test(u) || u.startsWith("kite:reader?"))) { showWithKweb(u); return }
+        // (Reader view's page too, and Kite's start page and an empty page outside private
+        // windows: kweb serves them, kwebview.rs kite_page. A new tab then doesn't start
+        // QtWebEngine.)
+        if (wantsKweb && kwebAllowed && (/^https?:/i.test(u) || u.startsWith("kite:reader?") || kwebShowsOwnPage(u))) { showWithKweb(u); return }
         leaveKweb()
+        // (Its profile made first, QtWebEngine started with it if it wasn't: made from
+        // within the view's binding, that binding would change what it reads.)
+        app.profileFor(window.privateMode, container)
         qtWanted = true
         web.url = u
     }
@@ -364,7 +372,7 @@ Item {
     function showWithKweb(u, adopt) {
         // The content blocker's scripts for the site, there before its page is (as
         // onNavigationRequested does for QtWebEngine's pages).
-        if (u) app.prepareAdblock(app.profileFor(false, ""), u, false)
+        if (u) app.prepareAdblock(app.adblockProfileFor(false, ""), u, false)
         if (web.url.toString() !== "" && web.url.toString() !== "about:blank") web.url = "about:blank"
         // QtWebEngine's view goes, emptied first and once quiet (qtRelease).
         if (qtLoader.item) qtRelease.restart()
@@ -373,6 +381,9 @@ Item {
         else kwebLoader.setSource("KwebPage.qml", {wt: wt, url: u})
     }
     function leaveKweb() { if (kwebLoader.item) kwebLoader.setSource("") }
+    function kwebShowsOwnPage(u) {
+        return !window.privateMode && (u === "about:blank" || /^kite:(start|newtab|home|speeddial)([?#]|$)/i.test(u))
+    }
     // The other engine for this tab, from now on, with the page it shows.
     function switchEngine() {
         if (!kwebAllowed) {
@@ -786,7 +797,10 @@ Item {
         web.triggerWebAction(WebEngineView.InspectElement)
     }
 
-    Component.onCompleted: window.registerTab(wt)
+    Component.onCompleted: {
+        if (!wantsKweb) { app.profileFor(window.privateMode, container); qtWanted = true }
+        window.registerTab(wt)
+    }
     // Its row is gone: it's no longer a tab, and its view goes once this turn is over.
     function retire() { leave(); destroy() }
     property bool retired: false
@@ -1478,7 +1492,8 @@ Item {
             {type: P.ClipboardReadWrite, name: "Clipboard", icon: "edit-paste"},
             {type: P.LocalFontsAccess, name: "Local fonts", icon: "preferences-desktop-font"},
         ]
-        const list = kinds.map(k => ({name: k.name, icon: k.icon, perm: web.profile.queryPermission(m[0], k.type)}))
+        // (QtWebEngine's answers, kept in its profile: none while it isn't started.)
+        const list = web.profile ? kinds.map(k => ({name: k.name, icon: k.icon, perm: web.profile.queryPermission(m[0], k.type)})) : []
         const site = Browser.hostOf(url)
         list.push({name: "Keep screen on", icon: "video-display", wakeLock: true, key: (window.privateMode ? "private:" : "") + site})
         list.push({name: "MIDI devices", icon: "audio-midi", midi: true, sysex: false, site: site})
@@ -1891,7 +1906,7 @@ Item {
                     Layout.fillHeight: true
                     // (Chromium's tools have nothing to say of a page kweb shows.)
                     visible: !wt.shownByKweb
-                    profile: web.profile
+                    profile: wt.app.profileFor(wt.window.privateMode, wt.container)
                     inspectedView: tools.attached && !wt.shownByKweb ? web : null
                     backgroundColor: Kirigami.Theme.backgroundColor
                     // Split view: clicking into a tab's tools makes its pane the active one.

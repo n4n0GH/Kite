@@ -114,6 +114,22 @@ pub(crate) fn clear(id: &str, cookies: bool, cache: bool) {
     crate::kwebview::clear_container(id, cookies, cache);
 }
 
+/// QtWebEngine's files of the main profile, deleted by hand when QtWebEngine hasn't been
+/// started this run (in kweb mode it starts when first needed): nothing holds them.
+pub(crate) fn remove_main_files(names: &[&str]) {
+    let dir = app().shared.profile.root().join("webengine");
+    for name in names {
+        remove(&dir.join(name));
+    }
+}
+
+/// The same for the main profile's disk cache.
+pub(crate) fn remove_main_cache() {
+    if let Some(dir) = profile_cache_dir(&app().shared.profile.name) {
+        remove(&dir.join("default"));
+    }
+}
+
 /// The file listing removed containers whose folders go at the next start.
 fn removed_list(root: &Path) -> PathBuf {
     root.join("containers-removed.json")

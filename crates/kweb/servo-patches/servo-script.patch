@@ -24794,6 +24794,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: https://github.com/servo/servo/issues/42839
          let mut cx = unsafe { temp_cx() };
          let cx = &mut cx;
+@@ -2483,6 +2681,33 @@
+         output
+     }
+ 
++    /// kweb: the internal ancestor origin objects list, made now if this document never got
++    /// one. Only documents that came through a navigation's parser get it (step 11 above);
++    /// the initial about:blank of a frame, and documents a script makes, don't, and Servo
++    /// panicked when a page asked for theirs (reCAPTCHA reads location.ancestorOrigins in
++    /// frames it writes into itself). Made as for a frame with no referrer policy of its own.
++    pub(crate) fn ensure_internal_ancestor_origin_objects_list(&self) -> Vec<ImmutableOrigin> {
++        if let Some(list) = self.internal_ancestor_origin_objects_list().clone() {
++            return list;
++        }
++        let list =
++            self.internal_ancestor_origin_objects_list_creation_steps(&ReferrerPolicy::EmptyString);
++        self.set_internal_ancestor_origin_objects_list(list.clone());
++        list
++    }
++
++    /// kweb: the ancestor origins list (location.ancestorOrigins), made now if missing; see
++    /// ensure_internal_ancestor_origin_objects_list.
++    pub(crate) fn ensure_ancestor_origins_list(&self, cx: &mut JSContext) -> DomRoot<DOMStringList> {
++        if let Some(list) = self.ancestor_origins_list() {
++            return list;
++        }
++        self.ensure_internal_ancestor_origin_objects_list();
++        let list = self.ancestor_origins_list_creation_steps(cx);
++        self.set_ancestor_origins_list(&list);
++        list
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#ancestor-origins-list-creation-steps>
+     fn ancestor_origins_list_creation_steps(&self, cx: &mut JSContext) -> DomRoot<DOMStringList> {
+         // Step 1. Let ancestorOrigins be document's internal ancestor origin objects list.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/xml.rs b/servo-script/dom/servoparser/xml.rs
 --- a/servo-script/dom/servoparser/xml.rs
 +++ b/servo-script/dom/servoparser/xml.rs
@@ -36148,6 +36182,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      };
  
      let global = node.owner_global();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/location.rs b/servo-script/dom/window/location.rs
+--- a/servo-script/dom/window/location.rs
++++ b/servo-script/dom/window/location.rs
+@@ -625,8 +625,8 @@
+         }
+         // Step 3. Assert: this's relevant Document's ancestor origins list is not null.
+         // Step 4. Otherwise, return this's relevant Document's ancestor origins list.
+-        Ok(document
+-            .ancestor_origins_list()
+-            .expect("Must always have ancestor origins initialized"))
++        // kweb: made now if this document never got one (a frame's initial about:blank, or a
++        // document a script made), instead of panicking the page's script thread.
++        Ok(document.ensure_ancestor_origins_list(cx))
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/mod.rs b/servo-script/dom/window/mod.rs
 --- a/servo-script/dom/window/mod.rs
 +++ b/servo-script/dom/window/mod.rs
@@ -37964,6 +38013,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        retval.set(NullValue())
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/windowproxy.rs b/servo-script/dom/window/windowproxy.rs
+--- a/servo-script/dom/window/windowproxy.rs
++++ b/servo-script/dom/window/windowproxy.rs
+@@ -940,10 +940,9 @@
+             }
+             Some((
+                 parent_document.origin().snapshot(),
+-                parent_document
+-                    .internal_ancestor_origin_objects_list()
+-                    .clone()
+-                    .expect("Must always be fully active"),
++                // kweb: made now if the parent never got one (see
++                // Document::ensure_internal_ancestor_origin_objects_list).
++                parent_document.ensure_internal_ancestor_origin_objects_list(),
+             ))
+         } else if let Some(parent_proxy) = self.parent() {
+             // Step 4. Assert: parentDoc is fully active.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/window.rs b/servo-script/dom/window/window.rs
 --- a/servo-script/dom/window/window.rs
 +++ b/servo-script/dom/window/window.rs
@@ -39308,7 +39374,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worlds.rs b/servo-script/dom/worlds.rs
 --- a/servo-script/dom/worlds.rs
 +++ b/servo-script/dom/worlds.rs
-@@ -0,0 +1,390 @@
+@@ -0,0 +1,422 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -39544,6 +39610,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    true
 +}
 +
++/// `__kwebAskToSave(url, name)` in a world: the next response to the window's going to
++/// `url` is saved, not shown (as for a link with `download`, crate::downloads), under
++/// `name` if one is given. For the embedder's "Save Link/Picture As": the world then
++/// sends the window there. (A page's own `download` links are held to its origin; the
++/// user's choice in the browser's menu isn't.)
++#[expect(unsafe_code)]
++unsafe extern "C" fn ask_to_save(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) -> bool {
++    let args = unsafe { CallArgs::from_vp(vp, argc) };
++    args.rval().set(UndefinedValue());
++    let Some(cx) = NonNull::new(cx) else {
++        return true;
++    };
++    let cx = unsafe { JSContext::from_ptr(cx) };
++    if argc < 1 || !args.get(0).is_string() {
++        return true;
++    }
++    let Some(url) = NonNull::new(args.get(0).to_string()) else {
++        return true;
++    };
++    let url = unsafe { jsstr_to_string(&cx, url) };
++    let name = (argc > 1 && args.get(1).is_string())
++        .then(|| NonNull::new(args.get(1).to_string()))
++        .flatten()
++        .map(|name| unsafe { jsstr_to_string(&cx, name) })
++        .filter(|name| !name.is_empty());
++    if let Ok(url) = servo_url::ServoUrl::parse(&url) {
++        crate::downloads::ask_to_save(url.as_str(), name);
++    }
++    true
++}
++
 +/// The global of a window's world, made when first asked for.
 +#[expect(unsafe_code)]
 +fn world_object(cx: &mut JSContext, window: &Window, world: u32) -> *mut JSObject {
@@ -39562,6 +39659,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebPost".as_ptr(), Some(post), 2, 0);
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebMediaActions".as_ptr(), Some(media_actions), 0, 0);
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebMediaAction".as_ptr(), Some(media_action), 1, 0);
++        JS_DefineFunction(&mut realm, object.handle(), c"__kwebAskToSave".as_ptr(), Some(ask_to_save), 2, 0);
 +        JS_DefineProperty(&mut realm, object.handle(), c"__kwebWindow".as_ptr(), window_value.handle(), 0);
 +    }
 +    let _ = window.as_global_scope().evaluate_js_on_global(

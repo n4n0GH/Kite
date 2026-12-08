@@ -16,6 +16,7 @@ mod formfill;
 #[cfg(feature = "kweb")]
 mod kwebview;
 mod native_hosts;
+mod pagesave;
 mod passwords;
 mod ytdlp;
 mod translator;

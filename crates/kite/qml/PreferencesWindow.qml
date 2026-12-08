@@ -1405,7 +1405,7 @@ ManagerWindow {
                     property string done: ""
                     text: "Copy QtWebEngine's Cookies to kweb"
                     icon.name: "edit-copy"
-                    onClicked: { const n = Browser.copyCookiesToKweb(); done = n > 0 ? n + " cookies copied. Reload kweb tabs to use them." : "QtWebEngine has no cookies to copy." }
+                    onClicked: w.app.copyCookiesToKweb(n => done = n > 0 ? n + " cookies copied. Reload kweb tabs to use them." : "QtWebEngine has no cookies to copy.")
                 }
                 Hint { visible: copyCookies.visible; text: copyCookies.done || "The two engines keep cookies apart. This logs kweb in to what QtWebEngine is logged in to (not private windows or containers). Copied, they go their own ways again." }
                 Check { Kirigami.FormData.label: "On disk:"; text: "Keep cookies encrypted, with the key in KDE Wallet"; key: "privacy.sealCookies" }

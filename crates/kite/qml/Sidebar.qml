@@ -143,7 +143,7 @@ QQC2.Pane {
                 settings.localContentCanAccessFileUrls: false
                 id: panel
                 readonly property var info: root.extSidebars.find(s => "ext:" + s.ext === root.mode) || null
-                profile: root.win.app.profile
+                profile: root.win.app.profileFor(false, "")
                 url: info ? info.panel : "about:blank"
                 webChannel: WebChannel { registeredObjects: [sbBridge.channel] }
                 settings.localContentCanAccessRemoteUrls: true

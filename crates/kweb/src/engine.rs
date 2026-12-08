@@ -1192,6 +1192,18 @@ impl servo::protocol_handler::ProtocolHandler for OwnScheme {
                 response.status = HttpStatus::default();
                 response
             },
+            // A page gone to and refused: a page saying so, with 403. As a network error
+            // Servo's script thread panicked loading it (servoparser encoding.rs "Can't
+            // push after call to finish()": the error page parsed, then the empty body).
+            None if request.destination.as_str() == "document" => {
+                let mut response = Response::new(url, ResourceFetchTiming::new(request.timing_type()));
+                *response.body.lock() = ResponseBody::Done(
+                    b"<!DOCTYPE html><meta charset=utf-8><title>Not available</title><p style=\"font:16px sans-serif;margin:3em\">This page isn't available here.</p>".to_vec(),
+                );
+                response.headers.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static("text/html"));
+                response.status = HttpStatus::new_raw(403, b"Forbidden".to_vec());
+                response
+            },
             None => Response::network_error(NetworkError::ResourceLoadError("Not there, or not for this page".into())),
         };
         Box::pin(std::future::ready(response))

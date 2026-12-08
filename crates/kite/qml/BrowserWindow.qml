@@ -764,7 +764,9 @@ QQC2.ApplicationWindow {
         if (!opts.pinned) { let firstUnpinned = 0; while (firstUnpinned < tabModel.count && tabModel.get(firstUnpinned).pinned) ++firstUnpinned; idx = Math.max(idx, firstUnpinned) }
         // A container tab ("privacy.containers"): its own cookies and storage.
         const container = !privateMode && opts.container && app.containersEnabled && app.containerInfo(opts.container) ? opts.container : ""
-        if (container) app.containerProfile(container)
+        // (Its QtWebEngine profile is made when one of its tabs needs QtWebEngine:
+        // Main.qml profileFor.)
+        if (container && !app.qtLate) app.containerProfile(container)
         // Its pane: as asked, its opener's, or the active one.
         const pane = opts.pane !== undefined ? opts.pane : opts.openerTabId !== undefined && opts.openerTabId >= 0 ? paneOf(opts.openerTabId) : activePane
         // Its group: as asked (a restored session), or its opener's when it
@@ -996,8 +998,7 @@ QQC2.ApplicationWindow {
 
     // What QtWebEngine is logged in to, kweb is too (its cookies copied into kweb's jar).
     function copyCookiesToKweb() {
-        const n = Browser.copyCookiesToKweb()
-        toast(n > 0 ? n + " cookies copied to kweb. Reload kweb tabs to use them." : "QtWebEngine has no cookies to copy.", "edit-copy")
+        app.copyCookiesToKweb(n => toast(n > 0 ? n + " cookies copied to kweb. Reload kweb tabs to use them." : "QtWebEngine has no cookies to copy.", "edit-copy"))
     }
     function toast(message, icon, ms) { toastLabel.text = message; toastIcon.source = icon; toastBox.opacity = 1; toastTimer.interval = ms || 4000; toastTimer.restart() }
     function downloadStarted(id) { _downloadsHere.push(id); downloadsNew = downloadsNew.concat([id]); if (downloadsButton) downloadsButton.pulse() }
@@ -1445,7 +1446,9 @@ QQC2.ApplicationWindow {
                 // The pointer over the page (WebTab.pointer), in this area.
                 readonly property bool onRight: {
                     const t = bw.currentTab
-                    if (!t || !t.pointerInside || !parent) return false
+                    // (Not the stand-in a tab has for a moment between QtWebEngine's view going
+                    // and kweb's coming, WebTab.qml noWeb.)
+                    if (!t || !t.pointerInside || !parent || typeof t.view.mapToItem !== "function") return false
                     const p = t.view.mapToItem(parent, t.pointer.x, t.pointer.y)
                     const bottom = findBar.visible ? findBar.y : parent.height
                     return p.x <= width + margin && p.y >= bottom - height - margin

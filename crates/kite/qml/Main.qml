@@ -19,8 +19,11 @@ QtObject {
 
     default property list<QtObject> resources
 
-    property WebEngineProfilePrototype _proto: WebEngineProfilePrototype {
-        storageName: Browser.isPrivate() ? "" : "default"
+    // (Prototypes made when QtWebEngine is started, ensureQt: making one starts its
+    // engine and processes.)
+    readonly property string mainStorageName: Browser.isPrivate() ? "" : "default"
+    property Component _protoComp: Component { WebEngineProfilePrototype {
+        storageName: app.mainStorageName
         persistentStoragePath: Browser.webEnginePath()
         // Cookies in memory only when Kite keeps them sealed on disk (sealed.rs, glue.cpp
         // restoreSealedCookies).
@@ -29,8 +32,8 @@ QtObject {
         cachePath: Browser.isPrivate() ? "" : Browser.webEngineCachePath() + "/default"
         persistentCookiesPolicy: Browser.cookiesSealed() ? WebEngineProfile.NoPersistentCookies : WebEngineProfile.AllowPersistentCookies
         persistentPermissionsPolicy: WebEngineProfile.StoreOnDisk
-    }
-    property WebEngineProfilePrototype _privateProto: WebEngineProfilePrototype {}
+    } }
+    property Component _privateProtoComp: Component { WebEngineProfilePrototype {} }
     property WebEngineProfile profile: null
     property WebEngineProfile privateProfile: null
 
@@ -65,10 +68,58 @@ QtObject {
     // The profile for a tab of a window (private, a container, or the main
     // one). Only looks it up: openTab() creates a container's profile first.
     function profileFor(privateMode, container) {
+        ensureQt()
         if (privateMode) return privateProfile
+        if (container && !containerProfiles[container] && containersEnabled) return containerProfile(container)
         return (container && containerProfiles[container]) || profile
     }
-    function allProfiles() { return [profile, privateProfile].concat(Object.values(containerProfiles)) }
+    // The profiles made so far (in kweb mode QtWebEngine's are made when first needed).
+    function allProfiles() { return [profile, privateProfile].concat(Object.values(containerProfiles)).filter(p => !!p) }
+
+    // ---- QtWebEngine, started when first needed ----
+    // In kweb mode QtWebEngine isn't started until a page or view of its is wanted (a tab
+    // showing a page QtWebEngine has to, an extension's background page or popup, a web
+    // panel in the sidebar, saving media): starting it made three processes (about 60 MB)
+    // that a kweb session never used. Without kweb it is started at once, as before.
+    readonly property bool qtLate: Browser.kwebAvailable() && !!setting("engine.kweb")
+    function ensureQt() {
+        if (profile) return
+        profile = _protoComp.createObject(app).instance()
+        privateProfile = _privateProtoComp.createObject(app).instance()
+        for (const p of [profile, privateProfile]) configureProfile(p)
+        // Objects containing web views need the profile to exist first.
+        optionsDialog = _optionsComp.createObject(null, {profile: profile})
+        optionsDialog.linkOpened.connect(url => openUrl(url, "tab"))
+        authFlow = _authComp.createObject(null, {profile: profile})
+        if (_started) {
+            // Made after start: hooked up now (at start, bootstrap.cpp does it), with the
+            // scripts and the content blocker's sites kweb's pages had meanwhile.
+            Browser.hookMainProfiles()
+            installUserScripts()
+            const sites = adblockSites[mainStorageName] || {}
+            for (const host in sites) for (const s of sites[host].scripts) addScript(profile.userScripts, s)
+        }
+    }
+    property bool _started: false
+    // QtWebEngine's cookies into kweb's jar (Browser.copyCookiesToKweb); `then(count)`.
+    // QtWebEngine started for it first if it isn't: its cookies come in a moment later.
+    function copyCookiesToKweb(then) {
+        if (profile) { then(Browser.copyCookiesToKweb()); return }
+        ensureQt()
+        _copyLater.then = then
+        _copyLater.restart()
+    }
+    property Timer _copyLater: Timer {
+        interval: 2000
+        property var then: null
+        onTriggered: if (then) then(Browser.copyCookiesToKweb())
+    }
+    // What prepareAdblock keeps its sites by, without making a profile: the profile if
+    // there is one, else what stands for the main one (kweb's pages use only that).
+    function adblockProfileFor(privateMode, container) {
+        if (profile || privateMode || container) return profileFor(privateMode, container)
+        return {storageName: mainStorageName, offTheRecord: false, userScripts: null}
+    }
 
     property var windows: []
     property var activeWindow: null
@@ -78,13 +129,7 @@ QtObject {
     property var settingsCache: ({})
 
     Component.onCompleted: {
-        profile = _proto.instance()
-        privateProfile = _privateProto.instance()
-        for (const p of [profile, privateProfile]) configureProfile(p)
-        // Objects containing web views need the profile to exist first.
-        optionsDialog = _optionsComp.createObject(null, {profile: profile})
-        optionsDialog.linkOpened.connect(url => openUrl(url, "tab"))
-        authFlow = _authComp.createObject(null, {profile: profile})
+        if (!qtLate) ensureQt()
     }
 
     function setting(key) { return JSON.parse(Browser.setting(key)) }
@@ -396,6 +441,7 @@ QtObject {
 
     // Called (queued) by the C++ bootstrap once the profiles are hooked up.
     function start() {
+        _started = true
         installUserScripts()
         Browser.refreshAdblock()
         const urls = JSON.parse(Browser.initialUrls())
@@ -867,7 +913,7 @@ QtObject {
     // The content blocker's scripts for the sites kweb's pages are on, which are those
     // of the profile's own (see prepareAdblock).
     function installKwebSiteScripts() {
-        if (Browser.kwebAvailable()) Browser.setKwebScripts(JSON.stringify(adblockScriptsOf(profileFor(false, ""))), true)
+        if (Browser.kwebAvailable()) Browser.setKwebScripts(JSON.stringify(adblockScriptsOf(adblockProfileFor(false, ""))), true)
     }
     // ---- the content blocker, per site (kite_core::adblock, js/adblock_content.js) ----
     // Scripts of the profile, made as a site is about to be loaded, so they're there as its
@@ -890,12 +936,12 @@ QtObject {
         const known = sites[host]
         if (known && known.plan === plan) { known.used = ++adblockUses; return [] }
         // (kweb's pages take the scripts of the profile's own sites as one list.)
-        const forKweb = profile === profileFor(false, "")
+        const forKweb = !profile.offTheRecord && profile.storageName === mainStorageName
         if (known) forgetAdblockSite(profile, sites, host)
         if (plan === "") { if (known && forKweb) installKwebSiteScripts(); return [] }
         const scripts = adblockScriptsFor(host, JSON.parse(plan))
         sites[host] = {plan: plan, scripts: scripts, used: ++adblockUses}
-        for (const s of scripts) addScript(profile.userScripts, s)
+        if (profile.userScripts) for (const s of scripts) addScript(profile.userScripts, s)
         const hosts = Object.keys(sites)
         if (hosts.length > adblockSitesKept) {
             hosts.sort((a, b) => sites[a].used - sites[b].used)
@@ -905,7 +951,7 @@ QtObject {
         return scripts
     }
     function forgetAdblockSite(profile, sites, host) {
-        for (const s of sites[host].scripts) {
+        if (profile.userScripts) for (const s of sites[host].scripts) {
             for (const old of profile.userScripts.find(s.name)) profile.userScripts.remove(old)
         }
         delete sites[host]
@@ -1149,13 +1195,13 @@ QtObject {
         case "windows.remove": { const w = findWindow(a[0]); if (w) w.close(); return null }
         case "openOptions": {
             if (a.inTab) openUrl(a.url, "tab", currentWindowFor())
-            else optionsDialog.open(a.url, a.name)
+            else { ensureQt(); optionsDialog.open(a.url, a.name) }
             return null
         }
         // window.close() in an extension's own page: what shows it closes.
         case "view.close": {
             if (a.kind === "popup") for (const w of windows) w.closeExtensionPopup(ext)
-            else if (a.kind === "options") optionsDialog.close()
+            else if (a.kind === "options") { if (optionsDialog) optionsDialog.close() }
             else if (a.kind === "sidebar") { for (const w of windows) if (w.sidebarExtension === ext) w.showSidebar("") }
             else { const t = findTab(a.tabId); if (t && t.isExtensionPage) t.close() }
             return null
@@ -1215,6 +1261,7 @@ QtObject {
         }
         case "clipboard.setImageData": return null
         case "identity.launchWebAuthFlow":
+            ensureQt()
             authFlow.start(a, url => reply(true, url), err => reply(false, err))
             return undefined
         }
@@ -1228,7 +1275,12 @@ QtObject {
         width: 400; height: 300
         title: "Kite extension background pages"
         property var pages: []
-        function reload() { pages = JSON.parse(Extensions.backgroundPages()) }
+        function reload() {
+            const list = JSON.parse(Extensions.backgroundPages())
+            // (Extensions' background pages are QtWebEngine's.)
+            if (list.length) app.ensureQt()
+            pages = list
+        }
         Repeater {
             model: bgWin.pages
             delegate: WebEngineView {
@@ -1459,6 +1511,8 @@ QtObject {
     property Component _mediaSaverComp: Component { MediaSaver {} }
     property var mediaSaver: null
     function saveMedia(profile, items) {
+        // (Saved through a QtWebEngine view of the page's profile: kweb's pages have none.)
+        if (!profile) profile = profileFor(false, "")
         if (!mediaSaver) {
             mediaSaver = _mediaSaverComp.createObject(app, {app: app})
             mediaSaver.finished.connect((saved, failed, folder, quiet) => {

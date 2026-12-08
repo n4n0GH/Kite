@@ -47,8 +47,9 @@ unsafe fn s<'a>(p: *const c_char) -> &'a str {
 extern "C" {
     fn kite_cpp_set_cookie(json: *const c_char);
     fn kite_cpp_delete_cookie(json: *const c_char);
-    fn kite_cpp_delete_all_cookies();
-    fn kite_cpp_clear_http_cache();
+    fn kite_cpp_delete_all_cookies() -> std::ffi::c_int;
+    fn kite_cpp_clear_http_cache() -> std::ffi::c_int;
+    fn kite_cpp_hook_main_profiles();
     fn kite_cpp_apply_dns(mode: std::ffi::c_int, server: *const c_char);
     fn kite_cpp_delete_cookies_of(hosts_json: *const c_char);
     fn kite_cpp_hook_container_profiles();
@@ -149,14 +150,19 @@ pub fn all_cookies() -> Vec<serde_json::Value> {
 }
 
 pub fn delete_all_cookies() {
-    unsafe { kite_cpp_delete_all_cookies() }
+    // (QtWebEngine not started this run: its cookie database, if not sealed.)
+    if unsafe { kite_cpp_delete_all_cookies() } == 0 {
+        crate::containers::remove_main_files(&["Cookies", "Cookies-journal"]);
+    }
     crate::sealed::clear("");
     // (kweb keeps its own: cookies with the storage of the sites, as Firefox clears them.)
     #[cfg(feature = "kweb")]
     crate::kwebview::clear(true, false);
 }
 pub fn clear_http_cache() {
-    unsafe { kite_cpp_clear_http_cache() }
+    if unsafe { kite_cpp_clear_http_cache() } == 0 {
+        crate::containers::remove_main_cache();
+    }
     #[cfg(feature = "kweb")]
     crate::kwebview::clear(false, true);
 }
@@ -840,12 +846,22 @@ pub unsafe extern "C" fn kite_cookie_event(json: *const c_char, removed: i32, in
 
 /// DNS over HTTPS from the settings ("privacy.dnsOverHttps", "privacy.dnsServer").
 pub fn apply_dns() {
+    apply_dns_if(true)
+}
+
+/// `always` false: not the system's DNS (QtWebEngine's own default) at start, as telling
+/// QtWebEngine anything starts its engine and its processes, which kweb mode leaves
+/// until a page of QtWebEngine's is wanted (Main.qml ensureQt).
+fn apply_dns_if(always: bool) {
     let s = app().shared.settings();
     let mode = match s.get_str("privacy.dnsOverHttps").as_str() {
         "auto" => 1,
         "secure" => 2,
         _ => 0,
     };
+    if mode == 0 && !always {
+        return;
+    }
     let server = CString::new(s.get_str("privacy.dnsServer")).unwrap_or_default();
     drop(s);
     unsafe { kite_cpp_apply_dns(mode, server.as_ptr()) }
@@ -854,7 +870,7 @@ pub fn apply_dns() {
 /// At startup (bootstrap.cpp, once Qt WebEngine is up).
 #[no_mangle]
 pub extern "C" fn kite_init_dns() {
-    apply_dns();
+    apply_dns_if(false);
 }
 
 /// The site cookie rule for a cookie's host (glue.cpp's cookie filter):
@@ -872,6 +888,10 @@ pub extern "C" fn kite_session_cookie_hosts() -> KiteBuf {
 
 pub fn hook_container_profiles() {
     unsafe { kite_cpp_hook_container_profiles() }
+}
+
+pub fn hook_main_profiles() {
+    unsafe { kite_cpp_hook_main_profiles() }
 }
 
 /// Delete the cookies of the sites set to "until Kite closes".

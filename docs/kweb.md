@@ -650,11 +650,42 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   let go of a few seconds after kweb takes the tab, once its page is quiet: let go of at
   once, a reply to a script call still on its way to it crashed Kite (QtWebEngine 6.10).
   `kwebset/lazyqt.py`.
+- Saving works in kweb (2026-12-07). Save Page As: "HTML only" is the page's file as the
+  site sent it (a download of kweb's); "complete" and a single MHTML file are the page as
+  it is now, its DOM copied by a script in Kite's world with each resource's address
+  marked, and its pictures, style sheets (with their own pictures and imports), scripts
+  and icons fetched by Kite (`pagesave.rs`: through Kite's proxy, the page as referrer,
+  kweb's user agent, no cookies; what can't be fetched keeps its web address) into a
+  `<name>_files` folder or the MHTML file, shown in Downloads as QtWebEngine's are
+  (`KwebPageSave.qml`). Save Link/Picture/Video As and Ctrl+S on a file shown in the
+  tab save the address as a download of kweb's: the window goes there with the response
+  marked to save (`__kwebAskToSave`, a function of the isolated world), as a link with
+  `download` does, and the page stays; a `data:` picture Kite writes itself.
+  `kwebset/saveas.py`, `site/saveas1.html`.
+- In kweb mode QtWebEngine isn't started until something of its is wanted (2026-12-07):
+  a tab showing a page only QtWebEngine shows (Kite's welcome page, extensions' pages,
+  files), an extension's background page, popup or sidebar panel, an extension's
+  options, saving a page's media, copying its cookies to kweb. Its profiles are made then
+  (Main.qml `ensureQt`; their prototypes too: making one started its engine) and hooked
+  up (bootstrap.cpp `kite_cpp_hook_main_profiles`). Until then there are none of its
+  processes: about 60 MB. Clearing its cookies or cache meanwhile deletes its files. Kite's
+  start page, the new tab page and an empty tab are kweb's there too, outside private
+  windows (`kwebview.rs` `kite_page`); kweb gives Kite's pages no origin of their own, so
+  the start page takes an edit only with a secret of the run that its own links carry
+  (`startpage::render_for_kweb`), shows the sites' icons in the page, and links by its
+  full address (`kite:start` has an opaque path, and `?add=` relative to it is no
+  address). A page refused by kweb's handlers (Kite's, an extension's) is a 403 page:
+  as a network error Servo's parser panicked. Without kweb, QtWebEngine starts with Kite
+  as before. `kwebset/lateqt.py`, `site/startedit1.html`.
 - An IntersectionObserver in a frame that loses its box (`display: none`, as ad frames
   on mobile.de) no longer takes the page's script down, and a page whose script fails
   no longer takes Kite with it: its layout removed its fonts from WebRender while its
   last picture was still on the screen, and WebRender's next frame failed
   (`has_font`). `site/iohidden1.html`.
+- `location.ancestorOrigins` no longer takes a page's script down (reCAPTCHA, 2026-12-07).
+  Servo made the list only for documents a navigation's parser set up, and panicked when
+  a page asked for it in any other (one whose parser was stopped before that, for one);
+  the list is now made when it's first asked for. `site/ancestors1.html`.
 - DuckDuckGo's image results are drawn at once (2026-12-05: only after a scroll). Its
   filter bar had a box of `height: 100%` as high as the window, and the results were
   below it: the page was laid out in quirks mode, set by a document that `DOMParser` made
@@ -1082,7 +1113,7 @@ walk through `WebTab.qml`):
 | Colour and file pickers, `alert`/`confirm`/`prompt` | Servo asks for them; kweb dismisses them (`show_embedder_control` in `engine.rs`). To be shown with Kite's own dialogs, as the context menu and drop-down lists are. |
 | Context menu entries | Cut, copy, paste, select all, the link and picture addresses, opening in tabs and windows, searching for the selection work. Block Element too. Undo, saving a link or picture and copying a picture do not. Servo says that text is selected somewhere in the page, not whether the click was on it. |
 | Downloads | Done (below). Not paused or resumed: the response keeps coming. |
-| Save Page | Servo has none. |
+| Save Page | Done (below): complete, HTML only, MHTML. |
 | Find in page | Servo has none (asked for upstream in November 2026). |
 | Print | Servo has none. |
 | PDF documents | Shown with pdf.js (below), also in an `<embed>` or `<object>`. A file is opened by QtWebEngine (Kite keeps files with it), with Chromium's viewer. |

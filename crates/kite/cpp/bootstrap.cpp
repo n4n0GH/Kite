@@ -825,6 +825,23 @@ static void kiteMessageHandler(QtMsgType type, const QMessageLogContext &context
     kite_log(level, context.category ? context.category : "default", text.constData());
 }
 
+// The main and private profiles: at start, or later when QtWebEngine is first needed
+// (Main.qml ensureQt: in kweb mode it isn't started until then). Each once.
+extern "C" void kite_cpp_hook_main_profiles()
+{
+    static QSet<QObject *> hooked;
+    if (!g_engine || g_engine->rootObjects().isEmpty()) return;
+    QObject *root = g_engine->rootObjects().first();
+    const std::pair<const char *, int> which[] = {{"profile", 0}, {"privateProfile", 1}};
+    for (const auto &[name, kind] : which) {
+        QObject *p = root->property(name).value<QObject *>();
+        if (p && !hooked.contains(p)) {
+            hooked.insert(p);
+            kite_install_profile_hooks(p, kind);
+        }
+    }
+}
+
 // Container tabs' profiles are created later (Main.qml containerProfile()):
 // hook the ones not hooked yet.
 extern "C" void kite_cpp_hook_container_profiles()
@@ -898,8 +915,8 @@ extern "C" int kite_bootstrap(int argc, char **argv, const char *version)
     // Install network hooks on each profile as soon as QML creates it.
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreated, &app, [](QObject *obj, const QUrl &) {
         if (!obj) return;
-        if (auto *p = obj->property("profile").value<QObject *>()) kite_install_profile_hooks(p, 0);
-        if (auto *p = obj->property("privateProfile").value<QObject *>()) kite_install_profile_hooks(p, 1);
+        // (None yet in kweb mode: QtWebEngine starts when first needed, Main.qml ensureQt.)
+        kite_cpp_hook_main_profiles();
         QMetaObject::invokeMethod(obj, "start", Qt::QueuedConnection);
     });
     engine.loadFromModule("org.kde.kite", "Main");

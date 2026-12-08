@@ -70,7 +70,8 @@ KwebView {
     readonly property bool recentlyAudible: false
     property bool audioMuted: false
     // (For what is fetched beside the page, such as Page Info's media: Kite's own profile.)
-    readonly property var profile: wt.app.profileFor(false, "")
+    // (Null until QtWebEngine is started: Main.qml saveMedia makes it then.)
+    readonly property var profile: wt.app.profile
     readonly property var history: ({backItems: null, forwardItems: null})
     function notYet(what) { wt.window.toast("kweb can't " + what + " yet. Switch this tab to QtWebEngine for it (Ctrl+Shift+P, “engine”).", "dialog-information") }
     // The page as a frame of QtWebEngine's reads, for what asks the page's frames
@@ -84,7 +85,99 @@ KwebView {
         function runJavaScript(code, a, b) { page.runJavaScript(code, a, b) }
     }
     function findText(text) { if (text) notYet("find text in a page") }
-    function save() { notYet("save pages") }
+    // ---- saving ----
+    // Save Page As (BrowserWindow.savePage): "HTML only" is the page's file as the site
+    // sent it, a download of kweb's to `path`; "complete" and MHTML are the page as it is
+    // now with its resources (savePage, pagesave.rs). `path` empty: a file shown in the tab
+    // (a picture, a PDF) saved as a download is (Main.saveShownFile).
+    function save(path, format) {
+        const u = page.url.toString()
+        if (path === "") { saveUrl(u, "", false); return }
+        if (format === WebEngineDownloadRequest.SingleHtmlSaveFormat) {
+            _saveTo[u] = path
+            saveUrl(u, "", false)
+            return
+        }
+        savePage(path, format === WebEngineDownloadRequest.MimeHtmlSaveFormat ? 2 : 0)
+    }
+    // An address saved, not shown (Save Link/Picture As, the file shown in the tab): the
+    // window goes there marked to save the response (__kwebAskToSave), which becomes a
+    // download of kweb's, and the page stays. `ask`: where to, whatever the settings.
+    function saveUrl(u, name, ask) {
+        if (!u) return
+        if (ask) wt.app.askBeforeNextDownload()
+        if (/^data:/i.test(u)) { saveDataUrl(u, name); return }
+        page.runJavaScript("__kwebAskToSave(" + JSON.stringify(u) + ", " + JSON.stringify(name || "") + "); location.assign(" + JSON.stringify(u) + ")", 1, () => {})
+    }
+    // A picture of the page's own making (a data: address): written by Kite, where asked.
+    function saveDataUrl(u, name) {
+        const type = (/^data:([^;,]*)/i.exec(u) || [])[1] || ""
+        const ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp", "image/svg+xml": ".svg"}[type.toLowerCase()] || ""
+        wt.app.askSaveAs({window: wt.window, title: "Save As", folder: wt.app.saveAsFolder(wt.window.privateMode), name: (name || "download") + ext, filter: 0, filters: [],
+            answered: (path, picked) => { if (!Browser.writeDataUrl(u, path)) wt.window.toast("That couldn't be saved.", "dialog-warning") }})
+    }
+    // Addresses to be saved to a place already chosen ("HTML only"), by address.
+    property var _saveTo: ({})
+    // The page as it is now, with its resources: the page's DOM copied, each resource's
+    // address put in place by a mark, the addresses listed (in Kite's world, unseen by the
+    // page's scripts); Kite fetches them and writes the page (pagesave.rs).
+    function savePage(path, format) {
+        page.runJavaScript(_serializer, 1, json => {
+            const id = json ? Browser.savePageResources(json, path, format) : ""
+            if (!id) { wt.window.toast("This page couldn't be saved.", "dialog-warning"); return }
+            const at = path.lastIndexOf("/")
+            const d = Qt.createComponent("KwebPageSave.qml").createObject(wt.app, {jobId: id, url: page.url,
+                downloadDirectory: path.substring(0, at), downloadFileName: path.substring(at + 1),
+                savePageFormat: format === 2 ? WebEngineDownloadRequest.MimeHtmlSaveFormat : WebEngineDownloadRequest.CompleteHtmlSaveFormat})
+            if (!d) return
+            if (wt.window.privateMode) wt.app._privateDownloads.push(d)
+            wt.app.startDownload(d)
+        })
+    }
+    readonly property string _serializer: `(() => {
+        const abs = u => { try { return new URL(u, document.baseURI).href } catch (e) { return null } };
+        const resources = [], index = new Map();
+        const ref = u => {
+            const a = u && abs(u.trim());
+            if (!a || !/^https?:/i.test(a)) return null;
+            let n = index.get(a);
+            if (n === undefined) { n = resources.length; index.set(a, n); resources.push(a); }
+            return '\\u0001KITERES' + n + '\\u0001';
+        };
+        const cssUrls = text => text.replace(/url\\(\\s*(['"]?)([^'")]+)\\1\\s*\\)/g, (m, q, u) => { const r = ref(u); return r ? 'url(' + q + r + q + ')' : m; });
+        const root = document.documentElement.cloneNode(true);
+        const live = Array.from(document.querySelectorAll('img'));
+        Array.from(root.querySelectorAll('img')).forEach((img, i) => {
+            const src = live[i] && live[i].currentSrc;
+            if (src) img.setAttribute('src', src);
+            img.removeAttribute('srcset'); img.removeAttribute('sizes'); img.removeAttribute('loading');
+        });
+        root.querySelectorAll('picture source, base').forEach(e => e.remove());
+        for (const el of root.querySelectorAll('img[src], script[src], input[src], embed[src], video[poster]')) {
+            const attr = el.localName === 'video' ? 'poster' : 'src';
+            const r = ref(el.getAttribute(attr)); if (r) el.setAttribute(attr, r);
+        }
+        for (const el of root.querySelectorAll('link[href]')) {
+            const rel = (el.getAttribute('rel') || '').toLowerCase();
+            const r = /stylesheet|icon/.test(rel) ? ref(el.getAttribute('href')) : abs(el.getAttribute('href'));
+            if (r) el.setAttribute('href', r);
+        }
+        for (const el of root.querySelectorAll('a[href], area[href], form[action], iframe[src], video[src], audio[src], source[src]')) {
+            const attr = el.hasAttribute('href') ? 'href' : el.hasAttribute('action') ? 'action' : 'src';
+            const v = el.getAttribute(attr);
+            if (/^javascript:/i.test(v)) continue;
+            const a = abs(v); if (a) el.setAttribute(attr, a);
+        }
+        for (const el of root.querySelectorAll('style')) el.textContent = cssUrls(el.textContent);
+        for (const el of root.querySelectorAll('[style]')) el.setAttribute('style', cssUrls(el.getAttribute('style')));
+        root.querySelectorAll('meta[charset], meta[http-equiv]').forEach(m => { if (m.hasAttribute('charset') || /content-type/i.test(m.getAttribute('http-equiv'))) m.remove(); });
+        let head = root.querySelector('head');
+        if (!head) { head = document.createElement('head'); root.prepend(head); }
+        const meta = document.createElement('meta'); meta.setAttribute('charset', 'utf-8'); head.prepend(meta);
+        const t = document.doctype;
+        const doctype = t ? '<!DOCTYPE ' + t.name + (t.publicId ? ' PUBLIC "' + t.publicId + '"' : '') + (t.systemId ? ' "' + t.systemId + '"' : '') + '>\\n' : '';
+        return JSON.stringify({html: doctype + root.outerHTML, url: location.href, resources: resources});
+    })()`
     function printToPdf() { notYet("print") }
     function goBackOrForward(offset) { if (offset < 0) goBack(); else if (offset > 0) goForward() }
     function fullScreenCancelled() { exitFullScreen() }
@@ -100,7 +193,9 @@ KwebView {
         case WebEngineView.SelectAll: engineAction("selectAll"); break
         case WebEngineView.CopyLinkToClipboard: if (_menu) Browser.copyText(_menu.link); break
         case WebEngineView.CopyImageUrlToClipboard: if (_menu) Browser.copyText(_menu.image); break
-        case WebEngineView.DownloadLinkToDisk: case WebEngineView.DownloadImageToDisk: case WebEngineView.DownloadMediaToDisk: notYet("download"); break
+        // (Save … As: PageContextMenu.saveAs asked to be asked where, before.)
+        case WebEngineView.DownloadLinkToDisk: if (_menu) saveUrl(_menu.link, "", false); break
+        case WebEngineView.DownloadImageToDisk: case WebEngineView.DownloadMediaToDisk: if (_menu) saveUrl(_menu.image || _menu.link, "", false); break
         case WebEngineView.CopyImageToClipboard: notYet("copy pictures"); break
         default: notYet("do that")
         }
@@ -278,7 +373,7 @@ KwebView {
     // the site's next page on. Asked again when the page has loaded: right after Kite
     // starts the blocker's lists may not have been read yet.
     function applyBlocker(u) {
-        for (const s of wt.app.prepareAdblock(wt.app.profileFor(wt.window.privateMode, wt.container), u, wt.window.privateMode))
+        for (const s of wt.app.prepareAdblock(wt.app.adblockProfileFor(wt.window.privateMode, wt.container), u, wt.window.privateMode))
             if (s.worldId !== 0) page.runInFrames(s.sourceCode, s.worldId)
     }
     onTitleChanged: {
@@ -340,6 +435,17 @@ KwebView {
     onDownloadRequested: info => {
         const d = Qt.createComponent("KwebDownload.qml").createObject(wt.app, {page: page, kwebId: info.id,
             url: info.url, mimeType: info.mime, suggestedFileName: info.name, totalBytes: info.total})
+        // The page's own file, to a place already chosen (Save Page As, "HTML only").
+        const to = d ? _saveTo[info.url] : undefined
+        if (to) {
+            delete _saveTo[info.url]
+            const at = to.lastIndexOf("/")
+            d.downloadDirectory = to.substring(0, at)
+            d.downloadFileName = to.substring(at + 1)
+            if (wt.window.privateMode) wt.app._privateDownloads.push(d)
+            wt.app.startDownload(d)
+            return
+        }
         if (d) {
             // (A private window's: kept out of what outlives it, as QtWebEngine's are.)
             if (wt.window.privateMode) wt.app._privateDownloads.push(d)

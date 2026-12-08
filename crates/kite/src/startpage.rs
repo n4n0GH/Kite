@@ -251,3 +251,58 @@ setTimeout(() => {{ const b = document.querySelector('.bar'); if (b) b.remove();
         engine = esc(&engine)
     )
 }
+
+/// (kweb) The secret the start page's edit links carry when kweb shows it: in kweb Kite's
+/// pages have no origin of their own ("null", as a sandboxed frame or a `data:` page has),
+/// so an edit (`?add=`, `?remove=`, `?order=`…) is taken only with this, which no other
+/// page can know. One for the run.
+pub(crate) fn kweb_secret() -> &'static str {
+    static SECRET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SECRET.get_or_init(|| {
+        let mut bytes = [0u8; 16];
+        let _ = getrandom::getrandom(&mut bytes);
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    })
+}
+
+/// (kweb) The start page as kweb shows it (`kwebview.rs` `kite_page`): an edit is made only
+/// with the run's secret (`kweb_secret`), which its own edit links and forms carry, and
+/// the sites' icons are in the page (`data:`), as `kite:favicon` can't be given to it
+/// alone. Never for a private window: kweb can't tell which window asks.
+pub(crate) fn render_for_kweb(url: &str) -> String {
+    let secret = kweb_secret();
+    let given = url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.query_pairs().find(|(k, _)| k == "k").map(|(_, v)| v.into_owned()));
+    let (message, undo) = if given.as_deref() == Some(secret) { edit(url, "").unwrap_or_default() } else { Default::default() };
+    // (Its own address in full: `kite:start` has an opaque path to the URL standard, which
+    // kweb follows, so `?add=…` relative to it is no address at all.)
+    let own = url.split(['?', '#']).next().unwrap_or("kite:start");
+    let html = render(&message, &undo, false)
+        .replace("href=\"?", &format!("href=\"{own}?k={secret}&amp;"))
+        .replace("location.replace('?", &format!("location.replace('{own}?k={secret}&"))
+        .replace("a[href^=\"?\"]", &format!("a[href^=\"{own}?\"]"));
+    inline_icons(&html)
+}
+
+/// The `kite:favicon?url=…` pictures of a start page as `data:` addresses.
+fn inline_icons(html: &str) -> String {
+    use base64::Engine as _;
+    const START: &str = "src=\"kite:favicon?url=";
+    let db = app().shared.db();
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find(START) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + START.len()..];
+        let end = after.find('"').unwrap_or(after.len());
+        let key = percent_encoding::percent_decode_str(&after[..end].replace("&amp;", "&")).decode_utf8_lossy().into_owned();
+        match kite_core::favicons::for_url(&db, &key) {
+            Ok(Some(png)) => out.push_str(&format!("src=\"data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))),
+            _ => out.push_str("src=\""),
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}

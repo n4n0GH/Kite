@@ -485,9 +485,13 @@ extern "C" void kite_cpp_delete_cookie(const char *json)
     g_profile->cookieStore()->deleteCookie(c, origin);
 }
 
-extern "C" void kite_cpp_delete_all_cookies()
+// 1 when done through the profile; 0 when QtWebEngine hasn't been started this run
+// (Main.qml ensureQt): Rust deletes its files then.
+extern "C" int kite_cpp_delete_all_cookies()
 {
-    if (g_profile) g_profile->cookieStore()->deleteAllCookies();
+    if (!g_profile) return 0;
+    g_profile->cookieStore()->deleteAllCookies();
+    return 1;
 }
 
 // All cookies of the primary profile (for deleting a site's cookies).
@@ -538,9 +542,11 @@ extern "C" void kite_cpp_apply_dns(int mode, const char *server)
         qWarning("Kite: DNS over HTTPS server not accepted: %s", server);
 }
 
-extern "C" void kite_cpp_clear_http_cache()
+extern "C" int kite_cpp_clear_http_cache()
 {
-    if (g_profile) g_profile->clearHttpCache();
+    if (!g_profile) return 0;
+    g_profile->clearHttpCache();
+    return 1;
 }
 
 QObject *kiteContainerProfile(const QString &id); // bootstrap.cpp
