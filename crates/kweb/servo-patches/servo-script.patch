@@ -10995,7 +10995,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use script_bindings::codegen::GenericBindings::WindowBinding::{ScrollBehavior, WindowMethods};
  use script_bindings::inheritance::Castable;
  use script_bindings::num::Finite;
-@@ -77,9 +79,43 @@
+@@ -77,9 +79,54 @@
  use crate::dom::pointerevent::{PointerEvent, PointerId};
  use crate::dom::types::{
      CompositionEvent, Element, Event, EventTarget, GlobalScope, HTMLAnchorElement, HTMLAreaElement,
@@ -11003,6 +11003,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    HTMLElement, HTMLIFrameElement, HTMLLabelElement, MouseEvent, Touch, TouchEvent, TouchList,
 +    WheelEvent, Window,
 +};
++
++/// (kweb) The elements that are hovered when `target` is: it and its ancestors in the
++/// flat tree, so through the slot something is assigned to and the shadow tree around
++/// that slot (the button of a web component whose label is hovered), not only up the
++/// DOM from it to the component's host.
++fn hover_chain(no_gc: &NoGC, target: &Node) -> Vec<DomRoot<Element>> {
++    target
++        .inclusive_ancestors_in_flat_tree_unrooted(no_gc)
++        .filter_map(|node| DomRoot::downcast::<Element>(node.as_rooted()))
++        .collect()
++}
 +
 +/// (kweb) <https://html.spec.whatwg.org/multipage/#the-title-attribute>: an HTML element's
 +/// `title`, else its nearest ancestor's (an empty one: none), and for SVG elements the
@@ -11041,7 +11052,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::drag::drag_gesture::DragGesture;
  use crate::navigation::navigate;
  use crate::realms::enter_auto_realm;
-@@ -564,6 +600,7 @@
+@@ -512,10 +559,7 @@
+     ) {
+         if let Some(current_hover_target) = self.current_hover_target.get() {
+             let current_hover_target = current_hover_target.upcast::<Node>();
+-            for element in current_hover_target
+-                .inclusive_ancestors(ShadowIncluding::Yes)
+-                .filter_map(DomRoot::downcast::<Element>)
+-            {
++            for element in hover_chain(cx.no_gc(), current_hover_target) {
+                 element.set_hover_state(cx.no_gc(), false);
+             }
+ 
+@@ -564,6 +608,7 @@
              // then clear it.
              self.window
                  .send_to_embedder(EmbedderMsg::Status(self.window.webview_id(), None));
@@ -11049,7 +11072,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.set_cursor(None);
          } else {
              self.current_cursor.set(None);
-@@ -589,19 +626,25 @@
+@@ -589,19 +634,25 @@
  
          let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
  
@@ -11082,7 +11105,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .collect();
  
          // The order for dispatching mouseenter/pointerenter events starts from the topmost
-@@ -686,6 +729,20 @@
+@@ -686,6 +737,20 @@
              }
          }
  
@@ -11103,7 +11126,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let old_mouse_move_point = self
              .most_recent_mousemove_point
              .replace(Some(hit_test_result.point_in_frame));
-@@ -698,7 +755,11 @@
+@@ -698,12 +763,13 @@
          }
  
          // Update the cursor when the mouse moves, if it has changed.
@@ -11114,9 +11137,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            hit_test_result.cursor
 +        }));
  
-         let Some(new_target) = hit_test_result
-             .node
-@@ -874,6 +935,13 @@
+-        let Some(new_target) = hit_test_result
+-            .node
+-            .inclusive_ancestors(ShadowIncluding::Yes)
+-            .find_map(DomRoot::downcast::<Element>)
++        let Some(new_target) = hit_test_result.element()
+         else {
+             return;
+         };
+@@ -727,11 +793,7 @@
+                 // If the old target is an ancestor of the new target, this can be skipped
+                 // completely, since the node's hover state will be reset below.
+                 if !old_target_is_ancestor_of_new_target {
+-                    for element in old_target
+-                        .upcast::<Node>()
+-                        .inclusive_ancestors(ShadowIncluding::Yes)
+-                        .filter_map(DomRoot::downcast::<Element>)
+-                    {
++                    for element in hover_chain(cx.no_gc(), old_target.upcast::<Node>()) {
+                         element.set_hover_state(cx.no_gc(), false);
+                     }
+                 }
+@@ -776,11 +838,7 @@
+             }
+ 
+             // Dispatch pointerover/mouseover and pointerenter/mouseenter to new target.
+-            for element in new_target
+-                .upcast::<Node>()
+-                .inclusive_ancestors(ShadowIncluding::Yes)
+-                .filter_map(DomRoot::downcast::<Element>)
+-            {
++            for element in hover_chain(cx.no_gc(), new_target.upcast::<Node>()) {
+                 element.set_hover_state(cx.no_gc(), true);
+             }
+ 
+@@ -874,6 +932,13 @@
          let previous_hover_target = self.current_hover_target.get();
          self.current_hover_target.set(new_hover_target.as_deref());
  
@@ -11130,7 +11185,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // If the new hover target is an anchor with a status value, inform the embedder
          // of the new value.
          if let Some(target) = self.current_hover_target.get() &&
-@@ -1023,6 +1091,20 @@
+@@ -1012,10 +1077,7 @@
+                 .set_sequential_focus_navigation_starting_point(&hit_test_result.node);
+         }
+ 
+-        let Some(element) = hit_test_result
+-            .node
+-            .inclusive_ancestors(ShadowIncluding::Yes)
+-            .find_map(DomRoot::downcast::<Element>)
++        let Some(element) = hit_test_result.element()
+         else {
+             return;
+         };
+@@ -1023,6 +1085,20 @@
          let node = element.upcast::<Node>();
          debug!("{:?} on {:?}", mouse_button_event.action, node.debug_str());
  
@@ -11151,7 +11218,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // <https://html.spec.whatwg.org/multipage/#selector-active>
          // > If the element is being actively pointed at the element is being activated.
          // Disabled elements can also be activated, so this must happen before the
-@@ -1222,7 +1304,7 @@
+@@ -1222,7 +1298,7 @@
                  }
  
                  // Step 7. dispatch event at target.
@@ -11160,7 +11227,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      .upcast::<Event>()
                      .dispatch(cx, node.upcast(), false);
  
-@@ -1240,6 +1322,18 @@
+@@ -1240,6 +1316,18 @@
                      &hit_test_result,
                      &element,
                  );
@@ -11179,7 +11246,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
          }
      }
-@@ -1327,7 +1421,13 @@
+@@ -1327,7 +1415,13 @@
                  if !event_flags.intersects(EventFlags::Canceled | EventFlags::Handled) &&
                      event.button == MouseButton::Auxiliary
                  {
@@ -11194,7 +11261,43 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
              },
              _ => {},
-@@ -2321,6 +2421,20 @@
+@@ -1406,10 +1500,7 @@
+ 
+         let TouchId(identifier) = event.touch_id;
+ 
+-        let Some(element) = hit_test_result
+-            .node
+-            .inclusive_ancestors(ShadowIncluding::Yes)
+-            .find_map(DomRoot::downcast::<Element>)
++        let Some(element) = hit_test_result.element()
+         else {
+             self.update_active_touch_points_when_early_return(event);
+             return Default::default();
+@@ -1890,10 +1981,7 @@
+             return Default::default();
+         };
+ 
+-        let Some(el) = hit_test_result
+-            .node
+-            .inclusive_ancestors(ShadowIncluding::Yes)
+-            .find_map(DomRoot::downcast::<Element>)
++        let Some(el) = hit_test_result.element()
+         else {
+             return Default::default();
+         };
+@@ -2186,10 +2274,7 @@
+             let node = unsafe {
+                 node::from_untrusted_node_address(UntrustedNodeAddress::from_id(node_id))
+             };
+-            let Some(element) = node
+-                .inclusive_ancestors(ShadowIncluding::Yes)
+-                .find_map(DomRoot::downcast::<Element>)
+-            else {
++            let Some(element) = crate::dom::inputevent::element_for_event(&node) else {
+                 return;
+             };
+ 
+@@ -2321,6 +2406,20 @@
              if scrolling_box.is_viewport() {
                  break;
              }
@@ -11215,7 +11318,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parent = scrolling_box.parent().unwrap_or_else(|| {
                  document.viewport_scrolling_box(ScrollContainerQueryFlags::Inclusive)
              });
-@@ -2357,11 +2471,20 @@
+@@ -2357,11 +2456,20 @@
              )
          };
  
@@ -11237,7 +11340,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let (_, delta) = calculate_current_scroll_offset_and_delta();
              self.window
                  .paint_api()
-@@ -2396,7 +2519,23 @@
+@@ -2396,7 +2504,23 @@
          }
  
          let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta();
@@ -11262,7 +11365,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Get or create a pointer ID for the given touch identifier.
-@@ -3043,7 +3182,12 @@
+@@ -3043,7 +3167,12 @@
  
      /// Maybe activate a link in this node or one of its ancestors when it is the target
      /// of an auxiliary click.
@@ -11276,7 +11379,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let no_gc = cx.no_gc();
          let Some(url) = node
              .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::Yes)
-@@ -3059,17 +3203,21 @@
+@@ -3059,17 +3188,21 @@
          else {
              return;
          };
@@ -13370,6 +13473,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/inputevent.rs b/servo-script/dom/event/inputevent.rs
+--- a/servo-script/dom/event/inputevent.rs
++++ b/servo-script/dom/event/inputevent.rs
+@@ -16,9 +16,12 @@
+ use crate::dom::bindings::codegen::Bindings::InputEventBinding::{self, InputEventMethods};
+ use crate::dom::bindings::codegen::Bindings::UIEventBinding::UIEvent_Binding::UIEventMethods;
+ use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::datatransfer::DataTransfer;
++use crate::dom::element::Element;
++use crate::dom::iterators::ShadowIncluding;
+ use crate::dom::node::Node;
+ use crate::dom::selection_range::RootedSelectionBoundary;
+ use crate::dom::staticrange::StaticRange;
+@@ -152,3 +155,24 @@
+     pub point_in_frame: Point2D<f32, CSSPixel>,
+     pub point_relative_to_initial_containing_block: Point2D<f32, CSSPixel>,
+ }
++
++impl HitTestResult {
++    /// (kweb) The element an event at this point is for: the node that was hit, or for
++    /// text its parent in the flat tree. For text assigned to a slot (the label of a
++    /// web component's button, `<x-button>Label</x-button>`) that is the slot, inside
++    /// the component, so the event goes through the button there as it does in other
++    /// browsers; the text's parent in the DOM is the component's host, outside of it.
++    pub(crate) fn element(&self) -> Option<DomRoot<Element>> {
++        element_for_event(&self.node)
++    }
++}
++
++/// (kweb) See [`HitTestResult::element`].
++pub(crate) fn element_for_event(node: &Node) -> Option<DomRoot<Element>> {
++    if !node.is::<Element>() &&
++        let Some(slot) = node.assigned_slot()
++    {
++        return Some(DomRoot::upcast(slot));
++    }
++    node.inclusive_ancestors(ShadowIncluding::Yes).find_map(DomRoot::downcast::<Element>)
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/keyboardevent.rs b/servo-script/dom/event/keyboardevent.rs
 --- a/servo-script/dom/event/keyboardevent.rs
 +++ b/servo-script/dom/event/keyboardevent.rs
@@ -13621,6 +13765,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.event.IsTrusted()
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/execcommands.rs b/servo-script/dom/execcommand/execcommands.rs
+--- a/servo-script/dom/execcommand/execcommands.rs
++++ b/servo-script/dom/execcommand/execcommands.rs
+@@ -275,6 +275,14 @@
+         let Some((command, mut selection)) = self.check_support_and_enabled(cx, &command_id) else {
+             return false;
+         };
++        // (kweb) The text that is put in is the events' `data`, as it is in other
++        // browsers (the standard has null, which they don't follow): what is typed into
++        // an editable element comes this way (`inserttext`), and editors built on
++        // `beforeinput` (Lexical, which Reddit's comment box is made with) read the
++        // typed character from `event.data`. Without it Lexical left the text to the
++        // browser and then took it out again as none of its own, in an empty paragraph:
++        // nothing could be typed into a new comment.
++        let inserted_text = matches!(command, CommandName::InsertText).then(|| value.clone()).filter(|text| !text.is_empty());
+         // Step 4. If command is not in the Miscellaneous commands section:
+         let affected_editing_host = if !is_command_listed_in_miscellaneous_section(command) {
+             // Step 4.1. Let affected editing host be the editing host that is an inclusive ancestor
+@@ -299,7 +307,7 @@
+                 InputEventFlags::BUBBLES | InputEventFlags::CANCELABLE,
+                 Some(window),
+                 0,
+-                None,
++                inserted_text.clone(),
+                 mapped_value_of_command(command),
+             );
+             let event = event.upcast::<Event>();
+@@ -350,7 +358,7 @@
+                 InputEventFlags::BUBBLES,
+                 Some(window),
+                 0,
+-                None,
++                inserted_text,
+                 mapped_value_of_command(command),
+             );
+             let event = event.upcast::<Event>();
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/form/validitystate.rs b/servo-script/dom/form/validitystate.rs
 --- a/servo-script/dom/form/validitystate.rs
 +++ b/servo-script/dom/form/validitystate.rs

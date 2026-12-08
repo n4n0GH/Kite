@@ -3,6 +3,9 @@
 //! Prints what the view reports on the way. With a script: what it evaluates to in the
 //! page, asked `wait-ms` (1500) after the page has loaded. A first script is run as soon
 //! as the page has loaded (to click something, say); what it gives is not printed.
+//! KWEB_THEN: one more script, asked KWEB_THEN_MS (3000) after the script's answer and
+//! printed too: the script clicks, this one looks at what came of it (a page that
+//! reloads itself first, as behind a bot check, loses what a first script set up).
 
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
@@ -25,6 +28,13 @@ fn main() {
     let mut first_id = None;
     let mut asked = false;
     let mut answered = script.is_none();
+    // (KWEB_THEN: a script asked KWEB_THEN_MS (3000) after the script's answer, and
+    // printed too: to look at what a click by the script came to.)
+    let then_script = std::env::var("KWEB_THEN").ok().filter(|s| !s.is_empty());
+    let then_wait = Duration::from_millis(std::env::var("KWEB_THEN_MS").ok().and_then(|s| s.parse().ok()).unwrap_or(3000));
+    let mut answered_at: Option<Instant> = None;
+    let mut then_asked = false;
+    let mut then_answered = then_script.is_none();
 
     // (KWEB_ACID3_RULES=1: with the older rules Acid3 tests, see `Config::acid3_rules`.)
     let engine = kweb::Engine::start(kweb::Config {
@@ -182,7 +192,13 @@ fn main() {
                 },
                 kweb::Event::Evaluated { id, .. } if Some(id) == first_id => {},
                 kweb::Event::Evaluated { result, .. } => {
-                    answered = true;
+                    if answered && then_asked {
+                        then_answered = true;
+                    }
+                    if !answered {
+                        answered = true;
+                        answered_at = Some(Instant::now());
+                    }
                     match result {
                         Ok(value) => println!("{at:>6} ms  script   {value}"),
                         Err(error) => println!("{at:>6} ms  script failed: {error}"),
@@ -203,7 +219,13 @@ fn main() {
                 };
             }
         }
-        if (settled && answered) || started.elapsed() > wait + Duration::from_secs(40) {
+        if let (Some(script), Some(at), false) = (&then_script, answered_at, then_asked) {
+            if at.elapsed() > then_wait {
+                then_asked = true;
+                view.evaluate_in(world, all_frames, script);
+            }
+        }
+        if (settled && answered && then_answered) || started.elapsed() > wait + then_wait + Duration::from_secs(40) {
             break;
         }
     }
