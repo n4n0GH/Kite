@@ -113,7 +113,7 @@ fn main() {
     if kweb {
         let script = std::path::Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR"))
             .join("keep-bundled-libraries.ld");
-        std::fs::write(&script, "{\n  local:\n    hb_*;\n    FT_*;\n    TT_*;\n};\n")
+        std::fs::write(&script, "{\n  local:\n    hb_*;\n    FT_*;\n    TT_*;\n    dav1d_*;\n};\n")
             .expect("writing the linker's version script");
         println!("cargo::rustc-link-arg=-Wl,--version-script={}", script.display());
     }

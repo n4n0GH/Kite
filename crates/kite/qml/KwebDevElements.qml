@@ -539,7 +539,9 @@ FocusScope {
                         readonly property bool edited: el.editing === nid && !close
                         readonly property real indent: Kirigami.Units.smallSpacing + Math.min(depth, 40) * treeMetrics.averageCharacterWidth * 1.5
                         width: tree.width
-                        height: Math.round(treeMetrics.height) + 4
+                        // A long tag or text wraps (at spaces, else anywhere: a long
+                        // attribute value), and its row grows to hold it.
+                        height: Math.max(Math.round(treeMetrics.height), label.visible ? label.height : 0) + 4
                         Rectangle {
                             anchors.fill: parent
                             color: node.chosen ? Kirigami.Theme.highlightColor : hover.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.15) : "transparent"
@@ -547,8 +549,8 @@ FocusScope {
                         Text {
                             id: opener
                             x: node.indent
+                            y: 2
                             width: treeMetrics.averageCharacterWidth * 1.6
-                            anchors.verticalCenter: parent.verticalCenter
                             visible: node.kids > 0 && !node.close
                             text: node.open ? "▾" : "▸"
                             font.family: el.dev.mono
@@ -557,11 +559,11 @@ FocusScope {
                         Text {
                             id: label
                             x: opener.x + opener.width
+                            y: 2
                             width: node.width - x - Kirigami.Units.smallSpacing
-                            anchors.verticalCenter: parent.verticalCenter
                             visible: !node.edited
                             textFormat: Text.StyledText
-                            elide: Text.ElideRight
+                            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                             font.family: el.dev.mono
                             color: node.chosen ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
                             text: el.markup(node, node.chosen)
@@ -589,8 +591,8 @@ FocusScope {
                         Loader {
                             active: node.edited
                             x: label.x
+                            y: 0
                             width: label.width
-                            anchors.verticalCenter: parent.verticalCenter
                             sourceComponent: QQC2.TextField {
                                 font.family: el.dev.mono
                                 text: el.editText

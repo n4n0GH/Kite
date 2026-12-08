@@ -1,7 +1,471 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/avif.rs b/servo-pixels/avif.rs
+--- a/servo-pixels/avif.rs
++++ b/servo-pixels/avif.rs
+@@ -0,0 +1,341 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) AVIF pictures, which Firefox shows and Servo could not (2026-12-08: mobile.de's
++//! image servers send every picture as AVIF, whatever the browser asks for). The
++//! container is read with Mozilla's mp4parse (what Firefox reads it with), the AV1 data
++//! decoded with rav1d (the Rust port of dav1d, Firefox's decoder, without its assembly)
++//! and the YUV planes made RGBA here: the matrix and range from the AV1 sequence header
++//! (AVIF requires the container's colour information to agree with it), chroma taken
++//! from its nearest sample, more than 8 bits brought down to 8, an alpha item as alpha,
++//! and the container's rotation and mirroring applied. Not done: animated AVIF (the
++//! first picture is shown), clean aperture cropping, ICC profiles, YCgCo.
++
++use std::io::Cursor;
++use std::ptr::NonNull;
++
++use image::error::{DecodingError, ImageFormatHint};
++use image::{ColorType, DynamicImage, ImageDecoder, ImageError, ImageResult, RgbaImage};
++use mp4parse::{ImageMirror, ImageRotation, ParseStrictness};
++use rav1d::include::dav1d::data::Dav1dData;
++use rav1d::include::dav1d::dav1d::{Dav1dContext, Dav1dSettings};
++use rav1d::include::dav1d::headers::{
++    DAV1D_MC_BT2020_CL, DAV1D_MC_BT2020_NCL, DAV1D_MC_BT709, DAV1D_MC_FCC, DAV1D_MC_IDENTITY,
++    DAV1D_MC_SMPTE240, DAV1D_PIXEL_LAYOUT_I400, DAV1D_PIXEL_LAYOUT_I420, DAV1D_PIXEL_LAYOUT_I422,
++};
++use rav1d::include::dav1d::picture::Dav1dPicture;
++use rav1d::src::lib::{
++    dav1d_close, dav1d_data_create, dav1d_data_unref, dav1d_default_settings, dav1d_get_picture,
++    dav1d_open, dav1d_picture_unref, dav1d_send_data,
++};
++
++/// Pictures larger than this (in pixels) are not decoded.
++const LIMIT: u32 = 16384 * 16384;
++const EAGAIN: i32 = -11;
++
++fn error(what: &str) -> ImageError {
++    ImageError::Decoding(DecodingError::new(
++        ImageFormatHint::Name("AVIF".into()),
++        what.to_owned(),
++    ))
++}
++
++/// Whether `buffer` starts as an AVIF file: an ISO BMFF `ftyp` box naming `avif` or
++/// `avis` as its major or one of its compatible brands.
++pub(crate) fn is_avif(buffer: &[u8]) -> bool {
++    if buffer.len() < 16 || &buffer[4..8] != b"ftyp" {
++        return false;
++    }
++    let size = u32::from_be_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]) as usize;
++    let end = size.clamp(16, buffer.len());
++    let brand = |at: usize| &buffer[at..at + 4] == b"avif" || &buffer[at..at + 4] == b"avis";
++    brand(8) || (16..end.saturating_sub(3)).step_by(4).any(brand)
++}
++
++/// A decoded AV1 picture, handed back to rav1d when dropped.
++struct Picture(Dav1dPicture);
++
++impl Drop for Picture {
++    fn drop(&mut self) {
++        // SAFETY: the picture came from dav1d_get_picture and is unreferenced once.
++        unsafe { dav1d_picture_unref(NonNull::new(&mut self.0)) };
++    }
++}
++
++impl Picture {
++    fn width(&self) -> usize {
++        self.0.p.w.max(0) as usize
++    }
++
++    fn height(&self) -> usize {
++        self.0.p.h.max(0) as usize
++    }
++
++    fn bits(&self) -> u32 {
++        self.0.p.bpc as u32
++    }
++
++    /// The sample of plane `plane` (0 Y, 1 U, 2 V) at `x`, `y` of that plane.
++    fn sample(&self, plane: usize, x: usize, y: usize) -> u32 {
++        let Some(data) = self.0.data[plane] else {
++            return 0;
++        };
++        let stride = self.0.stride[(plane > 0) as usize];
++        // SAFETY: rav1d's planes hold `h` rows of `stride` bytes (rows of the chroma
++        // planes as many as the layout gives); x, y are within the plane.
++        unsafe {
++            let row = (data.as_ptr() as *const u8).offset(y as isize * stride);
++            if self.bits() > 8 {
++                (row as *const u16).add(x).read_unaligned() as u32
++            } else {
++                row.add(x).read() as u32
++            }
++        }
++    }
++
++    /// The matrix coefficients and whether the samples use the full range.
++    fn colour(&self) -> (u32, bool) {
++        match self.0.seq_hdr {
++            // SAFETY: the sequence header lives as long as the picture.
++            Some(header) => unsafe {
++                let header = header.as_ref();
++                (header.mtrx, header.color_range != 0)
++            },
++            None => (2, false),
++        }
++    }
++}
++
++/// Decodes one AV1 picture (an AVIF item's coded data).
++fn decode_av1(coded: &[u8]) -> ImageResult<Picture> {
++    if coded.is_empty() {
++        return Err(error("no coded data"));
++    }
++    // SAFETY: rav1d's C interface, used as dav1d's is documented: settings filled by
++    // dav1d_default_settings, a context opened and closed once, data created with its
++    // size and filled, a picture taken once and unreferenced by `Picture`.
++    unsafe {
++        let mut settings = std::mem::MaybeUninit::<Dav1dSettings>::uninit();
++        dav1d_default_settings(NonNull::new(settings.as_mut_ptr()).unwrap());
++        let mut settings = settings.assume_init();
++        // (Pictures are decoded on threads of their own already.)
++        settings.n_threads = 1;
++        settings.max_frame_delay = 1;
++        settings.frame_size_limit = LIMIT;
++        let mut context: Option<Dav1dContext> = None;
++        if dav1d_open(NonNull::new(&mut context), NonNull::new(&mut settings)).0 != 0 {
++            return Err(error("the decoder could not be opened"));
++        }
++        let mut data = Dav1dData::default();
++        let to = dav1d_data_create(NonNull::new(&mut data), coded.len());
++        if to.is_null() {
++            dav1d_close(NonNull::new(&mut context));
++            return Err(error("no memory for the coded data"));
++        }
++        std::ptr::copy_nonoverlapping(coded.as_ptr(), to, coded.len());
++        let mut picture = Dav1dPicture::default();
++        let mut result = Err(error("no picture"));
++        for _ in 0..10_000 {
++            if data.sz > 0 {
++                let sent = dav1d_send_data(context, NonNull::new(&mut data)).0;
++                if sent != 0 && sent != EAGAIN {
++                    result = Err(error("the AV1 data could not be decoded"));
++                    break;
++                }
++            }
++            match dav1d_get_picture(context, NonNull::new(&mut picture)).0 {
++                0 => {
++                    result = Ok(Picture(picture));
++                    break;
++                },
++                EAGAIN => continue,
++                _ => {
++                    result = Err(error("the AV1 data could not be decoded"));
++                    break;
++                },
++            }
++        }
++        if data.sz > 0 {
++            dav1d_data_unref(NonNull::new(&mut data));
++        }
++        dav1d_close(NonNull::new(&mut context));
++        result
++    }
++}
++
++/// Kr and Kb of a matrix (H.273's matrix_coefficients); BT.601 when unspecified.
++fn kr_kb(matrix: u32) -> (f32, f32) {
++    match matrix {
++        DAV1D_MC_BT709 => (0.2126, 0.0722),
++        DAV1D_MC_FCC => (0.30, 0.11),
++        DAV1D_MC_SMPTE240 => (0.212, 0.087),
++        DAV1D_MC_BT2020_NCL | DAV1D_MC_BT2020_CL => (0.2627, 0.0593),
++        _ => (0.299, 0.114),
++    }
++}
++
++/// The picture's YUV made RGBA (alpha 255; see `with_alpha`).
++fn to_rgba(picture: &Picture) -> Vec<u8> {
++    let (width, height) = (picture.width(), picture.height());
++    let bits = picture.bits();
++    let max = ((1u32 << bits) - 1) as f32;
++    let scale = (1u32 << (bits - 8)) as f32;
++    let (matrix, full) = picture.colour();
++    let (kr, kb) = kr_kb(matrix);
++    let kg = 1.0 - kr - kb;
++    let layout = picture.0.p.layout;
++    let (shift_x, shift_y) = match layout {
++        DAV1D_PIXEL_LAYOUT_I420 => (1, 1),
++        DAV1D_PIXEL_LAYOUT_I422 => (1, 0),
++        _ => (0, 0),
++    };
++    let grey = layout == DAV1D_PIXEL_LAYOUT_I400;
++    // Luma and chroma to 0..1 and -0.5..0.5.
++    let luma = |v: u32| {
++        if full {
++            v as f32 / max
++        } else {
++            (v as f32 - 16.0 * scale) / (219.0 * scale)
++        }
++    };
++    let chroma = |v: u32| {
++        if full {
++            (v as f32 - 128.0 * scale) / max
++        } else {
++            (v as f32 - 128.0 * scale) / (224.0 * scale)
++        }
++    };
++    let byte = |v: f32| (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
++    let mut out = vec![0u8; width * height * 4];
++    for y in 0..height {
++        for x in 0..width {
++            let at = (y * width + x) * 4;
++            let yv = picture.sample(0, x, y);
++            let (r, g, b) = if grey {
++                let l = luma(yv);
++                (l, l, l)
++            } else {
++                let (cx, cy) = (x >> shift_x, y >> shift_y);
++                let (u, v) = (picture.sample(1, cx, cy), picture.sample(2, cx, cy));
++                if matrix == DAV1D_MC_IDENTITY {
++                    // GBR: Y is green, U blue, V red
++                    (luma(v), luma(yv), luma(u))
++                } else {
++                    let (l, cb, cr) = (luma(yv), chroma(u), chroma(v));
++                    let r = l + 2.0 * (1.0 - kr) * cr;
++                    let b = l + 2.0 * (1.0 - kb) * cb;
++                    let g = (l - kr * r - kb * b) / kg;
++                    (r, g, b)
++                }
++            };
++            out[at] = byte(r);
++            out[at + 1] = byte(g);
++            out[at + 2] = byte(b);
++            out[at + 3] = 255;
++        }
++    }
++    out
++}
++
++/// The alpha item's luma as the pixels' alpha.
++fn with_alpha(rgba: &mut [u8], width: usize, height: usize, alpha: &Picture) {
++    if alpha.width() != width || alpha.height() != height {
++        return;
++    }
++    let bits = alpha.bits();
++    let max = ((1u32 << bits) - 1) as f32;
++    let scale = (1u32 << (bits - 8)) as f32;
++    let (_, full) = alpha.colour();
++    for y in 0..height {
++        for x in 0..width {
++            let v = alpha.sample(0, x, y) as f32;
++            let a = if full {
++                v / max
++            } else {
++                (v - 16.0 * scale) / (219.0 * scale)
++            };
++            rgba[(y * width + x) * 4 + 3] = (a * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
++        }
++    }
++}
++
++/// An AVIF picture, decoded whole when made.
++pub(crate) struct AvifDecoder {
++    image: RgbaImage,
++    alpha: bool,
++}
++
++impl AvifDecoder {
++    pub(crate) fn new(buffer: &[u8]) -> ImageResult<Self> {
++        let context = mp4parse::read_avif(&mut Cursor::new(buffer), ParseStrictness::Normal)
++            .map_err(|_| error("not an AVIF file it can read"))?;
++        let coded = context
++            .primary_item_coded_data()
++            .ok_or_else(|| error("no picture in the file"))?;
++        let picture = decode_av1(coded)?;
++        let (width, height) = (picture.width(), picture.height());
++        let mut rgba = to_rgba(&picture);
++        drop(picture);
++        let mut alpha = false;
++        if let Some(coded) = context.alpha_item_coded_data().filter(|coded| !coded.is_empty()) {
++            if let Ok(picture) = decode_av1(coded) {
++                with_alpha(&mut rgba, width, height, &picture);
++                alpha = true;
++            }
++        }
++        let image = RgbaImage::from_raw(width as u32, height as u32, rgba)
++            .ok_or_else(|| error("a picture of no size"))?;
++        // HEIF: rotation (anticlockwise), then mirroring.
++        let mut image = DynamicImage::ImageRgba8(image);
++        image = match context.image_rotation() {
++            Ok(ImageRotation::D90) => image.rotate270(),
++            Ok(ImageRotation::D180) => image.rotate180(),
++            Ok(ImageRotation::D270) => image.rotate90(),
++            _ => image,
++        };
++        if let Ok(mirror) = context.image_mirror_ptr() {
++            // SAFETY: mp4parse's pointer into the context, read while it lives.
++            image = match unsafe { mirror.as_ref() } {
++                Some(ImageMirror::TopBottom) => image.flipv(),
++                Some(ImageMirror::LeftRight) => image.fliph(),
++                None => image,
++            };
++        }
++        Ok(Self {
++            image: image.into_rgba8(),
++            alpha,
++        })
++    }
++}
++
++impl ImageDecoder for AvifDecoder {
++    fn dimensions(&self) -> (u32, u32) {
++        self.image.dimensions()
++    }
++
++    fn color_type(&self) -> ColorType {
++        ColorType::Rgba8
++    }
++
++    fn read_image(self, buf: &mut [u8]) -> ImageResult<()> {
++        let bytes = self.image.as_raw();
++        if buf.len() != bytes.len() {
++            return Err(error("the picture's size changed"));
++        }
++        buf.copy_from_slice(bytes);
++        Ok(())
++    }
++
++    fn read_image_boxed(self: Box<Self>, buf: &mut [u8]) -> ImageResult<()> {
++        (*self).read_image(buf)
++    }
++}
++
++impl AvifDecoder {
++    /// Whether the picture has an alpha item.
++    #[allow(dead_code)]
++    pub(crate) fn has_alpha(&self) -> bool {
++        self.alpha
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/Cargo.toml b/servo-pixels/Cargo.toml
+--- a/servo-pixels/Cargo.toml
++++ b/servo-pixels/Cargo.toml
+@@ -57,6 +57,14 @@
+ ]
+ default-features = false
+ 
++[dependencies.mp4parse]
++version = "0.17"
++
++[dependencies.rav1d]
++version = "1.1"
++features = ["bitdepth_8", "bitdepth_16"]
++default-features = false
++
+ [dependencies.log]
+ version = "0.4.32"
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/decoding.rs b/servo-pixels/decoding.rs
 --- a/servo-pixels/decoding.rs
 +++ b/servo-pixels/decoding.rs
-@@ -288,7 +288,7 @@
+@@ -28,6 +28,8 @@
+     Jpeg(Box<jpeg::JpegDecoder<Cursor<&'a [u8]>>>),
+     Bmp(Box<bmp::BmpDecoder<Cursor<&'a [u8]>>>),
+     Ico(Box<ico::IcoDecoder<Cursor<&'a [u8]>>>),
++    /// (kweb) See `crate::avif`.
++    Avif(Box<crate::avif::AvifDecoder>),
+ }
+ 
+ impl<'a> std::fmt::Debug for GenericImageDecoder<'a> {
+@@ -40,6 +42,7 @@
+             Self::Jpeg(_) => f.debug_tuple("Jpeg").finish(),
+             Self::Bmp(_) => f.debug_tuple("Bmp").finish(),
+             Self::Ico(_) => f.debug_tuple("Ico").finish(),
++            Self::Avif(_) => f.debug_tuple("Avif").finish(),
+         }
+     }
+ }
+@@ -58,6 +61,7 @@
+             GenericImageDecoder::Jpeg(d) => d.dimensions(),
+             GenericImageDecoder::Bmp(d) => d.dimensions(),
+             GenericImageDecoder::Ico(d) => d.dimensions(),
++            GenericImageDecoder::Avif(d) => d.dimensions(),
+         }
+     }
+ 
+@@ -72,6 +76,7 @@
+             GenericImageDecoder::Jpeg(d) => d.color_type(),
+             GenericImageDecoder::Bmp(d) => d.color_type(),
+             GenericImageDecoder::Ico(d) => d.color_type(),
++            GenericImageDecoder::Avif(d) => d.color_type(),
+         }
+     }
+ 
+@@ -89,6 +94,7 @@
+             GenericImageDecoder::Jpeg(d) => d.read_image(buf),
+             GenericImageDecoder::Bmp(d) => d.read_image(buf),
+             GenericImageDecoder::Ico(d) => d.read_image(buf),
++            GenericImageDecoder::Avif(d) => d.read_image(buf),
+         }
+     }
+ 
+@@ -103,6 +109,7 @@
+             GenericImageDecoder::Jpeg(d) => d.read_image_boxed(buf),
+             GenericImageDecoder::Bmp(d) => d.read_image_boxed(buf),
+             GenericImageDecoder::Ico(d) => d.read_image_boxed(buf),
++            GenericImageDecoder::Avif(d) => d.read_image_boxed(buf),
+         }
+     }
+ 
+@@ -117,6 +124,7 @@
+             GenericImageDecoder::Jpeg(d) => d.icc_profile(),
+             GenericImageDecoder::Bmp(d) => d.icc_profile(),
+             GenericImageDecoder::Ico(d) => d.icc_profile(),
++            GenericImageDecoder::Avif(d) => d.icc_profile(),
+         }
+     }
+ 
+@@ -131,6 +139,7 @@
+             GenericImageDecoder::Jpeg(d) => d.exif_metadata(),
+             GenericImageDecoder::Bmp(d) => d.exif_metadata(),
+             GenericImageDecoder::Ico(d) => d.exif_metadata(),
++            GenericImageDecoder::Avif(d) => d.exif_metadata(),
+         }
+     }
+ 
+@@ -145,6 +154,7 @@
+             GenericImageDecoder::Jpeg(d) => d.xmp_metadata(),
+             GenericImageDecoder::Bmp(d) => d.xmp_metadata(),
+             GenericImageDecoder::Ico(d) => d.xmp_metadata(),
++            GenericImageDecoder::Avif(d) => d.xmp_metadata(),
+         }
+     }
+ 
+@@ -159,6 +169,7 @@
+             GenericImageDecoder::Jpeg(d) => d.iptc_metadata(),
+             GenericImageDecoder::Bmp(d) => d.iptc_metadata(),
+             GenericImageDecoder::Ico(d) => d.iptc_metadata(),
++            GenericImageDecoder::Avif(d) => d.iptc_metadata(),
+         }
+     }
+ }
+@@ -224,6 +235,9 @@
+             },
+             ImageFormat::Bmp => GenericImageDecoder::Bmp(Box::new(bmp::BmpDecoder::new(reader)?)),
+             ImageFormat::Ico => GenericImageDecoder::Ico(Box::new(ico::IcoDecoder::new(reader)?)),
++            ImageFormat::Avif => {
++                GenericImageDecoder::Avif(Box::new(crate::avif::AvifDecoder::new(buffer)?))
++            },
+             _ => {
+                 return Err(ImageError::Unsupported(
+                     ImageFormatHint::Exact(format).into(),
+@@ -240,7 +254,8 @@
+             GenericImageDecoder::Png(_) |
+             GenericImageDecoder::Jpeg(_) |
+             GenericImageDecoder::Bmp(_) |
+-            GenericImageDecoder::Ico(_) => false,
++            GenericImageDecoder::Ico(_) |
++            GenericImageDecoder::Avif(_) => false,
+         }
+     }
+ 
+@@ -288,7 +303,7 @@
          },
          format: PixelFormat::RGBA8,
          frames: vec![frame],
@@ -10,7 +474,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          id: None,
          cors_status,
          load_time: None,
-@@ -373,7 +373,7 @@
+@@ -373,7 +388,7 @@
          frames,
          id: None,
          format: PixelFormat::RGBA8,
@@ -362,15 +826,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/lib.rs b/servo-pixels/lib.rs
 --- a/servo-pixels/lib.rs
 +++ b/servo-pixels/lib.rs
-@@ -3,6 +3,7 @@
+@@ -2,7 +2,9 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
++mod avif;
  mod decoding;
 +pub mod discard;
  mod snapshot;
  
  use std::borrow::Cow;
-@@ -297,6 +298,121 @@
+@@ -297,6 +299,121 @@
      pub is_opaque: bool,
  }
  
@@ -492,7 +958,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  #[derive(Clone, MallocSizeOf)]
  pub struct RasterImage {
      pub metadata: ImageMetadata,
-@@ -304,8 +420,8 @@
+@@ -304,8 +421,8 @@
      pub id: Option<ImageKey>,
      pub cors_status: CorsStatus,
      pub load_time: Option<CrossProcessInstant>,
@@ -503,7 +969,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
      pub frames: Vec<ImageFrame>,
      /// Whether or not all of the frames of this image are opaque.
      pub is_opaque: bool,
-@@ -344,12 +460,14 @@
+@@ -344,12 +461,14 @@
      }
  }
  
@@ -520,7 +986,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  }
  
  impl ImageFrameView<'_> {
-@@ -366,9 +484,13 @@
+@@ -366,9 +485,13 @@
      fn frame_view<'image>(&'image self, frame: &ImageFrame) -> ImageFrameView<'image> {
          ImageFrameView {
              delay: frame.delay,
@@ -535,7 +1001,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          }
      }
  
-@@ -399,7 +521,7 @@
+@@ -399,7 +522,7 @@
              size.cast(),
              format,
              alpha_mode,
@@ -544,7 +1010,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              self.frames[0].byte_range.clone(),
          )
      }
-@@ -424,16 +546,17 @@
+@@ -424,16 +547,17 @@
          let (format, data, should_animate) = match self.format {
              PixelFormat::BGRA8 => (
                  WebRenderImageFormat::BGRA8,
@@ -565,7 +1031,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
                  let mut bytes = Vec::with_capacity(frame_bytes.len() / 3 * 4);
                  for rgb in frame_bytes.chunks(3) {
                      bytes.extend_from_slice(&[rgb[2], rgb[1], rgb[0], 0xff]);
-@@ -503,7 +626,7 @@
+@@ -503,7 +627,7 @@
              format: self.format,
              id: self.id,
              cors_status: self.cors_status,
@@ -574,3 +1040,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              frames: self.frames.clone(),
              is_opaque: self.is_opaque,
          })
+@@ -569,6 +693,9 @@
+         Ok(ImageFormat::Bmp)
+     } else if is_ico(buffer) {
+         Ok(ImageFormat::Ico)
++    } else if avif::is_avif(buffer) {
++        // (kweb) See `avif`.
++        Ok(ImageFormat::Avif)
+     } else {
+         Err("Image Format Not Supported")
+     }

@@ -105,6 +105,13 @@ QtWebEngine showed.
 Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 
 - Pages load and show in a Kite tab, also at a screen scale of 150 %.
+- Pictures in PNG, JPEG, GIF, WebP, BMP, ICO, SVG and AVIF (2026-12-08: mobile.de sends
+  every picture as AVIF, whatever the browser asks for). AVIF is read with Mozilla's
+  mp4parse and decoded with rav1d (the Rust port of dav1d, Firefox's decoder, without
+  its assembly: about 0.4 s for a 1600×900 picture, fetch included): 8 to 12 bits,
+  4:0:0 to 4:4:4, both ranges, an alpha picture, and the container's rotation and
+  mirroring. Not yet: animated AVIF (the first picture shows), clean-aperture cropping,
+  ICC profiles. Pictures are asked for with Firefox's `Accept`. `site/avif1.html`.
 - Links, Back and Forward, Reload.
 - Title, address, load state and the page's icon in the tab and the address bar.
 - Typing into fields, key events with their `key` and `code`, the mouse wheel.
@@ -1266,7 +1273,10 @@ A tab kweb shows has developer tools of Kite's own, in the place Chromium's have
 QtWebEngine's pages: F12, Ctrl+Shift+I, the menu, and "Inspect Element" in the page's
 menu; docked at the right or the bottom, or in a window (`qml/KwebDevTools.qml` and
 the `KwebDev….qml` files beside it; `WebTab.qml` shows them instead of Chromium's
-while kweb shows the tab).
+while kweb shows the tab). Chromium's tools are only made while QtWebEngine shows the
+tab, so opening the tools on a kweb page doesn't start QtWebEngine. In the Elements
+tree a long tag or text wraps, at spaces or else anywhere, and its row grows
+(`kwebt/dev/d40.py`).
 
 What the network part knows beyond a request's start it has from the engine's network
 code, which tells it while the tools are open and at no other time

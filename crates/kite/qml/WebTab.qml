@@ -1827,7 +1827,7 @@ Item {
         sourceComponent: Item {
             id: tools
             // Chromium's tools, or Kite's own while kweb shows the tab (kwebTools below).
-            readonly property var view: kwebTools.item || toolsView
+            readonly property var view: kwebTools.item || qtTools.item
             anchors.fill: parent
             // Where the tab says, which can't be a binding: the loader sets the parent too.
             function settle() { parent = wt.devToolsPlace === "window" ? toolsWindow.contentItem : devToolsHolder }
@@ -1838,7 +1838,7 @@ Item {
             function present() {
                 if (wt.devToolsPlace === "window") { toolsWindow.show(); toolsWindow.raise(); toolsWindow.requestActivate() }
                 if (kwebTools.item) kwebTools.item.takeFocus()
-                else toolsView.forceActiveFocus()
+                else if (qtTools.item) qtTools.item.forceActiveFocus()
             }
             Window {
                 id: toolsWindow
@@ -1898,30 +1898,47 @@ Item {
                         }
                     }
                 }
-                WebEngineView {
-                    // A local file may not read other local files (Chrome's default; Qt's is on).
-                    settings.localContentCanAccessFileUrls: false
-                    id: toolsView
+                // Chromium's tools, made only while QtWebEngine shows the tab (they have
+                // nothing to say of a page kweb shows, and making them would start
+                // QtWebEngine). Their profile is made first and then kept: made inside the
+                // view's binding, it changed what the binding read (a binding loop).
+                Connections {
+                    target: wt
+                    function onShownByKwebChanged() { qtTools.want() }
+                }
+                Loader {
+                    id: qtTools
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    // (Chromium's tools have nothing to say of a page kweb shows.)
-                    visible: !wt.shownByKweb
-                    profile: wt.app.profileFor(wt.window.privateMode, wt.container)
-                    inspectedView: tools.attached && !wt.shownByKweb ? web : null
-                    backgroundColor: Kirigami.Theme.backgroundColor
-                    // Split view: clicking into a tab's tools makes its pane the active one.
-                    onActiveFocusChanged: {
-                        if (!activeFocus) wt.devToolsLostFocusAt = Date.now()
-                        else if (wt.window.split) wt.window.activatePane(wt.pane)
+                    visible: active
+                    property var toolsProfile: null
+                    function want() {
+                        if (!wt.shownByKweb && !toolsProfile)
+                            toolsProfile = wt.app.profileFor(wt.window.privateMode, wt.container)
                     }
-                    // (Its own close button, beside its tabs.)
-                    onWindowCloseRequested: Qt.callLater(wt.closeDevTools)
-                    // The view is black until the tools have something to draw, which
-                    // would be what slides in.
-                    Rectangle {
-                        anchors.fill: parent
-                        color: Kirigami.Theme.backgroundColor
-                        visible: toolsView.loadProgress === 0
+                    Component.onCompleted: want()
+                    active: !wt.shownByKweb && toolsProfile !== null
+                    sourceComponent: WebEngineView {
+                        // A local file may not read other local files (Chrome's default; Qt's is on).
+                        settings.localContentCanAccessFileUrls: false
+                        id: toolsView
+                        profile: qtTools.toolsProfile
+                        inspectedView: tools.attached && !wt.shownByKweb ? web : null
+                        backgroundColor: Kirigami.Theme.backgroundColor
+                        // Split view: clicking into a tab's tools makes its pane the active one.
+                        onActiveFocusChanged: {
+                            if (!activeFocus) wt.devToolsLostFocusAt = Date.now()
+                            else if (wt.window.split) wt.window.activatePane(wt.pane)
+                        }
+                        // (Its own close button, beside its tabs.)
+                        onWindowCloseRequested: Qt.callLater(wt.closeDevTools)
+                        // The view is black until the tools have something to draw, which
+                        // would be what slides in.
+                        Rectangle {
+                            anchors.fill: parent
+                            color: Kirigami.Theme.backgroundColor
+                            visible: toolsView.loadProgress === 0
+                        }
                     }
                 }
                 // The tools of a page kweb shows: Kite's own (KwebDevTools.qml), in the
