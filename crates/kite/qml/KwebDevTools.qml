@@ -250,11 +250,17 @@ FocusScope {
     property int squareGrid: Number(wt.app.setting("devtools.squareGrid")) || 0
     property int baselineRows: Number(wt.app.setting("devtools.baseline")) || 0
     property string gridColor: String(wt.app.setting("devtools.gridColor") || "#ff00c8")
-    readonly property bool guidesOn: rulers || columnGrid !== "off" || squareGrid > 0 || baselineRows > 0
+    // Guides dragged out of the rulers (the page's pixels): this tab's, while the tools
+    // are open.
+    property var guidesAcross: []
+    property var guidesUpright: []
+    readonly property bool anyGuides: guidesAcross.length + guidesUpright.length > 0
+    readonly property bool guidesOn: rulers || columnGrid !== "off" || squareGrid > 0 || baselineRows > 0 || anyGuides
     readonly property var guideKeys: ({"devtools.rulers": "rulers", "devtools.columns": "columnGrid", "devtools.customColumns": "customColumns",
                                        "devtools.squareGrid": "squareGrid", "devtools.baseline": "baselineRows", "devtools.gridColor": "gridColor"})
     function setGuide(key, value) { Browser.setSetting("devtools." + key, JSON.stringify(value)) }
-    function noGuides() { setGuide("rulers", false); setGuide("columns", "off"); setGuide("squareGrid", 0); setGuide("baseline", 0) }
+    function clearGuides() { guidesAcross = []; guidesUpright = [] }
+    function noGuides() { setGuide("rulers", false); setGuide("columns", "off"); setGuide("squareGrid", 0); setGuide("baseline", 0); clearGuides() }
     Connections {
         target: Browser
         function onSettingChanged(key, json) {
@@ -281,6 +287,9 @@ FocusScope {
             square: tools.squareGrid
             baselineRows: tools.baselineRows
             ink: tools.gridColor
+            guidesAcross: tools.guidesAcross
+            guidesUpright: tools.guidesUpright
+            onEdited: (across, upright) => { tools.guidesAcross = across; tools.guidesUpright = upright }
         }
     }
     QQC2.Menu {
@@ -351,6 +360,11 @@ FocusScope {
             }
         }
         QQC2.MenuSeparator {}
+        QQC2.MenuItem {
+            text: tools.anyGuides ? "Clear Guides (" + (tools.guidesAcross.length + tools.guidesUpright.length) + ")" : "Clear Guides"
+            enabled: tools.anyGuides
+            onTriggered: tools.clearGuides()
+        }
         QQC2.MenuItem { text: "Turn All Off"; enabled: tools.guidesOn; onTriggered: tools.noGuides() }
     }
     // A column grid of one's own.

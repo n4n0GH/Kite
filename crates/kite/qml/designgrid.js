@@ -95,3 +95,33 @@ function majorEvery(size) {
     for (const whole of [100, 80, 120, 60]) if (whole % size === 0 && whole / size >= 2) return whole / size
     return 5
 }
+
+// Where a guide being dragged comes to rest: on a whole pixel, or on a line of what is
+// drawn when one is within `reach` (of the page's pixels): the square grid's and the
+// baseline rows' lines, and for an upright guide the columns' sides. `upright`: a
+// guide at an x; else one at a y.
+function snap(value, upright, reach, square, baseline, grid) {
+    const near = []
+    if (square > 0) near.push(Math.round(value / square) * square)
+    if (!upright && baseline > 0) near.push(Math.round(value / baseline) * baseline)
+    if (upright && grid) {
+        for (let i = 0; i < grid.count; i++) {
+            const x = grid.left + i * (grid.width + grid.gutter)
+            near.push(x, x + grid.width)
+        }
+    }
+    let best = Math.round(value), far = reach
+    for (const n of near) {
+        const d = Math.abs(n - value)
+        if (d <= far) { far = d; best = Math.round(n * 100) / 100 }
+    }
+    return best
+}
+
+// A list of guides with one added, moved (`from` >= 0: its place in the list) or
+// taken out (`value` null); in order, none twice.
+function withGuide(list, from, value) {
+    const out = list.filter((_, i) => i !== from)
+    if (value !== null && out.indexOf(value) < 0) out.push(value)
+    return out.sort((a, b) => a - b)
+}

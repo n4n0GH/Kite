@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const src = fs.readFileSync(__dirname + '/designgrid.js', 'utf8').replace('.pragma library', '');
-const G = new Function(src + '\nreturn {columns, custom, describe, rulerSteps, majorEvery, PRESETS};')();
+const G = new Function(src + '\nreturn {columns, custom, describe, rulerSteps, majorEvery, snap, withGuide, PRESETS};')();
 
 test('Bootstrap: the container of each breakpoint, columns of its width', () => {
   // (At 1140: a column of 95 with 12 of padding at each side.)
@@ -70,4 +70,27 @@ test('stronger lines of a square grid at round numbers', () => {
 
 test('none of what Qt\'s JavaScript lacks', () => {
   assert.ok(!/\.(trimEnd|trimStart|replaceAll|at)\(/.test(src));
+});
+
+test('a guide rests on a whole pixel, or on a line that is near', () => {
+  assert.strictEqual(G.snap(123.4, false, 5, 0, 0, null), 123);
+  // (The square grid's lines, for both kinds of guide.)
+  assert.strictEqual(G.snap(123.4, false, 5, 8, 0, null), 120);
+  assert.strictEqual(G.snap(124.6, true, 5, 8, 0, null), 128);
+  assert.strictEqual(G.snap(123.4, false, 2, 8, 0, null), 123);
+  // (Baseline rows only for a guide at a y.)
+  assert.strictEqual(G.snap(70.2, false, 5, 0, 24, null), 72);
+  assert.strictEqual(G.snap(70.2, true, 5, 0, 24, null), 70);
+  // (The columns' sides only for a guide at an x: Bootstrap at 1280 starts at 82, 71 wide.)
+  const g = G.columns('bootstrap', 1280);
+  assert.strictEqual(G.snap(80, true, 5, 0, 0, g), 82);
+  assert.strictEqual(G.snap(155, true, 5, 0, 0, g), 153);
+  assert.strictEqual(G.snap(80, false, 5, 0, 0, g), 80);
+});
+
+test('guides added, moved and taken out', () => {
+  assert.deepStrictEqual(G.withGuide([100, 300], -1, 200), [100, 200, 300]);
+  assert.deepStrictEqual(G.withGuide([100, 300], 0, 400), [300, 400]);
+  assert.deepStrictEqual(G.withGuide([100, 300], 1, null), [100]);
+  assert.deepStrictEqual(G.withGuide([100, 300], -1, 300), [100, 300]);
 });

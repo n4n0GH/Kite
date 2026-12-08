@@ -8,6 +8,13 @@ import "designgrid.js" as Grid
 // grid and baseline rows. Drawn by the tools on top of the page's picture: the page has
 // no part in it and can't tell, and the pointer goes through to the page.
 //
+// And guides: lines to measure against, dragged out of a ruler (down from the top one
+// for a line across, right from the left one for an upright line), dragged again to
+// move them, and back onto the ruler to take them away. They are at places of the
+// page, so they scroll with it, and come to rest on whole pixels, or on a line of a
+// grid that is shown when one is near. (The rulers and a narrow strip along each guide
+// take the pointer for that; everything else goes through to the page.)
+//
 // Made as a child of the page's view (KwebPage), whose zoom and scroll position it
 // follows: the rulers and the square grid go with the page as it scrolls, the columns
 // stay where the page's width puts them.
@@ -24,6 +31,29 @@ Item {
     property int square: 0
     property int baselineRows: 0
     property color ink: "#ff00c8"
+    // The guides: the y of each line across, the x of each upright one (the page's
+    // pixels). Kept by the tools, which hear of a change by `edited`.
+    property var guidesAcross: []
+    property var guidesUpright: []
+    signal edited(var across, var upright)
+    // (Cyan, as design tools have them; magenta where the grids are cyan.)
+    readonly property color guideInk: Math.abs(ink.r - 0) < 0.1 && ink.b > 0.9 ? "#ff00c8" : "#00c8ff"
+    // The guide being dragged: {upright, from: its place in its list (-1: a new one),
+    // value: where it is in the page, pos: where in the view}.
+    property var dragged: null
+    function dragTo(upright, from, pos) {
+        const raw = pos / zoom + (upright ? sx : sy)
+        dragged = {upright: upright, from: from, pos: pos, value: Grid.snap(raw, upright, 5 / zoom, square, baselineRows, grid)}
+    }
+    // Let go: on a ruler (or off the view) it is taken away, else it stays there.
+    function drop() {
+        const d = dragged
+        dragged = null
+        if (!d) return
+        const gone = d.pos < Math.max(thick, 1) || d.pos > (d.upright ? width : height)
+        const next = Grid.withGuide(d.upright ? guidesUpright : guidesAcross, d.from, gone ? null : d.value)
+        edited(d.upright ? guidesAcross : next, d.upright ? next : guidesUpright)
+    }
 
     anchors.fill: parent
     clip: true
@@ -192,6 +222,104 @@ Item {
         width: guides.thick
         height: 1
         color: Kirigami.Theme.highlightColor
+    }
+
+    // ---- guides ----
+    // A guide: its line, its place in numbers, and the strip it is dragged by.
+    component Guide: Item {
+        id: guide
+        property bool upright: false
+        // Its place in its list (-1: one being pulled out of a ruler) and in the page.
+        property int from: -1
+        property real at: 0
+        readonly property bool moving: !!guides.dragged && guides.dragged.upright === upright && guides.dragged.from === from
+        readonly property real value: moving ? guides.dragged.value : at
+        readonly property real pos: Math.round((value - (upright ? guides.sx : guides.sy)) * guides.zoom)
+        x: upright ? pos : 0
+        y: upright ? 0 : pos
+        width: upright ? 1 : guides.width
+        height: upright ? guides.height : 1
+        Rectangle { anchors.fill: parent; color: guides.guideInk }
+        Rectangle {
+            x: guide.upright ? 3 : guides.thick + 3
+            y: guide.upright ? guides.thick + 3 : -height - 2
+            width: place.implicitWidth + 6
+            height: place.implicitHeight + 2
+            radius: 2
+            color: guides.guideInk
+            opacity: guide.moving ? 1 : 0.85
+            Text {
+                id: place
+                anchors.centerIn: parent
+                font.family: guides.mono
+                font.pointSize: Kirigami.Theme.smallFont.pointSize
+                color: "black"
+                textFormat: Text.PlainText
+                text: (guide.upright ? "x " : "y ") + String(Math.round(guide.value * 100) / 100)
+            }
+        }
+        MouseArea {
+            enabled: guide.from >= 0
+            x: guide.upright ? -3 : guides.thick
+            y: guide.upright ? guides.thick : -3
+            width: guide.upright ? 7 : guide.width - x
+            height: guide.upright ? guide.height - y : 7
+            cursorShape: guide.upright ? Qt.SplitHCursor : Qt.SplitVCursor
+            preventStealing: true
+            // (Moved once the pointer has gone a little way: a click leaves it where it is.)
+            property real pressedAt: 0
+            property bool pulled: false
+            function where(mouse) { const p = mapToItem(guides, mouse.x, mouse.y); return guide.upright ? p.x : p.y }
+            onPressed: mouse => { pressedAt = where(mouse); pulled = false }
+            onPositionChanged: mouse => {
+                if (!pressed) return
+                const at = where(mouse)
+                if (!pulled && Math.abs(at - pressedAt) < 3) return
+                pulled = true
+                guides.dragTo(guide.upright, guide.from, at)
+            }
+            onReleased: { if (pulled) guides.drop(); pulled = false }
+            onCanceled: { guides.dragged = null; pulled = false }
+        }
+    }
+    Repeater {
+        model: guides.guidesAcross
+        delegate: Guide { required property real modelData; required property int index; upright: false; from: index; at: modelData }
+    }
+    Repeater {
+        model: guides.guidesUpright
+        delegate: Guide { required property real modelData; required property int index; upright: true; from: index; at: modelData }
+    }
+    // The one being pulled out of a ruler.
+    Guide {
+        visible: !!guides.dragged && guides.dragged.from === -1
+        upright: !!guides.dragged && guides.dragged.upright
+        from: -1
+    }
+    // The rulers, to pull guides out of: down from the top one, right from the left one.
+    MouseArea {
+        visible: guides.rulers
+        x: guides.thick
+        width: guides.width - x
+        height: guides.thick
+        cursorShape: Qt.SplitVCursor
+        preventStealing: true
+        onPressed: mouse => guides.dragTo(false, -1, mouse.y)
+        onPositionChanged: mouse => { if (pressed) guides.dragTo(false, -1, mouse.y) }
+        onReleased: guides.drop()
+        onCanceled: guides.dragged = null
+    }
+    MouseArea {
+        visible: guides.rulers
+        y: guides.thick
+        width: guides.thick
+        height: guides.height - y
+        cursorShape: Qt.SplitHCursor
+        preventStealing: true
+        onPressed: mouse => guides.dragTo(true, -1, mouse.x)
+        onPositionChanged: mouse => { if (pressed) guides.dragTo(true, -1, mouse.x) }
+        onReleased: guides.drop()
+        onCanceled: guides.dragged = null
     }
 
     // What is drawn, and where the pointer is: at the bottom, out of the way.
