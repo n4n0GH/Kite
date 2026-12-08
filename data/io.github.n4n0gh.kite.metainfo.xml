@@ -35,6 +35,13 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.2" date="2026-12-08">
+      <description>
+        <p>kweb's developer tools, for web design: rulers, layout grids (Bootstrap, Material Design, the 960 Grid or your own), guides dragged out of the rulers, and device sizes that show a page as a phone or tablet would, with its user agent and touch. Elements has its styles, box and computed values in one editable pane; Storage and Sources have sidebars; the network's previews and responses are formatted, JSON as a tree; the console completes what you type.</p>
+        <p>kweb shows AVIF pictures, saves pages and files (Save As), copies pictures, opens file dialogs, has navigator.clipboard, and uses less memory and processor time in background tabs, which can be unloaded like QtWebEngine's. QtWebEngine is started only when a tab needs it.</p>
+        <p>Fixes in kweb: the page indicator of Reddit's galleries, typing in editors built on Lexical (Reddit's comment box), buttons of web components with a plain text label (MDN's), pictures on mobile.de, long Cookie headers over HTTP/2, and several crashes. kweb's connections look like Firefox's to servers.</p>
+      </description>
+    </release>
     <release version="1.0.1" date="2026-12-07">
       <description>
         <p>Copy QtWebEngine's cookies to kweb, from the command palette or Settings under Privacy, Cookies: what you are logged in to in QtWebEngine tabs, kweb tabs are too. Useful for Google's sign-in, which refuses kweb: sign in with the tab switched to QtWebEngine, then copy.</p>

@@ -4,7 +4,7 @@ Desktop features, compared on Linux (Kite's only platform).
 
 **Legend:** ✅ built in · ⚠️ partial, hidden or experimental, or only through an extension · ❌ no
 
-The **Kite** column reflects Kite 1.0.1 (2026-12-07).
+The **Kite** column reflects Kite 1.0.2 (2026-12-08).
 The **Chrome** and **Firefox** columns reflect their stable releases as known in mid-2026. Both
 ship changes every four weeks, so check the newest versions before relying on a single row.
 
@@ -181,7 +181,7 @@ ship changes every four weeks, so check the newest versions before relying on a 
 
 | Feature | Kite | Chrome | Firefox | Notes |
 |---|---|---|---|---|
-| Developer tools | ✅ | ✅ | ✅ | Kite has Chromium's DevTools. |
+| Developer tools | ✅ | ✅ | ✅ | Kite has Chromium's DevTools; tabs shown by kweb have Kite's own, with rulers, layout grids, guides and device sizes. |
 | View page source | ✅ | ✅ | ✅ | |
 | Console logging to a terminal | ✅ | ⚠️ | ⚠️ | Kite routes page and extension consoles to `RUST_LOG`. |
 | Crash reports | ✅ | ✅ | ✅ | Kite keeps its log and the last crash on the computer and shows it after the crash; Chrome and Firefox send theirs to Google and Mozilla, if allowed. |
