@@ -76,6 +76,13 @@ pub fn defaults() -> Map<String, Value> {
         "devtools.place": "right",             // "right" | "bottom" | "window"
         "devtools.width": 520,
         "devtools.height": 320,
+        // Rulers and layout grids over the page (kweb's developer tools).
+        "devtools.rulers": false,
+        "devtools.columns": "off",            // "off" | "bootstrap" | "material" | "960-12" | "960-16" | "custom"
+        "devtools.customColumns": "12 24 24 0", // columns, gutter, margin, widest (0: no limit)
+        "devtools.squareGrid": 0,             // pixels, 0 for none
+        "devtools.baseline": 0,               // pixels, 0 for none
+        "devtools.gridColor": "#ff00c8",
         "browsing.formFill": true,
         // Firefox: browser.tabs.min_inactive_duration_before_unload (10 min).
         "tabs.fillWidth": false,

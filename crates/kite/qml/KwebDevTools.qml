@@ -3,6 +3,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kite
+import "designgrid.js" as Grid
 
 // Developer tools for a tab's page while kweb shows it (KwebPage.qml): a console, the
 // element tree with styles, the network's requests, storage and sources. QtWebEngine's
@@ -121,11 +122,12 @@ FocusScope {
         // (The page is there to be looked at before all of it has loaded.)
         function onLoadProgressChanged() { if (tools.page && tools.page.loadProgress >= 60) tools.sync() }
     }
-    Component.onCompleted: sync()
+    Component.onCompleted: { sync(); syncGuides() }
     // (Another document: what was being chosen in the last one is over.)
     onGenerationChanged: { picking = false; hideBox() }
     Component.onDestruction: {
         hideBox()
+        if (guides) { guides.destroy(); guides = null }
         // Nothing of the tools stays in the page.
         if (page) page.runJavaScript("Object.prototype.hasOwnProperty.call(globalThis,'__kdt')&&__kdt.bye()", world)
     }
@@ -238,6 +240,155 @@ FocusScope {
             }
         }
     }
+    // ---- rulers and layout grids over the page ----
+    // For checking a layout (KwebDevGuides.qml): rulers, a column grid, a square grid,
+    // baseline rows. What is on is a setting, so it is the same in every tab and stays
+    // from one time to the next; it is drawn while the tools are open.
+    property bool rulers: !!wt.app.setting("devtools.rulers")
+    property string columnGrid: String(wt.app.setting("devtools.columns") || "off")
+    property string customColumns: String(wt.app.setting("devtools.customColumns") || "12 24 24 0")
+    property int squareGrid: Number(wt.app.setting("devtools.squareGrid")) || 0
+    property int baselineRows: Number(wt.app.setting("devtools.baseline")) || 0
+    property string gridColor: String(wt.app.setting("devtools.gridColor") || "#ff00c8")
+    readonly property bool guidesOn: rulers || columnGrid !== "off" || squareGrid > 0 || baselineRows > 0
+    readonly property var guideKeys: ({"devtools.rulers": "rulers", "devtools.columns": "columnGrid", "devtools.customColumns": "customColumns",
+                                       "devtools.squareGrid": "squareGrid", "devtools.baseline": "baselineRows", "devtools.gridColor": "gridColor"})
+    function setGuide(key, value) { Browser.setSetting("devtools." + key, JSON.stringify(value)) }
+    function noGuides() { setGuide("rulers", false); setGuide("columns", "off"); setGuide("squareGrid", 0); setGuide("baseline", 0) }
+    Connections {
+        target: Browser
+        function onSettingChanged(key, json) {
+            const name = tools.guideKeys[key]
+            if (name) { try { tools[name] = JSON.parse(json) } catch (e) {} }
+        }
+    }
+    property var guides: null
+    // The overlay is there while something of it is on, over the page that is shown.
+    function syncGuides() {
+        const p = page
+        if (guides && (!guidesOn || guides.parent !== p)) { guides.destroy(); guides = null }
+        if (guidesOn && p && !guides) guides = guidesComponent.createObject(p)
+    }
+    onGuidesOnChanged: syncGuides()
+    onPageChanged: syncGuides()
+    Component {
+        id: guidesComponent
+        KwebDevGuides {
+            mono: tools.mono
+            rulers: tools.rulers
+            columns: tools.columnGrid
+            customColumns: tools.customColumns
+            square: tools.squareGrid
+            baselineRows: tools.baselineRows
+            ink: tools.gridColor
+        }
+    }
+    QQC2.Menu {
+        id: guidesMenu
+        QQC2.MenuItem {
+            text: "Rulers"
+            checkable: true
+            checked: tools.rulers
+            onTriggered: { tools.setGuide("rulers", !tools.rulers); checked = Qt.binding(() => tools.rulers) }
+        }
+        QQC2.MenuSeparator {}
+        QQC2.Menu {
+            title: "Columns"
+            Repeater {
+                model: [{id: "off", title: "None"}].concat(Grid.PRESETS)
+                delegate: QQC2.MenuItem {
+                    required property var modelData
+                    readonly property bool on: tools.columnGrid === modelData.id
+                    text: modelData.id === "custom" ? "Custom (" + (c => c.columns + " columns, gutter " + c.gutter + ")")(Grid.custom(tools.customColumns)) : modelData.title
+                    checkable: true
+                    checked: on
+                    onTriggered: { tools.setGuide("columns", modelData.id); checked = Qt.binding(() => on) }
+                }
+            }
+            QQC2.MenuSeparator {}
+            QQC2.MenuItem { text: "Set Custom Columns…"; onTriggered: customDialog.open() }
+        }
+        QQC2.Menu {
+            title: "Square Grid"
+            Repeater {
+                model: [0, 8, 10, 16, 20, 50, 100]
+                delegate: QQC2.MenuItem {
+                    required property int modelData
+                    readonly property bool on: tools.squareGrid === modelData
+                    text: modelData === 0 ? "None" : modelData + " px"
+                    checkable: true
+                    checked: on
+                    onTriggered: { tools.setGuide("squareGrid", modelData); checked = Qt.binding(() => on) }
+                }
+            }
+        }
+        QQC2.Menu {
+            title: "Baseline Rows"
+            Repeater {
+                model: [0, 4, 8, 12, 24]
+                delegate: QQC2.MenuItem {
+                    required property int modelData
+                    readonly property bool on: tools.baselineRows === modelData
+                    text: modelData === 0 ? "None" : modelData + " px"
+                    checkable: true
+                    checked: on
+                    onTriggered: { tools.setGuide("baseline", modelData); checked = Qt.binding(() => on) }
+                }
+            }
+        }
+        QQC2.Menu {
+            title: "Colour"
+            Repeater {
+                model: [{c: "#ff00c8", title: "Magenta"}, {c: "#00b7ff", title: "Cyan"}, {c: "#ff3b30", title: "Red"}, {c: "#00c853", title: "Green"}, {c: "#ff9500", title: "Orange"}]
+                delegate: QQC2.MenuItem {
+                    required property var modelData
+                    readonly property bool on: tools.gridColor.toLowerCase() === modelData.c
+                    text: modelData.title
+                    checkable: true
+                    checked: on
+                    onTriggered: { tools.setGuide("gridColor", modelData.c); checked = Qt.binding(() => on) }
+                }
+            }
+        }
+        QQC2.MenuSeparator {}
+        QQC2.MenuItem { text: "Turn All Off"; enabled: tools.guidesOn; onTriggered: tools.noGuides() }
+    }
+    // A column grid of one's own.
+    QQC2.Dialog {
+        id: customDialog
+        title: "Custom Columns"
+        modal: true
+        anchors.centerIn: parent
+        standardButtons: QQC2.Dialog.Ok | QQC2.Dialog.Cancel
+        onAboutToShow: {
+            const c = Grid.custom(tools.customColumns)
+            customCount.value = c.columns; customGutter.value = c.gutter; customMargin.value = c.margin; customMax.value = c.max
+        }
+        // (The keyboard starts in the first field, and Enter is OK.)
+        onOpened: customCount.forceActiveFocus()
+        function take(box) { box.value = box.valueFromText(box.contentItem.text, box.locale) }
+        function acceptTyped() { for (const b of [customCount, customGutter, customMargin, customMax]) take(b); accept() }
+        onAccepted: {
+            tools.setGuide("customColumns", [customCount.value, customGutter.value, customMargin.value, customMax.value].join(" "))
+            tools.setGuide("columns", "custom")
+        }
+        contentItem: GridLayout {
+            columns: 2
+            columnSpacing: Kirigami.Units.largeSpacing
+            rowSpacing: Kirigami.Units.smallSpacing
+            Keys.onReturnPressed: customDialog.acceptTyped()
+            Keys.onEnterPressed: customDialog.acceptTyped()
+            QQC2.Label { text: "Columns:"; Layout.alignment: Qt.AlignRight }
+            QQC2.SpinBox { id: customCount; from: 1; to: 48; editable: true; onActiveFocusChanged: if (activeFocus) contentItem.selectAll() }
+            QQC2.Label { text: "Gutter (px):"; Layout.alignment: Qt.AlignRight }
+            QQC2.SpinBox { id: customGutter; from: 0; to: 400; editable: true; onActiveFocusChanged: if (activeFocus) contentItem.selectAll() }
+            QQC2.Label { text: "Margin at each side (px):"; Layout.alignment: Qt.AlignRight }
+            QQC2.SpinBox { id: customMargin; from: 0; to: 2000; editable: true; onActiveFocusChanged: if (activeFocus) contentItem.selectAll() }
+            QQC2.Label { text: "Widest (px, 0 for no limit):"; Layout.alignment: Qt.AlignRight }
+            QQC2.SpinBox { id: customMax; from: 0; to: 10000; stepSize: 10; editable: true; onActiveFocusChanged: if (activeFocus) contentItem.selectAll() }
+        }
+    }
+
     // A length as the box model shows it: whole where it is, else to two places.
     function px(v) { return String(Math.round(v * 100) / 100) }
 
@@ -302,7 +453,7 @@ FocusScope {
             // that (2). Docked at the side there mostly is not: then the part that is
             // shown has its name and the others their icons alone (1), and where even
             // that does not fit, icons alone (0).
-            readonly property real taken: picker.implicitWidth + places.implicitWidth + leftPadding + rightPadding
+            readonly property real taken: picker.implicitWidth + guidesButton.implicitWidth + places.implicitWidth + leftPadding + rightPadding
                                           + (parts.length + 4) * Kirigami.Units.smallSpacing + Kirigami.Units.largeSpacing
             readonly property real nameOfCurrent: namedParts.count > currentIndex && namedParts.itemAt(currentIndex)
                                                   ? namedParts.itemAt(currentIndex).implicitWidth : 0
@@ -334,6 +485,17 @@ FocusScope {
                     onClicked: tools.setPicking(!tools.picking)
                     QQC2.ToolTip.text: text
                     QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+                QQC2.ToolButton {
+                    id: guidesButton
+                    icon.name: "tool-measure"
+                    text: "Rulers and Layout Grids"
+                    display: QQC2.AbstractButton.IconOnly
+                    down: tools.guidesOn || guidesMenu.visible
+                    onClicked: guidesMenu.popup(guidesButton, 0, guidesButton.height)
+                    QQC2.ToolTip.text: text
+                    QQC2.ToolTip.visible: hovered && !guidesMenu.visible
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 }
                 Kirigami.Separator { Layout.fillHeight: true; Layout.topMargin: Kirigami.Units.smallSpacing; Layout.bottomMargin: Kirigami.Units.smallSpacing }
