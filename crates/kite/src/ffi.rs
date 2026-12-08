@@ -56,6 +56,7 @@ extern "C" {
     fn kite_cpp_qwebchannel_js() -> *const c_char;
     fn kite_cpp_file_name_filters(accepted_json: *const c_char) -> *const c_char;
     fn kite_cpp_copy_text(text: *const c_char);
+    fn kite_cpp_copy_image(rgba: *const u8, width: u32, height: u32, bytes: *const u8, len: usize) -> std::ffi::c_int;
     fn kite_cpp_set_color_scheme_for_new_windows(path: *const c_char);
     fn kite_cpp_set_desktop_color_scheme(path: *const c_char);
     fn kite_cpp_site_of(host: *const c_char) -> *const c_char;
@@ -187,6 +188,19 @@ pub fn set_color_scheme_for_new_windows(path: &str) {
 pub fn set_desktop_color_scheme(path: &std::path::Path) {
     let Ok(path) = CString::new(path.to_string_lossy().as_bytes()) else { return };
     unsafe { kite_cpp_set_desktop_color_scheme(path.as_ptr()) }
+}
+
+/// A picture onto the clipboard: premultiplied RGBA of this size (Copy Image).
+pub fn copy_image_rgba(width: u32, height: u32, rgba: &[u8]) -> bool {
+    if rgba.len() != width as usize * height as usize * 4 {
+        return false;
+    }
+    unsafe { kite_cpp_copy_image(rgba.as_ptr(), width, height, std::ptr::null(), 0) != 0 }
+}
+
+/// A picture onto the clipboard from its file's bytes, as Qt reads them (SVG, say).
+pub fn copy_image_bytes(bytes: &[u8]) -> bool {
+    unsafe { kite_cpp_copy_image(std::ptr::null(), 0, 0, bytes.as_ptr(), bytes.len()) != 0 }
 }
 
 pub fn copy_text(text: &str) {

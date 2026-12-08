@@ -4559,6 +4559,7 @@ dependencies = [
  "servo",
  "servo-net",
  "servo-net-traits",
+ "servo-pixels",
  "servo-script",
  "stylo_static_prefs",
  "surfman",

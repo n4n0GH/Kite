@@ -110,6 +110,12 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   kinds of file, one or several files). A cancelled dialog leaves the input as it was.
   `savedoc/upload.py`, through a stand-in desktop portal. Colour inputs still get no
   picker.
+- Copy Image (2026-12-08: it said kweb couldn't yet): Kite fetches the picture with the
+  page as referrer (`Browser.copyImage`, as Save As fetches; a `data:` picture from its
+  address), decodes it with kweb's own decoders (`kweb::decode_picture`: AVIF too; Qt's
+  for the rest, SVG say) and puts it on the clipboard. Without the page's cookies: a
+  picture only a signed-in visitor gets isn't copied, and a `blob:` one can't be.
+  `kwebt/copyimage.py`.
 - `navigator.clipboard` (2026-12-08: it was undefined), its `readText` and `writeText`,
   as Firefox has them: refused without a user action (a click, a key), `writeText` after
   one, and `readText` only once the user clicks the "Paste" entry Kite shows at the

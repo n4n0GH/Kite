@@ -25,6 +25,17 @@
 mod engine;
 pub mod pdf;
 
+/// A picture's bytes decoded as kweb decodes pictures in pages (PNG, JPEG, the first
+/// picture of a GIF or WebP, BMP, ICO, AVIF): (width, height, RGBA premultiplied by
+/// alpha). None for what it can't decode (SVG, say).
+pub fn decode_picture(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let image = pixels::load_from_memory(bytes, pixels::CorsStatus::Safe)?;
+    let frame = image.frames.first()?;
+    let all = image.bytes.get();
+    let rgba = all.get(frame.byte_range.clone())?.to_vec();
+    (rgba.len() == frame.width as usize * frame.height as usize * 4).then_some((frame.width, frame.height, rgba))
+}
+
 /// The versions kweb is built with, as (Servo, SpiderMonkey, pdf.js): for an About
 /// dialog. pdf.js's is "" when kweb was built without it.
 pub fn engine_versions() -> (&'static str, &'static str, &'static str) {

@@ -131,6 +131,13 @@ fn fetch(url: &str, referrer: &str, user_agent: &str, job: &Job) -> Option<Fetch
     Some(Fetched { body, mime })
 }
 
+/// One resource's bytes, as a page's resources are fetched for saving: for Copy Image in
+/// kweb (`Browser::copy_image`). None when it can't be had.
+pub fn fetch_bytes(url: &str, referrer: &str, user_agent: &str) -> Option<Vec<u8>> {
+    let job = Job::default();
+    fetch(url, referrer, user_agent, &job).map(|fetched| fetched.body)
+}
+
 /// Fetches all of `urls` on a few threads; the results in the same order.
 fn fetch_all(urls: &[String], referrer: &str, user_agent: &str, job: &Job) -> Vec<Option<Fetched>> {
     let next = AtomicU64::new(0);

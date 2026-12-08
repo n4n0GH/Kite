@@ -24,6 +24,8 @@ servo = { version = "0.8.0", default-features = false, features = ["bundled", "j
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 # (For the record of visited links, which Servo's own interface has no way to yet.)
 servo-script = { version = "0.8.0", default-features = false }
+# (For a picture's bytes decoded as pages' are, for the browser to copy: decode_picture.)
+servo-pixels = "0.8.0"
 # (For a switch of the style engine that Servo has no preference for: CSS masks.)
 stylo_static_prefs = "0.23"
 url.workspace = true

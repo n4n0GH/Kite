@@ -912,6 +912,15 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "copyText"]
         fn copy_text(self: &Browser, text: &QString);
+        /// Copy Image for a page kweb shows: the picture at `url` fetched (with the page
+        /// as referrer) and decoded as kweb decodes pictures, onto the clipboard;
+        /// `pictureCopied` says how it went.
+        #[qinvokable]
+        #[cxx_name = "copyImage"]
+        fn copy_image(self: &Browser, url: &QString, referrer: &QString, user_agent: &QString);
+        #[qsignal]
+        #[cxx_name = "pictureCopied"]
+        fn picture_copied(self: Pin<&mut Browser>, url: QString, ok: bool);
         #[qinvokable]
         #[cxx_name = "engineInfo"]
         fn engine_info(self: &Browser) -> QString;
@@ -2844,6 +2853,36 @@ impl qobject::Browser {
 
     fn copy_text(&self, text: &QString) {
         crate::ffi::copy_text(&text.to_string());
+    }
+
+    fn copy_image(&self, url: &QString, referrer: &QString, user_agent: &QString) {
+        let (url, referrer, mut user_agent) = (url.to_string(), referrer.to_string(), user_agent.to_string());
+        // (By default kweb's own: the Firefox it says it is.)
+        if user_agent.is_empty() {
+            user_agent = kite_core::util::firefox_user_agent_now();
+        }
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            // (A `data:` picture is in its address; others are fetched.)
+            let bytes = if url.starts_with("data:") {
+                crate::pagesave::data_url_bytes(&url)
+            } else {
+                crate::pagesave::fetch_bytes(&url, &referrer, &user_agent)
+            };
+            #[cfg(feature = "kweb")]
+            let decoded = bytes.as_deref().and_then(kweb::decode_picture);
+            #[cfg(not(feature = "kweb"))]
+            let decoded: Option<(u32, u32, Vec<u8>)> = None;
+            let _ = thread.queue(move |o| {
+                // (The clipboard is the GUI thread's.)
+                let ok = match (&decoded, &bytes) {
+                    (Some((width, height, rgba)), _) => crate::ffi::copy_image_rgba(*width, *height, rgba),
+                    (None, Some(bytes)) => crate::ffi::copy_image_bytes(bytes),
+                    (None, None) => false,
+                };
+                o.picture_copied(q(&url), ok);
+            });
+        });
     }
 
     fn engine_info(&self) -> QString {

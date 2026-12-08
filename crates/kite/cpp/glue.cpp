@@ -20,6 +20,7 @@
 #include <QWebEngineCertificateError>
 #include <QApplication>
 #include <QClipboard>
+#include <QImage>
 #include <QPalette>
 #include <QGuiApplication>
 #include <QFile>
@@ -624,6 +625,20 @@ extern "C" void kite_cpp_set_desktop_color_scheme(const char *path)
 extern "C" void kite_cpp_copy_text(const char *text)
 {
     QGuiApplication::clipboard()->setText(QString::fromUtf8(text));
+}
+
+// Copy Image for a page kweb shows: decoded pixels (premultiplied RGBA), or failing
+// those the file's bytes for Qt to read. 1 when a picture went onto the clipboard.
+extern "C" int kite_cpp_copy_image(const uchar *rgba, quint32 width, quint32 height, const uchar *bytes, size_t len)
+{
+    QImage image;
+    if (rgba && width && height)
+        image = QImage(rgba, int(width), int(height), int(width) * 4, QImage::Format_RGBA8888_Premultiplied).copy();
+    else if (bytes && len)
+        image = QImage::fromData(QByteArray::fromRawData(reinterpret_cast<const char *>(bytes), qsizetype(len)));
+    if (image.isNull()) return 0;
+    QGuiApplication::clipboard()->setImage(image);
+    return 1;
 }
 
 // The engine actually loaded, which can be newer than the one Kite was built

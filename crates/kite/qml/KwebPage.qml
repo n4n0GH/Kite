@@ -196,8 +196,24 @@ KwebView {
         // (Save … As: PageContextMenu.saveAs asked to be asked where, before.)
         case WebEngineView.DownloadLinkToDisk: if (_menu) saveUrl(_menu.link, "", false); break
         case WebEngineView.DownloadImageToDisk: case WebEngineView.DownloadMediaToDisk: if (_menu) saveUrl(_menu.image || _menu.link, "", false); break
-        case WebEngineView.CopyImageToClipboard: notYet("copy pictures"); break
+        case WebEngineView.CopyImageToClipboard: if (_menu && _menu.image) copyPicture(_menu.image); break
         default: notYet("do that")
+        }
+    }
+
+    // Copy Image: the picture fetched and decoded by Kite (Browser.copyImage), with this
+    // page as the referrer; a word if it could not be.
+    property string _copyingPicture: ""
+    function copyPicture(u) {
+        _copyingPicture = u
+        Browser.copyImage(u, page.url.toString(), "")
+    }
+    Connections {
+        target: Browser
+        function onPictureCopied(u, ok) {
+            if (u !== page._copyingPicture) return
+            page._copyingPicture = ""
+            if (!ok) wt.window.toast("The picture could not be copied.", "dialog-warning")
         }
     }
 
