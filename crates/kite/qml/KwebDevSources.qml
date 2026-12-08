@@ -135,15 +135,6 @@ FocusScope {
         show(items[at][0].at)
         side.positionViewAtIndex(items[at][1], ListView.Contain)
     }
-    readonly property string numbers: {
-        let n = 1
-        for (let i = body.indexOf("\n"); i >= 0; i = body.indexOf("\n", i + 1)) n++
-        if (body === "" || n > 30000) return ""
-        let out = "1"
-        for (let i = 2; i <= n; i++) out += "\n" + i
-        return out
-    }
-
     QQC2.SplitView {
         anchors.fill: parent
         orientation: Qt.Horizontal
@@ -291,52 +282,14 @@ FocusScope {
                 color: Kirigami.Theme.neutralTextColor
                 text: src.note
             }
-            QQC2.ScrollView {
+            KwebDevCode {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Flickable {
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    contentWidth: lines.width
-                    contentHeight: lines.height
-                    Row {
-                        id: lines
-                        spacing: Kirigami.Units.largeSpacing
-                        leftPadding: Kirigami.Units.smallSpacing
-                        topPadding: Kirigami.Units.smallSpacing
-                        Text {
-                            visible: text !== ""
-                            horizontalAlignment: Text.AlignRight
-                            textFormat: Text.PlainText
-                            font.family: src.dev.mono
-                            color: src.dev.dimColor
-                            text: src.numbers
-                        }
-                        TextEdit {
-                            id: code
-                            readOnly: true
-                            selectByMouse: true
-                            textFormat: TextEdit.PlainText
-                            font.family: src.dev.mono
-                            color: Kirigami.Theme.textColor
-                            selectedTextColor: Kirigami.Theme.highlightedTextColor
-                            selectionColor: Kirigami.Theme.highlightColor
-                            text: src.body
-                        }
-                    }
-                }
+                dev: src.dev
+                text: src.body
+                kind: src.current >= 0 && src.current < src.list.length ? src.list[src.current].k : ""
+                mostColoured: src.mostColoured
             }
-        }
-    }
-    // Colours for the text (none where KDE's syntax highlighting isn't there, or the
-    // text is long).
-    Loader {
-        active: src.body !== "" && src.body.length <= src.mostColoured && src.current >= 0
-        source: "KwebDevHighlight.qml"
-        onLoaded: {
-            item.target = code
-            item.kind = Qt.binding(() => src.current >= 0 && src.current < src.list.length ? src.list[src.current].k : "script")
-            item.dark = Qt.binding(() => Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark)
         }
     }
 }

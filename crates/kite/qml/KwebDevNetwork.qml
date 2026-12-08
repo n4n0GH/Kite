@@ -3,6 +3,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kite
+import "sourcepretty.js" as Pretty
 
 // The network list of kweb's developer tools (KwebDevTools.qml): what the page asks
 // the network for, when, and what came back.
@@ -494,21 +495,156 @@ FocusScope {
             }
         }
     }
-    // Text of an answer, to read and to copy.
-    component Source: QQC2.ScrollView {
-        id: source
-        property string text: ""
-        QQC2.TextArea {
-            readOnly: true
-            selectByMouse: true
-            wrapMode: TextEdit.NoWrap
-            textFormat: TextEdit.PlainText
-            font.family: net.dev.mono
-            background: null
-            text: source.text
-        }
-    }
     readonly property int mostShown: 300000
+
+    // ---- what the answer held, made readable ----
+    // What the text is: "json", "doc" (HTML), "xml", "sheet", "script", "form"
+    // (application/x-www-form-urlencoded), "svg", or "" (plain).
+    readonly property string textKind: textKindOf(content)
+    function textKindOf(c) {
+        if (!c || !c.known || c.text === undefined) return ""
+        const t = String(c.type || "").toLowerCase().split(";")[0].trim()
+        if (t.includes("svg")) return "svg"
+        if (t.includes("json")) return "json"
+        if (t.includes("x-www-form-urlencoded")) return "form"
+        if (t.includes("html")) return "doc"
+        if (t.includes("xml")) return "xml"
+        if (t.includes("css")) return "sheet"
+        if (t.includes("javascript") || t.includes("ecmascript")) return "script"
+        // (Text that says nothing of itself: JSON if it reads as JSON.)
+        if (/^\s*[\[{]/.test(c.text) && jsonOf(c.text) !== undefined) return "json"
+        if (/^\s*<(!doctype html|html)/i.test(c.text)) return "doc"
+        return ""
+    }
+    // What a kind is called, and which colours it takes.
+    function kindTitle(k) { return ({json: "JSON", doc: "HTML", xml: "XML", sheet: "CSS", script: "JavaScript", form: "Form data", svg: "SVG"})[k] || "Text" }
+    function colourKind(k) { return k === "svg" ? "xml" : k === "form" ? "" : k }
+    // JSON read as JSON: also with Google's ")]}'" guard before it, and JSON lines
+    // (one value a line) as a list. undefined where it isn't JSON.
+    function jsonOf(text) {
+        const t = String(text).replace(/^\)\]\}'[^\n]*\n/, "")
+        try { return JSON.parse(t) } catch (e) {}
+        const lines = t.split("\n").filter(l => l.trim() !== "")
+        if (lines.length > 1) { try { return lines.map(l => JSON.parse(l)) } catch (e) {} }
+        return undefined
+    }
+    // The text laid out for its kind.
+    function laidOutText(kind, text) {
+        try {
+            if (kind === "json") { const v = jsonOf(text); if (v !== undefined) return JSON.stringify(v, null, 2) }
+            if (kind === "doc") return Pretty.markup(text, false)
+            if (kind === "xml" || kind === "svg") return Pretty.markup(text, true)
+            if (kind === "sheet") return Pretty.sheet(text)
+            if (kind === "script") return Pretty.script(text)
+            if (kind === "form") return formFields(text).map(f => f[0] + " = " + f[1]).join("\n")
+        } catch (e) {}
+        return text
+    }
+    function formFields(text) {
+        const dec = s => { try { return decodeURIComponent(s.replace(/\+/g, " ")) } catch (e) { return s } }
+        return String(text).split("&").filter(p => p !== "").map(p => { const i = p.indexOf("="); return i < 0 ? [dec(p), ""] : [dec(p.substring(0, i)), dec(p.substring(i + 1))] })
+    }
+    // The response laid out: on by itself where it came minified (or as JSON on one
+    // line), until switched.
+    property bool answerPretty: false
+    property bool answerPrettyChosen: false
+    // (What is shown is made when the content comes and when "Pretty print" is
+    // switched, not by bindings: one of those was left stale.)
+    property string answerText: ""
+    property string previewText: ""
+    function makeAnswerText() {
+        const c = content, kind = textKindOf(c)
+        answerText = !c || !c.known || c.text === undefined ? "" : answerPretty && kind !== "" ? laidOutText(kind, c.text) : c.text
+    }
+    onAnswerPrettyChanged: makeAnswerText()
+    // The preview's JSON, as a tree: which of its objects and lists are open (by path).
+    property var json: undefined
+    property var jsonOpen: ({})
+    property int jsonRev: 0
+    // (Paths to values, for "Copy Value": not something to bind to.)
+    property var jsonAt: ({})
+    onContentChanged: {
+        const c = content, kind = textKindOf(c)
+        answerPrettyChosen = false
+        answerPretty = !!(c && c.known && c.text !== undefined && kind !== "" && kind !== "form"
+                          && (Pretty.looksMinified(c.text) || (c.text.length > 120 && c.text.trim().indexOf("\n") < 0)))
+        json = kind === "json" ? jsonOf(c.text) : undefined
+        jsonOpen = json !== undefined ? jsonOpened(200) : ({})
+        jsonRev++
+        makeAnswerText()
+        previewText = !c || !c.known || c.text === undefined || c.base64 || kind === "svg" || kind === "form" || json !== undefined ? ""
+                      : shownText(laidOutText(kind, c.text))
+    }
+    function childPath(path, key, inList) {
+        return inList ? path + "[" + key + "]" : /^[A-Za-z_$][\w$]*$/.test(key) ? path + "." + key : path + "[" + JSON.stringify(key) + "]"
+    }
+    function keysOf(v) { return Array.isArray(v) ? v.map((_, i) => i) : Object.keys(v) }
+    readonly property int mostKids: 1000
+    // Which objects and lists to open, from the top down, while the rows stay at most
+    // `rows` (the whole of a small answer; the top of a large one).
+    function jsonOpened(rows) {
+        const open = {}
+        let count = 1
+        const queue = [[json, "$"]]
+        while (queue.length) {
+            const [v, p] = queue.shift()
+            if (v === null || typeof v !== "object") continue
+            const keys = keysOf(v).slice(0, mostKids)
+            if (keys.length === 0) continue
+            if (p !== "$" && count + keys.length > rows) continue
+            open[p] = true
+            count += keys.length
+            for (const k of keys) queue.push([v[k], childPath(p, k, Array.isArray(v))])
+        }
+        return open
+    }
+    function jsonToggle(path) {
+        const next = Object.assign({}, jsonOpen)
+        if (next[path]) delete next[path]; else next[path] = true
+        jsonOpen = next
+        jsonRev++
+    }
+    // A value in short: a string quoted, an object or list by what it starts with.
+    function jsonShort(v, room) {
+        if (v === null) return "null"
+        if (typeof v === "string") return JSON.stringify(v.length > room ? v.substring(0, room) + "…" : v)
+        if (typeof v !== "object") return String(v)
+        const list = Array.isArray(v)
+        if (room < 8) return list ? "[…]" : "{…}"
+        const parts = []
+        let used = 2
+        for (const k of keysOf(v)) {
+            const part = (list ? "" : (/^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k)) + ": ") + jsonShort(v[k], 6)
+            if (used + part.length > room) { parts.push("…"); break }
+            parts.push(part)
+            used += part.length + 2
+        }
+        return (list ? "[" : "{") + parts.join(", ") + (list ? "]" : "}")
+    }
+    // The tree's rows, each a value: its depth, key, type, what is shown of it.
+    readonly property var jsonRows: {
+        const _ = jsonRev
+        if (json === undefined) return []
+        const out = [], at = {}
+        const walk = (v, key, path, depth, inList) => {
+            const object = v !== null && typeof v === "object"
+            const list = Array.isArray(v)
+            const kids = object ? (list ? v.length : Object.keys(v).length) : 0
+            const open = object && kids > 0 && !!jsonOpen[path]
+            at[path] = v
+            out.push({depth: depth, key: key, index: inList, path: path, kids: kids, open: open,
+                      type: v === null ? "null" : list ? "array" : typeof v,
+                      text: !object ? jsonShort(v, 4000) : open ? (list ? "Array(" + kids + ")" : "Object") : (list ? "(" + kids + ") " : "") + jsonShort(v, 120)})
+            if (!open) return
+            const keys = keysOf(v)
+            const n = Math.min(keys.length, mostKids)
+            for (let i = 0; i < n; i++) walk(v[keys[i]], String(keys[i]), childPath(path, keys[i], list), depth + 1, list)
+            if (keys.length > n) out.push({depth: depth + 1, note: (keys.length - n).toLocaleString(Qt.locale("en_US"), "f", 0) + " more not shown"})
+        }
+        walk(json, "", "$", 0, false)
+        jsonAt = at
+        return out
+    }
     function shownText(text) { return text.length > mostShown ? text.substring(0, mostShown) : text }
     readonly property string contentNote: {
         const c = content, r = chosen
@@ -779,17 +915,15 @@ FocusScope {
                     Layout.fillHeight: true
                     currentIndex: net.tab
                     Lines { model: net.headerLines }
-                    // Preview: a picture as a picture, JSON laid out, other text as it is.
+                    // Preview: a picture as a picture (SVG too), JSON as a tree to open and
+                    // close, form data as fields, other text laid out and coloured.
                     Item {
                         id: preview
                         readonly property var c: net.content
-                        readonly property bool picture: !!(c && c.known && c.base64)
-                        readonly property string laidOut: {
-                            if (!c || !c.known || c.text === undefined) return ""
-                            const kind = String(c.type || "").toLowerCase()
-                            if (kind.includes("json") || /^\s*[\[{]/.test(c.text)) { try { return JSON.stringify(JSON.parse(c.text), null, 2) } catch (e) {} }
-                            return c.text
-                        }
+                        readonly property bool picture: !!(c && c.known && (c.base64 || (net.textKind === "svg" && c.text)))
+                        readonly property bool tree: net.textKind === "json" && net.json !== undefined
+                        readonly property bool form: net.textKind === "form"
+                        readonly property string laidOut: net.previewText
                         Image {
                             id: shownPicture
                             visible: preview.picture
@@ -798,7 +932,9 @@ FocusScope {
                             anchors.bottomMargin: pictureSays.height + Kirigami.Units.largeSpacing
                             // (Made smaller to fit, never larger than it is.)
                             fillMode: implicitWidth > width || implicitHeight > height ? Image.PreserveAspectFit : Image.Pad
-                            source: preview.picture ? "data:" + String(preview.c.type).split(";")[0] + ";base64," + preview.c.base64 : ""
+                            source: !preview.picture ? ""
+                                    : preview.c.base64 ? "data:" + String(preview.c.type).split(";")[0] + ";base64," + preview.c.base64
+                                    : "data:image/svg+xml;charset=utf-8," + encodeURIComponent(preview.c.text)
                             horizontalAlignment: Image.AlignHCenter
                             verticalAlignment: Image.AlignVCenter
                         }
@@ -812,13 +948,144 @@ FocusScope {
                             opacity: 0.7
                             text: preview.picture ? shownPicture.implicitWidth + " × " + shownPicture.implicitHeight + " · " + net.bytes(preview.c.length) + " · " + String(preview.c.type).split(";")[0] : ""
                         }
-                        Source {
-                            visible: !preview.picture && preview.laidOut !== ""
+                        // JSON as a tree.
+                        ColumnLayout {
                             anchors.fill: parent
-                            text: net.shownText(preview.laidOut)
+                            visible: preview.tree
+                            spacing: 0
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: Kirigami.Units.smallSpacing
+                                spacing: 0
+                                QQC2.Label {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    font: Kirigami.Theme.smallFont
+                                    opacity: 0.75
+                                    text: preview.tree ? "JSON · " + net.bytes(preview.c.length) : ""
+                                }
+                                QQC2.ToolButton {
+                                    icon.name: "expand"
+                                    text: "Open All"
+                                    display: QQC2.AbstractButton.IconOnly
+                                    onClicked: { net.jsonOpen = net.jsonOpened(20000); net.jsonRev++ }
+                                    QQC2.ToolTip.text: text
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                                }
+                                QQC2.ToolButton {
+                                    icon.name: "collapse"
+                                    text: "Close All"
+                                    display: QQC2.AbstractButton.IconOnly
+                                    onClicked: { net.jsonOpen = {"$": true}; net.jsonRev++ }
+                                    QQC2.ToolTip.text: text
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                                }
+                                QQC2.ToolButton {
+                                    icon.name: "edit-copy"
+                                    text: "Copy the JSON, laid out"
+                                    display: QQC2.AbstractButton.IconOnly
+                                    onClicked: Browser.copyText(JSON.stringify(net.json, null, 2))
+                                    QQC2.ToolTip.text: text
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                                }
+                            }
+                            Kirigami.Separator { Layout.fillWidth: true }
+                            ListView {
+                                id: tree
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                boundsBehavior: Flickable.StopAtBounds
+                                model: preview.tree ? net.jsonRows : []
+                                QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+                                delegate: Rectangle {
+                                    id: node
+                                    required property var modelData
+                                    required property int index
+                                    readonly property bool note: modelData.note !== undefined
+                                    readonly property bool opens: !note && modelData.kids > 0
+                                    width: tree.width
+                                    height: Math.max(keyText.implicitHeight, valueText.implicitHeight) + 4
+                                    // (Every other row a little apart, for reading along.)
+                                    color: rowMouse.containsMouse ? Qt.alpha(Kirigami.Theme.highlightColor, 0.15)
+                                           : index % 2 ? Qt.alpha(Kirigami.Theme.textColor, 0.035) : "transparent"
+                                    Kirigami.Icon {
+                                        id: arrow
+                                        x: Kirigami.Units.smallSpacing + (node.note ? 0 : node.modelData.depth) * Kirigami.Units.gridUnit
+                                        y: 2 + (keyText.implicitHeight - height) / 2
+                                        width: Kirigami.Units.iconSizes.small * 0.75
+                                        height: width
+                                        visible: node.opens
+                                        source: node.modelData.open ? "arrow-down" : "arrow-right"
+                                    }
+                                    Text {
+                                        id: keyText
+                                        x: arrow.x + arrow.width + 2 + (node.note ? node.modelData.depth * Kirigami.Units.gridUnit : 0)
+                                        y: 2
+                                        textFormat: Text.PlainText
+                                        font.family: net.dev.mono
+                                        font.italic: node.note
+                                        color: node.note ? net.dev.dimColor : node.modelData.index ? net.dev.dimColor : net.dev.nameColor
+                                        text: node.note ? node.modelData.note : node.modelData.depth === 0 ? "" : node.modelData.key + ": "
+                                    }
+                                    Text {
+                                        id: valueText
+                                        visible: !node.note
+                                        x: keyText.x + keyText.width
+                                        y: 2
+                                        width: node.width - x - Kirigami.Units.largeSpacing
+                                        textFormat: Text.PlainText
+                                        font.family: net.dev.mono
+                                        // (A long string wraps; the rest stays on its line.)
+                                        wrapMode: !node.note && node.modelData.type === "string" ? Text.WrapAnywhere : Text.NoWrap
+                                        maximumLineCount: 12
+                                        elide: Text.ElideRight
+                                        opacity: !node.note && node.opens && node.modelData.open ? 0.6 : 1
+                                        color: node.note ? Kirigami.Theme.textColor
+                                               : node.modelData.type === "string" ? net.dev.stringColor
+                                               : node.modelData.type === "number" ? net.dev.numberColor
+                                               : node.modelData.type === "boolean" || node.modelData.type === "null" ? net.dev.tagColor
+                                               : Kirigami.Theme.textColor
+                                        text: node.note ? "" : node.modelData.text
+                                    }
+                                    MouseArea {
+                                        id: rowMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                        cursorShape: node.opens ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: event => {
+                                            if (node.note) return
+                                            if (event.button === Qt.RightButton) { valueMenu.path = node.modelData.path; valueMenu.popup(); return }
+                                            if (node.opens) net.jsonToggle(node.modelData.path)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // Form data as fields.
+                        Lines {
+                            visible: preview.form
+                            anchors.fill: parent
+                            model: {
+                                if (!preview.form) return []
+                                const fields = net.formFields(preview.c.text)
+                                return [{h: "Form data (" + fields.length + ")"}].concat(fields.map(f => ({n: f[0], v: f[1]})))
+                            }
+                        }
+                        // Other text, laid out.
+                        KwebDevCode {
+                            visible: preview.laidOut !== ""
+                            anchors.fill: parent
+                            dev: net.dev
+                            text: preview.laidOut
+                            kind: net.colourKind(net.textKind)
                         }
                         Kirigami.PlaceholderMessage {
-                            visible: !preview.picture && preview.laidOut === ""
+                            visible: !preview.picture && !preview.tree && !preview.form && preview.laidOut === ""
                             anchors.centerIn: parent
                             width: parent.width - Kirigami.Units.gridUnit * 2
                             icon.name: "view-preview"
@@ -826,8 +1093,22 @@ FocusScope {
                             explanation: net.contentNote !== "" ? net.contentNote
                                          : preview.c && preview.c.known ? "Neither text nor a picture: " + (preview.c.type || "no content type") + ", " + net.bytes(preview.c.length) + "." : ""
                         }
+                        QQC2.Menu {
+                            id: valueMenu
+                            property string path: ""
+                            QQC2.MenuItem {
+                                text: "Copy Value"
+                                icon.name: "edit-copy"
+                                onTriggered: {
+                                    const v = net.jsonAt[valueMenu.path]
+                                    Browser.copyText(typeof v === "string" ? v : JSON.stringify(v, null, 2))
+                                }
+                            }
+                            QQC2.MenuItem { text: "Copy Path"; icon.name: "edit-copy"; onTriggered: Browser.copyText(valueMenu.path) }
+                        }
                     }
-                    // Response: what came back, as it is.
+                    // Response: what came back, coloured, and laid out where it came
+                    // minified ("Pretty print").
                     Item {
                         id: answer
                         readonly property var c: net.content
@@ -836,15 +1117,48 @@ FocusScope {
                             anchors.fill: parent
                             spacing: 0
                             visible: answer.texty
-                            Source {
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: Kirigami.Units.smallSpacing
+                                spacing: Kirigami.Units.smallSpacing
+                                QQC2.Label {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    font: Kirigami.Theme.smallFont
+                                    opacity: 0.75
+                                    text: answer.texty ? net.kindTitle(net.textKind) + " · " + net.bytes(answer.c.length) + (String(answer.c.type || "") !== "" ? " · " + String(answer.c.type).split(";")[0] : "") : ""
+                                }
+                                QQC2.CheckBox {
+                                    text: "Pretty print"
+                                    visible: net.textKind !== "" && net.textKind !== "form"
+                                    checked: net.answerPretty
+                                    onToggled: { net.answerPretty = checked; net.answerPrettyChosen = true }
+                                    QQC2.ToolTip.text: "Laid out a statement, element or value a line, indented (on by itself for what came minified)"
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                                }
+                                QQC2.ToolButton {
+                                    icon.name: "edit-copy"
+                                    text: "Copy the text as shown"
+                                    display: QQC2.AbstractButton.IconOnly
+                                    onClicked: Browser.copyText(net.answerText)
+                                    QQC2.ToolTip.text: text
+                                    QQC2.ToolTip.visible: hovered
+                                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                                }
+                            }
+                            Kirigami.Separator { Layout.fillWidth: true }
+                            KwebDevCode {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                text: answer.texty ? net.shownText(answer.c.text) : ""
+                                dev: net.dev
+                                text: answer.texty ? net.shownText(net.answerText) : ""
+                                kind: net.colourKind(net.textKind)
                             }
                             QQC2.Label {
                                 Layout.fillWidth: true
                                 Layout.margins: Kirigami.Units.smallSpacing
-                                visible: answer.texty && (answer.c.text.length > net.mostShown || answer.c.shown < answer.c.length)
+                                visible: answer.texty && (net.answerText.length > net.mostShown || answer.c.shown < answer.c.length)
                                 wrapMode: Text.Wrap
                                 font: Kirigami.Theme.smallFont
                                 opacity: 0.7

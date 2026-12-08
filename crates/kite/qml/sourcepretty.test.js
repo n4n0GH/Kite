@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const src = fs.readFileSync(__dirname + '/sourcepretty.js', 'utf8').replace('.pragma library', '');
-const P = new Function(src + '\nreturn {looksMinified, script, sheet};')();
+const P = new Function(src + '\nreturn {looksMinified, script, sheet, markup};')();
 
 test('a minified script is laid out, blocks indented', () => {
   const out = P.script('function a(b){if(b){return 1}else{return 2}}var c=a(1);');
@@ -39,4 +39,20 @@ test('what looks minified', () => {
 test('no string methods that Qt\'s JavaScript lacks', () => {
   const code = src.replace(/\/\/.*$/gm, '');
   assert.ok(!/\.(trimEnd|trimStart|replaceAll|at)\(/.test(code), 'uses one of trimEnd, trimStart, replaceAll, at');
+});
+
+test('markup is laid out an element a line, short text kept inline', () => {
+  const out = P.markup('<!doctype html><html><head><meta charset="utf-8"><title>T</title></head><body><div class="a>b"><p>Hello <b>you</b></p><br><img src="x"></div></body></html>');
+  assert.strictEqual(out, '<!doctype html>\n<html>\n  <head>\n    <meta charset="utf-8">\n    <title>T</title>\n  </head>\n  <body>\n    <div class="a>b">\n      <p>\n        Hello\n        <b>you</b>\n      </p>\n      <br>\n      <img src="x">\n    </div>\n  </body>\n</html>');
+});
+
+test('markup keeps what scripts hold, laid out, and pre as it came', () => {
+  const out = P.markup('<div><script>if(a<b){f()}</script><pre>  x\n  y</pre></div>');
+  assert.ok(out.includes('if(a<b){\n'), out);
+  assert.ok(out.includes('<pre>  x\n  y</pre>'), out);
+});
+
+test('XML: no void elements, self-closing tags stay', () => {
+  assert.strictEqual(P.markup('<?xml version="1.0"?><a><br><c/></br><!-- n --></a>', true),
+    '<?xml version="1.0"?>\n<a>\n  <br>\n    <c/>\n  </br>\n  <!-- n -->\n</a>');
 });
