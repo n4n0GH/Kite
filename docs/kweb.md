@@ -1321,6 +1321,11 @@ on the element's own style, and as `!important` where a stronger rule would stil
 what it computes to. While the computed list is filtered its heading stays at the
 top, a property of that very name first. `kwebt/dev/d41.py`.
 
+In the console, `console.info` lines are light blue with an "i" in the gutter and
+`console.debug` lines yellow with a bug (drawn by Kite: icon themes' "report bug" is a
+sad face); `console.log` is plain, and goes with Info in the Levels filter
+(`kwebt/dev/d42.py`).
+
 What the network part knows beyond a request's start it has from the engine's network
 code, which tells it while the tools are open and at no other time
 (`KwebView.watchNetwork`, `networkEvent`, `networkContent`; `kweb::View::watch_network`;

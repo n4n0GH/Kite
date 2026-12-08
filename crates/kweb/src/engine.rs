@@ -1089,7 +1089,9 @@ impl WebViewDelegate for Delegate {
             ConsoleLogLevel::Error => "error",
             ConsoleLogLevel::Warn => "warning",
             ConsoleLogLevel::Debug | ConsoleLogLevel::Trace => "debug",
-            _ => "info",
+            // (console.info apart from console.log, which developer tools tell apart.)
+            ConsoleLogLevel::Info => "info",
+            _ => "log",
         };
         self.shared.push(Event::Console { level, message });
     }

@@ -45,7 +45,8 @@ FocusScope {
                               open: false, count: 1, nid: 0, dim: false, hit: true}, more || {})
     }
     function passes(r) {
-        if (r.kind === "msg" && !levels[r.level]) return false
+        // (console.log goes with Info, as in other browsers' tools.)
+        if (r.kind === "msg" && !levels[r.level === "log" ? "info" : r.level]) return false
         return filter === "" || r.text.toLowerCase().includes(filter.toLowerCase())
     }
     function add(r) {
@@ -307,14 +308,21 @@ FocusScope {
                 required property bool hit
                 readonly property bool bad: kind === "err" || (kind === "msg" && level === "error")
                 readonly property bool warn: kind === "msg" && level === "warning"
+                // console.info in light blue, console.debug in yellow, as their ground and
+                // the mark in the gutter (an "i", a bug).
+                readonly property bool info: kind === "msg" && level === "info"
+                readonly property bool debug: kind === "msg" && level === "debug"
+                readonly property color infoColor: Qt.rgba(0.35, 0.68, 1.0, 1)
+                readonly property color debugColor: Qt.rgba(0.93, 0.76, 0.08, 1)
                 width: view.width
                 height: hit ? Math.max(value.implicitHeight, keyLabel.implicitHeight) + 4 : 0
                 visible: hit
                 // Errors and warnings stand out by their ground too.
                 Rectangle {
                     anchors.fill: parent
-                    visible: line.depth === 0 && (line.bad || line.warn)
-                    color: Qt.alpha(line.bad ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.neutralTextColor, 0.12)
+                    visible: line.depth === 0 && (line.bad || line.warn || line.info || line.debug)
+                    color: Qt.alpha(line.bad ? Kirigami.Theme.negativeTextColor : line.warn ? Kirigami.Theme.neutralTextColor
+                                    : line.info ? line.infoColor : line.debugColor, line.debug ? 0.16 : 0.12)
                 }
                 Rectangle {
                     visible: line.depth === 0 && line.index > 0
@@ -328,10 +336,54 @@ FocusScope {
                     y: 2
                     width: Kirigami.Units.gridUnit
                     horizontalAlignment: Text.AlignHCenter
-                    visible: line.depth === 0
+                    visible: line.depth === 0 && !line.info && !line.debug
                     font.family: con.dev.mono
                     text: line.kind === "in" ? "›" : line.kind === "out" ? "‹" : line.bad ? "✕" : line.warn ? "!" : line.kind === "note" ? "→" : ""
                     color: line.bad ? Kirigami.Theme.negativeTextColor : line.warn ? Kirigami.Theme.neutralTextColor : line.kind === "in" ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
+                }
+                // (The "i" and the bug drawn here, the same in every icon theme: the themes'
+                // "report bug" icon is a sad face.)
+                Rectangle {
+                    x: Kirigami.Units.smallSpacing + (Kirigami.Units.gridUnit - width) / 2
+                    y: 3
+                    width: Math.round(Kirigami.Units.gridUnit * 0.75)
+                    height: width
+                    radius: width / 2
+                    visible: line.depth === 0 && line.info
+                    color: line.infoColor
+                    Text {
+                        anchors.centerIn: parent
+                        text: "i"
+                        font.bold: true
+                        font.family: "serif"
+                        font.pixelSize: Math.round(parent.height * 0.8)
+                        color: "white"
+                    }
+                }
+                Canvas {
+                    x: Kirigami.Units.smallSpacing + (Kirigami.Units.gridUnit - width) / 2
+                    y: 2
+                    width: Math.round(Kirigami.Units.gridUnit * 0.85)
+                    height: width
+                    visible: line.depth === 0 && line.debug
+                    onPaint: {
+                        const c = getContext("2d"), w = width, h = height
+                        c.reset()
+                        c.fillStyle = line.debugColor
+                        c.strokeStyle = line.debugColor
+                        c.lineWidth = Math.max(1, w / 12)
+                        // legs, three a side
+                        for (const y of [0.45, 0.62, 0.79]) {
+                            c.beginPath(); c.moveTo(w * 0.5, h * y); c.lineTo(w * 0.08, h * (y - 0.06)); c.stroke()
+                            c.beginPath(); c.moveTo(w * 0.5, h * y); c.lineTo(w * 0.92, h * (y - 0.06)); c.stroke()
+                        }
+                        // feelers
+                        c.beginPath(); c.moveTo(w * 0.42, h * 0.2); c.lineTo(w * 0.28, h * 0.04); c.stroke()
+                        c.beginPath(); c.moveTo(w * 0.58, h * 0.2); c.lineTo(w * 0.72, h * 0.04); c.stroke()
+                        // head and body
+                        c.beginPath(); c.ellipse(w * 0.36, h * 0.12, w * 0.28, h * 0.22); c.fill()
+                        c.beginPath(); c.ellipse(w * 0.24, h * 0.3, w * 0.52, h * 0.66); c.fill()
+                    }
                 }
                 Text {
                     id: opener
