@@ -1177,7 +1177,8 @@ walk through `WebTab.qml`):
 | Stop, load progress | Servo cannot stop a load and reports stages, not a fraction. |
 | Dark pages (`prefers-color-scheme`) | Left off: told "dark", Servo turns default text light on a white page. |
 | Input methods, dead keys | Not passed on. |
-| Unloading tabs, picture-in-picture, tabs moving between windows | Not done. |
+| Unloading tabs | Done (2026-12-08): a tab kweb shows is unloaded by letting its page go and keeping its address, title and icon, as a restored tab that hasn't loaded yet (`WebTab.unload`); shown again, it loads anew. What Chromium keeps of a discarded page is lost: the way back and forward, and how far the page was scrolled. Sound playing and typed, unsent text keep a tab loaded as for QtWebEngine's pages; the page says of both through a script of its own (`js/kweb_keep.js`, "kite-keep"), which also gives kweb's tabs their sound mark. Sound made without a media element (Web Audio) is not seen. |
+| Picture-in-picture, tabs moving between windows | Not done. |
 | Proxy settings, DNS over HTTPS, User-Agent and language settings | Not passed on. Servo has HTTP proxies only. |
 | Passwords, form fill, wake lock, MIDI | They talk to Kite through QtWebEngine's web channel, which a kweb page doesn't have. See below. |
 | GPU painting | Done on Wayland (textures shared with the window); on X11 the graphics card paints and each picture is copied to the window. |

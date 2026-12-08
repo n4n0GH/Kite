@@ -873,6 +873,49 @@ QQC2.ApplicationWindow {
 
     function closeTabById(id) { closeTab(indexOfTab(id)) }
 
+    // ---- unloading tabs by hand (the tab's menu) ----
+    // A tab its pane shows is left for another one first: the nearest in its pane (the
+    // one to its right before the one to its left) that isn't being unloaded with it.
+    // The only tab of a pane stays as it is.
+    function tabToShowInstead(id, leaving) {
+        const i = indexOfTab(id)
+        if (i < 0) return -1
+        const ids = paneTabs(tabModel.get(i).pane).filter(x => x === id || !tabModel.get(indexOfTab(x)).treeHidden)
+        const at = ids.indexOf(id)
+        for (let d = 1; d < ids.length; d++)
+            for (const j of [at + d, at - d])
+                if (j >= 0 && j < ids.length && !leaving.includes(ids[j])) return ids[j]
+        return -1
+    }
+    // Why a tab can't be unloaded by hand ("" where it can): WebTab.keepLoadedReason,
+    // but that a shown tab can be where there is another to show in its place.
+    function whyNotUnloadTab(id, leaving) {
+        const t = tabById(id)
+        if (!t) return "gone"
+        const why = t.keepLoadedReason()
+        if (why !== "shown") return why
+        if (t.inPip) return "in picture-in-picture"
+        return paneTab.includes(id) && tabToShowInstead(id, leaving) >= 0 ? "" : "the only tab here"
+    }
+    function unloadTabs(ids) {
+        const current = currentTab ? currentTab.tabId : -1
+        let back = -1
+        for (const id of ids) {
+            const t = tabById(id)
+            if (!t || whyNotUnloadTab(id, ids) !== "") continue
+            if (t.visible) {
+                const next = tabToShowInstead(id, ids)
+                // (The other pane's tab: that pane is given its next tab, and the
+                // tab that was looked at is the current one again after.)
+                if (id !== current && current >= 0 && !ids.includes(current)) back = current
+                setCurrentIndex(indexOfTab(next))
+            }
+            // (Once it is hidden.)
+            Qt.callLater(() => { const tab = tabById(id); if (tab) tab.unload() })
+        }
+        if (back >= 0 && indexOfTab(back) >= 0) setCurrentIndex(indexOfTab(back))
+    }
+
     // (`internal`: a move by the group logic itself, which keeps groups as
     // they are; other moves, e.g. dragging, update group membership.)
     function moveTab(from, to, internal) {

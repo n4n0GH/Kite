@@ -103,8 +103,10 @@ native messaging hosts (KeePassXC's, say), importing from other browsers' profil
   default; see below.
 * **Memory saver:** tabs not shown for 10 minutes (Firefox's threshold; adjustable in
   Settings → Tabs) are unloaded and reload when shown again; tabs playing sound, with
-  unsent form input or keeping the screen on stay loaded. Also from the tab menu and
-  `tabs.discard()`.
+  unsent form input or keeping the screen on stay loaded. Also from the tab menu (on the
+  tab being looked at too, which is left for its neighbour first; the menu says why a
+  tab can't be unloaded) and `tabs.discard()`. A tab kweb shows comes back without its
+  back/forward history and scroll position.
 * **Home and new tab page:** an address or a local HTML file, used in place or kept as a copy
   in the profile (`kite:startpage/…`); saving the file reloads it.
 * **Site settings:** per-site zoom, forced dark mode, custom CSS and JavaScript, cookie rules,

@@ -905,6 +905,8 @@ QtObject {
         Browser.setKwebPrivacySignals(setting("web.doNotTrack") === true, setting("privacy.globalPrivacyControl") === true)
         // Where the page is scrolled to, for the scroll bars Kite draws (KwebPage.qml).
         wanted.push({name: "kite:kwebScroll", worldId: 1, runsOnSubFrames: false, injectionPoint: 0, sourceCode: Browser.kwebScrollScript()})
+        // Sound playing and typed, unsent text, which keep a tab from being unloaded.
+        wanted.push({name: "kite:kwebKeep", worldId: 1, runsOnSubFrames: true, injectionPoint: 0, sourceCode: Browser.kwebKeepScript()})
         for (const s of sites) if (!/^kite:site-(ua|fp):/.test(s.name)) wanted.push(s)
         // (Only those for kweb: see the plugins' "engines".)
         for (const s of fromPlugins) if (s.engines.includes("kweb")) wanted.push(s)

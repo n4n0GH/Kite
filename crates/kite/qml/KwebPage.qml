@@ -73,8 +73,17 @@ KwebView {
         }
     }
 
+    // Sound playing in the page or a frame of it, and text typed into a form and not
+    // sent, as the page's documents say (js/kweb_keep.js): what unloading the tab would
+    // lose (WebTab.keepLoadedReason), and the tab's sound mark. By document: the page
+    // itself ("") and each frame's address; a new page starts anew.
+    property var keeps: ({})
+    readonly property bool recentlyAudible: Object.keys(keeps).some(k => keeps[k][0] === "a")
+    readonly property bool typedText: Object.keys(keeps).some(k => keeps[k][1] === "d")
+    onRecentlyAudibleChanged: if (wt && wt.window) wt.window.setTabProperty(wt.tabId, "audible", recentlyAudible)
+    onTypedTextChanged: if (wt) wt.formDirty = typedText
+
     // ---- what a WebEngineView has and kweb doesn't yet ----
-    readonly property bool recentlyAudible: false
     property bool audioMuted: false
     // (For what is fetched beside the page, such as Page Info's media: Kite's own profile.)
     // (Null until QtWebEngine is started: Main.qml saveMedia makes it then.)
@@ -604,6 +613,15 @@ KwebView {
             barWidth = ["thin", "none"].includes(parts[6]) ? parts[6] : "auto"
             const c = (parts[7] || "").split(",").map(Number)
             barColor = c.length === 4 && c.every(isFinite) && c[3] > 0 ? Qt.rgba(c[0] / 255, c[1] / 255, c[2] / 255, c[3] / 255) : null
+            return
+        }
+        // Sound and typed text of a document (js/kweb_keep.js).
+        if (level === "kite-keep") {
+            if (world !== 1 || !/^[a-][d-]$/.test(text)) return
+            // (The page's own document saying it anew is a new page: its frames are gone.)
+            const next = top ? {} : Object.assign({}, keeps)
+            next[top ? "" : url] = text
+            keeps = next
             return
         }
         // A smaller box that scrolls, under the pointer or focused (js/kweb_scroll.js):

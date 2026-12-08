@@ -465,11 +465,17 @@ Item {
             property var targets: [root.tabId]
             readonly property int n: targets.length
             readonly property string tabsWord: n > 1 ? n + " Tabs" : "Tab"
-            // The targets that can be unloaded now (not shown, playing sound, …).
+            // The targets that can be unloaded now (not playing sound, with typed text,
+            // …), whether any of them is loaded at all (for those that aren't there is
+            // nothing to offer), and for one tab that can't be, why not.
             property var unloadable: []
+            property bool anyLoaded: false
+            property string whyNot: ""
             onAboutToShow: {
                 targets = root.browser.actionTabs(root.tabId)
-                unloadable = targets.filter(id => { const t = root.browser.tabById(id); return t && t.keepLoadedReason() === "" })
+                unloadable = targets.filter(id => root.browser.whyNotUnloadTab(id, targets) === "")
+                anyLoaded = targets.some(id => { const t = root.browser.tabById(id); return t && !t.unloaded })
+                whyNot = targets.length === 1 && unloadable.length === 0 ? root.browser.whyNotUnloadTab(targets[0], targets) : ""
             }
             function inGroup() { return targets.some(id => root.browser.groupOf(id) !== "") }
             QQC2.MenuItem { text: "New Tab"; icon.name: "list-add"; onTriggered: root.browser.openTab(root.browser.app.newTabUrl(), {index: root.index + 1}) }
@@ -554,10 +560,16 @@ Item {
             QQC2.MenuItem { text: root.pinned ? "Unpin Tab" : "Pin Tab"; icon.name: "window-pin"; onTriggered: root.browser.tabById(root.tabId).setPinned(!root.pinned) }
             QQC2.MenuItem {
                 // Unloading frees a tab's memory; it reloads when shown again.
-                text: menu.unloadable.length > 1 ? "Unload " + menu.unloadable.length + " Tabs" : "Unload Tab"
+                // (Not there for tabs that are unloaded already. Where it can't be done
+                // for the one tab, it says why.)
+                visible: menu.anyLoaded
+                height: visible ? implicitHeight : 0
+                text: menu.unloadable.length > 1 ? "Unload " + menu.unloadable.length + " Tabs"
+                      : menu.whyNot !== "" ? "Unload Tab (" + (({"browser page": "a page of Kite's", "pinned": "pinned tabs are kept"})[menu.whyNot] || menu.whyNot) + ")"
+                      : "Unload Tab"
                 icon.name: "media-playback-pause"
                 enabled: menu.unloadable.length > 0
-                onTriggered: { for (const id of menu.unloadable) root.browser.tabById(id).unload() }
+                onTriggered: root.browser.unloadTabs(menu.unloadable)
             }
             QQC2.MenuItem { text: root.muted ? "Unmute Tab" : "Mute Tab"; icon.name: root.muted ? "audio-volume-high" : "audio-volume-muted"; onTriggered: { const t = root.browser.tabById(root.tabId); t.view.audioMuted = !t.view.audioMuted } }
             QQC2.MenuItem {

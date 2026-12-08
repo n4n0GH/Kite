@@ -524,11 +524,12 @@ Item {
     // Why the tab must stay loaded ("" when it can be unloaded).
     function keepLoadedReason() {
         if (visible || inPip) return "shown"
-        if (shownByKweb) return "shown by kweb"
         if (pendingUrl !== "" || heldUrl !== "" || discarded) return "not loaded"
-        if (web.recentlyAudible && !web.audioMuted) return "playing sound"
+        // (`view`: kweb's page where it shows the tab, which says of sound and typed
+        // text through its page script, js/kweb_keep.js.)
+        if (view.recentlyAudible && !view.audioMuted) return "playing sound"
         if (wakeLockHeld) return "keeping the screen on"
-        if (web.loading) return "loading"
+        if (view.loading) return "loading"
         if (formDirty) return "unsent form input"
         if (devTools.active && !devToolsClosing) return "developer tools open"
         if (pinned && wt.app.setting("tabs.unloadKeepPinned")) return "pinned"
@@ -537,6 +538,18 @@ Item {
     }
     function unload() {
         if (keepLoadedReason() !== "") return false
+        if (shownByKweb) {
+            // kweb's page goes, and the tab waits for its address as a restored tab
+            // does, with the title and icon it had: shown again, it loads anew (wake).
+            // What Chromium keeps of a discarded page and kweb can't yet is lost: the
+            // way back and forward, and how far the page was scrolled.
+            const u = url
+            restoreLook(title, u)
+            pendingUrl = u
+            formDirty = false
+            leaveKweb()
+            return true
+        }
         web.lifecycleState = WebEngineView.LifecycleState.Discarded
         return discarded
     }

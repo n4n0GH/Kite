@@ -472,6 +472,12 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "kwebScrollScript"]
         fn kweb_scroll_script(self: &Browser) -> QString;
+        /// What tells Kite of sound playing and of typed, unsent text in a page kweb
+        /// shows, which keep its tab from being unloaded (js/kweb_keep.js,
+        /// qml/KwebPage.qml). Empty in a Kite without kweb.
+        #[qinvokable]
+        #[cxx_name = "kwebKeepScript"]
+        fn kweb_keep_script(self: &Browser) -> QString;
         /// The page script applying a plan (js/adblock_content.js).
         #[qinvokable]
         #[cxx_name = "adblockContentScript"]
@@ -2925,6 +2931,9 @@ impl qobject::Browser {
     }
     fn kweb_scroll_script(&self) -> QString {
         q(if cfg!(feature = "kweb") { include_str!("js/kweb_scroll.js") } else { "" })
+    }
+    fn kweb_keep_script(&self) -> QString {
+        q(if cfg!(feature = "kweb") { include_str!("js/kweb_keep.js") } else { "" })
     }
     fn adblock_content_script(&self) -> QString {
         q(include_str!("js/adblock_content.js"))
