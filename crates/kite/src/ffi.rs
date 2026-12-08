@@ -200,15 +200,35 @@ pub fn engine_version() -> String {
 }
 
 /// What the About box says about the engine.
+/// What Kite is built on, for the About dialog: kweb's parts when it's built in (and
+/// which engine shows pages, by the setting), and QtWebEngine's.
 pub fn engine_info() -> String {
-    unsafe {
-        format!(
-            "Rendering engine: QtWebEngine {}\nBased on Chromium {}\nSecurity fixes up to Chromium {}",
-            s(kite_cpp_webengine_version()),
-            s(kite_cpp_chromium_version()),
-            s(kite_cpp_chromium_security_patch()),
+    let (qt, chromium) = unsafe {
+        (
+            format!("QtWebEngine {}", s(kite_cpp_webengine_version())),
+            format!(
+                "Chromium {}, security fixes up to {}",
+                s(kite_cpp_chromium_version()),
+                s(kite_cpp_chromium_security_patch())
+            ),
         )
+    };
+    #[cfg(feature = "kweb")]
+    {
+        let (servo, spidermonkey, pdfjs) = kweb::engine_versions();
+        let mut parts = format!("Servo {servo} · SpiderMonkey {spidermonkey}");
+        if !pdfjs.is_empty() {
+            parts.push_str(&format!(" · pdf.js {pdfjs}"));
+        }
+        let on = app().shared.settings().get("engine.kweb").as_bool().unwrap_or(false) && !app().parental.is_child();
+        return if on {
+            format!("Rendering engine: kweb\n{parts}\nExtension pages and sites kept on it: {qt}\n{chromium}")
+        } else {
+            format!("Rendering engine: {qt}\n{chromium}\nkweb, off in Settings: {parts}")
+        };
     }
+    #[allow(unreachable_code)]
+    format!("Rendering engine: {qt}\n{chromium}")
 }
 
 pub fn qwebchannel_js() -> &'static str {

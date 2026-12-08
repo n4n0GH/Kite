@@ -24,6 +24,12 @@
 
 mod engine;
 pub mod pdf;
+
+/// The versions kweb is built with, as (Servo, SpiderMonkey, pdf.js): for an About
+/// dialog. pdf.js's is "" when kweb was built without it.
+pub fn engine_versions() -> (&'static str, &'static str, &'static str) {
+    (env!("KWEB_SERVO_VERSION"), env!("KWEB_SPIDERMONKEY_VERSION"), pdf::version())
+}
 pub mod downloads;
 mod gpu;
 pub use gpu::{QtShare, SharedFrame};

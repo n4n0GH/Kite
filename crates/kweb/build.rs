@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn main() {
+    engine_versions();
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../third_party/pdfjs");
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed={}", root.display());
@@ -142,4 +143,29 @@ fn make_template(page: String) -> String {
     let head = page.find("<head>").expect("pdf.js's viewer.html has a <head>") + "<head>".len();
     page.insert_str(head, options);
     page
+}
+
+/// The versions of Servo and of SpiderMonkey (mozjs_sys) kweb is built with, from the
+/// workspace's Cargo.lock, for `kweb::engine_versions` (Kite's About dialog). Unknown
+/// ("?") without the lock file.
+fn engine_versions() {
+    let lock = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../Cargo.lock");
+    println!("cargo:rerun-if-changed={}", lock.display());
+    let text = std::fs::read_to_string(&lock).unwrap_or_default();
+    let version = |name: &str| {
+        let mut lines = text.lines();
+        while let Some(line) = lines.next() {
+            if line == format!("name = \"{name}\"") {
+                if let Some(v) = lines.next().and_then(|l| l.strip_prefix("version = \"")) {
+                    return v.trim_end_matches('"').to_owned();
+                }
+            }
+        }
+        "?".to_owned()
+    };
+    println!("cargo:rustc-env=KWEB_SERVO_VERSION={}", version("servo"));
+    // (mozjs_sys 153.6.0-1 is SpiderMonkey 153.6.)
+    let mozjs = version("mozjs_sys");
+    let spidermonkey = mozjs.split('.').take(2).collect::<Vec<_>>().join(".");
+    println!("cargo:rustc-env=KWEB_SPIDERMONKEY_VERSION={spidermonkey}");
 }
