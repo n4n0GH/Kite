@@ -3117,6 +3117,87 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        Some(rect)
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/clipboard/clipboard.rs b/servo-script/dom/clipboard/clipboard.rs
+--- a/servo-script/dom/clipboard/clipboard.rs
++++ b/servo-script/dom/clipboard/clipboard.rs
+@@ -112,8 +112,17 @@
+         // to reject p with "NotAllowedError" DOMException in realm.
+         // Step 3.2.2 Abort these steps.
+ 
+-        // Step 3.3 Let data be a copy of the system clipboard data.
++        // (kweb) As Firefox: only after the user did something (a click, a key), and then
++        // the embedder asks the user (Firefox's "Paste" button): the request is marked as
++        // a page's, which a paste the user asked for (Ctrl+V into a field) is not.
+         let window = global.as_window();
++        if !window.has_transient_activation() {
++            p.reject_error(realm, Error::NotAllowed(None));
++            return p;
++        }
++        mark_page_read(window.webview_id());
++
++        // Step 3.3 Let data be a copy of the system clipboard data.
+         let callback = callback_promise(&p, self, global.task_manager().clipboard_task_source());
+         window.send_to_embedder(EmbedderMsg::GetClipboardText(window.webview_id(), callback));
+ 
+@@ -131,6 +140,12 @@
+         // Step 2 Let p be a new promise in realm.
+         let p = Promise::new_in_realm(realm);
+ 
++        // (kweb) As Firefox: only after the user did something (a click, a key).
++        if !global.as_window().has_transient_activation() {
++            p.reject_error(realm, Error::NotAllowed(None));
++            return p;
++        }
++
+         // Step 3 Run the following steps in parallel:
+ 
+         // TODO write permission could be removed from spec
+@@ -188,6 +203,14 @@
+         promise: &RootedPromise,
+     ) {
+         let global = self.global();
++        // (kweb) The user didn't let the page read it (the embedder's answer to a page's
++        // read, see `take_page_read`): rejected, as Firefox does.
++        if matches!(&response, Err(message) if message == "NotAllowedError") {
++            let mut realm = enter_auto_realm(cx, &*global);
++            let cx = &mut realm.current_realm();
++            promise.reject_error(cx, Error::NotAllowed(None));
++            return;
++        }
+         let text = response.unwrap_or_default();
+ 
+         // Step 3.4.1 For each systemClipboardItem in data:
+@@ -283,3 +306,30 @@
+     // TODO Step 3 Write web custom formats given webCustomFormats.
+     // Needs support to arbitrary formats inside arboard
+ }
++
++/// (kweb) The views whose page asked to read the clipboard (`navigator.clipboard.readText`)
++/// since the embedder last looked: the embedder's clipboard delegate gets the same
++/// request for a paste the user asked for, which needs no question, and for a page's
++/// read, which does. See `take_page_read`.
++static PAGE_READS: std::sync::Mutex<Vec<servo_base::id::WebViewId>> = std::sync::Mutex::new(Vec::new());
++
++fn mark_page_read(webview: servo_base::id::WebViewId) {
++    if let Ok(mut reads) = PAGE_READS.lock() {
++        reads.push(webview);
++    }
++}
++
++/// (kweb) Whether the clipboard read the embedder is asked for in this view is a page's
++/// (`readText`), to be confirmed by the user; taken once.
++pub fn take_page_read(webview: servo_base::id::WebViewId) -> bool {
++    let Ok(mut reads) = PAGE_READS.lock() else {
++        return false;
++    };
++    match reads.iter().position(|w| *w == webview) {
++        Some(at) => {
++            reads.remove(at);
++            true
++        },
++        None => false,
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/console.rs b/servo-script/dom/console.rs
 --- a/servo-script/dom/console.rs
 +++ b/servo-script/dom/console.rs
@@ -41885,7 +41966,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  mod fetch;
  #[macro_use]
  mod dom;
-@@ -49,6 +53,13 @@
+@@ -49,6 +53,14 @@
  mod window_named_properties;
  mod xpath;
  
@@ -41896,10 +41977,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub use dom::html::links::visited::{add_visited_link, clear_visited_links};
 +pub use dom::html::links::user_opened::{UserLink, take_user_opened_link};
 +pub use dom::worlds::{WorldScript, set_world_scripts, world_message_prefix};
++pub use dom::clipboard::clipboard::take_page_read as take_clipboard_page_read;
  pub use event_loop::script_thread::ScriptThread;
  pub(crate) use script_bindings::DomTypes;
  pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
-@@ -62,3 +73,15 @@
+@@ -62,3 +74,15 @@
  pub use crate::dom::serviceworker::serviceworker_manager::ServiceWorkerManager;
  pub use crate::engine::handle::JSEngineSetup;
  pub use crate::engine::init::init;

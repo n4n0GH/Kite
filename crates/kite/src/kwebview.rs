@@ -639,6 +639,7 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
             kweb::Event::Files(f) => json!({"t": "files", "id": f.id.to_string(), "multiple": f.multiple,
                 // (An extension, or a MIME type kept as one: see servo-script's file_input_type.rs.)
                 "accept": f.extensions.iter().map(|e| if e.contains('/') { e.clone() } else { format!(".{e}") }).collect::<Vec<_>>()}),
+            kweb::Event::ClipboardRead(id) => json!({"t": "clipboardRead", "id": id.to_string()}),
             kweb::Event::ControlClosed(id) => json!({"t": "controlClosed", "id": id.to_string()}),
             kweb::Event::Evaluated { id, result } => match result {
                 Ok(value) => json!({"t": "evaluated", "id": id.to_string(), "value": value}),
@@ -838,6 +839,12 @@ pub unsafe extern "C" fn kweb_view_answer_menu(h: *mut KwebHandle, id: u64, acti
         _ => None,
     };
     (*h).view.answer_menu(id, action)
+}
+
+/// Whether the user lets the page read the clipboard (`clipboardRead`).
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_answer_clipboard_read(h: *mut KwebHandle, id: u64, allowed: c_int) {
+    (*h).view.answer_clipboard_read(id, allowed != 0)
 }
 
 /// The files picked for a file input: `paths` a JSON list of paths, or null (or not a

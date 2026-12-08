@@ -131,6 +131,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // sites); those that go out of it are kept in the cache on disk, the profile's
     // `http-cache.sqlite3` (servo-net disk_cache.rs; a container's in its own folder).
     preferences.network_http_cache_size = 128;
+    // `navigator.clipboard`'s readText and writeText, as Firefox has them: after the user
+    // did something, and reading only once the user says so (`Event::ClipboardRead`).
+    preferences.dom_async_clipboard_enabled = true;
     if let Some(pages) = config.back_forward_pages {
         preferences.session_history_max_length = pages as i64;
     }
@@ -491,7 +494,7 @@ impl Core {
         let mut builder = WebViewBuilder::new(servo, context.clone())
             .hidpi_scale_factor(Scale::new(scale))
             .delegate(delegate)
-            .clipboard_delegate(Rc::new(ClipboardBridge(self.config.clipboard.clone())))
+            .clipboard_delegate(Rc::new(ClipboardBridge(self.config.clipboard.clone(), shared.clone())))
             .private(private)
             .container(container);
         // Given to the builder: a load asked for right after the view is made can get lost.
@@ -672,6 +675,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                 select.submit();
             }
         },
+        ViewCmd::AnswerClipboardRead(id, allowed) => answer_page_read(id, allowed),
         ViewCmd::AnswerFiles(id, paths) => {
             let control = controls.borrow_mut().remove(&id);
             if let Some(EmbedderControl::FilePicker(mut picker)) = control {
@@ -899,7 +903,7 @@ impl WebViewDelegate for Delegate {
             .container(net_traits::site_rules::container_of_webview(parent.id()))
             .hidpi_scale_factor(parent.hidpi_scale_factor())
             .delegate(delegate)
-            .clipboard_delegate(Rc::new(ClipboardBridge(self.core.config.clipboard.clone())))
+            .clipboard_delegate(Rc::new(ClipboardBridge(self.core.config.clipboard.clone(), shared.clone())))
             .build();
         // (Servo makes it private as its opener is; kweb notes it for the scripts, which
         // ask net_traits, and for clearing when the last private view goes.)
@@ -1091,7 +1095,28 @@ impl WebViewDelegate for Delegate {
     }
 }
 
-struct ClipboardBridge(Option<Arc<dyn Clipboard>>);
+struct ClipboardBridge(Option<Arc<dyn Clipboard>>, Arc<Shared>);
+
+thread_local! {
+    /// Reads of the clipboard a page asked for (`readText`), waiting for the user's
+    /// answer (`Event::ClipboardRead`, `View::answer_clipboard_read`), with the clipboard
+    /// they would read.
+    static PAGE_READS: RefCell<HashMap<u64, (servo::StringRequest, Option<Arc<dyn Clipboard>>)>> =
+        RefCell::new(HashMap::new());
+}
+
+/// The user's answer to a page's read of the clipboard: the text, or a refusal.
+fn answer_page_read(id: u64, allowed: bool) {
+    let Some((request, clipboard)) = PAGE_READS.with(|reads| reads.borrow_mut().remove(&id)) else {
+        return;
+    };
+    match (allowed, clipboard.as_ref().and_then(|c| c.text())) {
+        (true, Some(text)) => request.success(text),
+        (true, None) => request.failure("nothing to paste".into()),
+        // (The name servo-script's Clipboard rejects with.)
+        (false, _) => request.failure("NotAllowedError".into()),
+    }
+}
 
 impl servo::ClipboardDelegate for ClipboardBridge {
     fn clear(&self, _: WebView) {
@@ -1099,7 +1124,15 @@ impl servo::ClipboardDelegate for ClipboardBridge {
             clipboard.set_text("")
         }
     }
-    fn get_text(&self, _: WebView, request: servo::StringRequest) {
+    fn get_text(&self, webview: WebView, request: servo::StringRequest) {
+        // A page's own read (readText) waits for the user to say yes; a paste the user
+        // asked for is answered at once.
+        if script::take_clipboard_page_read(webview.id()) {
+            let id = crate::next_id();
+            PAGE_READS.with(|reads| reads.borrow_mut().insert(id, (request, self.0.clone())));
+            self.1.push(Event::ClipboardRead(id));
+            return;
+        }
         match self.0.as_ref().and_then(|c| c.text()) {
             Some(text) => request.success(text),
             None => request.failure("nothing to paste".into()),

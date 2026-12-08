@@ -195,6 +195,10 @@ pub enum Event {
     Select(SelectRequest),
     /// A file input (`<input type=file>`) asks for files to be picked.
     Files(FilesRequest),
+    /// The page asks to read the clipboard (`navigator.clipboard.readText`, after the
+    /// user did something): the user is to be asked, as Firefox does with its "Paste"
+    /// button. To be answered with [`View::answer_clipboard_read`].
+    ClipboardRead(u64),
     /// The page took back a menu or list it asked for (it went elsewhere, say): what is
     /// shown for it should close. No answer is wanted any more.
     ControlClosed(u64),
@@ -425,6 +429,7 @@ pub(crate) enum ViewCmd {
     AnswerMenu(u64, Option<MenuAction>),
     AnswerSelect(u64, Option<Vec<usize>>),
     AnswerFiles(u64, Option<Vec<std::path::PathBuf>>),
+    AnswerClipboardRead(u64, bool),
     WatchNetwork(bool),
     Close,
 }
@@ -851,6 +856,10 @@ impl View {
     /// closed without any.
     pub fn answer_files(&self, id: u64, paths: Option<Vec<std::path::PathBuf>>) {
         self.send(ViewCmd::AnswerFiles(id, paths))
+    }
+    /// Whether the user lets the page read the clipboard ([`Event::ClipboardRead`]).
+    pub fn answer_clipboard_read(&self, id: u64, allowed: bool) {
+        self.send(ViewCmd::AnswerClipboardRead(id, allowed))
     }
 }
 

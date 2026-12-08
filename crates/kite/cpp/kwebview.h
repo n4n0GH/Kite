@@ -122,6 +122,8 @@ public:
     // The files picked for a file input (fileDialogRequested): a list of paths. Not a
     // list: none were.
     Q_INVOKABLE void answerFiles(const QString &id, const QVariant &paths);
+    // Whether the user lets the page read the clipboard (clipboardReadRequested).
+    Q_INVOKABLE void answerClipboardRead(const QString &id, bool allowed);
     // Closes a view a page opened (newViewRequested) that isn't going to be shown.
     Q_INVOKABLE void refuse(const QString &token);
     // Whether kweb may show pages in this profile.
@@ -162,6 +164,9 @@ Q_SIGNALS:
     // A file input wants files: {id, multiple, accept: [".png", …] (empty: any)}. To be
     // answered with answerFiles.
     void fileDialogRequested(const QVariantMap &request);
+    // The page asks to read the clipboard (navigator.clipboard.readText, after the user
+    // did something). To be answered with answerClipboardRead.
+    void clipboardReadRequested(const QString &id);
     // The page took back the menu or list with this id.
     void controlClosed(const QString &id);
     void fullScreenRequested(bool on);

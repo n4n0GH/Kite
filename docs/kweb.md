@@ -110,6 +110,12 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   kinds of file, one or several files). A cancelled dialog leaves the input as it was.
   `savedoc/upload.py`, through a stand-in desktop portal. Colour inputs still get no
   picker.
+- `navigator.clipboard` (2026-12-08: it was undefined), its `readText` and `writeText`,
+  as Firefox has them: refused without a user action (a click, a key), `writeText` after
+  one, and `readText` only once the user clicks the "Paste" entry Kite shows at the
+  pointer (Escape or a click elsewhere: `NotAllowedError`). Ctrl+V into a field asks
+  nothing. Not there yet: `read` and `write` (other kinds than text).
+  `kwebt/clipboard.py`.
 - A text area keeps the caret in view while one types or moves it (2026-12-08: the text
   went on below its edge, out of sight), a one-line field scrolls sideways to it, and
   Ctrl+Home and Ctrl+End go to the start and the end of the text (Shift: selecting).

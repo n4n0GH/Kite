@@ -65,6 +65,7 @@ quint64 kweb_view_evaluate_formatted(KwebHandle *view, const char *script, quint
 void kweb_view_answer_menu(KwebHandle *view, quint64 id, int action);
 void kweb_view_answer_select(KwebHandle *view, quint64 id, const quint32 *options, size_t count, int keep);
 void kweb_view_answer_files(KwebHandle *view, quint64 id, const char *paths);
+void kweb_view_answer_clipboard_read(KwebHandle *view, quint64 id, int allowed);
 void kweb_view_mouse_move(KwebHandle *view, float x, float y);
 void kweb_view_mouse_left(KwebHandle *view);
 void kweb_view_mouse_button(KwebHandle *view, float x, float y, int button, int down);
@@ -453,6 +454,12 @@ void KwebView::answerSelect(const QString &id, const QVariant &options)
     kweb_view_answer_select(m_view, id.toULongLong(), chosen.constData(), size_t(chosen.size()), 0);
 }
 
+void KwebView::answerClipboardRead(const QString &id, bool allowed)
+{
+    if (!m_view) return;
+    kweb_view_answer_clipboard_read(m_view, id.toULongLong(), allowed ? 1 : 0);
+}
+
 void KwebView::answerFiles(const QString &id, const QVariant &paths)
 {
     if (!m_view) return;
@@ -639,6 +646,11 @@ void KwebView::pump()
                 if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::selectRequested))) Q_EMIT selectRequested(request);
                 else answerSelect(id, QVariant());
             }
+        } else if (t == QLatin1String("clipboardRead")) {
+            // (Nobody to ask: refused.)
+            const QString id = e.value(QLatin1String("id")).toString();
+            if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::clipboardReadRequested))) Q_EMIT clipboardReadRequested(id);
+            else answerClipboardRead(id, false);
         } else if (t == QLatin1String("files")) {
             const QString id = e.value(QLatin1String("id")).toString();
             if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::fileDialogRequested))) Q_EMIT fileDialogRequested(e.toVariantMap());

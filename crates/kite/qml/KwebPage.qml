@@ -245,6 +245,33 @@ KwebView {
         _select.open()
         _select.contentItem.forceActiveFocus(Qt.PopupFocusReason)
     }
+    // ---- the page reading the clipboard ----
+    // navigator.clipboard.readText, after the user did something: as Firefox, a "Paste"
+    // entry at the pointer, which only a click on it (or Enter) answers yes.
+    HoverHandler { id: pointerAt }
+    onClipboardReadRequested: id => {
+        const at = pointerAt.point.position
+        const menu = pasteComponent.createObject(page, {requestId: id})
+        menu.popup(at.x > 0 || at.y > 0 ? at : Qt.point(page.width / 2, page.height / 3))
+    }
+    Component {
+        id: pasteComponent
+        QQC2.Menu {
+            id: pasteMenu
+            required property string requestId
+            property bool allowed: false
+            QQC2.MenuItem {
+                text: "Paste"
+                icon.name: "edit-paste"
+                onTriggered: pasteMenu.allowed = true
+            }
+            onClosed: {
+                page.answerClipboardRead(requestId, allowed)
+                destroy()
+            }
+        }
+    }
+
     // ---- file inputs ----
     // Kite's dialog for a page's file input (PageFileDialog.qml, as for QtWebEngine's
     // pages), given a request of the shape QtWebEngine's has.
