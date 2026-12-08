@@ -437,13 +437,13 @@ FocusScope {
         id: lines
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+        QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: linesBar }
         delegate: Item {
             id: line
             required property var modelData
             readonly property bool heading: modelData.h !== undefined
             readonly property bool note: modelData.note !== undefined
-            width: lines.width
+            width: lines.width - (linesBar.visible ? linesBar.width : 0)
             height: (heading ? head.implicitHeight + Kirigami.Units.smallSpacing * 2 : note ? said.implicitHeight + Kirigami.Units.smallSpacing * 2 : value.implicitHeight + 4)
             QQC2.Label {
                 id: head
@@ -730,7 +730,8 @@ FocusScope {
                         id: heads
                         anchors.verticalCenter: parent.verticalCenter
                         x: Kirigami.Units.smallSpacing
-                        width: parent.width - x * 2 - Kirigami.Units.gridUnit
+                        // (As wide as the rows under it: they keep clear of the list's scroll bar.)
+                        width: parent.width - x * 2 - (viewBar.visible ? viewBar.width : 0)
                         spacing: Kirigami.Units.smallSpacing
                         QQC2.Label { Layout.fillWidth: true; text: "Name"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
                         QQC2.Label { visible: net.showMethod; Layout.preferredWidth: net.methodWidth; text: "Method"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
@@ -767,7 +768,7 @@ FocusScope {
                     model: reqs
                     boundsBehavior: Flickable.StopAtBounds
                     reuseItems: false
-                    QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+                    QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: viewBar }
                     function step(by) {
                         for (let i = net.selected + by; i >= 0 && i < reqs.count; i += by)
                             if (reqs.get(i).hit) { net.selected = i; positionViewAtIndex(i, ListView.Contain); return }
@@ -807,7 +808,7 @@ FocusScope {
                         readonly property bool chosen: net.selected === index
                         readonly property bool bad: blocked || error !== "" || status >= 400
                         readonly property color ink: chosen ? Kirigami.Theme.highlightedTextColor : bad ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
-                        width: view.width
+                        width: view.width - (viewBar.visible ? viewBar.width : 0)
                         height: hit ? cells.implicitHeight + Kirigami.Units.smallSpacing : 0
                         visible: hit
                         Rectangle {
@@ -821,7 +822,7 @@ FocusScope {
                             id: cells
                             anchors.verticalCenter: parent.verticalCenter
                             x: Kirigami.Units.smallSpacing
-                            width: parent.width - x * 2 - Kirigami.Units.gridUnit
+                            width: parent.width - x * 2
                             spacing: Kirigami.Units.smallSpacing
                             Text {
                                 Layout.fillWidth: true
@@ -1000,14 +1001,14 @@ FocusScope {
                                 clip: true
                                 boundsBehavior: Flickable.StopAtBounds
                                 model: preview.tree ? net.jsonRows : []
-                                QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+                                QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: treeBar }
                                 delegate: Rectangle {
                                     id: node
                                     required property var modelData
                                     required property int index
                                     readonly property bool note: modelData.note !== undefined
                                     readonly property bool opens: !note && modelData.kids > 0
-                                    width: tree.width
+                                    width: tree.width - (treeBar.visible ? treeBar.width : 0)
                                     height: Math.max(keyText.implicitHeight, valueText.implicitHeight) + 4
                                     // (Every other row a little apart, for reading along.)
                                     color: rowMouse.containsMouse ? Qt.alpha(Kirigami.Theme.highlightColor, 0.15)

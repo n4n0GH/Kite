@@ -175,7 +175,7 @@ FocusScope {
                 boundsBehavior: Flickable.StopAtBounds
                 reuseItems: false
                 model: src.rows
-                QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+                QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: sideBar }
                 FontMetrics { id: metrics; font.family: src.dev.mono }
                 Keys.onUpPressed: src.step(-1)
                 Keys.onDownPressed: src.step(1)
@@ -192,7 +192,7 @@ FocusScope {
                     required property int index
                     readonly property bool group: modelData.kind === "group"
                     readonly property bool chosen: !group && modelData.at === src.current
-                    width: side.width
+                    width: side.width - (sideBar.visible ? sideBar.width : 0)
                     height: group ? groupLabel.implicitHeight + Kirigami.Units.smallSpacing * 2 : Math.round(metrics.height) + Kirigami.Units.smallSpacing * 2
                     Rectangle {
                         anchors.fill: parent

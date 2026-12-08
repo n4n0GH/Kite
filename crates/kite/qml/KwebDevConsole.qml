@@ -568,7 +568,7 @@ FocusScope {
             model: log
             boundsBehavior: Flickable.StopAtBounds
             reuseItems: false
-            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+            QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: logBar }
             Kirigami.PlaceholderMessage {
                 anchors.centerIn: parent
                 width: parent.width - Kirigami.Units.gridUnit * 4
@@ -602,7 +602,7 @@ FocusScope {
                 readonly property bool debug: kind === "msg" && level === "debug"
                 readonly property color infoColor: Qt.rgba(0.35, 0.68, 1.0, 1)
                 readonly property color debugColor: Qt.rgba(0.93, 0.76, 0.08, 1)
-                width: view.width
+                width: view.width - (logBar.visible ? logBar.width : 0)
                 height: !hit ? 0 : line.kind === "table" ? tableView.implicitHeight + 8 : Math.max(value.implicitHeight, keyLabel.implicitHeight) + 4
                 visible: hit
                 // Errors and warnings stand out by their ground too.
@@ -789,7 +789,7 @@ FocusScope {
                 contentHeight: input.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+                QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: inputBar }
                 // The line being written stays in view.
                 function follow() {
                     const r = input.cursorRectangle
@@ -798,7 +798,7 @@ FocusScope {
                 }
                 QQC2.TextArea {
                     id: input
-                    width: inputArea.width
+                    width: inputArea.width - (inputBar.visible ? inputBar.width : 0)
                     focus: true
                     font.family: con.dev.mono
                     wrapMode: TextEdit.WrapAnywhere
@@ -887,13 +887,13 @@ FocusScope {
             boundsBehavior: Flickable.StopAtBounds
             model: con.completions
             currentIndex: con.compIndex
-            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+            QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: compBar }
             delegate: Rectangle {
                 id: entry
                 required property var modelData
                 required property int index
                 readonly property bool chosen: index === con.compIndex
-                width: compList.width
+                width: compList.width - (compBar.visible ? compBar.width : 0)
                 height: compBox.rowHeight
                 color: chosen ? Kirigami.Theme.highlightColor : entryMouse.containsMouse ? Qt.alpha(Kirigami.Theme.highlightColor, 0.2) : "transparent"
                 Text {

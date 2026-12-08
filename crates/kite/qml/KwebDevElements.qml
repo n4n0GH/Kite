@@ -548,7 +548,7 @@ FocusScope {
                     model: rows
                     boundsBehavior: Flickable.StopAtBounds
                     reuseItems: false
-                    QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+                    QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: treeBar }
                     FontMetrics { id: treeMetrics; font.family: el.dev.mono }
                     Keys.onUpPressed: el.move(-1)
                     Keys.onDownPressed: el.move(1)
@@ -598,7 +598,7 @@ FocusScope {
                         readonly property bool chosen: el.selected === nid && !close
                         readonly property bool edited: el.editing === nid && !close
                         readonly property real indent: Kirigami.Units.smallSpacing + Math.min(depth, 40) * treeMetrics.averageCharacterWidth * 1.5
-                        width: tree.width
+                        width: tree.width - (treeBar.visible ? treeBar.width : 0)
                         // A long tag or text wraps (at spaces, else anywhere: a long
                         // attribute value), and its row grows to hold it.
                         height: Math.max(Math.round(treeMetrics.height), label.visible ? label.height : 0) + 4
