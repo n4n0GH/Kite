@@ -23861,6 +23861,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      return Some(node);
                  },
                  PrePostIteration::Leave(node) => {
+@@ -1843,7 +1865,13 @@
+                 flat_tree_selection.range_for_character_data(character_data)
+             });
+             self.set_character_data_selection(character_data, range);
+-        } else if node.set_element_selection(flat_tree_selection.is_some()) {
++        } else if node.set_element_selection(flat_tree_selection.is_some_and(|selection| {
++            // (kweb) A collapsed selection (a caret) selects no element: a click on a
++            // picture in a link left the caret in it, and the picture was tinted with the
++            // selection's colour until something else was selected (2026-12-08).
++            !(selection.start.offset == selection.end.offset &&
++                *selection.start.container == *selection.end.container)
++        })) {
+             self.needs_new_display_list = true;
+         }
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/encoding.rs b/servo-script/dom/servoparser/encoding.rs
 --- a/servo-script/dom/servoparser/encoding.rs
 +++ b/servo-script/dom/servoparser/encoding.rs

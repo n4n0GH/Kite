@@ -110,6 +110,10 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   kinds of file, one or several files). A cancelled dialog leaves the input as it was.
   `savedoc/upload.py`, through a stand-in desktop portal. Colour inputs still get no
   picker.
+- A click on a picture in a link leaves no tint over it (2026-12-08: the caret was left
+  in the picture, and Servo painted it as selected; where the page enlarged the picture
+  the tint stayed), and a clicked link has no dotted ring: as in Firefox, that is for
+  a link reached from the keyboard (`:focus-visible`). `kwebt/imglink.py`.
 - Drop-down lists are as wide as their widest option, their rows end beside the
   scrollbar, and typing finds an option as in Firefox (`kwebt/select2.py`).
 - Pictures in PNG, JPEG, GIF, WebP, BMP, ICO, SVG and AVIF (2026-12-08: mobile.de sends

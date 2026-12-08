@@ -18179,6 +18179,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
  /*
   * All tag names that can be links are listed here, because applying pseudo-class selectors
+@@ -127,7 +131,8 @@
+ /*
+  * FIXME: use `outline: auto;`
+  */
+-a:focus, area:focus {
++/* (kweb) As Firefox: the ring for a link focused from the keyboard, not one clicked. */
++a:focus-visible, area:focus-visible {
+   outline: thin dotted;
+ }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/svg_filter.rs b/servo-layout/svg_filter.rs
 --- a/servo-layout/svg_filter.rs
 +++ b/servo-layout/svg_filter.rs
