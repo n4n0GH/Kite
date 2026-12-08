@@ -12357,6 +12357,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    ServoParser::parse_xml_document(cx, &document, Some(text), url, None);
 +    document
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/editing.rs b/servo-script/dom/document/editing.rs
+--- a/servo-script/dom/document/editing.rs
++++ b/servo-script/dom/document/editing.rs
+@@ -895,6 +895,22 @@
+                 update_selection,
+             ))
+         })
++        // (kweb) Ctrl+Home and Ctrl+End: to the start and the end of the text, as in
++        // Firefox and Chromium (Servo had none).
++        .shortcut(Modifiers::CONTROL, Key::Named(NamedKey::Home), || {
++            Some(EditingAction::MoveCursor(
++                EditingDirection::Backward,
++                EditingMotion::DocumentStartOrEnd,
++                update_selection,
++            ))
++        })
++        .shortcut(Modifiers::CONTROL, Key::Named(NamedKey::End), || {
++            Some(EditingAction::MoveCursor(
++                EditingDirection::Forward,
++                EditingMotion::DocumentStartOrEnd,
++                update_selection,
++            ))
++        })
+         .shortcut(Modifiers::empty(), Key::Named(NamedKey::Home), || {
+             Some(EditingAction::MoveCursor(
+                 EditingDirection::Backward,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/element/create.rs b/servo-script/dom/element/create.rs
 --- a/servo-script/dom/element/create.rs
 +++ b/servo-script/dom/element/create.rs
@@ -16160,7 +16186,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              pending_webdriver_response: Default::default(),
              has_scheduled_selectionchange_event: Default::default(),
          }
-@@ -1083,11 +1089,11 @@
+@@ -1083,21 +1089,52 @@
                  self.implicit_submission(cx);
              },
              KeyReaction::DispatchInput(text, input_type) => {
@@ -16170,12 +16196,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
                  self.maybe_update_shared_selection();
 +                self.fire_input_event(cx, text, input_type);
++                self.kweb_scroll_caret_into_view(cx);
              },
              KeyReaction::RedrawSelection => {
                  self.maybe_update_shared_selection();
-@@ -1098,6 +1104,12 @@
++                self.kweb_scroll_caret_into_view(cx);
+             },
+             KeyReaction::Nothing => (),
+         }
+     }
  }
  
++impl HTMLInputElement {
++    /// (kweb) The caret kept in view while one types in a one-line field (see
++    /// `text_input_widget::scroll_caret_into_view`).
++    fn kweb_scroll_caret_into_view(&self, cx: &mut JSContext) {
++        let text = self
++            .input_type
++            .borrow()
++            .as_specific()
++            .text_input_widget()
++            .and_then(|widget| widget.borrow().value_text_node());
++        let Some(text) = text else {
++            return;
++        };
++        let caret = self.text_input.borrow().edit_point_character_offset();
++        crate::dom::html::form_controls::input_type::text_input_widget::scroll_caret_into_view(
++            cx,
++            self.upcast(),
++            &text,
++            caret,
++        );
++    }
++}
++
  impl HTMLInputElementMethods<crate::DomTypeHolder> for HTMLInputElement {
 +    // (kweb) Attributes the standard has this element reflect.
 +    make_getter!(Autocomplete, "autocomplete");
@@ -16186,7 +16240,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#dom-input-accept
      make_getter!(Accept, "accept");
  
-@@ -2078,6 +2090,12 @@
+@@ -2078,6 +2115,12 @@
      }
  
      fn update_related_validity_states(&self, cx: &mut JSContext) {
@@ -16199,7 +16253,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *self.input_type() {
              InputType::Radio(_) => {
                  perform_radio_group_validation(cx, self, self.radio_group_name().as_ref())
-@@ -2092,9 +2110,58 @@
+@@ -2092,11 +2135,60 @@
      fn value_changed(&self, cx: &mut JSContext) {
          self.maybe_update_shared_selection();
          self.update_related_validity_states(cx);
@@ -16222,9 +16276,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            } else {
 +                self.input_type().as_specific().update_shadow_tree(cx, self);
 +            }
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// (kweb) Whether this is a text field whose inner tree is not made yet.
 +    fn ua_widget_not_made(&self) -> bool {
 +        self.input_type()
@@ -16253,14 +16307,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    fn update_placeholder_contents_if_made(&self, cx: &mut JSContext) {
 +        if self.ua_widget_not_made() {
 +            return;
-         }
++        }
 +        self.input_type()
 +            .as_specific()
 +            .update_placeholder_contents(cx, self);
-     }
- 
++    }
++
      /// Fire the events a value change asks for, in spec order.
-@@ -2345,9 +2412,7 @@
+     ///
+     /// Shared function for the "fire `input`, then fire `change`" pair that several input
+@@ -2345,9 +2437,7 @@
                  }
  
                  self.update_placeholder_shown_state(cx.no_gc());
@@ -16271,7 +16327,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  self.update_checked_state(cx.no_gc());
                  self.update_indeterminate_state(cx.no_gc());
-@@ -2402,9 +2467,7 @@
+@@ -2402,9 +2492,7 @@
                      }
                  }
                  self.update_placeholder_shown_state(cx.no_gc());
@@ -16282,7 +16338,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
              local_name!("readonly") => {
                  if self.input_type().is_textual() {
-@@ -2492,6 +2555,13 @@
+@@ -2492,6 +2580,13 @@
              .as_specific()
              .unbind_from_tree(cx, self, form_owner, context);
  
@@ -16296,7 +16352,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.validity_state(cx)
              .perform_validation_and_update(cx, ValidationFlags::all());
      }
-@@ -2581,8 +2651,13 @@
+@@ -2581,8 +2676,13 @@
      }
  
      fn validity_state(&self, cx: &mut JSContext) -> DomRoot<ValidityState> {
@@ -16490,7 +16546,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmltextareaelement.rs b/servo-script/dom/html/form_controls/htmltextareaelement.rs
 --- a/servo-script/dom/html/form_controls/htmltextareaelement.rs
 +++ b/servo-script/dom/html/form_controls/htmltextareaelement.rs
-@@ -335,10 +335,10 @@
+@@ -335,20 +335,43 @@
          match action {
              KeyReaction::TriggerDefaultAction => (),
              KeyReaction::DispatchInput(text, input_type) => {
@@ -16499,12 +16555,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.handle_text_content_changed(cx);
                  self.maybe_update_shared_selection();
 +                self.fire_input_event(cx, text, input_type);
++                self.kweb_scroll_caret_into_view(cx);
              },
              KeyReaction::RedrawSelection => {
                  self.maybe_update_shared_selection();
-@@ -349,6 +349,10 @@
++                self.kweb_scroll_caret_into_view(cx);
+             },
+             KeyReaction::Nothing => (),
+         }
+     }
  }
  
++impl HTMLTextAreaElement {
++    /// (kweb) The caret kept in view while one types (see
++    /// `text_input_widget::scroll_caret_into_view`).
++    fn kweb_scroll_caret_into_view(&self, cx: &mut JSContext) {
++        let Some(text) = self.text_input_widget.borrow().value_text_node() else {
++            return;
++        };
++        let caret = self.text_input.borrow().edit_point_character_offset();
++        crate::dom::html::form_controls::input_type::text_input_widget::scroll_caret_into_view(
++            cx,
++            self.upcast(),
++            &text,
++            caret,
++        );
++    }
++}
++
  impl HTMLTextAreaElementMethods<crate::DomTypeHolder> for HTMLTextAreaElement {
 +    // (kweb) Attributes the standard has this element reflect.
 +    make_getter!(Autocomplete, "autocomplete");
@@ -16701,7 +16779,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/text_input_widget.rs b/servo-script/dom/html/form_controls/input_type/text_input_widget.rs
 --- a/servo-script/dom/html/form_controls/input_type/text_input_widget.rs
 +++ b/servo-script/dom/html/form_controls/input_type/text_input_widget.rs
-@@ -44,6 +44,11 @@
+@@ -44,6 +44,20 @@
              .update(cx, self, element)
      }
  
@@ -16710,10 +16788,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.shadow_tree.borrow().is_some()
 +    }
 +
++    /// (kweb) The text node that shows the control's value, once the inner tree is made.
++    pub(crate) fn value_text_node(&self) -> Option<DomRoot<Node>> {
++        self.shadow_tree
++            .borrow()
++            .as_ref()?
++            .value_character_data()
++            .map(DomRoot::upcast)
++    }
++
      pub(crate) fn update_placeholder_contents(
          &self,
          cx: &mut JSContext,
-@@ -71,8 +76,70 @@
+@@ -71,8 +85,70 @@
          }
          updated
      }
@@ -16784,7 +16871,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[derive(JSTraceable, MallocSizeOf, PartialEq)]
  #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
  /// Contains reference to text control inner editor and placeholder container element in the UA
-@@ -98,6 +165,9 @@
+@@ -98,6 +174,9 @@
      inner_container: Dom<Element>,
      text_container: Dom<Element>,
      placeholder_container: MutNullableDom<Element>,
@@ -16794,7 +16881,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl TextInputWidgetShadowTree {
-@@ -130,6 +200,8 @@
+@@ -130,6 +209,8 @@
              inner_container: inner_container.as_traced(),
              text_container: text_container.as_traced(),
              placeholder_container: MutNullableDom::new(None),
@@ -16803,6 +16890,58 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
+@@ -281,3 +362,51 @@
+         self.shadow_tree.borrow()
+     }
+ }
++
++/// (kweb) Scrolls a text control so that its caret is in view, as browsers do while one
++/// types or moves the caret: a text area down or up, a one-line field sideways. Servo
++/// didn't: in a text area the text went on below its edge, out of sight (2026-12-08).
++/// `text` is the node that shows the value, `caret` the caret's offset in characters.
++pub(crate) fn scroll_caret_into_view(
++    cx: &mut JSContext,
++    element: &Element,
++    text: &Node,
++    caret: Utf32CodeUnits,
++) {
++    use crate::script_bindings::codegen::GenericBindings::DOMRectBinding::DOMRectMethods;
++    use crate::dom::bindings::codegen::Bindings::ElementBinding::ElementMethods;
++
++    let window = element.owner_window();
++    let Some(rect) = window.text_rects_query(cx, text, caret..caret).into_iter().last() else {
++        return;
++    };
++    let (top, bottom) = (rect.min_y().to_f64_px(), rect.max_y().to_f64_px());
++    let (left, right) = (rect.min_x().to_f64_px(), rect.max_x().to_f64_px() + 1.0);
++    let bounds = element.GetBoundingClientRect(cx);
++    // The padding box, less the padding: where the caret is in view (at the start and
++    // the end the padding comes into view too, as in Firefox).
++    let padding = window
++        .padding_query_without_reflow(element.upcast())
++        .map(|p| (p.top.to_f64_px(), p.right.to_f64_px(), p.bottom.to_f64_px(), p.left.to_f64_px()))
++        .unwrap_or_default();
++    let view_top = bounds.Y() + element.ClientTop(cx.no_gc()) as f64 + padding.0;
++    let view_left = bounds.X() + element.ClientLeft(cx.no_gc()) as f64 + padding.3;
++    let view_bottom = view_top - padding.0 + element.ClientHeight(cx.no_gc()) as f64 - padding.2;
++    let view_right = view_left - padding.3 + element.ClientWidth(cx.no_gc()) as f64 - padding.1;
++    if view_bottom > view_top {
++        let scroll_top = element.ScrollTop();
++        if bottom > view_bottom {
++            element.SetScrollTop(cx, scroll_top + (bottom - view_bottom).ceil());
++        } else if top < view_top {
++            element.SetScrollTop(cx, (scroll_top - (view_top - top).ceil()).max(0.0));
++        }
++    }
++    if view_right > view_left {
++        let scroll_left = element.ScrollLeft();
++        if right > view_right {
++            element.SetScrollLeft(cx, scroll_left + (right - view_right).ceil());
++        } else if left < view_left {
++            element.SetScrollLeft(cx, (scroll_left - (view_left - left).ceil()).max(0.0));
++        }
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/text_control.rs b/servo-script/dom/html/form_controls/text_control.rs
 --- a/servo-script/dom/html/form_controls/text_control.rs
 +++ b/servo-script/dom/html/form_controls/text_control.rs
@@ -16850,6 +16989,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/uievents/#event-type-input>
      fn queue_input_event(&self, data: Option<String>, input_type: InputEventType) {
          let element = self.as_element();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/text_input.rs b/servo-script/dom/html/form_controls/text_input.rs
+--- a/servo-script/dom/html/form_controls/text_input.rs
++++ b/servo-script/dom/html/form_controls/text_input.rs
+@@ -226,6 +226,12 @@
+         self.edit_point
+     }
+ 
++    /// (kweb) The caret (the edit point) as an offset in characters into the text: for
++    /// `text_input_widget::scroll_caret_into_view`.
++    pub(crate) fn edit_point_character_offset(&self) -> Utf32CodeUnits {
++        self.rope.index_to_character_offset(self.edit_point())
++    }
++
+     pub fn selection_origin(&self) -> Option<RopeIndex> {
+         self.selection_origin
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/grouping_content/htmldlistelement.rs b/servo-script/dom/html/grouping_content/htmldlistelement.rs
 --- a/servo-script/dom/html/grouping_content/htmldlistelement.rs
 +++ b/servo-script/dom/html/grouping_content/htmldlistelement.rs

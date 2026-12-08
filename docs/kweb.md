@@ -110,6 +110,10 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   kinds of file, one or several files). A cancelled dialog leaves the input as it was.
   `savedoc/upload.py`, through a stand-in desktop portal. Colour inputs still get no
   picker.
+- A text area keeps the caret in view while one types or moves it (2026-12-08: the text
+  went on below its edge, out of sight), a one-line field scrolls sideways to it, and
+  Ctrl+Home and Ctrl+End go to the start and the end of the text (Shift: selecting).
+  `kwebt/textscroll.py`.
 - A click on a picture in a link leaves no tint over it (2026-12-08: the caret was left
   in the picture, and Servo painted it as selected; where the page enlarged the picture
   the tint stayed), and a clicked link has no dotted ring: as in Firefox, that is for
@@ -932,8 +936,11 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - Scroll bars for pages that scroll a box instead of themselves (2026-12-07): pdf.js's
   viewer had no handle in kweb. Kite's bars follow the page, or where it doesn't scroll,
   a scrolling box covering much of the window, and are drawn along it
-  (`js/kweb_scroll.js`, `KwebPage.qml`); smaller boxes that scroll inside a page still
-  have none. Checked with `target/kite-test/kwebset/pdfbar.py`.
+  (`js/kweb_scroll.js`, `KwebPage.qml`). Checked with `target/kite-test/kwebset/pdfbar.py`.
+  A smaller box that scrolls (a text area, a box with `overflow: auto`) has bars too
+  (2026-12-08): the one under the pointer, or else the one with the focus, drawn inside
+  its edges, thin until the pointer is on them, and dragged to scroll it; with its own
+  `scrollbar-width` and `scrollbar-color` (`kite-scrollbox`). `kwebt/textscroll.py`.
 - Reader view in kweb (2026-12-07): its page (`kite:reader`, static and without scripts)
   is served by kweb too (`kwebview.rs` `reader_page`, only as a page Kite goes to), so a
   tab kweb shows stays in kweb, back included; Kite's own page scripts run in `kite:`

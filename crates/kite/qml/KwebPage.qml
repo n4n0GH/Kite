@@ -441,6 +441,7 @@ KwebView {
     onLoadStarted: u => {
         scrolled = {x: 0, y: 0, width: 0, height: 0, viewWidth: 0, viewHeight: 0, left: 0, top: 0, boxWidth: 0, boxHeight: 0}
         barWidth = "auto"; barColor = null
+        boxScrolled = null
         wt.navEvent("onBeforeNavigate", {url: u.toString(), parentFrameId: -1})
         wt.loadsStarted++
         wt.crashed = false
@@ -555,6 +556,19 @@ KwebView {
             barColor = c.length === 4 && c.every(isFinite) && c[3] > 0 ? Qt.rgba(c[0] / 255, c[1] / 255, c[2] / 255, c[3] / 255) : null
             return
         }
+        // A smaller box that scrolls, under the pointer or focused (js/kweb_scroll.js):
+        // the same numbers, for its own bars; "" when there is none.
+        if (level === "kite-scrollbox") {
+            if (world !== 1 || !top) return
+            const parts = text.split(" ")
+            const n = parts.slice(0, 6).concat(parts.slice(8, 12)).map(Number)
+            if (parts.length < 12 || !n.every(isFinite)) { boxScrolled = null; return }
+            boxScrolled = {x: n[0], y: n[1], width: n[2], height: n[3], viewWidth: n[4], viewHeight: n[5], left: n[6], top: n[7], boxWidth: n[8], boxHeight: n[9]}
+            boxBarWidth = ["thin", "none"].includes(parts[6]) ? parts[6] : "auto"
+            const c = (parts[7] || "").split(",").map(Number)
+            boxBarColor = c.length === 4 && c.every(isFinite) && c[3] > 0 ? Qt.rgba(c[0] / 255, c[1] / 255, c[2] / 255, c[3] / 255) : null
+            return
+        }
         // An extension's content script calling the extension API (content_transport.js).
         if (level === "kite-ext") {
             if (world < 10 || !wt.app.setting("engine.kwebExtensions")) return
@@ -610,16 +624,28 @@ KwebView {
     // when the page scrolls or the pointer comes to the edge, widens under the pointer,
     // can be dragged, and goes again. With "appearance.overlayScrollbars" off they stay.
     // For the page itself, or the large box that scrolls in its place (pdf.js's viewer),
-    // drawn along that box. Smaller boxes that scroll inside a page have none.
+    // drawn along that box. And a smaller box that scrolls (a text area, a box with
+    // `overflow: auto`), the one under the pointer or else the focused one, has a pair of
+    // its own (boxScrolled), as kweb's engine draws none for such boxes either.
     property var scrolled: ({x: 0, y: 0, width: 0, height: 0, viewWidth: 0, viewHeight: 0, left: 0, top: 0, boxWidth: 0, boxHeight: 0})
     // What the page asks of its scroll bars: "auto", "thin" or "none", and a colour or null.
     property string barWidth: "auto"
     property var barColor: null
+    property var boxScrolled: null
+    property string boxBarWidth: "auto"
+    property var boxBarColor: null
     readonly property bool overlayBars: !!wt.app.setting("appearance.overlayScrollbars")
     function scrollPageTo(x, y) {
         page.runJavaScript("(e => e && e.scrollTo({left: " + Math.round(x) + ", top: " + Math.round(y)
                            + ", behavior: 'instant'}))((globalThis.__kiteScrollTarget && globalThis.__kiteScrollTarget()) || document.scrollingElement || document.documentElement)", 1)
     }
+    function scrollBoxTo(x, y) {
+        page.runJavaScript("(e => e && e.scrollTo({left: " + Math.round(x) + ", top: " + Math.round(y)
+                           + ", behavior: 'instant'}))(globalThis.__kiteScrollBox && globalThis.__kiteScrollBox())", 1)
+    }
+    readonly property rect boxBarBox: boxScrolled
+        ? Qt.rect(boxScrolled.left * _z, boxScrolled.top * _z, boxScrolled.boxWidth * _z, boxScrolled.boxHeight * _z)
+        : Qt.rect(0, 0, 0, 0)
     // Where the bars go: along what scrolls, in the view's units.
     readonly property real _z: page.zoomFactor > 0 ? page.zoomFactor : 1
     readonly property rect barBox: scrolled.boxWidth > 0 && scrolled.boxHeight > 0
@@ -632,20 +658,26 @@ KwebView {
         property real at: 0
         property real length: 0
         property real shown: 0
+        // What the page asks of these bars (`scrollbar-width`, `scrollbar-color`).
+        property string styleWidth: page.barWidth
+        property var styleColor: page.barColor
+        // Shown whenever needed, not only on scrolling (a box's bars, which are there only
+        // while the box is under the pointer or has the focus).
+        property bool alwaysShown: false
         signal moved(real to)
-        readonly property bool needed: shown > 0 && length > shown + 1 && page.barWidth !== "none"
+        readonly property bool needed: shown > 0 && length > shown + 1 && styleWidth !== "none"
         readonly property real track: vertical ? height : width
         readonly property real handleLength: needed ? Math.max(32, Math.min(track, track * shown / length)) : 0
         readonly property real handleAt: needed ? (track - handleLength) * Math.max(0, Math.min(1, at / (length - shown))) : 0
         // Scrolled a moment ago.
         property bool lit: false
-        readonly property bool showing: needed && (!page.overlayBars || lit || near.hovered || grip.pressed)
+        readonly property bool showing: needed && (!page.overlayBars || alwaysShown || lit || near.hovered || grip.pressed)
         visible: needed
         onAtChanged: { lit = true; idle.restart() }
         Timer { id: idle; interval: 1200; onTriggered: bar.lit = false }
         HoverHandler { id: near }
         Rectangle {
-            property real thickness: (near.hovered || grip.pressed ? 8 : 4) * (page.barWidth === "thin" ? 0.5 : 1)
+            property real thickness: (near.hovered || grip.pressed ? 8 : 4) * (bar.styleWidth === "thin" ? 0.5 : 1)
             x: bar.vertical ? bar.width - width - 2 : bar.handleAt
             y: bar.vertical ? bar.handleAt : bar.height - height - 2
             width: bar.vertical ? thickness : bar.handleLength
@@ -653,7 +685,7 @@ KwebView {
             radius: thickness / 2
             // A grey that reads on light and dark pages alike (as js/scrollbars.js has it).
             // (Or the colour the page gives its scroll bars' handle.)
-            color: page.barColor !== null ? page.barColor : Qt.rgba(0.5, 0.5, 0.5, grip.pressed ? 0.95 : 0.75)
+            color: bar.styleColor !== null ? bar.styleColor : Qt.rgba(0.5, 0.5, 0.5, grip.pressed ? 0.95 : 0.75)
             opacity: bar.showing ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 180 } }
             Behavior on thickness { NumberAnimation { duration: 100 } }
@@ -699,6 +731,39 @@ KwebView {
         height: 14
         at: page.scrolled.x; length: page.scrolled.width; shown: page.scrolled.viewWidth
         onMoved: to => page.scrollPageTo(to, page.scrolled.y)
+    }
+    // The smaller box's, inside its edges (as Firefox's), cut to the view.
+    PageScrollBar {
+        vertical: true
+        z: 11
+        visible: needed && page.boxScrolled !== null && y < page.height && x > 0
+        x: page.boxBarBox.x + page.boxBarBox.width - width
+        y: Math.max(0, page.boxBarBox.y)
+        // (Short of the corner: a text area's resize grip is there.)
+        height: Math.max(0, Math.min(page.boxBarBox.y + page.boxBarBox.height, page.height) - y - 12)
+        width: 12
+        styleWidth: page.boxBarWidth; styleColor: page.boxBarColor
+        alwaysShown: true
+        at: page.boxScrolled ? page.boxScrolled.y : 0
+        length: page.boxScrolled ? page.boxScrolled.height : 0
+        shown: page.boxScrolled ? page.boxScrolled.viewHeight : 0
+        onMoved: to => page.scrollBoxTo(page.boxScrolled.x, to)
+    }
+    PageScrollBar {
+        id: boxHorizontalBar
+        vertical: false
+        z: 11
+        visible: needed && page.boxScrolled !== null && y > 0 && y < page.height
+        x: Math.max(0, page.boxBarBox.x)
+        y: page.boxBarBox.y + page.boxBarBox.height - height
+        width: Math.max(0, Math.min(page.boxBarBox.x + page.boxBarBox.width, page.width) - x - 10)
+        height: 12
+        styleWidth: page.boxBarWidth; styleColor: page.boxBarColor
+        alwaysShown: true
+        at: page.boxScrolled ? page.boxScrolled.x : 0
+        length: page.boxScrolled ? page.boxScrolled.width : 0
+        shown: page.boxScrolled ? page.boxScrolled.viewWidth : 0
+        onMoved: to => page.scrollBoxTo(to, page.boxScrolled.y)
     }
 
     // The latest lines of this page's console, for the developer tools to begin with
