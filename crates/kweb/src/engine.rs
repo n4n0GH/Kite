@@ -1091,6 +1091,8 @@ impl WebViewDelegate for Delegate {
             ConsoleLogLevel::Debug | ConsoleLogLevel::Trace => "debug",
             // (console.info apart from console.log, which developer tools tell apart.)
             ConsoleLogLevel::Info => "info",
+            // (The message is the table as JSON: servo-script's ConsoleTable::to_json.)
+            ConsoleLogLevel::Table => "table",
             _ => "log",
         };
         self.shared.push(Event::Console { level, message });

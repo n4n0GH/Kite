@@ -3284,6 +3284,52 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  #[expect(unsafe_code)]
+@@ -944,7 +970,15 @@
+ }
+ 
+ impl ConsoleTable {
+-    fn render(&self) -> String {
++    /// (kweb) The table as data, for an embedder to lay out itself (Kite's console draws
++    /// it as a table across its width): `{"group", "headers": [...], "rows": [[...]]}`.
++    fn to_json(&self, group: &str) -> String {
++        let (headers, grid) = self.headers_and_grid();
++        serde_json::json!({"group": group, "headers": headers, "rows": grid}).to_string()
++    }
++
++    /// The column headings, "(index)" first, and each row's cells under them.
++    fn headers_and_grid(&self) -> (Vec<String>, Vec<Vec<String>>) {
+         let has_values = self.rows.iter().any(|row| row.value.is_some());
+ 
+         let mut headers = vec!["(index)".to_string()];
+@@ -973,7 +1007,12 @@
+                 line
+             })
+             .collect();
++        (headers, grid)
++    }
+ 
++    #[allow(dead_code)]
++    fn render(&self) -> String {
++        let (headers, grid) = self.headers_and_grid();
+         let widths: Vec<usize> = (0..headers.len())
+             .map(|i| {
+                 std::iter::once(&headers[i])
+@@ -1154,12 +1193,10 @@
+             Console::send_to_devtools(global, Self::build_message(cx, level, arguments, None));
+         }
+ 
++        // (kweb) The table as data (`ConsoleTable::to_json`), for the embedder to lay
++        // out: kweb hands it on as a table, where it had a drawing of one in text.
+         let prefix = global.current_group_label().unwrap_or_default();
+-        Self::send_to_embedder(
+-            global,
+-            ConsoleLogLevel::Table,
+-            format!("{prefix}\n{}", table.render()),
+-        );
++        Self::send_to_embedder(global, ConsoleLogLevel::Table, table.to_json(&prefix.to_string()));
+     }
+ 
+     /// <https://developer.mozilla.org/en-US/docs/Web/API/Console/clear>
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/credentialmanagement/credential.rs b/servo-script/dom/credentialmanagement/credential.rs
 --- a/servo-script/dom/credentialmanagement/credential.rs
 +++ b/servo-script/dom/credentialmanagement/credential.rs

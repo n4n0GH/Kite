@@ -39,10 +39,152 @@ FocusScope {
     // the tools. vt: the value's kind (for its colour). oid: the number the value is
     // kept under by the script (0: nothing to open). lazy: a getter not called yet, of
     // the object `owner`. hit: passes the filter.
+    // A table of console.table: a heading row, the rows in turn on a lighter and a darker
+    // ground, columns as wide as their text needs (cut down where the console is narrow,
+    // their cells wrapping), across the console's width; a click on a heading sorts by
+    // that column (again: the other way).
+    component ConsoleTable: Item {
+        id: tbl
+        // The table as console.table's JSON: {group, headers, rows}.
+        property string json
+        readonly property var parsed: { try { return JSON.parse(tbl.json || "null") } catch (e) { return null } }
+        readonly property var headers: parsed ? parsed.headers : []
+        property int sortBy: -1
+        property bool ascending: true
+        readonly property var rows: {
+            const rows = parsed ? parsed.rows.slice() : []
+            if (sortBy < 0) return rows
+            const k = sortBy, dir = ascending ? 1 : -1
+            const num = v => v !== "" && !isNaN(Number(v))
+            return rows.sort((a, b) => {
+                const x = a[k] ?? "", y = b[k] ?? ""
+                return dir * (num(x) && num(y) ? Number(x) - Number(y) : x.localeCompare(y))
+            })
+        }
+        readonly property real pad: Kirigami.Units.smallSpacing * 1.5
+        function shown(v) { return v.length >= 2 && v[0] === '"' && v[v.length - 1] === '"' ? v.substring(1, v.length - 1) : v }
+        // Each column's width: what its widest cell needs (up to 40 characters), then the
+        // room left shared out by that, or all cut down by it where there is too little.
+        readonly property var widths: {
+            const n = headers.length
+            if (n === 0) return []
+            const need = []
+            for (let i = 0; i < n; i++) {
+                let w = cellMetrics.advanceWidth(String(headers[i])) + Kirigami.Units.gridUnit
+                for (const r of (parsed ? parsed.rows : []))
+                    w = Math.max(w, cellMetrics.advanceWidth(shown(String(r[i] ?? "")).substring(0, 40)))
+                need.push(w + pad * 2)
+            }
+            const total = need.reduce((a, b) => a + b, 0)
+            // Room to spare: shared out by what each needs.
+            if (total <= tbl.width) return need.map(w => w * tbl.width / total)
+            // Too little: narrow columns keep what they need, the wide ones share the rest
+            // evenly (and wrap).
+            const out = need.slice()
+            let left = tbl.width, open = need.map((_, i) => i)
+            for (;;) {
+                const share = left / open.length
+                const fit = open.filter(i => need[i] <= share)
+                if (fit.length === 0 || fit.length === open.length) break
+                for (const i of fit) left -= need[i]
+                open = open.filter(i => need[i] > share)
+            }
+            for (const i of open) out[i] = Math.max(Kirigami.Units.gridUnit * 2, left / open.length)
+            return out
+        }
+        implicitHeight: column.implicitHeight + 2
+        FontMetrics { id: cellMetrics; font.family: con.dev.mono }
+        Rectangle {
+            anchors.fill: column
+            anchors.margins: -1
+            color: "transparent"
+            border.color: Qt.alpha(Kirigami.Theme.textColor, 0.18)
+            radius: 3
+        }
+        Column {
+            id: column
+            width: tbl.width
+            Repeater {
+                // (The heading row is row -1.)
+                model: tbl.rows.length + 1
+                delegate: Item {
+                    id: tr
+                    required property int index
+                    readonly property bool heading: index === 0
+                    readonly property var cells: heading ? tbl.headers : tbl.rows[index - 1]
+                    width: column.width
+                    height: cellsRow.implicitHeight
+                    Rectangle {
+                        anchors.fill: parent
+                        color: tr.heading ? Qt.alpha(Kirigami.Theme.textColor, 0.10)
+                             : tr.index % 2 === 0 ? Qt.alpha(Kirigami.Theme.textColor, 0.045) : "transparent"
+                    }
+                    Rectangle {
+                        visible: !tr.heading
+                        width: parent.width
+                        height: 1
+                        color: Qt.alpha(Kirigami.Theme.textColor, 0.07)
+                    }
+                    Row {
+                        id: cellsRow
+                        Repeater {
+                            model: tbl.headers.length
+                            delegate: Item {
+                                id: cell
+                                required property int index
+                                width: tbl.widths[index] || 0
+                                implicitHeight: cellText.implicitHeight + tbl.pad
+                                Text {
+                                    id: cellText
+                                    x: tbl.pad
+                                    y: tbl.pad / 2
+                                    width: parent.width - tbl.pad * 2 - (tr.heading ? sortMark.width : 0)
+                                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                                    textFormat: Text.PlainText
+                                    font.family: con.dev.mono
+                                    font.bold: tr.heading
+                                    color: tr.heading ? Kirigami.Theme.textColor : cell.index === 0 ? Kirigami.Theme.disabledTextColor : Kirigami.Theme.textColor
+                                    // (A string without its quotes, as Firefox shows them.)
+                                    text: tbl.shown(String((tr.cells || [])[cell.index] ?? ""))
+                                }
+                                // Which way the table is sorted by this column.
+                                Text {
+                                    id: sortMark
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: tbl.pad
+                                    y: tbl.pad / 2
+                                    visible: tr.heading && tbl.sortBy === cell.index
+                                    text: tbl.ascending ? "▴" : "▾"
+                                    color: Kirigami.Theme.highlightColor
+                                }
+                                // the line between this column and the next
+                                Rectangle {
+                                    visible: cell.index < tbl.headers.length - 1
+                                    anchors.right: parent.right
+                                    width: 1
+                                    height: tr.height
+                                    color: Qt.alpha(Kirigami.Theme.textColor, 0.12)
+                                }
+                                TapHandler {
+                                    enabled: tr.heading
+                                    onTapped: {
+                                        if (tbl.sortBy === cell.index) tbl.ascending = !tbl.ascending
+                                        else { tbl.sortBy = cell.index; tbl.ascending = true }
+                                    }
+                                }
+                                HoverHandler { enabled: tr.heading; cursorShape: Qt.PointingHandCursor }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     ListModel { id: log }
     function row(kind, text, more) {
         return Object.assign({kind: kind, level: "info", key: "", text: text, vt: "", depth: 0, oid: 0, owner: 0, lazy: false, sym: false,
-                              open: false, count: 1, nid: 0, dim: false, hit: true}, more || {})
+                              open: false, count: 1, nid: 0, dim: false, hit: true, table: ""}, more || {})
     }
     function passes(r) {
         // (console.log goes with Info, as in other browsers' tools.)
@@ -80,6 +222,18 @@ FocusScope {
 
     // A line of the page's console.
     function said(level, message) {
+        // console.table: the table as data ({group, headers, rows}), laid out as a table;
+        // its text (for the filter and copying) the cells, a tab apart.
+        if (level === "table") {
+            let t = null
+            try { t = JSON.parse(message) } catch (e) {}
+            if (t && Array.isArray(t.headers) && Array.isArray(t.rows)) {
+                const flat = [t.headers].concat(t.rows).map(r => r.join("\t")).join("\n")
+                add(row("table", flat, {level: "log", table: message}))
+                return
+            }
+            level = "log"
+        }
         if (level === "error") errors++
         else if (level === "warning") warnings++
         // The same line again counts up the one before.
@@ -306,6 +460,7 @@ FocusScope {
                 required property int nid
                 required property bool dim
                 required property bool hit
+                required property string table
                 readonly property bool bad: kind === "err" || (kind === "msg" && level === "error")
                 readonly property bool warn: kind === "msg" && level === "warning"
                 // console.info in light blue, console.debug in yellow, as their ground and
@@ -315,7 +470,7 @@ FocusScope {
                 readonly property color infoColor: Qt.rgba(0.35, 0.68, 1.0, 1)
                 readonly property color debugColor: Qt.rgba(0.93, 0.76, 0.08, 1)
                 width: view.width
-                height: hit ? Math.max(value.implicitHeight, keyLabel.implicitHeight) + 4 : 0
+                height: !hit ? 0 : line.kind === "table" ? tableView.implicitHeight + 8 : Math.max(value.implicitHeight, keyLabel.implicitHeight) + 4
                 visible: hit
                 // Errors and warnings stand out by their ground too.
                 Rectangle {
@@ -408,8 +563,18 @@ FocusScope {
                     opacity: line.dim ? 0.6 : 1
                     TapHandler { onTapped: line.lazy ? con.fetch(line.index) : con.toggle(line.index) }
                 }
+                // console.table, across the console's width.
+                ConsoleTable {
+                    id: tableView
+                    visible: line.kind === "table"
+                    x: Kirigami.Units.gridUnit * 1.5
+                    y: 4
+                    width: line.width - x - Kirigami.Units.gridUnit
+                    json: line.kind === "table" ? line.table : ""
+                }
                 TextEdit {
                     id: value
+                    visible: line.kind !== "table"
                     x: keyLabel.x + (keyLabel.visible ? keyLabel.implicitWidth : 0)
                     y: 2
                     width: Math.max(Kirigami.Units.gridUnit * 4, line.width - x - badge.width - Kirigami.Units.smallSpacing * 2)

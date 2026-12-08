@@ -1324,7 +1324,11 @@ top, a property of that very name first. `kwebt/dev/d41.py`.
 In the console, `console.info` lines are light blue with an "i" in the gutter and
 `console.debug` lines yellow with a bug (drawn by Kite: icon themes' "report bug" is a
 sad face); `console.log` is plain, and goes with Info in the Levels filter
-(`kwebt/dev/d42.py`).
+(`kwebt/dev/d42.py`). `console.table` is a table across the console's width (Servo
+hands it on as data, `ConsoleTable::to_json`, where it drew one in text): a heading
+row, the rows on alternating grounds, narrow columns as wide as they need and wide
+ones sharing the rest (their cells wrapping), strings without their quotes as in
+Firefox, and a click on a heading sorts by it (`kwebt/dev/d43.py`).
 
 What the network part knows beyond a request's start it has from the engine's network
 code, which tells it while the tools are open and at no other time
