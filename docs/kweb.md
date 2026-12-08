@@ -1311,6 +1311,16 @@ tab, so opening the tools on a kweb page doesn't start QtWebEngine. In the Eleme
 tree a long tag or text wraps, at spaces or else anywhere, and its row grows
 (`kwebt/dev/d40.py`).
 
+Beside the tree, the element's styles, its box and its computed style are one pane
+that scrolls (2026-12-08; they were three tabs), and every value in it can be
+rewritten, shown in the page at once: a declaration of a rule or of the element's
+own style, a side of the margin, border or padding (a bare number is pixels), and
+any computed property (a click anywhere on its row). A box or computed value is set
+on the element's own style, and as `!important` where a stronger rule would still win
+(the page script's `setComputed`); if it still has no effect there, the pane says
+what it computes to. While the computed list is filtered its heading stays at the
+top, a property of that very name first. `kwebt/dev/d41.py`.
+
 What the network part knows beyond a request's start it has from the engine's network
 code, which tells it while the tools are open and at no other time
 (`KwebView.watchNetwork`, `networkEvent`, `networkContent`; `kweb::View::watch_network`;

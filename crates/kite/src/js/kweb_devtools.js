@@ -620,6 +620,31 @@
     }
   }
 
+  // A property of the element set from the computed style or the box (any of them, the
+  // computed ones too): on the element's own style, where it beats the rules that are no
+  // stronger; where a stronger rule (!important) still wins, set again as !important.
+  // Says whether the property took the value, and what it computes to now.
+  function setComputed(id, name, value) {
+    const n = nodeOf(id);
+    if (!n || n.nodeType !== 1 || !n.style) return {ok: false, why: 'The element is no longer there.'};
+    const view = n.ownerDocument.defaultView;
+    try {
+      const before = view.getComputedStyle(n).getPropertyValue(name);
+      n.style.setProperty(name, value, '');
+      if (n.style.getPropertyValue(name) === '') return {ok: false, why: 'Not a value ' + name + ' takes.'};
+      let now = view.getComputedStyle(n).getPropertyValue(name);
+      let forced = false;
+      if (now === before && value.trim() !== before) {
+        n.style.setProperty(name, value, 'important');
+        now = view.getComputedStyle(n).getPropertyValue(name);
+        forced = true;
+      }
+      return {ok: true, now, forced, still: now === before && value.trim() !== before};
+    } catch (e) {
+      return {ok: false, why: String(e)};
+    }
+  }
+
   // ---- changing nodes ----
   function done(f) {
     try { f(); return {ok: true}; } catch (e) { return {ok: false, why: attempt(() => String(e), 'It failed.')}; }
@@ -1011,6 +1036,7 @@
     detail: id => text(detail(id)),
     computed: id => text(computed(id)),
     setDecl: (rid, id, name, value, important) => text(setDecl(rid, id, name, value, important)),
+    setComputed: (id, name, value) => text(setComputed(id, name, value)),
     setAttr: (id, name, value) => text(setAttr(id, name, value)),
     tagText: id => text(tagText(id)),
     setTag: (id, t) => text(setTag(id, t)),

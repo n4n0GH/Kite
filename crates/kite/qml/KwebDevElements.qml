@@ -196,11 +196,12 @@ FocusScope {
         if (!nid) return
         dev.call("detail", [nid], d => {
             if (selected !== nid) return
-            const y = styles.contentY
+            // (Where the side was scrolled to stays.)
+            const y = side.contentItem.contentY
             info = d
-            styles.contentY = y
+            side.contentItem.contentY = y
         })
-        if (sideBar.currentIndex === 1) readComputed()
+        readComputed()
     }
     function readComputed() {
         const nid = selected
@@ -292,6 +293,17 @@ FocusScope {
         d[decl.key] = list
         disabled = d
         dev.call("setDecl", [decl.rid, selected, decl.n, on ? decl.v : null, decl.i], r => { answer(r, decl.n); describe() })
+    }
+    // A property set from the computed style or the box: on the element's own style,
+    // as !important where a stronger rule would still win (the page script's
+    // setComputed). A bare number for a length of the box is taken as pixels.
+    function setComputed(name, text, pixels) {
+        let value = text.trim().replace(/;$/, "").trim()
+        if (pixels && /^-?\d+(\.\d+)?$/.test(value)) value += "px"
+        dev.call("setComputed", [selected, name, value], r => {
+            if (answer(r, name) && r.still) problem = name + " is set, but on this element it still computes to " + r.now + "."
+            describe()
+        })
     }
     function addDecl(rid, text) {
         const at = text.indexOf(":")
@@ -416,21 +428,69 @@ FocusScope {
     }
 
     // A ring of the box model: its name, its four widths, and what is inside it.
+    // A ring of the box (margin, border, padding): its four values, each of which a click
+    // rewrites (the property of that side: `margin-top`, `border-left-width`…).
     component BoxRing: Rectangle {
         id: ring
         property string label
         property var values: [0, 0, 0, 0]
+        // The properties of the four sides, top, right, bottom, left.
+        property var properties: []
+        property int editing: -1
         default property alias inner: slot.data
         readonly property real band: Kirigami.Units.gridUnit * 1.7
         function show(v) { return v === 0 ? "–" : el.dev.px(v) }
         border.color: Qt.alpha(Kirigami.Theme.textColor, 0.35)
         border.width: 1
         Text { x: 4; y: 2; text: ring.label; font: Kirigami.Theme.smallFont; color: Kirigami.Theme.textColor; opacity: 0.7 }
-        Text { anchors.horizontalCenter: parent.horizontalCenter; y: (ring.band - height) / 2; text: ring.show(ring.values[0]); font: Kirigami.Theme.smallFont; color: Kirigami.Theme.textColor }
-        Text { anchors.horizontalCenter: parent.horizontalCenter; y: parent.height - ring.band + (ring.band - height) / 2; text: ring.show(ring.values[2]); font: Kirigami.Theme.smallFont; color: Kirigami.Theme.textColor }
-        Text { anchors.verticalCenter: parent.verticalCenter; x: (ring.band - width) / 2; text: ring.show(ring.values[3]); font: Kirigami.Theme.smallFont; color: Kirigami.Theme.textColor }
-        Text { anchors.verticalCenter: parent.verticalCenter; x: parent.width - ring.band + (ring.band - width) / 2; text: ring.show(ring.values[1]); font: Kirigami.Theme.smallFont; color: Kirigami.Theme.textColor }
+        Repeater {
+            model: 4
+            delegate: Text {
+                id: side
+                required property int index
+                // Where each side's value goes: top, right, bottom, left.
+                x: index === 3 ? (ring.band - width) / 2 : index === 1 ? ring.width - ring.band + (ring.band - width) / 2 : (ring.width - width) / 2
+                y: index === 0 ? (ring.band - height) / 2 : index === 2 ? ring.height - ring.band + (ring.band - height) / 2 : (ring.height - height) / 2
+                visible: ring.editing !== index
+                text: ring.show(ring.values[index])
+                font: Kirigami.Theme.smallFont
+                color: Kirigami.Theme.textColor
+                HoverHandler { id: sideHover; cursorShape: Qt.IBeamCursor }
+                Rectangle { anchors.fill: parent; anchors.margins: -2; z: -1; color: sideHover.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.25) : "transparent"; radius: 2 }
+                TapHandler { onTapped: ring.editing = side.index }
+            }
+        }
+        Loader {
+            active: ring.editing >= 0
+            readonly property int at: ring.editing
+            width: Kirigami.Units.gridUnit * 4
+            x: at === 3 ? 2 : at === 1 ? ring.width - width - 2 : (ring.width - width) / 2
+            y: at === 0 ? (ring.band - height) / 2 : at === 2 ? ring.height - ring.band + (ring.band - height) / 2 : (ring.height - height) / 2
+            z: 2
+            sourceComponent: QQC2.TextField {
+                font: Kirigami.Theme.smallFont
+                topPadding: 0
+                bottomPadding: 0
+                horizontalAlignment: TextInput.AlignHCenter
+                text: String(Math.round(ring.values[ring.editing] * 100) / 100)
+                Component.onCompleted: { forceActiveFocus(); selectAll() }
+                onAccepted: { const p = ring.properties[ring.editing]; const t = text; ring.editing = -1; el.setComputed(p, t, true) }
+                Keys.onEscapePressed: ring.editing = -1
+                onActiveFocusChanged: if (!activeFocus) ring.editing = -1
+            }
+        }
         Item { id: slot; anchors.fill: parent; anchors.margins: ring.band }
+    }
+
+    // A heading of the side: Styles, Box, Computed.
+    component SideHeading: QQC2.Label {
+        Layout.fillWidth: true
+        Layout.topMargin: Kirigami.Units.largeSpacing
+        leftPadding: Kirigami.Units.smallSpacing
+        topPadding: Kirigami.Units.smallSpacing
+        bottomPadding: Kirigami.Units.smallSpacing
+        font.bold: true
+        background: Rectangle { color: Qt.alpha(Kirigami.Theme.textColor, 0.06) }
     }
 
     ColumnLayout {
@@ -658,42 +718,36 @@ FocusScope {
                 QQC2.SplitView.minimumHeight: Kirigami.Units.gridUnit * 5
                 QQC2.SplitView.minimumWidth: Kirigami.Units.gridUnit * 12
                 spacing: 0
-                QQC2.TabBar {
-                    id: sideBar
-                    Layout.fillWidth: true
-                    onCurrentIndexChanged: if (currentIndex === 1 && !el.computedStyle) el.readComputed()
-                    QQC2.TabButton { text: "Styles"; width: implicitWidth }
-                    QQC2.TabButton { text: "Computed"; width: implicitWidth }
-                    QQC2.TabButton { text: "Box"; width: implicitWidth }
-                }
                 Kirigami.Separator { Layout.fillWidth: true }
-                StackLayout {
+                // Styles, the box and the computed style in one column that scrolls; every
+                // value can be rewritten, and what is written shows in the page at once.
+                QQC2.ScrollView {
+                    id: side
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    currentIndex: sideBar.currentIndex
-
-                    ListView {
-                        id: styles
-                        clip: true
-                        boundsBehavior: Flickable.StopAtBounds
-                        reuseItems: false
-                        model: el.styleRows
-                        QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
+                    contentWidth: availableWidth
+                    ColumnLayout {
+                        id: sideColumn
+                        width: side.availableWidth
+                        spacing: 0
                         Kirigami.PlaceholderMessage {
-                            anchors.centerIn: parent
-                            width: parent.width - Kirigami.Units.gridUnit * 2
-                            visible: styles.count === 0
+                            Layout.fillWidth: true
+                            Layout.topMargin: Kirigami.Units.gridUnit * 2
+                            visible: !el.info || el.info.t !== 1
                             text: el.selected ? "Only elements have styles" : "Choose a node to see its styles"
                         }
-                        delegate: Item {
+                        SideHeading { visible: !!el.info && el.info.t === 1; text: "Styles" }
+                        Repeater {
+                            model: el.styleRows
+                            delegate: Item {
                             id: decl
                             required property var modelData
                             required property int index
                             readonly property string kind: modelData.kind
                             // Being rewritten: a declaration's value, or the line for a new one.
                             property bool editing: false
-                            width: styles.width
-                            height: kind === "note" ? note.implicitHeight + Kirigami.Units.largeSpacing : kind === "add" ? Math.round(treeMetrics.height) + 6 : Math.max(Math.round(treeMetrics.height) + 2, valueText.implicitHeight + 2)
+                                Layout.fillWidth: true
+                                implicitHeight: kind === "note" ? note.implicitHeight + Kirigami.Units.largeSpacing : kind === "add" ? Math.round(treeMetrics.height) + 6 : Math.max(Math.round(treeMetrics.height) + 2, valueText.implicitHeight + 2)
                             // Above a rule: what it is inside of.
                             Text {
                                 x: Kirigami.Units.smallSpacing
@@ -817,92 +871,35 @@ FocusScope {
                                 text: decl.kind === "note" ? decl.modelData.text : ""
                             }
                         }
-                    }
-
-                    ColumnLayout {
-                        spacing: 0
-                        Kirigami.SearchField {
-                            // (Ctrl+F stays the window's.)
-                            focusSequences: []
-                            Layout.fillWidth: true
-                            Layout.margins: Kirigami.Units.smallSpacing
-                            placeholderText: "Filter properties…"
-                            onTextChanged: el.computedFilter = text.trim().toLowerCase()
                         }
-                        ListView {
-                            id: computedView
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            clip: true
-                            boundsBehavior: Flickable.StopAtBounds
-                            model: !el.computedStyle ? [] : el.computedFilter === "" ? el.computedStyle : el.computedStyle.filter(p => p[0].includes(el.computedFilter) || p[1].toLowerCase().includes(el.computedFilter))
-                            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
-                            Kirigami.PlaceholderMessage {
-                                anchors.centerIn: parent
-                                width: parent.width - Kirigami.Units.gridUnit * 2
-                                visible: computedView.count === 0
-                                text: !el.selected ? "Choose a node to see its style" : el.computedStyle ? "No property matches" : el.info && el.info.t !== 1 ? "Only elements have styles" : ""
-                            }
-                            delegate: Item {
-                                id: prop
-                                required property var modelData
-                                width: computedView.width
-                                height: Math.max(Math.round(treeMetrics.height) + 2, propValue.implicitHeight + 2)
-                                Text {
-                                    id: propName
-                                    x: Kirigami.Units.smallSpacing
-                                    y: 1
-                                    textFormat: Text.PlainText
-                                    font.family: el.dev.mono
-                                    color: el.dev.nameColor
-                                    text: prop.modelData[0] + ": "
-                                }
-                                Text {
-                                    id: propValue
-                                    x: propName.x + propName.implicitWidth
-                                    y: 1
-                                    width: parent.width - x - Kirigami.Units.smallSpacing
-                                    wrapMode: Text.WrapAnywhere
-                                    textFormat: Text.PlainText
-                                    font.family: el.dev.mono
-                                    color: Kirigami.Theme.textColor
-                                    text: prop.modelData[1]
-                                }
-                            }
-                        }
-                    }
 
-                    QQC2.ScrollView {
-                        id: boxPane
-                        contentWidth: availableWidth
-                        readonly property var box: el.info && el.info.box && el.info.box.m ? el.info.box : null
+                        SideHeading { visible: sidebox.box !== null; text: "Box" }
                         ColumnLayout {
-                            width: boxPane.availableWidth
+                            id: sidebox
+                            readonly property var box: el.info && el.info.box && el.info.box.m ? el.info.box : null
+                            visible: box !== null
+                            Layout.fillWidth: true
+                            Layout.topMargin: Kirigami.Units.largeSpacing
                             spacing: Kirigami.Units.largeSpacing
-                            Kirigami.PlaceholderMessage {
-                                Layout.fillWidth: true
-                                Layout.topMargin: Kirigami.Units.gridUnit * 2
-                                visible: boxPane.box === null
-                                text: el.selected ? "Only elements have a box" : "Choose a node to see its box"
-                            }
                             BoxRing {
-                                visible: boxPane.box !== null
                                 Layout.alignment: Qt.AlignHCenter
-                                Layout.topMargin: Kirigami.Units.largeSpacing
-                                Layout.preferredWidth: Math.min(boxPane.availableWidth - Kirigami.Units.largeSpacing * 2, Kirigami.Units.gridUnit * 24)
+                                Layout.preferredWidth: Math.min(sideColumn.width - Kirigami.Units.largeSpacing * 2, Kirigami.Units.gridUnit * 24)
                                 Layout.preferredHeight: band * 8
                                 label: "margin"
-                                values: boxPane.box ? boxPane.box.m : [0, 0, 0, 0]
+                                values: sidebox.box ? sidebox.box.m : [0, 0, 0, 0]
+                                properties: ["margin-top", "margin-right", "margin-bottom", "margin-left"]
                                 color: Qt.rgba(0.97, 0.6, 0.2, 0.3)
                                 BoxRing {
                                     anchors.fill: parent
                                     label: "border"
-                                    values: boxPane.box ? boxPane.box.b : [0, 0, 0, 0]
+                                    values: sidebox.box ? sidebox.box.b : [0, 0, 0, 0]
+                                    properties: ["border-top-width", "border-right-width", "border-bottom-width", "border-left-width"]
                                     color: Qt.rgba(0.98, 0.85, 0.3, 0.4)
                                     BoxRing {
                                         anchors.fill: parent
                                         label: "padding"
-                                        values: boxPane.box ? boxPane.box.p : [0, 0, 0, 0]
+                                        values: sidebox.box ? sidebox.box.p : [0, 0, 0, 0]
+                                        properties: ["padding-top", "padding-right", "padding-bottom", "padding-left"]
                                         color: Qt.rgba(0.45, 0.75, 0.4, 0.4)
                                         Rectangle {
                                             anchors.fill: parent
@@ -913,7 +910,7 @@ FocusScope {
                                                 font: Kirigami.Theme.smallFont
                                                 color: Kirigami.Theme.textColor
                                                 text: {
-                                                    const b = boxPane.box
+                                                    const b = sidebox.box
                                                     if (!b) return ""
                                                     return el.dev.px(Math.max(0, b.w - b.b[1] - b.b[3] - b.p[1] - b.p[3])) + " × " + el.dev.px(Math.max(0, b.h - b.b[0] - b.b[2] - b.p[0] - b.p[2]))
                                                 }
@@ -924,14 +921,13 @@ FocusScope {
                             }
                             // The box in the window, and what kind of box it is.
                             GridLayout {
-                                visible: boxPane.box !== null
                                 Layout.alignment: Qt.AlignHCenter
                                 columns: 2
                                 columnSpacing: Kirigami.Units.largeSpacing
                                 rowSpacing: 2
                                 Repeater {
                                     model: {
-                                        const b = boxPane.box, out = []
+                                        const b = sidebox.box, out = []
                                         if (!b) return out
                                         out.push("size", el.dev.px(b.w) + " × " + el.dev.px(b.h))
                                         out.push("in the window", el.dev.px(b.x) + ", " + el.dev.px(b.y))
@@ -950,6 +946,91 @@ FocusScope {
                                 }
                             }
                         }
+
+                        SideHeading { id: computedHeading; visible: !!el.computedStyle; text: "Computed" }
+                        Kirigami.SearchField {
+                            visible: !!el.computedStyle
+                            // (Ctrl+F stays the window's.)
+                            focusSequences: []
+                            Layout.fillWidth: true
+                            Layout.margins: Kirigami.Units.smallSpacing
+                            placeholderText: "Filter properties…"
+                            // (While filtering, the heading at the top: the field and what it
+                            // found stay in view as the list gets shorter.)
+                            onTextChanged: {
+                                el.computedFilter = text.trim().toLowerCase()
+                                if (text !== "") Qt.callLater(() => side.contentItem.contentY = computedHeading.y)
+                            }
+                        }
+                        QQC2.Label {
+                            visible: !!el.computedStyle && computedRows.count === 0
+                            Layout.margins: Kirigami.Units.smallSpacing
+                            opacity: 0.7
+                            text: "No property matches"
+                        }
+                        // Each property's value, which a click rewrites: set on the element.
+                        Repeater {
+                            id: computedRows
+                            // (Filtered: a property of that very name first, then those that start
+                            // with it, then the rest that have it in their name or value.)
+                            model: {
+                                if (!el.computedStyle) return []
+                                const f = el.computedFilter
+                                if (f === "") return el.computedStyle
+                                const rank = p => p[0] === f ? 0 : p[0].startsWith(f) ? 1 : 2
+                                return el.computedStyle.filter(p => p[0].includes(f) || p[1].toLowerCase().includes(f)).sort((a, b) => rank(a) - rank(b))
+                            }
+                            delegate: Item {
+                                id: prop
+                                required property var modelData
+                                property bool editing: false
+                                Layout.fillWidth: true
+                                implicitHeight: Math.max(Math.round(treeMetrics.height) + 2, propValue.implicitHeight + 2)
+                                Text {
+                                    id: propName
+                                    x: Kirigami.Units.smallSpacing
+                                    y: 1
+                                    textFormat: Text.PlainText
+                                    font.family: el.dev.mono
+                                    color: el.dev.nameColor
+                                    text: prop.modelData[0] + ": "
+                                }
+                                Text {
+                                    id: propValue
+                                    visible: !prop.editing
+                                    x: propName.x + propName.implicitWidth
+                                    y: 1
+                                    width: parent.width - x - Kirigami.Units.smallSpacing
+                                    wrapMode: Text.WrapAnywhere
+                                    textFormat: Text.PlainText
+                                    font.family: el.dev.mono
+                                    color: Kirigami.Theme.textColor
+                                    text: prop.modelData[1]
+                                }
+                                // (Anywhere on the row: its value is rewritten.)
+                                HoverHandler { id: propHover; cursorShape: Qt.IBeamCursor }
+                                Rectangle { anchors.fill: parent; z: -1; color: propHover.hovered && !prop.editing ? Qt.alpha(Kirigami.Theme.highlightColor, 0.12) : "transparent" }
+                                TapHandler { enabled: !prop.editing; onTapped: prop.editing = true }
+                                Loader {
+                                    active: prop.editing
+                                    x: propValue.x
+                                    width: parent.width - x - Kirigami.Units.smallSpacing
+                                    sourceComponent: QQC2.TextField {
+                                        font.family: el.dev.mono
+                                        topPadding: 0
+                                        bottomPadding: 0
+                                        implicitHeight: prop.height
+                                        text: prop.modelData[1]
+                                        Component.onCompleted: { forceActiveFocus(); selectAll() }
+                                        onAccepted: { const t = text; prop.editing = false; el.setComputed(prop.modelData[0], t, false) }
+                                        Keys.onEscapePressed: prop.editing = false
+                                        onActiveFocusChanged: if (!activeFocus) prop.editing = false
+                                    }
+                                }
+                            }
+                        }
+                        // (Room below for the heading to reach the top while filtering.)
+                        Item { Layout.preferredHeight: el.computedFilter !== "" ? side.availableHeight : Kirigami.Units.largeSpacing }
                     }
                 }
             }
