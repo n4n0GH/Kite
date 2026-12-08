@@ -44,6 +44,17 @@ extern "C" void kite_favicon_ready(const char *pageUrl, const unsigned char *png
 
 static QQmlApplicationEngine *g_engine = nullptr;
 
+// What the QML engine keeps of things that are gone: its JavaScript heap's garbage, and
+// the compiled types of components no object is made of any more (a closed panel's, the
+// developer tools'). Let go before freed memory is handed back to the system
+// (Browser.trimMemory). On the GUI thread.
+extern "C" void kite_cpp_release_qml()
+{
+    if (!g_engine) return;
+    g_engine->collectGarbage();
+    g_engine->trimComponentCache();
+}
+
 // Input the QML side can't see because web pages consume it first:
 // * tapping Alt alone shows the menu bar briefly (like Firefox and Falkon):
 //   BrowserWindow.altTapped();

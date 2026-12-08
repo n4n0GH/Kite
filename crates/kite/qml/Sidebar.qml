@@ -60,6 +60,9 @@ QQC2.Pane {
                     if (search.text !== "") { rows = JSON.parse(Browser.searchBookmarks(search.text)); return }
                     if (folder === "") rows = JSON.parse(Browser.bookmarkRoots()).roots
                     else rows = [{type: "up", title: ".."}].concat(JSON.parse(Browser.bookmarkTree(folder)))
+                } else {
+                    // (Closed: nothing is kept of what it listed.)
+                    rows = []
                 }
             }
             Connections { target: root; function onModeChanged() { list.folder = ""; list.reload() } }
@@ -77,8 +80,13 @@ QQC2.Pane {
                 required property var modelData
                 readonly property bool deletable: root.mode === "history" && modelData.id !== undefined
                 width: list.rowWidth
-                visible: modelData.type !== "separator"
-                height: visible ? implicitHeight : 0
+                // (Not `height: visible ? … : 0`: `visible` is false for every row while
+                // the sidebar is hidden or not shown yet, the list then takes all rows
+                // to be of no height and makes every one of them to fill itself: 300
+                // rows of history were made at once, some 60 MB, and kept while hidden.)
+                readonly property bool separator: modelData.type === "separator"
+                visible: !separator
+                height: separator ? 0 : implicitHeight
                 icon.name: modelData.type === "folder" ? "folder-bookmark" : modelData.type === "up" ? "go-up" : root.mode === "history" ? "document-open-recent" : "text-html"
                 text: modelData.title || modelData.url || ""
                 QQC2.ToolTip.text: PlainText.plain(modelData.url || "")

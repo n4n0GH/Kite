@@ -38,12 +38,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  };
  use servo_media_streams::registry::{MediaStreamId, get_stream};
  use servo_media_traits::{BackendMsg, ClientContextId, MediaInstance};
-@@ -120,6 +121,64 @@
+@@ -120,6 +121,117 @@
  enum PlayerSource {
      Seekable(ServoSrc),
      Stream(ServoMediaStreamSrc),
 +    /// (kweb) The source element of a media source.
 +    MediaSource(gstreamer::Element),
++}
++
++/// (kweb) How many threads a software video decoder gets for a picture this wide:
++/// Firefox's numbers (its FFmpegVideoDecoder), and one processor left free.
++fn decoder_threads(width: i32, processors: usize) -> i32 {
++    let wanted = match width {
++        2048.. => 8,
++        1024..=2047 => 4,
++        320..=1023 => 2,
++        // (Unknown: as for a picture of the usual size.)
++        ..=0 => 4,
++        _ => 1,
++    };
++    wanted.min(processors.saturating_sub(1) as i32).max(1)
++}
++
++/// (kweb) libav's video decoders (`avdec_h264` and its like) take a thread for each
++/// processor, 16 at most, and decode a frame on each at once: every thread holds
++/// pictures of its own, and the decoder's pool one for each frame under way. A 1080p
++/// video held about 160 MB so, played or not (a page with a dozen of them, 2 GB), where
++/// Firefox gives such a video four threads. The number is set when the decoder learns
++/// its picture's size, which is before it opens the codec, and again when the size changes.
++fn limit_decoder_threads(element: &gstreamer::Element) {
++    let Some(factory) = element.factory() else {
++        return;
++    };
++    if !factory.name().starts_with("avdec_") ||
++        !factory.has_type(gstreamer::ElementFactoryType::DECODER | gstreamer::ElementFactoryType::MEDIA_VIDEO) ||
++        element.find_property("max-threads").is_none()
++    {
++        return;
++    }
++    let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
++    element.set_property("max-threads", decoder_threads(0, processors));
++    let Some(pad) = element.static_pad("sink") else {
++        return;
++    };
++    let decoder = element.downgrade();
++    pad.add_probe(gstreamer::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
++        if let Some(gstreamer::PadProbeData::Event(ref event)) = info.data {
++            if let gstreamer::EventView::Caps(caps) = event.view() {
++                let width = caps
++                    .caps()
++                    .structure(0)
++                    .and_then(|structure| structure.get::<i32>("width").ok())
++                    .unwrap_or(0);
++                if let Some(decoder) = decoder.upgrade() {
++                    decoder.set_property("max-threads", decoder_threads(width, processors));
++                }
++            }
++        }
++        gstreamer::PadProbeReturn::Ok
++    });
 +}
 +
 +/// (kweb) What a player made with `StreamType::MediaSource` plays: a media source and
@@ -103,7 +156,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  struct PlayerInner {
-@@ -127,11 +186,16 @@
+@@ -127,11 +239,16 @@
      signal_adapter: gstreamer_play::PlaySignalAdapter,
      source: Option<PlayerSource>,
      video_sink: gstreamer_app::AppSink,
@@ -120,7 +173,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      playback_rate: Cell<f64>,
      muted: Cell<bool>,
      volume: Cell<f64>,
-@@ -170,7 +234,10 @@
+@@ -170,7 +287,10 @@
          }
  
          self.muted.set(muted);
@@ -132,7 +185,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          Ok(())
      }
  
-@@ -179,7 +246,7 @@
+@@ -179,7 +299,7 @@
      }
  
      pub fn set_playback_rate(&mut self, playback_rate: f64) -> Result<(), PlayerError> {
@@ -141,7 +194,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              return Err(PlayerError::NonSeekableStream);
          }
  
-@@ -210,6 +277,7 @@
+@@ -210,6 +330,7 @@
  
          self.paused.set(false);
          self.can_resume.set(false);
@@ -149,7 +202,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          self.player.play();
          Ok(())
      }
-@@ -218,6 +286,7 @@
+@@ -218,6 +339,7 @@
          self.player.stop();
          self.paused.set(true);
          self.can_resume.set(false);
@@ -157,7 +210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          self.last_metadata = None;
          self.source = None;
          Ok(())
-@@ -259,10 +328,13 @@
+@@ -259,10 +381,13 @@
      }
  
      pub fn seek(&mut self, time: f64) -> Result<(), PlayerError> {
@@ -173,7 +226,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let Some(ref duration) = metadata.duration &&
              duration < &time::Duration::new(time as u64, 0)
          {
-@@ -270,6 +342,12 @@
+@@ -270,6 +395,12 @@
              return Err(PlayerError::SeekOutOfRange);
          }
  
@@ -186,7 +239,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let time = time * 1_000_000_000.;
          self.player
              .seek(gstreamer::ClockTime::from_nseconds(time as u64));
-@@ -282,7 +360,10 @@
+@@ -282,7 +413,10 @@
          }
  
          self.volume.set(volume);
@@ -198,7 +251,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          Ok(())
      }
  
-@@ -454,6 +535,8 @@
+@@ -454,6 +588,8 @@
      /// Whether to enable download buffering. This is only enabled heuristically for some media,
      /// because it causes issues in certain situations. See <https://github.com/servo/servo/issues/23241>.
      download_buffering_enabled: AtomicBool,
@@ -207,7 +260,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  impl GStreamerPlayer {
-@@ -486,6 +569,12 @@
+@@ -486,6 +622,12 @@
              stream_type,
              render: Arc::new(Mutex::new(GStreamerRender::new(gl_context))),
              download_buffering_enabled: AtomicBool::new(false),
@@ -220,7 +273,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
      }
  
-@@ -511,6 +600,7 @@
+@@ -511,6 +653,7 @@
  
          // FIXME(#282): The progressive downloading breaks playback on Windows and Android.
          if !cfg!(any(target_os = "windows", target_os = "android")) &&
@@ -228,11 +281,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              self.download_buffering_enabled.load(Ordering::Relaxed)
          {
              // Set player to perform progressive downloading. This will make the
-@@ -544,9 +634,13 @@
+@@ -544,9 +687,21 @@
          // Set max size for the player buffer.
          pipeline.set_property("buffer-size", MAX_BUFFER_SIZE);
  
 -        // Set player position interval update to 0.5 seconds.
++        // (kweb) Fewer threads for libav's video decoders: see `limit_decoder_threads`.
++        pipeline.connect("deep-element-added", false, |args| {
++            if let Some(Ok(element)) = args.get(2).map(|value| value.get::<gstreamer::Element>()) {
++                limit_decoder_threads(&element);
++            }
++            None
++        });
++
 +        // Set player position interval update to 0.1 seconds.
 +        // (kweb: it was 0.5 seconds. A page sees the position move only when it is
 +        // told here, and players take a position that stands still for a few of their
@@ -244,7 +305,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          player
              .set_config(config)
              .map_err(|e| PlayerError::Backend(e.to_string()))?;
-@@ -603,6 +697,35 @@
+@@ -603,6 +758,35 @@
              );
          }
  
@@ -280,7 +341,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let video_sink = self.render.lock().unwrap().setup_video_sink(&pipeline)?;
  
          // There's a known bug in gstreamer that may cause a wrong transition
-@@ -627,6 +750,12 @@
+@@ -627,6 +811,12 @@
                  })?;
                  "servosrc://".to_value()
              },
@@ -293,7 +354,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          };
          player.set_property("uri", &uri);
  
-@@ -640,11 +769,13 @@
+@@ -640,11 +830,13 @@
              signal_adapter: signal_adapter.clone(),
              source: None,
              video_sink,
@@ -307,7 +368,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              playback_rate: Cell::new(DEFAULT_PLAYBACK_RATE),
              muted: Cell::new(DEFAULT_MUTED),
              volume: Cell::new(DEFAULT_VOLUME),
-@@ -656,9 +787,26 @@
+@@ -656,9 +848,26 @@
  
          let inner = self.inner.borrow();
          let inner = inner.as_ref().unwrap();
@@ -334,7 +395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let _ = notify!(observer, PlayerEvent::EndOfStream);
          });
  
-@@ -832,11 +980,29 @@
+@@ -832,11 +1041,29 @@
              let sender_clone = sender.clone();
              let is_ready_clone = self.is_ready.clone();
              let observer = self.observer.clone();
@@ -364,7 +425,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                      StreamType::Seekable => {
                          let servosrc = source
                              .dynamic_cast::<ServoSrc>()
-@@ -999,8 +1165,38 @@
+@@ -999,8 +1226,38 @@
      inner_player_proxy!(seek, time, f64);
      inner_player_proxy!(set_volume, volume, f64);
      inner_player_proxy_getter!(volume, f64, DEFAULT_VOLUME);
@@ -405,7 +466,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      inner_player_proxy!(set_stream, stream, &MediaStreamId, only_stream, bool);
      inner_player_proxy!(set_audio_track, stream_index, i32, enabled, bool);
      inner_player_proxy!(set_video_track, stream_index, i32, enabled, bool);
-@@ -1019,6 +1215,140 @@
+@@ -1019,6 +1276,140 @@
      fn render_use_gl(&self) -> bool {
          self.render.lock().unwrap().is_gl()
      }
@@ -546,3 +607,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  impl MediaInstance for GStreamerPlayer {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/source.rs b/servo-media-gstreamer/source.rs
+--- a/servo-media-gstreamer/source.rs
++++ b/servo-media-gstreamer/source.rs
+@@ -11,7 +11,12 @@
+ use gstreamer::subclass::prelude::*;
+ use url::Url;
+ 
+-const MAX_SRC_QUEUE_SIZE: u64 = 50 * 1024 * 1024; // 50 MB.
++// (kweb) It was 50 MB: what a video's file has that is not played yet waits here, in
++// memory, for every video of a page, played or not (and is fetched for it: a page of a
++// dozen videos fetched 600 MB). When it is full the page's fetch is stopped, and begun
++// again where it stopped when the queue has run empty (what is demuxed already, a
++// few seconds, plays meanwhile).
++const MAX_SRC_QUEUE_SIZE: u64 = 8 * 1024 * 1024;
+ 
+ // Implementation sub-module of the GObject
+ mod imp {

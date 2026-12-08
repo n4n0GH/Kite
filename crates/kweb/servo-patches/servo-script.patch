@@ -15473,7 +15473,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 9.attribute.5. If urlRecord is not failure, then run the resource fetch
          // algorithm with urlRecord. If that algorithm returns without aborting this one,
          // then the load failed.
-@@ -1703,11 +1739,16 @@
+@@ -1599,6 +1635,7 @@
+         *current_fetch_context = Some(HTMLMediaElementFetchContext::new(
+             request.id,
+             global.core_resource_thread(),
++            offset.unwrap_or(0),
+         ));
+         let listener =
+             HTMLMediaElementFetchListener::new(self, request.id, url, offset.unwrap_or(0));
+@@ -1703,11 +1740,16 @@
                  // Steps 5.remote.2-5.remote.8
                  self.fetch_request(cx, None, None);
              },
@@ -15491,7 +15499,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              *self.blob_url.borrow_mut() =
                                  Some(ServoUrl::parse(&blob_url.str()).expect("infallible"));
                              self.fetch_request(cx, None, None);
-@@ -1735,6 +1776,88 @@
+@@ -1735,6 +1777,88 @@
          }
      }
  
@@ -15580,7 +15588,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Queues a task to run the [dedicated media source failure steps][steps].
      ///
      /// [steps]: https://html.spec.whatwg.org/multipage/#dedicated-media-source-failure-steps
-@@ -2207,6 +2330,11 @@
+@@ -2207,6 +2331,11 @@
  
          self.current_seek_position.set(time);
  
@@ -15592,7 +15600,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 12. Wait until the user agent has established whether or not the media data for the
          // new playback position is available, and, if it is, until it has decoded enough data to
          // play back that position.
-@@ -2262,12 +2390,14 @@
+@@ -2262,12 +2391,14 @@
                  if let Some(ref src_object) = *self.src_object.borrow() {
                      match src_object {
                          SrcObject::MediaStream(_) => StreamType::Stream,
@@ -15607,7 +15615,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => StreamType::Seekable,
          };
  
-@@ -2389,6 +2519,13 @@
+@@ -2389,6 +2520,13 @@
          self.video_renderer.lock().unwrap().reset();
          *self.event_handler.borrow_mut() = None;
  
@@ -15621,7 +15629,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(video_element) = self.downcast::<HTMLVideoElement>() {
              video_element.set_natural_dimensions(no_gc, None, None);
          }
-@@ -2722,11 +2859,16 @@
+@@ -2722,11 +2860,16 @@
          // in principle infinite), update the duration attribute to the value positive Infinity.
          // Note: The user agent will queue a media element task given the media element to fire an
          // event named durationchange at the element at this point.
@@ -15643,7 +15651,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.queue_media_element_task_to_fire_event(atom!("durationchange"));
  
          // Step 5. For video elements, set the videoWidth and videoHeight attributes, and queue a
-@@ -2744,6 +2886,14 @@
+@@ -2744,6 +2887,14 @@
          // Step 6. Set the readyState attribute to HAVE_METADATA.
          self.change_ready_state(cx, ReadyState::HaveMetadata);
  
@@ -15658,7 +15666,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 7. Let jumped be false.
          let mut jumped = false;
  
-@@ -2797,6 +2947,12 @@
+@@ -2797,6 +2948,12 @@
      }
  
      fn playback_duration_changed(&self, duration: Option<Duration>) {
@@ -15671,7 +15679,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let duration = duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64());
  
          if self.duration.get() == duration {
-@@ -2837,16 +2993,22 @@
+@@ -2837,38 +2994,50 @@
              return;
          }
  
@@ -15697,7 +15705,49 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
              }
          }
-@@ -2961,13 +3123,23 @@
+     }
+ 
+-    fn playback_need_data(&self) {
++    fn playback_need_data(&self, cx: &JSContext) {
+         // The media engine signals that the source needs more data. If we already have a valid
+         // fetch request, we do nothing. Otherwise, if we have no request and the previous request
+         // was cancelled because we got an EnoughData event, we restart fetching where we left.
+-        if let Some(ref current_fetch_context) = *self.current_fetch_context.borrow() &&
+-            let Some(reason) = current_fetch_context.cancel_reason()
+-        {
+-            // XXX(ferjm) Ideally we should just create a fetch request from
+-            // where we left. But keeping track of the exact next byte that the
+-            // media backend expects is not the easiest task, so I'm simply
+-            // seeking to the current playback position for now which will create
+-            // a new fetch request for the last rendered frame.
+-            if *reason == CancelReason::Backoff {
+-                self.seek(
+-                    self.current_playback_position.get(),
+-                    /* approximate_for_speed */ false,
+-                );
++        //
++        // (kweb) Where it left, to the byte: the fetch that was stopped knows how much the
++        // player took of it. It was a seek to the playback position, which every refill
++        // paid for with a flush of the player and a picture that stood still, and which
++        // did nothing at all before the video's metadata was there (a seek is refused
++        // then), so that a video whose queue filled up that early never began.
++        let stopped_at = match *self.current_fetch_context.borrow() {
++            Some(ref current_fetch_context) => match current_fetch_context.cancel_reason() {
++                Some(CancelReason::Backoff) => Some(current_fetch_context.next_offset()),
++                Some(_) => return,
++                None => None,
++            },
++            None => None,
++        };
++        if let Some(offset) = stopped_at {
++            self.fetch_request(cx, Some(offset), None);
++            // (The player has asked already: what comes goes to it at once.)
++            if let Some(ref current_fetch_context) = *self.current_fetch_context.borrow() {
++                current_fetch_context.data_source().borrow().set_locked(false);
+             }
+             return;
+         }
+@@ -2961,13 +3130,23 @@
          match *state {
              PlaybackState::Paused => {
                  media_session_playback_state = MediaSessionPlaybackState::Paused;
@@ -15723,7 +15773,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      self.change_ready_state(cx, ReadyState::HaveEnoughData);
                  }
              },
-@@ -3283,6 +3455,14 @@
+@@ -3283,6 +3462,14 @@
      }
  }
  
@@ -15738,7 +15788,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
      /// <https://html.spec.whatwg.org/multipage/#dom-media-networkstate>
      fn NetworkState(&self) -> u16 {
-@@ -3374,19 +3554,24 @@
+@@ -3374,19 +3561,24 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
@@ -15767,7 +15817,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          *self.src_object.borrow_mut() = value.map(|value| value.into());
          self.media_element_load_algorithm(cx);
      }
-@@ -3885,6 +4070,8 @@
+@@ -3885,6 +4077,8 @@
  enum Resource {
      Object,
      Url(ServoUrl),
@@ -15776,7 +15826,99 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  #[derive(Debug, MallocSizeOf, PartialEq)]
-@@ -4426,6 +4613,20 @@
+@@ -3902,6 +4096,8 @@
+     locked: Cell<bool>,
+     /// Temporary storage for incoming data.
+     buffers: VecDeque<DataBuffer>,
++    /// (kweb) How many bytes the player has taken of this fetch.
++    pushed: u64,
+ }
+ 
+ impl BufferedDataSource {
+@@ -3909,6 +4105,7 @@
+         BufferedDataSource {
+             locked: Cell::new(true),
+             buffers: VecDeque::default(),
++            pushed: 0,
+         }
+     }
+ 
+@@ -3938,10 +4135,16 @@
+         while let Some(buffer) = self.buffers.pop_front() {
+             match buffer {
+                 DataBuffer::Payload(payload) => {
++                    let length = payload.len() as u64;
+                     if let Err(error) = player.lock().unwrap().push_data(payload) {
+-                        warn!("Could not push input data to player: {error:?}");
++                        // (kweb) Not a fault when the player has enough: the fetch is
++                        // stopped, and begun again after what it took (`next_offset`).
++                        if error != PlayerError::EnoughData {
++                            warn!("Could not push input data to player: {error:?}");
++                        }
+                         return Err(error);
+                     }
++                    self.pushed += length;
+                 },
+                 DataBuffer::EndOfStream => {
+                     if let Err(error) = player.lock().unwrap().end_of_stream() {
+@@ -3984,6 +4187,8 @@
+     origin_clean: bool,
+     /// The buffered data source which to be processed by media backend.
+     data_source: RefCell<BufferedDataSource>,
++    /// (kweb) Where in the resource this fetch began.
++    start_offset: u64,
+     /// Fetch controller. Allows cancelling the current fetch request by
+     /// manually calling its .cancel() method or automatically on Drop.
+     fetch_controller: FetchController,
+@@ -3993,9 +4198,11 @@
+     fn new(
+         request_id: RequestId,
+         core_resource_thread: CoreResourceThread,
++        start_offset: u64,
+     ) -> HTMLMediaElementFetchContext {
+         HTMLMediaElementFetchContext {
+             request_id,
++            start_offset,
+             cancel_reason: None,
+             is_seekable: false,
+             origin_clean: true,
+@@ -4008,6 +4215,11 @@
+         self.request_id
+     }
+ 
++    /// (kweb) The resource's first byte that the player has not been given.
++    fn next_offset(&self) -> u64 {
++        self.start_offset + self.data_source.borrow().pushed
++    }
++
+     fn is_seekable(&self) -> bool {
+         self.is_seekable
+     }
+@@ -4226,6 +4438,14 @@
+     ) {
+         let element = self.element.root();
+ 
++        // (kweb) A fetch that was stopped because the player had enough ends here with an
++        // error that is none: it goes on when the player asks (`playback_need_data`).
++        if let Some(ref current_fetch_context) = *element.current_fetch_context.borrow() &&
++            let Some(CancelReason::Backoff) = current_fetch_context.cancel_reason()
++        {
++            return;
++        }
++
+         // <https://html.spec.whatwg.org/multipage/#media-data-processing-steps-list>
+         if status.is_ok() && self.fetched_content_length != 0 {
+             // => "Once the entire media resource has been fetched..."
+@@ -4416,7 +4636,7 @@
+             PlayerEvent::MetadataUpdated(ref metadata) => {
+                 element.playback_metadata_updated(cx, metadata)
+             },
+-            PlayerEvent::NeedData => element.playback_need_data(),
++            PlayerEvent::NeedData => element.playback_need_data(cx),
+             PlayerEvent::PositionChanged(position) => {
+                 element.playback_position_changed(cx, position)
+             },
+@@ -4426,6 +4646,20 @@
              PlayerEvent::SeekDone(position) => element.playback_seek_done(cx, position),
              PlayerEvent::StateChanged(ref state) => element.playback_state_changed(cx, state),
              PlayerEvent::VideoFrameUpdated => element.playback_video_frame_updated(cx.no_gc()),

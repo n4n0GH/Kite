@@ -237,6 +237,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  small_caps_descriptor.pt_size =
                      font_descriptor.pt_size.scale_by(SMALL_CAPS_SCALE_FACTOR);
                  self.get_font_maybe_synthesizing_small_caps(
+@@ -1359,7 +1432,14 @@
+         );
+ 
+         let font_data = match fontsan::process(&font_data) {
+-            Ok(bytes) => FontData::from_vec(bytes),
++            // (kweb) Only as much as the font is long: the sanitiser writes into a
++            // vector that doubles as it grows, and what it had grown to was kept with
++            // the font for as long as the page lives, up to twice the font's size (as
++            // `construct_web_font_from_data` has it already).
++            Ok(mut bytes) => {
++                bytes.shrink_to_fit();
++                FontData::from_vec(bytes)
++            },
+             Err(error) => {
+                 debug!(
+                     "Sanitiser rejected web font url={:?} with {error:?}",
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/font.rs b/servo-fonts/font.rs
 --- a/servo-fonts/font.rs
 +++ b/servo-fonts/font.rs

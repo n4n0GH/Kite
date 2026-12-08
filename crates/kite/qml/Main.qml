@@ -341,6 +341,14 @@ QtObject {
     // "tabs.unloadAfterMinutes" are unloaded (WebTab.unload() keeps those
     // playing sound, holding unsent form input, … loaded).
     readonly property bool unloadInactive: !!liveSettings["tabs.unloadInactive"]
+    // Memory that was freed goes back to the system a few seconds after something
+    // that frees much of it: a panel slid away, the developer tools or a tab closed, a
+    // page finished loading (Browser.trimMemory). Asked for often, done once it is quiet.
+    function trimSoon() { _trimTimer.restart(); _trimLater.restart() }
+    property Timer _trimTimer: Timer { interval: 4000; onTriggered: Browser.trimMemory() }
+    // (And once more when the engine has had time to finish with the pages: a closed or
+    // unloaded tab's threads free most of what they had only after some seconds.)
+    property Timer _trimLater: Timer { interval: 30000; onTriggered: Browser.trimMemory() }
     property Timer _unloadTimer: Timer {
         interval: 30000; repeat: true; running: app.unloadInactive
         onTriggered: {

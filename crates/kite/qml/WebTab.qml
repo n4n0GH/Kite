@@ -548,6 +548,7 @@ Item {
             pendingUrl = u
             formDirty = false
             leaveKweb()
+            app.trimSoon()
             return true
         }
         web.lifecycleState = WebEngineView.LifecycleState.Discarded
@@ -808,6 +809,7 @@ Item {
         devToolsClosing = false
         devTools.active = false
         devToolsShown = 1
+        app.trimSoon()
     }
     function toggleDevTools() {
         if (devTools.active && !devToolsClosing) closeDevTools()
@@ -868,7 +870,7 @@ Item {
 
     onUrlChanged: window.setTabProperty(tabId, "url", url)
     onTitleChanged: window.setTabProperty(tabId, "title", title)
-    onLoadingChanged: window.setTabProperty(tabId, "loading", loading)
+    onLoadingChanged: { window.setTabProperty(tabId, "loading", loading); if (!loading) app.trimSoon() }
 
     ColumnLayout {
         anchors.fill: parent

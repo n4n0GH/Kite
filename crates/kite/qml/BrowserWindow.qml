@@ -869,6 +869,7 @@ QQC2.ApplicationWindow {
         }
         reindex()
         currentTab = tabAt(currentIndex)
+        app.trimSoon()
     }
 
     function closeTabById(id) { closeTab(indexOfTab(id)) }
@@ -1417,6 +1418,8 @@ QQC2.ApplicationWindow {
                 duration: bw.app.liveSettings["appearance.panelAnimations"] ? Kirigami.Units.longDuration : 0
                 onRunningChanged: if (!running) sidebarSlot.heldPageWidth = 0
             }
+            // (Closed: what it held is let go, and given back to the system.)
+            onShownChanged: if (shown === 0 && !wanted) bw.app.trimSoon()
             Sidebar {
                 id: sidebarPanel
                 // Whole, and at the page's edge, while the slot shows more or less of it.

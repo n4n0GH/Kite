@@ -478,6 +478,13 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "kwebKeepScript"]
         fn kweb_keep_script(self: &Browser) -> QString;
+        /// Hands memory that was freed back to the system (Main.qml trimSoon, after a
+        /// panel or a tab has closed or a page has loaded): the C library keeps what
+        /// is freed for itself, in the main heap and in each thread's own, so what a
+        /// panel or a page took stayed Kite's for good. Done on a thread of its own.
+        #[qinvokable]
+        #[cxx_name = "trimMemory"]
+        fn trim_memory(self: &Browser);
         /// The page script applying a plan (js/adblock_content.js).
         #[qinvokable]
         #[cxx_name = "adblockContentScript"]
@@ -2934,6 +2941,49 @@ impl qobject::Browser {
     }
     fn kweb_keep_script(&self) -> QString {
         q(if cfg!(feature = "kweb") { include_str!("js/kweb_keep.js") } else { "" })
+    }
+    fn trim_memory(&self) {
+        // (glibc only: its malloc_trim goes through every arena and gives back the
+        // pages that are free in each. One at a time: a second ask while one runs is
+        // dropped.)
+        extern "C" {
+            fn kite_cpp_release_qml();
+        }
+        // (Test hook, KITE_TEST_NO_TRIM: nothing is given back, to measure against.)
+        if std::env::var_os("KITE_TEST_NO_TRIM").is_some() {
+            return;
+        }
+        // (First what the QML engine holds of panels that are gone: this is the GUI thread.)
+        unsafe { kite_cpp_release_qml() };
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static RUNNING: AtomicBool = AtomicBool::new(false);
+            if RUNNING.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let _ = std::thread::Builder::new().name("kite-trim".into()).spawn(|| {
+                unsafe { libc::malloc_trim(0) };
+                // (Test hook, KITE_TEST_MALLOC_INFO=<file>: glibc's own account of every
+                // arena after that, what it holds of the system and what of it is free.)
+                if let Some(path) = std::env::var_os("KITE_TEST_MALLOC_INFO") {
+                    use std::os::unix::ffi::OsStrExt;
+                    extern "C" {
+                        fn malloc_info(options: libc::c_int, stream: *mut libc::FILE) -> libc::c_int;
+                    }
+                    if let Ok(path) = std::ffi::CString::new(path.as_bytes()) {
+                        let file = unsafe { libc::fopen(path.as_ptr(), c"w".as_ptr()) };
+                        if !file.is_null() {
+                            unsafe {
+                                malloc_info(0, file);
+                                libc::fclose(file);
+                            }
+                        }
+                    }
+                }
+                RUNNING.store(false, Ordering::SeqCst);
+            });
+        }
     }
     fn adblock_content_script(&self) -> QString {
         q(include_str!("js/adblock_content.js"))
