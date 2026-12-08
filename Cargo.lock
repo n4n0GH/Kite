@@ -6554,8 +6554,6 @@ dependencies = [
 [[package]]
 name = "rustls"
 version = "0.23.46"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "aws-lc-rs",
  "log",
@@ -7807,6 +7805,7 @@ dependencies = [
  "async-tungstenite",
  "aws-lc-rs",
  "base64 0.23.1",
+ "brotli-decompressor",
  "bytes",
  "chacha20poly1305 0.10.1",
  "chrono",
@@ -7814,11 +7813,13 @@ dependencies = [
  "cookie 0.18.3",
  "crossbeam-channel",
  "data-url",
+ "flate2",
  "fst",
  "futures",
  "futures-core",
  "futures-util",
  "getrandom 0.2.17",
+ "h2",
  "headers",
  "http",
  "http-body-util",
@@ -7874,6 +7875,7 @@ dependencies = [
  "uuid 1.29.0",
  "webpki-roots",
  "webrender_api",
+ "zstd",
 ]
 
 [[package]]

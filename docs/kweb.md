@@ -785,8 +785,18 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   name its behaviour agrees with; Servo's own ("Servo/0.8.0 Firefox/153.0") is a browser
   no site knows. Over HTTP/2 the `Cookie` header goes as one field per cookie, as
   Firefox's does (2026-12-08: sent whole, a Google login's cookies were more than
-  Google's servers take in one field, and they closed the connection). Not alike yet: the TLS handshake (rustls, JA4 `t13d1011h2_…`), the HTTP/2
-  settings, and on HTTP/1.1 `Host` comes last (hyper adds it). Also from this work:
+  Google's servers take in one field, and they closed the connection). The TLS
+  handshake and the opening of HTTP/2 are Firefox 161's too (2026-12-08; sites' bot
+  checks, Akamai's on mobile.de among them, compare them with the user agent): the same
+  ClientHello field for field (JA3 and JA4 alike, `t13d1517h2_8daaf6152771_3cbfd9057e0d`
+  to a named host), recorded side by side with `target/kite-test/tls/hello.py`, and the
+  same SETTINGS, connection window, first stream (3), request priority, pseudo-header
+  order and `te: trailers`. One thing differs on purpose: Firefox asks for delegated
+  credentials with four schemes, kweb with only one no server makes them for, since
+  rustls can't check one (a server that sent one would fail the handshake). This
+  follows the user agent at start: with Servo's own, or another browser's for all
+  sites, rustls's and hyper's own handshake stay (a site's own user agent doesn't
+  change it). Not alike yet: on HTTP/1.1 `Host` comes last (hyper adds it). Also from this work:
   `measureText` gives the font's box in whole pixels, client rectangles come in single
   precision as Firefox's do (`right - left` is `width` to the bit), and an element with a
   3D transform that puts part of it behind the viewer has client rectangles (it had none).

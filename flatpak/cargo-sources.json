@@ -8062,19 +8062,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/rustls/rustls-0.23.46.crate",
-    "sha256": "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf",
-    "dest": "cargo/vendor/rustls-0.23.46"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf\", \"files\": {}}",
-    "dest": "cargo/vendor/rustls-0.23.46",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/rustls-native-certs/rustls-native-certs-0.8.3.crate",
     "sha256": "612460d5f7bea540c490b2b6395d8e34a953e52b491accd6c86c8164c5932a63",
     "dest": "cargo/vendor/rustls-native-certs-0.8.3"

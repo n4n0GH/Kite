@@ -1,0 +1,505 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/client/builder.rs b/rustls/src/client/builder.rs
+--- a/rustls/src/client/builder.rs
++++ b/rustls/src/client/builder.rs
+@@ -186,6 +186,7 @@
+             cert_decompressors: compress::default_cert_decompressors().to_vec(),
+             ech_mode: self.state.client_ech_mode,
+             send_ticket_request: None,
++            kweb_firefox: false,
+         }
+     }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/client/client_conn.rs b/rustls/src/client/client_conn.rs
+--- a/rustls/src/client/client_conn.rs
++++ b/rustls/src/client/client_conn.rs
+@@ -294,6 +294,17 @@
+     ///
+     /// [RFC 9149]: https://datatracker.ietf.org/doc/html/rfc9149
+     pub send_ticket_request: Option<TicketRequest>,
++
++    /// kweb: write the ClientHello as Firefox 161 does, for an embedder that tells sites
++    /// it is Firefox: Firefox's extensions in its fixed order (not a random one),
++    /// `renegotiation_info` instead of the signalling cipher suite, a third key share
++    /// (P-256) beside the hybrid and its X25519 part, the cipher suites it offers that
++    /// rustls has not (offered only: if a server takes one, the handshake fails, as it
++    /// would have anyway), `delegated_credentials`, `signed_certificate_timestamp` and
++    /// `record_size_limit`, and GREASE ECH of Firefox's size. Cipher suites, groups,
++    /// signature schemes and certificate compression come from the provider, verifier
++    /// and decompressors as always; the embedder orders them as Firefox does.
++    pub kweb_firefox: bool,
+ }
+ 
+ /// Desired session ticket counts for the RFC 9149 `ticket_request` extension.
+@@ -306,6 +317,12 @@
+ }
+ 
+ impl ClientConfig {
++    /// kweb: offer GREASE ECH without giving up TLS 1.2, as Firefox does (the builder's
++    /// `with_ech` allows only TLS 1.3, which a real ECH offer needs; GREASE doesn't).
++    pub fn kweb_set_ech_grease(&mut self, grease: super::ech::EchGreaseConfig) {
++        self.ech_mode = Some(EchMode::Grease(grease));
++    }
++
+     /// Create a builder for a client configuration with
+     /// [the process-default `CryptoProvider`][CryptoProvider#using-the-per-process-default-cryptoprovider]
+     /// and safe protocol version defaults.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/client/ech.rs b/rustls/src/client/ech.rs
+--- a/rustls/src/client/ech.rs
++++ b/rustls/src/client/ech.rs
+@@ -219,6 +219,7 @@
+         secure_random: &'static dyn SecureRandom,
+         inner_name: ServerName<'static>,
+         outer_hello: &ClientHelloPayload,
++        kweb_payload_len: Option<usize>,
+     ) -> Result<EncryptedClientHello, Error> {
+         trace!("Preparing GREASE ECH extension");
+ 
+@@ -264,6 +265,8 @@
+                 // Safety: we have confirmed the AEAD is supported when building the config. All
+                 //  supported AEADs have a tag length.
+                 .unwrap();
++        // kweb: a fixed length when asked (Firefox's)
++        let payload_len = kweb_payload_len.unwrap_or(payload_len);
+         let mut payload = vec![0; payload_len];
+         secure_random.fill(&mut payload)?;
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/client/hs.rs b/rustls/src/client/hs.rs
+--- a/rustls/src/client/hs.rs
++++ b/rustls/src/client/hs.rs
+@@ -26,8 +26,8 @@
+ use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
+ use crate::hash_hs::HandshakeHashBuffer;
+ use crate::log::{debug, trace};
+-use crate::msgs::base::Payload;
+-use crate::msgs::enums::{Compression, ExtensionType};
++use crate::msgs::base::{Payload, PayloadU8};
++use crate::msgs::enums::{Compression, ExtensionType, NamedGroup};
+ use crate::msgs::handshake::{
+     CertificateStatusRequest, ClientExtensions, ClientExtensionsInput, ClientHelloPayload,
+     ClientSessionTicket, ClientTicketRequest, EncryptedClientHello, HandshakeMessagePayload,
+@@ -183,6 +183,54 @@
+     }
+ }
+ 
++/// kweb: Firefox 161's extension order (`ClientConfig::kweb_firefox`); ECH and PSK go
++/// last, as always. Recorded locally from Firefox 161 (2026-12-08).
++const KWEB_FIREFOX_ORDER: &[ExtensionType] = &[
++    ExtensionType::ServerName,
++    ExtensionType::ExtendedMasterSecret,
++    ExtensionType::RenegotiationInfo,
++    ExtensionType::EllipticCurves,
++    ExtensionType::ECPointFormats,
++    ExtensionType::SessionTicket,
++    ExtensionType::ALProtocolNegotiation,
++    ExtensionType::StatusRequest,
++    ExtensionType::DelegatedCredential,
++    ExtensionType::SCT,
++    ExtensionType::KeyShare,
++    ExtensionType::SupportedVersions,
++    ExtensionType::SignatureAlgorithms,
++    ExtensionType::PSKKeyExchangeModes,
++    ExtensionType::RecordSizeLimit,
++    ExtensionType::CompressCertificate,
++];
++
++/// kweb: the cipher suites Firefox 161 offers after its AEAD ones, which rustls has not:
++/// ECDHE-RSA with AES-CBC-SHA, RSA key exchange with AES-GCM and AES-CBC-SHA.
++const KWEB_FIREFOX_MORE_SUITES: &[u16] = &[0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035];
++
++/// kweb: a server's record size limit (RFC 8449), answering the client's: records
++/// sent are kept within it. In TLS 1.3 the limit counts the content type byte too.
++pub(super) fn kweb_apply_record_size_limit(
++    common: &mut CommonState,
++    limit: Option<u16>,
++    tls13: bool,
++) -> Result<(), Error> {
++    let Some(limit) = limit else {
++        return Ok(());
++    };
++    if limit < 64 {
++        return Err(common.send_fatal_alert(
++            AlertDescription::IllegalParameter,
++            PeerMisbehaved::UnsolicitedEncryptedExtension,
++        ));
++    }
++    let content = usize::from(limit) - usize::from(tls13);
++    if content < crate::msgs::fragmenter::MAX_FRAGMENT_LEN {
++        common.set_max_fragment_size(Some(content + crate::msgs::fragmenter::PACKET_OVERHEAD))?;
++    }
++    Ok(())
++}
++
+ /// Emits the initial ClientHello or a ClientHello in response to
+ /// a HelloRetryRequest.
+ ///
+@@ -235,6 +283,16 @@
+         ..Default::default()
+     });
+ 
++    // kweb: Firefox offers P-521 last; the provider has no such group, so it is offered
++    // without a share (as Firefox's is) and a server that picks it gets no handshake.
++    if config.kweb_firefox {
++        if let Some(groups) = &mut exts.named_groups {
++            if !groups.contains(&NamedGroup::secp521r1) {
++                groups.push(NamedGroup::secp521r1);
++            }
++        }
++    }
++
+     if !config
+         .crypto_provider()
+         .cipher_suites
+@@ -309,6 +367,11 @@
+             {
+                 shares.push(KeyShareEntry::new(component_group, component_share));
+             }
++
++            // kweb: Firefox's third share (P-256), see `tls13::initial_key_share`
++            if let Some((extra_group, extra_share)) = key_share.kweb_extra_share() {
++                shares.push(KeyShareEntry::new(extra_group, extra_share));
++            }
+         }
+ 
+         exts.key_shares = Some(shares);
+@@ -388,7 +451,24 @@
+         })
+         .collect();
+ 
+-    if supported_versions.tls12 {
++    if config.kweb_firefox {
++        // kweb: as Firefox: renegotiation_info instead of the signalling suite, the suites
++        // it offers that rustls has not (after the others, as Firefox lists them), its
++        // further extensions, and its order.
++        if supported_versions.tls12 {
++            cipher_suites.extend(KWEB_FIREFOX_MORE_SUITES.iter().map(|s| CipherSuite::from(*s)));
++        }
++        exts.renegotiation_info = Some(PayloadU8::empty());
++        exts.kweb_raw = vec![
++            // delegated_credentials: only a scheme no delegated credential is made for, so
++            // no server sends one (rustls can't check one)
++            (ExtensionType::DelegatedCredential, vec![0x00, 0x02, 0x02, 0x03]),
++            (ExtensionType::SCT, Vec::new()),
++            // record_size_limit: TLS 1.3's largest (16384 and the content type)
++            (ExtensionType::RecordSizeLimit, vec![0x40, 0x01]),
++        ];
++        exts.kweb_order = Some(KWEB_FIREFOX_ORDER);
++    } else if supported_versions.tls12 {
+         // We don't do renegotiation at all, in fact.
+         cipher_suites.push(CipherSuite::TLS_EMPTY_RENEGOTIATION_INFO_SCSV);
+     }
+@@ -410,6 +490,8 @@
+                 config.provider.secure_random,
+                 input.server_name.clone(),
+                 &chp_payload,
++                // kweb: Firefox's GREASE payload is always this long
++                config.kweb_firefox.then_some(240),
+             )),
+             _ => None,
+         });
+@@ -444,6 +526,12 @@
+ 
+     // Note what extensions we sent.
+     input.hello.sent_extensions = chp_payload.collect_used();
++    input.hello.sent_extensions.extend(
++        chp_payload
++            .kweb_raw
++            .iter()
++            .map(|(t, _)| *t),
++    );
+     input.hello.offered_cipher_suites = chp_payload.cipher_suites.clone();
+ 
+     let mut chp = HandshakeMessagePayload(HandshakePayload::ClientHello(chp_payload));
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/client/tls12.rs b/rustls/src/client/tls12.rs
+--- a/rustls/src/client/tls12.rs
++++ b/rustls/src/client/tls12.rs
+@@ -59,6 +59,9 @@
+                 .server
+                 .clone_from_slice(&server_hello.random.0[..]);
+ 
++            // kweb: the server's record size limit, if it answered the client's
++            hs::kweb_apply_record_size_limit(cx.common, server_hello.kweb_record_size_limit, false)?;
++
+             // Look for TLS1.3 downgrade signal in server random
+             // both the server random and TLS12_DOWNGRADE_SENTINEL are
+             // public values and don't require constant time comparison
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/client/tls13.rs b/rustls/src/client/tls13.rs
+--- a/rustls/src/client/tls13.rs
++++ b/rustls/src/client/tls13.rs
+@@ -263,6 +263,20 @@
+             return Ok(Self::Whole(our_key_share));
+         }
+ 
++        // kweb: the server chose the further share (P-256 beside the hybrid)
++        if let Some((extra_group, _)) = our_key_share.kweb_extra_share() {
++            if extra_group == their_key_share.group {
++                let actual_skxg = config
++                    .find_kx_group(extra_group, ProtocolVersion::TLSv1_3)
++                    .ok_or(())?;
++                cx.common.kx_state = KxState::Start(actual_skxg);
++                return our_key_share
++                    .kweb_take_extra()
++                    .map(Self::Whole)
++                    .ok_or(());
++            }
++        }
++
+         let (component_group, _) = our_key_share
+             .hybrid_component()
+             .ok_or(())?;
+@@ -308,10 +322,13 @@
+     server_name: &ServerName<'_>,
+     kx_state: &mut KxState,
+ ) -> Result<Box<dyn ActiveKeyExchange>, Error> {
+-    let group = config
+-        .resumption
+-        .store
+-        .kx_hint(server_name)
++    // kweb: as Firefox, the same shares every time (no hint from an earlier connection),
++    // the first group's and P-256's.
++    let hint = match config.kweb_firefox {
++        true => None,
++        false => config.resumption.store.kx_hint(server_name),
++    };
++    let group = hint
+         .and_then(|group_name| config.find_kx_group(group_name, ProtocolVersion::TLSv1_3))
+         .unwrap_or_else(|| {
+             config
+@@ -324,7 +341,57 @@
+         });
+ 
+     *kx_state = KxState::Start(group);
+-    group.start()
++    let main = group.start()?;
++    if config.kweb_firefox && group.name() != NamedGroup::secp256r1 {
++        if let Some(p256) = config.find_kx_group(NamedGroup::secp256r1, ProtocolVersion::TLSv1_3) {
++            return Ok(Box::new(KwebShares {
++                main,
++                extra: p256.start()?,
++            }));
++        }
++    }
++    Ok(main)
++}
++
++/// kweb: the first group's key share (with its hybrid part) and a further one, P-256's,
++/// as Firefox offers them. Completes as the first unless the server chose the further.
++struct KwebShares {
++    main: Box<dyn ActiveKeyExchange>,
++    extra: Box<dyn ActiveKeyExchange>,
++}
++
++impl ActiveKeyExchange for KwebShares {
++    fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
++        self.main.complete(peer_pub_key)
++    }
++
++    fn hybrid_component(&self) -> Option<(NamedGroup, &[u8])> {
++        self.main.hybrid_component()
++    }
++
++    fn complete_hybrid_component(
++        self: Box<Self>,
++        peer_pub_key: &[u8],
++    ) -> Result<SharedSecret, Error> {
++        self.main
++            .complete_hybrid_component(peer_pub_key)
++    }
++
++    fn pub_key(&self) -> &[u8] {
++        self.main.pub_key()
++    }
++
++    fn group(&self) -> NamedGroup {
++        self.main.group()
++    }
++
++    fn kweb_extra_share(&self) -> Option<(NamedGroup, &[u8])> {
++        Some((self.extra.group(), self.extra.pub_key()))
++    }
++
++    fn kweb_take_extra(self: Box<Self>) -> Option<Box<dyn ActiveKeyExchange>> {
++        Some(self.extra)
++    }
+ }
+ 
+ /// This implements the horrifying TLS1.3 hack where PSK binders have a
+@@ -465,6 +532,8 @@
+         ));
+     }
+ 
++    hs::kweb_apply_record_size_limit(common, exts.kweb_record_size_limit, true)?;
++
+     Ok(())
+ }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/crypto/mod.rs b/rustls/src/crypto/mod.rs
+--- a/rustls/src/crypto/mod.rs
++++ b/rustls/src/crypto/mod.rs
+@@ -595,6 +595,16 @@
+ 
+     /// Return the group being used.
+     fn group(&self) -> NamedGroup;
++
++    /// kweb: a further key share offered beside this one (Firefox's third), if any.
++    fn kweb_extra_share(&self) -> Option<(NamedGroup, &[u8])> {
++        None
++    }
++
++    /// kweb: the further key share, to complete with when the server chose its group.
++    fn kweb_take_extra(self: Box<Self>) -> Option<Box<dyn ActiveKeyExchange>> {
++        None
++    }
+ }
+ 
+ /// The result from [`SupportedKxGroup::start_and_complete()`].
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/msgs/enums.rs b/rustls/src/msgs/enums.rs
+--- a/rustls/src/msgs/enums.rs
++++ b/rustls/src/msgs/enums.rs
+@@ -127,6 +127,8 @@
+         Padding => 0x0015,
+         ExtendedMasterSecret => 0x0017,
+         CompressCertificate => 0x001b,
++        RecordSizeLimit => 0x001c,
++        DelegatedCredential => 0x0022,
+         SessionTicket => 0x0023,
+         PreSharedKey => 0x0029,
+         EarlyData => 0x002a,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/msgs/handshake.rs b/rustls/src/msgs/handshake.rs
+--- a/rustls/src/msgs/handshake.rs
++++ b/rustls/src/msgs/handshake.rs
+@@ -978,6 +978,13 @@
+ 
+         /// Extensions that must appear contiguously.
+         pub(crate) contiguous_extensions: Vec<ExtensionType>,
++
++        /// kweb: extensions this struct has no field for, written as they are (type, body).
++        pub(crate) kweb_raw: Vec<(ExtensionType, Vec<u8>)>,
++
++        /// kweb: a fixed order (Firefox's) instead of the random one; see
++        /// `ClientConfig::kweb_firefox`.
++        pub(crate) kweb_order: Option<&'static [ExtensionType]>,
+     }
+ }
+ 
+@@ -1010,6 +1017,8 @@
+             encrypted_client_hello_outer,
+             order_seed,
+             contiguous_extensions,
++            kweb_raw,
++            kweb_order,
+         } = self;
+         ClientExtensions {
+             server_name: server_name.map(|x| x.into_owned()),
+@@ -1038,11 +1047,16 @@
+             encrypted_client_hello_outer,
+             order_seed,
+             contiguous_extensions,
++            kweb_raw,
++            kweb_order,
+         }
+     }
+ 
+     pub(crate) fn used_extensions_in_encoding_order(&self) -> Vec<ExtensionType> {
+-        let mut exts = self.order_insensitive_extensions_in_random_order();
++        let mut exts = match self.kweb_order {
++            Some(order) => self.kweb_fixed_order(order),
++            None => self.order_insensitive_extensions_in_random_order(),
++        };
+         exts.extend(&self.contiguous_extensions);
+ 
+         if self
+@@ -1060,6 +1074,44 @@
+         exts
+     }
+ 
++    /// kweb: the extensions in `order`, then any other this hello has, leaving out the
++    /// ones that are added last (ECH, PSK) and the contiguous ones.
++    fn kweb_fixed_order(&self, order: &[ExtensionType]) -> Vec<ExtensionType> {
++        let last = |t: &ExtensionType| {
++            matches!(
++                t,
++                ExtensionType::PreSharedKey
++                    | ExtensionType::EncryptedClientHello
++                    | ExtensionType::EncryptedClientHelloOuterExtensions
++            ) || self.contiguous_extensions.contains(t)
++        };
++        let mut used = self.collect_used();
++        used.extend(self.kweb_raw.iter().map(|(t, _)| *t));
++        let mut exts: Vec<ExtensionType> = order
++            .iter()
++            .copied()
++            .filter(|t| used.contains(t) && !last(t))
++            .collect();
++        for t in used {
++            if !exts.contains(&t) && !last(&t) {
++                exts.push(t);
++            }
++        }
++        exts
++    }
++
++    /// kweb: writes one extension, from `kweb_raw` if it is there.
++    fn kweb_encode_one(&self, typ: ExtensionType, output: &mut Vec<u8>) {
++        match self.kweb_raw.iter().find(|(t, _)| *t == typ) {
++            Some((_, body)) => {
++                typ.encode(output);
++                (body.len() as u16).encode(output);
++                output.extend_from_slice(body);
++            }
++            None => self.encode_one(typ, output),
++        }
++    }
++
+     /// Returns extensions which don't need a specific order, in randomized order.
+     ///
+     /// Extensions are encoded in three portions:
+@@ -1105,7 +1157,7 @@
+ 
+         let body = LengthPrefixedBuffer::new(ListLength::U16, bytes);
+         for item in order {
+-            self.encode_one(item, body.buf);
++            self.kweb_encode_one(item, body.buf);
+         }
+     }
+ 
+@@ -1246,6 +1298,10 @@
+         /// Encrypted inner client hello response (draft-ietf-tls-esni)
+         ExtensionType::EncryptedClientHello =>
+             pub(crate) encrypted_client_hello_ack: Option<ServerEncryptedClientHello>,
++
++        /// kweb: the server's record size limit (RFC 8449), answering the client's
++        ExtensionType::RecordSizeLimit =>
++            pub(crate) kweb_record_size_limit: Option<u16>,
+     } + {
+         pub(crate) unknown_extensions: BTreeSet<u16>,
+     }
+@@ -1271,6 +1327,7 @@
+             early_data_ack,
+             ticket_request,
+             encrypted_client_hello_ack,
++            kweb_record_size_limit,
+             unknown_extensions,
+         } = self;
+         ServerExtensions {
+@@ -1291,6 +1348,7 @@
+             early_data_ack,
+             ticket_request,
+             encrypted_client_hello_ack,
++            kweb_record_size_limit,
+             unknown_extensions,
+         }
+     }
+@@ -1756,8 +1814,11 @@
+         let mut sub = r.sub(len)?;
+ 
+         while sub.any_left() {
+-            out.read_one(&mut sub, |_unk| {
+-                Err(InvalidMessage::UnknownCertificateExtension)
++            // kweb: a signed certificate timestamp is read past: a client that asks for
++            // them, as kweb does when it writes Firefox's hello, gets them here in TLS 1.3.
++            out.read_one(&mut sub, |unk| match unk {
++                ExtensionType::SCT => Ok(()),
++                _ => Err(InvalidMessage::UnknownCertificateExtension),
+             })?;
+         }
+ 

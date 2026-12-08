@@ -1,12 +1,24 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/Cargo.toml b/servo-net/Cargo.toml
 --- a/servo-net/Cargo.toml
 +++ b/servo-net/Cargo.toml
-@@ -77,6 +77,15 @@
+@@ -77,6 +77,27 @@
  version = "1.0"
  features = ["serde"]
  
 +[dependencies.chacha20poly1305]
 +version = "0.10"
++
++[dependencies.h2]
++version = "0.4"
++
++[dependencies.flate2]
++version = "1.1"
++
++[dependencies.brotli-decompressor]
++version = "6"
++
++[dependencies.zstd]
++version = "0.14"
 +
 +[dependencies.getrandom]
 +version = "0.2"
@@ -20,7 +32,201 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/connector.rs b/servo-net/connector.rs
 --- a/servo-net/connector.rs
 +++ b/servo-net/connector.rs
-@@ -636,6 +636,20 @@
+@@ -367,17 +367,154 @@
+     ignore_certificate_errors: bool,
+     override_manager: CertificateErrorOverrideManager,
+ ) -> TlsConfig {
++    // (kweb) With a user agent naming Firefox, the TLS handshake is written as Firefox 161
++    // writes it, so the two agree (sites' bot checks compare them): its cipher suites and
++    // groups in its order, its signature schemes, certificate compression, GREASE ECH and
++    // the rest rustls does under `kweb_firefox`.
++    let firefox = net_traits::user_agents::names_firefox(&pref!(user_agent));
+     let verifier = CertificateVerificationOverrideVerifier::new(
+         ca_certificates,
+         ignore_certificate_errors,
+         override_manager,
++        firefox,
+     );
+-    // TODO: After <https://github.com/rustls/rustls-platform-verifier/pull/204> is merged,
+-    // `dangerous` can be removed.
+-    rustls::ClientConfig::builder()
++    if !firefox {
++        // TODO: After <https://github.com/rustls/rustls-platform-verifier/pull/204> is merged,
++        // `dangerous` can be removed.
++        return rustls::ClientConfig::builder()
++            .dangerous()
++            .with_custom_certificate_verifier(Arc::new(verifier))
++            .with_no_client_auth();
++    }
++    let mut config = rustls::ClientConfig::builder_with_provider(FIREFOX_PROVIDER.clone())
++        .with_safe_default_protocol_versions()
++        .expect("Firefox's cipher suites and groups make a usable provider")
+         .dangerous()
+         .with_custom_certificate_verifier(Arc::new(verifier))
+-        .with_no_client_auth()
++        .with_no_client_auth();
++    config.kweb_firefox = true;
++    config.cert_decompressors = vec![&KwebZlib, &KwebBrotli, &KwebZstd];
++    // GREASE ECH as Firefox's: X25519, HKDF-SHA256, AES-128-GCM, a random key
++    let mut placeholder = vec![0; 32];
++    if getrandom::getrandom(&mut placeholder).is_ok() {
++        config.kweb_set_ech_grease(rustls::client::EchGreaseConfig::new(
++            aws_lc_rs::hpke::DH_KEM_X25519_HKDF_SHA256_AES_128,
++            rustls::crypto::hpke::HpkePublicKey(placeholder),
++        ));
++    }
++    config
++}
++
++/// (kweb) Firefox 161's cipher suites and key exchange groups, in its order (recorded
++/// locally 2026-12-08). Those it offers that rustls has not are added by rustls under
++/// `kweb_firefox`: CBC and RSA-key-exchange suites, and P-521.
++static FIREFOX_PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
++    use aws_lc_rs::cipher_suite::*;
++    use aws_lc_rs::kx_group;
++    let mut provider = aws_lc_rs::default_provider();
++    provider.cipher_suites = vec![
++        TLS13_AES_128_GCM_SHA256,
++        TLS13_CHACHA20_POLY1305_SHA256,
++        TLS13_AES_256_GCM_SHA384,
++        TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
++        TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
++        TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
++        TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
++        TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
++        TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
++    ];
++    provider.kx_groups = vec![
++        kx_group::X25519MLKEM768,
++        kx_group::X25519,
++        kx_group::SECP256R1,
++        kx_group::SECP384R1,
++    ];
++    Arc::new(provider)
++});
++
++/// (kweb) Firefox 161's signature schemes, in its order. The last two (SHA-1) can't be
++/// checked; a server that signs with one fails the handshake, as it did before.
++const FIREFOX_SIGNATURE_SCHEMES: [rustls::SignatureScheme; 11] = [
++    rustls::SignatureScheme::ECDSA_NISTP256_SHA256,
++    rustls::SignatureScheme::ECDSA_NISTP384_SHA384,
++    rustls::SignatureScheme::ECDSA_NISTP521_SHA512,
++    rustls::SignatureScheme::RSA_PSS_SHA256,
++    rustls::SignatureScheme::RSA_PSS_SHA384,
++    rustls::SignatureScheme::RSA_PSS_SHA512,
++    rustls::SignatureScheme::RSA_PKCS1_SHA256,
++    rustls::SignatureScheme::RSA_PKCS1_SHA384,
++    rustls::SignatureScheme::RSA_PKCS1_SHA512,
++    rustls::SignatureScheme::ECDSA_SHA1_Legacy,
++    rustls::SignatureScheme::RSA_PKCS1_SHA1,
++];
++
++/// (kweb) Certificate decompression (RFC 8879) with the three methods Firefox offers, in
++/// its order: zlib, brotli, zstd. The certificate must fill `output` exactly.
++fn kweb_decompress(
++    mut reader: impl std::io::Read,
++    output: &mut [u8],
++) -> Result<(), rustls::compress::DecompressionFailed> {
++    reader
++        .read_exact(output)
++        .map_err(|_| rustls::compress::DecompressionFailed)?;
++    let mut more = [0u8; 1];
++    match reader.read(&mut more) {
++        Ok(0) => Ok(()),
++        _ => Err(rustls::compress::DecompressionFailed),
++    }
++}
++
++#[derive(Debug)]
++struct KwebZlib;
++
++impl rustls::compress::CertDecompressor for KwebZlib {
++    fn decompress(
++        &self,
++        input: &[u8],
++        output: &mut [u8],
++    ) -> Result<(), rustls::compress::DecompressionFailed> {
++        kweb_decompress(flate2::read::ZlibDecoder::new(input), output)
++    }
++
++    fn algorithm(&self) -> rustls::CertificateCompressionAlgorithm {
++        rustls::CertificateCompressionAlgorithm::Zlib
++    }
++}
++
++#[derive(Debug)]
++struct KwebBrotli;
++
++impl rustls::compress::CertDecompressor for KwebBrotli {
++    fn decompress(
++        &self,
++        input: &[u8],
++        output: &mut [u8],
++    ) -> Result<(), rustls::compress::DecompressionFailed> {
++        kweb_decompress(brotli_decompressor::Decompressor::new(input, 4096), output)
++    }
++
++    fn algorithm(&self) -> rustls::CertificateCompressionAlgorithm {
++        rustls::CertificateCompressionAlgorithm::Brotli
++    }
++}
++
++#[derive(Debug)]
++struct KwebZstd;
++
++impl rustls::compress::CertDecompressor for KwebZstd {
++    fn decompress(
++        &self,
++        input: &[u8],
++        output: &mut [u8],
++    ) -> Result<(), rustls::compress::DecompressionFailed> {
++        let reader = zstd::stream::read::Decoder::new(input)
++            .map_err(|_| rustls::compress::DecompressionFailed)?;
++        kweb_decompress(reader, output)
++    }
++
++    fn algorithm(&self) -> rustls::CertificateCompressionAlgorithm {
++        rustls::CertificateCompressionAlgorithm::Zstd
++    }
+ }
+ 
+ #[derive(Clone)]
+@@ -445,6 +582,8 @@
+     main_verifier: Arc<dyn ServerCertVerifier>,
+     ignore_certificate_errors: bool,
+     override_manager: CertificateErrorOverrideManager,
++    /// (kweb) Offer Firefox's signature schemes (see `create_tls_config`).
++    firefox: bool,
+ }
+ 
+ impl CertificateVerificationOverrideVerifier {
+@@ -452,6 +591,7 @@
+         ca_certficates: CACertificates<'static>,
+         ignore_certificate_errors: bool,
+         override_manager: CertificateErrorOverrideManager,
++        firefox: bool,
+     ) -> Self {
+         // From <https://github.com/rustls/rustls-platform-verifier/blob/main/README.md>:
+         // > Some manual setup is required, outside of cargo, to use this crate on
+@@ -505,6 +645,7 @@
+             main_verifier,
+             ignore_certificate_errors,
+             override_manager,
++            firefox,
+         }
+     }
+ }
+@@ -531,6 +672,9 @@
+     }
+ 
+     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
++        if self.firefox {
++            return FIREFOX_SIGNATURE_SCHEMES.to_vec();
++        }
+         self.main_verifier.supported_verify_schemes()
+     }
+ 
+@@ -636,6 +780,20 @@
  
      fn call(&mut self, req: Destination) -> Self::Future {
          match self.matcher.intercept(&req) {
@@ -41,9 +247,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              Some(intercept) => {
                  let mut tunnel = Tunnel::new(intercept.uri().clone(), self.client.clone());
                  let final_tunnel = if let Some(auth) = intercept.basic_auth() {
-@@ -668,6 +682,10 @@
+@@ -659,6 +817,10 @@
+ pub type ServoClient = Client<InstrumentedConnector<ProxyConnector>, BoxedBody>;
  
-     Client::builder(TokioExecutor {})
+ pub fn create_http_client(tls_config: TlsConfig) -> ServoClient {
++    // (kweb) With a user agent naming Firefox, HTTP/2 is written as Firefox's too (see
++    // `create_tls_config`): its windows here, the rest in h2 (`h2::kweb_set_firefox`).
++    let firefox = net_traits::user_agents::names_firefox(&pref!(user_agent));
++    h2::kweb_set_firefox(firefox);
+     let connector = hyper_rustls::HttpsConnectorBuilder::new()
+         .with_tls_config(tls_config)
+         .https_or_http()
+@@ -666,8 +828,20 @@
+         .enable_http2()
+         .wrap_connector(ProxyConnector::new());
+ 
+-    Client::builder(TokioExecutor {})
++    let mut builder = Client::builder(TokioExecutor {});
++    // (kweb) Firefox 161's windows: 128 KiB a stream, 12 MiB for the connection (else
++    // hyper's own defaults stay)
++    if firefox {
++        builder
++            .http2_initial_stream_window_size(131072)
++            .http2_initial_connection_window_size(12582912);
++    }
++    builder
          .http1_title_case_headers(true)
 +        // The headers of one response may be this long. The default, 16 KB, is less
 +        // than sites send: YouTube's pages come with about 20 KB of them, and a response

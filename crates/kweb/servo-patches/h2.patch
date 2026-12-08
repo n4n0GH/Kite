@@ -1,7 +1,29 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/client.rs b/h2/src/client.rs
 --- a/h2/src/client.rs
 +++ b/h2/src/client.rs
-@@ -1696,6 +1696,12 @@
+@@ -1340,10 +1340,20 @@
+ {
+     async fn handshake2(
+         mut io: T,
+-        builder: Builder,
++        mut builder: Builder,
+     ) -> Result<(SendRequest<B>, Connection<T, B>), crate::Error> {
+         bind_connection(&mut io).await?;
+ 
++        // kweb: Firefox's header table and first stream (see `crate::kweb_firefox`)
++        if crate::kweb_firefox() {
++            if builder.settings.header_table_size().is_none() {
++                builder.settings.set_header_table_size(Some(65536));
++            }
++            if u32::from(builder.stream_id) == 1 {
++                builder.stream_id = 3.into();
++            }
++        }
++
+         // Create the codec
+         let mut codec = Codec::new(io);
+ 
+@@ -1696,6 +1706,16 @@
              }
          }
  
@@ -9,12 +31,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/cl
 +        // over HTTP/2 (RFC 9113 8.2.3 allows it). Sent whole, a long one (a Google login's
 +        // cookies) was more than Google's servers take in one field: they closed the
 +        // connection (GOAWAY "hpack_value_too_long") and the page's requests failed.
-+        let headers = split_cookie_crumbs(headers);
++        let mut headers = split_cookie_crumbs(headers);
++        // kweb: Firefox sends `te: trailers` with every HTTP/2 request
++        if crate::kweb_firefox() && !headers.contains_key(http::header::TE) {
++            headers.append(http::header::TE, http::HeaderValue::from_static("trailers"));
++        }
 +
          // Create the HEADERS frame
          let mut frame = Headers::new(id, pseudo, headers);
  
-@@ -1707,6 +1713,62 @@
+@@ -1707,6 +1727,62 @@
      }
  }
  
@@ -77,3 +103,96 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/cl
  impl proto::Peer for Peer {
      type Poll = Response<()>;
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/frame/headers.rs b/h2/src/frame/headers.rs
+--- a/h2/src/frame/headers.rs
++++ b/h2/src/frame/headers.rs
+@@ -275,19 +275,31 @@
+     }
+ 
+     pub fn encode(
+-        self,
++        mut self,
+         encoder: &mut hpack::Encoder,
+         dst: &mut EncodeBuf<'_>,
+     ) -> Option<Continuation> {
+         // At this point, the `is_end_headers` flag should always be set
+         debug_assert!(self.flags.is_end_headers());
+ 
++        // kweb: a request's HEADERS carry a priority, as Firefox's do: no dependency,
++        // weight 42 (see `crate::kweb_firefox`)
++        let priority = crate::kweb_firefox() && self.header_block.pseudo.method.is_some();
++        if priority {
++            self.flags.0 |= PRIORITY;
++        }
++
+         // Get the HEADERS frame head
+         let head = self.head();
+ 
+         self.header_block
+             .into_encoding(encoder)
+-            .encode(&head, dst, Some(encoder), |_| {})
++            .encode(&head, dst, Some(encoder), |dst| {
++                if priority {
++                    dst.put_u32(0);
++                    dst.put_u8(42 - 1);
++                }
++            })
+     }
+ 
+     fn head(&self) -> Head {
+@@ -721,6 +733,16 @@
+                 return Some(Method(method));
+             }
+ 
++            // kweb: Firefox's order: method, path, authority, scheme
++            if crate::kweb_firefox() {
++                if let Some(path) = pseudo.path.take() {
++                    return Some(Path(path));
++                }
++                if let Some(authority) = pseudo.authority.take() {
++                    return Some(Authority(authority));
++                }
++            }
++
+             if let Some(scheme) = pseudo.scheme.take() {
+                 return Some(Scheme(scheme));
+             }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/frame/settings.rs b/h2/src/frame/settings.rs
+--- a/h2/src/frame/settings.rs
++++ b/h2/src/frame/settings.rs
+@@ -249,7 +249,8 @@
+             f(MaxFrameSize(v));
+         }
+ 
+-        if let Some(v) = self.max_header_list_size {
++        // kweb: Firefox doesn't announce one (it is still enforced, see `crate::kweb_firefox`)
++        if let Some(v) = self.max_header_list_size.filter(|_| !crate::kweb_firefox()) {
+             f(MaxHeaderListSize(v));
+         }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/lib.rs b/h2/src/lib.rs
+--- a/h2/src/lib.rs
++++ b/h2/src/lib.rs
+@@ -136,6 +136,22 @@
+ pub mod fuzz_bridge;
+ 
+ pub use crate::error::{Error, Reason};
++
++/// kweb: whether the client writes HTTP/2 as Firefox 161 does (set by an embedder whose
++/// user agent names Firefox, so the two agree): Firefox's SETTINGS (a 64 KiB header
++/// table, no header list size, which is still enforced), its first stream 3, a priority
++/// in each request's HEADERS (weight 42), its pseudo-header order (method, path,
++/// authority, scheme) and `te: trailers`. Recorded locally from Firefox 161, 2026-12-08.
++static KWEB_FIREFOX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// kweb: see `KWEB_FIREFOX`.
++pub fn kweb_set_firefox(firefox: bool) {
++    KWEB_FIREFOX.store(firefox, std::sync::atomic::Ordering::Relaxed);
++}
++
++pub(crate) fn kweb_firefox() -> bool {
++    KWEB_FIREFOX.load(std::sync::atomic::Ordering::Relaxed)
++}
+ pub use crate::share::{FlowControl, Ping, PingPong, Pong, RecvStream, SendStream, StreamId};
+ 
+ #[cfg(feature = "unstable")]
