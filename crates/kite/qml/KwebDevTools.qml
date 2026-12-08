@@ -467,7 +467,7 @@ FocusScope {
             // that (2). Docked at the side there mostly is not: then the part that is
             // shown has its name and the others their icons alone (1), and where even
             // that does not fit, icons alone (0).
-            readonly property real taken: picker.implicitWidth + guidesButton.implicitWidth + places.implicitWidth + leftPadding + rightPadding
+            readonly property real taken: picker.implicitWidth + guidesButton.implicitWidth + deviceButton.implicitWidth + places.implicitWidth + leftPadding + rightPadding
                                           + (parts.length + 4) * Kirigami.Units.smallSpacing + Kirigami.Units.largeSpacing
             readonly property real nameOfCurrent: namedParts.count > currentIndex && namedParts.itemAt(currentIndex)
                                                   ? namedParts.itemAt(currentIndex).implicitWidth : 0
@@ -510,6 +510,17 @@ FocusScope {
                     onClicked: guidesMenu.popup(guidesButton, 0, guidesButton.height)
                     QQC2.ToolTip.text: text
                     QQC2.ToolTip.visible: hovered && !guidesMenu.visible
+                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+                QQC2.ToolButton {
+                    id: deviceButton
+                    icon.name: "smartphone"
+                    text: "Device Sizes: show the page at a phone's, a tablet's or any size"
+                    display: QQC2.AbstractButton.IconOnly
+                    down: tools.wt.deviceMode
+                    onClicked: tools.wt.deviceMode = !tools.wt.deviceMode
+                    QQC2.ToolTip.text: text
+                    QQC2.ToolTip.visible: hovered
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 }
                 Kirigami.Separator { Layout.fillHeight: true; Layout.topMargin: Kirigami.Units.smallSpacing; Layout.bottomMargin: Kirigami.Units.smallSpacing }

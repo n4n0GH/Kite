@@ -325,7 +325,28 @@ KwebView::~KwebView()
 
 bool KwebView::available() { return kweb_available() != 0; }
 
-qreal KwebView::scale() const { return window() ? window()->effectiveDevicePixelRatio() : 1.0; }
+qreal KwebView::scale() const
+{
+    // (The developer tools' device sizes give a pixel ratio of their own.)
+    if (m_pixelRatio > 0) return m_pixelRatio;
+    return window() ? window()->effectiveDevicePixelRatio() : 1.0;
+}
+
+void KwebView::setPixelRatio(qreal ratio)
+{
+    ratio = ratio > 0 ? qBound(0.5, ratio, 4.0) : 0;
+    if (qFuzzyCompare(ratio + 1, m_pixelRatio + 1)) return;
+    m_pixelRatio = ratio;
+    if (m_view) resizeView();
+    update();
+}
+
+void KwebView::setEmulatedScreen(const QSizeF &size)
+{
+    if (size == m_emulatedScreen) return;
+    m_emulatedScreen = size;
+    tellScreen();
+}
 
 void KwebView::componentComplete()
 {
@@ -513,6 +534,14 @@ void KwebView::tellScreen()
     QScreen *screen = w->screen();
     if (!screen) return;
     const qreal s = scale();
+    if (m_emulatedScreen.width() >= 1 && m_emulatedScreen.height() >= 1) {
+        // A device's screen, which the page fills.
+        const qint32 sw = qint32(m_emulatedScreen.width() * s), sh = qint32(m_emulatedScreen.height() * s);
+        const qint32 sizes[4] = {sw, sh, sw, sh};
+        const qint32 place[4] = {0, 0, sw, sh};
+        kweb_view_set_screen(m_view, sizes, place);
+        return;
+    }
     const QRect all = screen->geometry(), free = screen->availableGeometry();
     const QRect frame = w->frameGeometry();
     const qint32 sizes[4] = {qint32(all.width() * s), qint32(all.height() * s), qint32(free.width() * s), qint32(free.height() * s)};

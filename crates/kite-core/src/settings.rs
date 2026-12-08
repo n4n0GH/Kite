@@ -83,6 +83,8 @@ pub fn defaults() -> Map<String, Value> {
         "devtools.squareGrid": 0,             // pixels, 0 for none
         "devtools.baseline": 0,               // pixels, 0 for none
         "devtools.gridColor": "#ff00c8",
+        // The device size last used: width, height (the page's pixels) and pixel ratio.
+        "devtools.deviceSize": "375 667 2",
         "browsing.formFill": true,
         // Firefox: browser.tabs.min_inactive_duration_before_unload (10 min).
         "tabs.fillWidth": false,

@@ -14,6 +14,7 @@
 #include <QImage>
 #include <QJSValue>
 #include <QQuickItem>
+#include <QSizeF>
 #include <QTimer>
 #include <QUrl>
 #include <QtQml/qqmlregistration.h>
@@ -52,6 +53,12 @@ class KwebView : public QQuickItem
     // The container the view's pages belong to (a container tab's id; "" none): its own
     // cookies, storage and cache. Set before the view is made.
     Q_PROPERTY(QString container READ container WRITE setContainer)
+    // For the developer tools' device sizes (WebTab.qml): a pixel ratio other than the
+    // screen's (0: the screen's), so that the page is drawn with, and told of, that many
+    // device pixels to one of its own; and the screen pages are told of (screen.width,
+    // outerWidth, …) in place of the real one, in the page's pixels (empty: the real one).
+    Q_PROPERTY(qreal pixelRatio READ pixelRatio WRITE setPixelRatio)
+    Q_PROPERTY(QSizeF emulatedScreen READ emulatedScreen WRITE setEmulatedScreen)
 
 public:
     explicit KwebView(QQuickItem *parent = nullptr);
@@ -72,6 +79,10 @@ public:
     bool privateBrowsing() const { return m_private; }
     void setPrivateBrowsing(bool on) { m_private = on; }
     QString container() const { return m_container; }
+    qreal pixelRatio() const { return m_pixelRatio; }
+    void setPixelRatio(qreal ratio);
+    QSizeF emulatedScreen() const { return m_emulatedScreen; }
+    void setEmulatedScreen(const QSizeF &size);
     void setContainer(const QString &id) { m_container = id; }
     void setSmoothScrolling(bool smooth);
     void setDark(bool dark);
@@ -247,6 +258,8 @@ private:
     bool m_smoothScrolling = true;
     bool m_private = false;
     QString m_container;
+    qreal m_pixelRatio = 0;
+    QSizeF m_emulatedScreen;
     bool m_watchNetwork = false;
     QPointF m_wheelLeft;
     QPointF m_wheelAt;

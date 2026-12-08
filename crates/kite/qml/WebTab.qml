@@ -8,6 +8,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "extcall.js" as ExtCall
 import "plaintext.js" as PlainText
+import "devicesizes.js" as DeviceSizes
 
 // A browser wt (Falkon's WebTab + WebView + WebPage).
 Item {
@@ -737,6 +738,23 @@ Item {
         }
         devTools.item.present()
     }
+    // ---- device sizes (kweb's developer tools) ----
+    // The page shown at a device's size, for seeing how a layout answers to it: its
+    // view is given that size (so the page's width, height and media queries are the
+    // device's), that pixel ratio and that screen, and is fitted into the tab, smaller
+    // where it has to be (KwebDevDevice.qml has the bar and the handles). On from a
+    // button of the tools, while they are open and kweb shows the tab. The size last
+    // used is a setting ("devtools.deviceSize").
+    property bool deviceMode: false
+    property var deviceSize: DeviceSizes.parse(app.setting("devtools.deviceSize"))
+    readonly property bool deviceShown: deviceMode && shownByKweb
+    // (`keep`: remembered for the next time; not while an edge is being dragged.)
+    function setDeviceSize(size, keep) {
+        deviceSize = {w: DeviceSizes.clampSide(size.w), h: DeviceSizes.clampSide(size.h), dpr: DeviceSizes.clampRatio(size.dpr)}
+        if (keep) Browser.setSetting("devtools.deviceSize", JSON.stringify(DeviceSizes.format(deviceSize)))
+    }
+    onDeviceModeChanged: if (deviceMode) deviceSize = DeviceSizes.parse(app.setting("devtools.deviceSize"))
+
     function closeDevTools() {
         if (!devTools.active || devToolsClosing) return
         const focused = devToolsFocused
@@ -752,6 +770,8 @@ Item {
         if (focused) focusPage()
     }
     function devToolsGone() {
+        // (The device sizes are the tools': over with them.)
+        deviceMode = false
         devToolsSlide.stop()
         devToolsClosing = false
         devTools.active = false
@@ -918,11 +938,40 @@ Item {
                 }
             }
 
+            // What is around the page while it is shown at a device's size.
+            Rectangle {
+                anchors.fill: parent
+                visible: wt.deviceShown
+                color: Qt.darker(Kirigami.Theme.backgroundColor, Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark ? 1.6 : 1.25)
+            }
             // The page while kweb shows the tab (KwebPage.qml; showWithKweb fills it).
             // By its file's name: the type is only there in a Kite built with kweb.
+            // It fills the tab's page area, or has a device's size and is fitted into
+            // the area under the device bar (made smaller, never larger).
             Loader {
                 id: kwebLoader
+                readonly property var placed: wt.deviceShown && deviceLoader.item
+                    ? DeviceSizes.fit(wt.deviceSize, viewHolder.width, viewHolder.height - deviceLoader.item.barHeight, Kirigami.Units.gridUnit)
+                    : null
+                x: placed ? placed.x : 0
+                y: placed ? deviceLoader.item.barHeight + placed.y : 0
+                width: placed ? wt.deviceSize.w : viewHolder.width
+                height: placed ? wt.deviceSize.h : viewHolder.height
+                scale: placed ? placed.scale : 1
+                transformOrigin: Item.TopLeft
+            }
+            // (The device's pixel ratio and screen, for the page to be told of.)
+            Binding { target: kwebLoader.item; when: kwebLoader.item !== null; property: "pixelRatio"; value: kwebLoader.placed ? wt.deviceSize.dpr : 0 }
+            Binding { target: kwebLoader.item; when: kwebLoader.item !== null; property: "emulatedScreen"; value: kwebLoader.placed ? Qt.size(wt.deviceSize.w, wt.deviceSize.h) : Qt.size(0, 0) }
+            // The device bar and the handles, over the page area (by its file's name,
+            // as above).
+            Loader {
+                id: deviceLoader
                 anchors.fill: parent
+                z: 10
+                active: wt.deviceShown
+                source: active ? "KwebDevDevice.qml" : ""
+                onLoaded: { item.wt = wt; item.placed = Qt.binding(() => kwebLoader.placed) }
             }
 
             // QtWebEngine's view: made when the tab needs it (Kite's own pages, extensions'
