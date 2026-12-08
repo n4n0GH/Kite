@@ -110,6 +110,9 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   kinds of file, one or several files). A cancelled dialog leaves the input as it was.
   `savedoc/upload.py`, through a stand-in desktop portal. Colour inputs still get no
   picker.
+- A tooltip goes when the page or a box in it scrolls, or a key is pressed, as in
+  Firefox (2026-12-08: scrolled from the keyboard with the pointer still, it stayed over
+  whatever came under it). `kwebt/tipscroll.py`.
 - Copy Image (2026-12-08: it said kweb couldn't yet): Kite fetches the picture with the
   page as referrer (`Browser.copyImage`, as Save As fetches; a `data:` picture from its
   address), decodes it with kweb's own decoders (`kweb::decode_picture`: AVIF too; Qt's

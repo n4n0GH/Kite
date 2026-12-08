@@ -37,7 +37,9 @@ KwebView {
 
     // The page's tooltips (the title of what the pointer rests on, as browsers show it):
     // after a moment's rest, below the pointer where it was then, until the pointer moves
-    // to something else or leaves, or ten seconds have gone. Made only while shown.
+    // to something else or leaves, the page or a box in it scrolls, a key is pressed (as
+    // Firefox: what the tooltip told of may no longer be under the pointer), or ten
+    // seconds have gone. Made only while shown.
     property string tooltipWanted: ""
     property string tooltipShown: ""
     property point tooltipAt
@@ -47,6 +49,11 @@ KwebView {
         if (text) tooltipWait.restart(); else tooltipWait.stop()
     }
     onPointerInsideChanged: if (!pointerInside) { tooltipWait.stop(); tooltipShown = "" }
+    function hideTooltip() { tooltipWait.stop(); tooltipShown = "" }
+    onScrolledChanged: hideTooltip()
+    onBoxScrolledChanged: hideTooltip()
+    // (Seen before the engine has the key, and passed on to it.)
+    Keys.onPressed: event => { hideTooltip(); event.accepted = false }
     Timer {
         id: tooltipWait
         interval: 600
