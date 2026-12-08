@@ -1,0 +1,79 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/client.rs b/h2/src/client.rs
+--- a/h2/src/client.rs
++++ b/h2/src/client.rs
+@@ -1696,6 +1696,12 @@
+             }
+         }
+ 
++        // kweb: the Cookie header as one field per cookie, as Firefox and Chromium send it
++        // over HTTP/2 (RFC 9113 8.2.3 allows it). Sent whole, a long one (a Google login's
++        // cookies) was more than Google's servers take in one field: they closed the
++        // connection (GOAWAY "hpack_value_too_long") and the page's requests failed.
++        let headers = split_cookie_crumbs(headers);
++
+         // Create the HEADERS frame
+         let mut frame = Headers::new(id, pseudo, headers);
+ 
+@@ -1707,6 +1713,62 @@
+     }
+ }
+ 
++/// kweb: each `cookie` field split at "; " into one field per cookie, in order; see
++/// convert_send_message. Empty pieces are dropped; other fields are left alone.
++fn split_cookie_crumbs(mut headers: HeaderMap) -> HeaderMap {
++    use http::header::{HeaderValue, COOKIE};
++    if !headers
++        .get_all(COOKIE)
++        .iter()
++        .any(|v| v.as_bytes().contains(&b';'))
++    {
++        return headers;
++    }
++    let whole: Vec<HeaderValue> = headers.get_all(COOKIE).iter().cloned().collect();
++    headers.remove(COOKIE);
++    for value in whole {
++        for crumb in value.as_bytes().split(|&b| b == b';') {
++            let start = crumb.iter().position(|&b| b != b' ').unwrap_or(crumb.len());
++            let crumb = &crumb[start..];
++            if crumb.is_empty() {
++                continue;
++            }
++            // A piece of a valid header value is a valid header value.
++            if let Ok(crumb) = HeaderValue::from_bytes(crumb) {
++                headers.append(COOKIE, crumb);
++            }
++        }
++    }
++    headers
++}
++
++#[cfg(test)]
++mod cookie_crumbs {
++    use super::split_cookie_crumbs;
++    use http::header::{HeaderMap, HeaderValue, ACCEPT, COOKIE};
++
++    fn crumbs(h: &HeaderMap) -> Vec<&str> {
++        h.get_all(COOKIE).iter().map(|v| v.to_str().unwrap()).collect()
++    }
++
++    #[test]
++    fn splits_in_order() {
++        let mut h = HeaderMap::new();
++        h.insert(ACCEPT, HeaderValue::from_static("*/*"));
++        h.insert(COOKIE, HeaderValue::from_static("a=1; b=2;c=3;  ; d=x=y"));
++        let h = split_cookie_crumbs(h);
++        assert_eq!(crumbs(&h), ["a=1", "b=2", "c=3", "d=x=y"]);
++        assert_eq!(h.get(ACCEPT).unwrap(), "*/*");
++    }
++
++    #[test]
++    fn one_cookie_untouched() {
++        let mut h = HeaderMap::new();
++        h.insert(COOKIE, HeaderValue::from_static("only=1"));
++        assert_eq!(crumbs(&split_cookie_crumbs(h)), ["only=1"]);
++    }
++}
++
+ impl proto::Peer for Peer {
+     type Poll = Response<()>;
+ 

@@ -133,6 +133,12 @@
   },
   {
     "type": "file",
+    "url": "https://static.crates.io/crates/h2/h2-0.4.21.crate",
+    "sha256": "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
     "url": "https://github.com/mozilla/pdf.js/releases/download/v6.5.438/pdfjs-6.5.438-dist.zip",
     "sha256": "fcbe9ba21d9911843e3502adc178a7f549a524a4055f887bedc942e5490c6ba1",
     "dest": "kweb-sources"

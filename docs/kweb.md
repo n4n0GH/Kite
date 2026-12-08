@@ -783,7 +783,9 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   requests' headers in Firefox's order with its `Priority` and
   `Upgrade-Insecure-Requests`. kweb runs Firefox's JavaScript engine, so this is the one
   name its behaviour agrees with; Servo's own ("Servo/0.8.0 Firefox/153.0") is a browser
-  no site knows. Not alike yet: the TLS handshake (rustls, JA4 `t13d1011h2_…`), the HTTP/2
+  no site knows. Over HTTP/2 the `Cookie` header goes as one field per cookie, as
+  Firefox's does (2026-12-08: sent whole, a Google login's cookies were more than
+  Google's servers take in one field, and they closed the connection). Not alike yet: the TLS handshake (rustls, JA4 `t13d1011h2_…`), the HTTP/2
   settings, and on HTTP/1.1 `Host` comes last (hyper adds it). Also from this work:
   `measureText` gives the font's box in whole pixels, client rectangles come in single
   precision as Firefox's do (`right - left` is `width` to the bit), and an element with a
