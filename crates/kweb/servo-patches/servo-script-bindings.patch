@@ -2854,6 +2854,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  // https://html.spec.whatwg.org/multipage/#navigatorid
  [Exposed=(Window,Worker)]
+@@ -72,6 +93,11 @@
+   readonly attribute unsigned long long hardwareConcurrency;
+ };
+ 
++// https://w3c.github.io/pointerevents/#extensions-to-the-navigator-interface
++partial interface Navigator {
++  readonly attribute long maxTouchPoints;
++};
++
+ // https://w3c.github.io/clipboard-apis/#navigator-interface
+ partial interface Navigator {
+   [SecureContext, SameObject, Pref="dom_async_clipboard_enabled"] readonly attribute Clipboard clipboard;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OESDrawBuffersIndexed.webidl b/servo-script-bindings/webidls/OESDrawBuffersIndexed.webidl
 --- a/servo-script-bindings/webidls/OESDrawBuffersIndexed.webidl
 +++ b/servo-script-bindings/webidls/OESDrawBuffersIndexed.webidl

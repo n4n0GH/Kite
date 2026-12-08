@@ -780,6 +780,15 @@ pub unsafe extern "C" fn kweb_view_zoom(h: *mut KwebHandle, zoom: f32) {
     (*h).view.set_zoom(zoom)
 }
 
+/// A device for the view to stand in for (the developer tools' device sizes): its user
+/// agent ("" or null: the view's own) and whether it has a touch screen. Taken up by
+/// the next page the view loads.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_set_device(h: *mut KwebHandle, user_agent: *const c_char, touch: c_int) {
+    let user_agent = (!user_agent.is_null()).then(|| CStr::from_ptr(user_agent).to_string_lossy().into_owned()).filter(|ua| !ua.trim().is_empty());
+    (*h).view.set_device(user_agent, touch != 0)
+}
+
 /// Whether the network's doings for the view are told (events of kind "net"): for the
 /// developer tools, while they are open. Off: what was kept of answers is let go.
 #[no_mangle]

@@ -750,10 +750,29 @@ Item {
     readonly property bool deviceShown: deviceMode && shownByKweb
     // (`keep`: remembered for the next time; not while an edge is being dragged.)
     function setDeviceSize(size, keep) {
-        deviceSize = {w: DeviceSizes.clampSide(size.w), h: DeviceSizes.clampSide(size.h), dpr: DeviceSizes.clampRatio(size.dpr)}
+        deviceSize = {w: DeviceSizes.clampSide(size.w), h: DeviceSizes.clampSide(size.h), dpr: DeviceSizes.clampRatio(size.dpr),
+                      ua: DeviceSizes.agentOf(size.ua), touch: !!size.touch}
         if (keep) Browser.setSetting("devtools.deviceSize", JSON.stringify(DeviceSizes.format(deviceSize)))
     }
     onDeviceModeChanged: if (deviceMode) deviceSize = DeviceSizes.parse(app.setting("devtools.deviceSize"))
+    // The device's user agent (its own browser's; "": Kite's) and whether it has a touch
+    // screen, which the page's view takes up with the next page it loads: so the page
+    // is loaded again when either changes (entering and leaving the device sizes too).
+    readonly property string deviceUserAgent: deviceShown ? DeviceSizes.userAgent(deviceSize.ua, Date.now()) : ""
+    readonly property bool deviceTouch: deviceShown && !!deviceSize.touch
+    property string deviceTold: "|false"
+    function tellDevice() {
+        const v = view
+        if (!shownByKweb || !v) return
+        const now = deviceUserAgent + "|" + deviceTouch
+        if (now === deviceTold) return
+        deviceTold = now
+        v.deviceUserAgent = deviceUserAgent
+        v.touchScreen = deviceTouch
+        v.reload()
+    }
+    onDeviceUserAgentChanged: Qt.callLater(tellDevice)
+    onDeviceTouchChanged: Qt.callLater(tellDevice)
 
     function closeDevTools() {
         if (!devTools.active || devToolsClosing) return

@@ -52,6 +52,7 @@ void kweb_view_load(KwebHandle *view, const char *url);
 void kweb_view_do(KwebHandle *view, int what);
 void kweb_view_resize(KwebHandle *view, quint32 width, quint32 height, float scale);
 void kweb_view_set_screen(KwebHandle *view, const qint32 *screen, const qint32 *window);
+void kweb_view_set_device(KwebHandle *view, const char *userAgent, int touch);
 int kweb_download_accept(quint64 id, const char *path);
 void kweb_download_cancel(quint64 id);
 int kweb_download_state(quint64 id, qint64 *received, qint64 *total);
@@ -341,6 +342,29 @@ void KwebView::setPixelRatio(qreal ratio)
     update();
 }
 
+void KwebView::tellDevice()
+{
+    if (m_view) kweb_view_set_device(m_view, m_deviceUserAgent.toUtf8().constData(), m_touchScreen);
+}
+
+void KwebView::setDeviceUserAgent(const QString &userAgent)
+{
+    if (userAgent == m_deviceUserAgent) return;
+    m_deviceUserAgent = userAgent;
+    tellDevice();
+}
+
+void KwebView::setTouchScreen(bool touch)
+{
+    if (touch == m_touchScreen) return;
+    // (A finger that was down is lifted.)
+    if (m_finger && m_view) kweb_view_touch(m_view, 0, 3, 0, 0);
+    m_finger = false;
+    m_touchScreen = touch;
+    tellDevice();
+    if (touch && m_view) kweb_view_mouse_left(m_view);
+}
+
 void KwebView::setEmulatedScreen(const QSizeF &size)
 {
     if (size == m_emulatedScreen) return;
@@ -386,6 +410,7 @@ void KwebView::start()
     }
     if (!m_view) return;
     tellScreen();
+    if (!m_deviceUserAgent.isEmpty() || m_touchScreen) tellDevice();
     if (!qFuzzyCompare(m_zoom, 1.0)) kweb_view_zoom(m_view, float(m_zoom));
     kweb_view_set(m_view, 1, isVisible());
     kweb_view_set(m_view, 0, hasActiveFocus());
@@ -797,21 +822,47 @@ void KwebView::button(QMouseEvent *event, bool down)
     event->accept();
 }
 
+// The left button as a finger, where the view stands in for a device with a touch
+// screen (phase: 0 down, 1 moved, 2 up): true when the event was taken as that. The
+// other buttons stay the mouse's (the context menu).
+bool KwebView::finger(QMouseEvent *event, int phase)
+{
+    if (!m_touchScreen || !m_view) return false;
+    if (phase == 0 && event->button() != Qt::LeftButton) return false;
+    if (phase != 0 && !m_finger) return phase == 1;   // (the pointer without a finger down: nothing)
+    if (phase == 2 && event->button() != Qt::LeftButton) return false;
+    const QPointF p = event->position() * scale();
+    m_finger = phase != 2;
+    kweb_view_touch(m_view, 0, phase, float(p.x()), float(p.y()));
+    event->accept();
+    return true;
+}
+
 void KwebView::mousePressEvent(QMouseEvent *event)
 {
     forceActiveFocus(Qt::MouseFocusReason);
+    if (finger(event, 0)) return;
     button(event, true);
 }
 
-void KwebView::mouseReleaseEvent(QMouseEvent *event) { button(event, false); }
+void KwebView::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (finger(event, 2)) return;
+    button(event, false);
+}
 
 // (Qt sends the second press of a double click as this instead of a press. The page
 // counts clicks itself.)
-void KwebView::mouseDoubleClickEvent(QMouseEvent *event) { button(event, true); }
+void KwebView::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    if (finger(event, 0)) return;
+    button(event, true);
+}
 
 void KwebView::mouseMoveEvent(QMouseEvent *event)
 {
     if (!m_view) return;
+    if (finger(event, 1)) return;
     const QPointF p = event->position() * scale();
     kweb_view_mouse_move(m_view, float(p.x()), float(p.y()));
 }
@@ -819,6 +870,8 @@ void KwebView::mouseMoveEvent(QMouseEvent *event)
 void KwebView::hoverMoveEvent(QHoverEvent *event)
 {
     if (!m_view) return;
+    // (A touch screen knows of no pointer that is only over it.)
+    if (m_touchScreen) return;
     const QPointF p = event->position() * scale();
     kweb_view_mouse_move(m_view, float(p.x()), float(p.y()));
 }

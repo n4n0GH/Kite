@@ -21564,10 +21564,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://w3c.github.io/ServiceWorker/#navigator-service-worker-attribute>
-@@ -520,6 +560,32 @@
+@@ -520,6 +560,39 @@
          hardware_concurrency()
      }
  
++    /// (kweb) <https://w3c.github.io/pointerevents/#dom-navigator-maxtouchpoints>:
++    /// none without a touch screen; five where the webview stands in for a device
++    /// that has one (developer tools' device sizes).
++    fn MaxTouchPoints(&self) -> i32 {
++        if net_traits::user_agents::device_has_touch(self.global().webview_id()) { 5 } else { 0 }
++    }
++
 +    /// (kweb) Firefox's `navigator.oscpu`.
 +    fn Oscpu(&self) -> DOMString {
 +        navigatorinfo::Oscpu()

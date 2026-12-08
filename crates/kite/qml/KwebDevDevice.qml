@@ -17,8 +17,10 @@ Item {
     property var wt: null
     property var placed: null
     readonly property real barHeight: bar.height
-    readonly property var size: wt ? wt.deviceSize : ({w: 375, h: 667, dpr: 2})
+    readonly property var size: wt ? wt.deviceSize : ({w: 375, h: 667, dpr: 2, ua: "", touch: false})
     function set(size, keep) { if (wt) wt.setDeviceSize(size, keep) }
+    // The size with some of it changed.
+    function change(part, keep) { set(Object.assign({}, size, part), keep) }
 
     anchors.fill: parent
 
@@ -30,11 +32,11 @@ Item {
             spacing: Kirigami.Units.smallSpacing
             QQC2.ComboBox {
                 id: which
-                Layout.preferredWidth: Math.min(Kirigami.Units.gridUnit * 11, device.width * 0.3)
+                Layout.preferredWidth: Math.min(Kirigami.Units.gridUnit * 10, device.width * 0.24)
                 model: ["Responsive"].concat(Sizes.DEVICES.map(d => d.name))
                 currentIndex: Sizes.deviceOf(device.size) + 1
                 onActivated: index => {
-                    if (index > 0) { const d = Sizes.DEVICES[index - 1]; device.set({w: d.w, h: d.h, dpr: d.dpr}, true) }
+                    if (index > 0) { const d = Sizes.DEVICES[index - 1]; device.set({w: d.w, h: d.h, dpr: d.dpr, ua: d.ua, touch: d.touch}, true) }
                     currentIndex = Qt.binding(() => Sizes.deviceOf(device.size) + 1)
                 }
                 Accessible.name: "Device"
@@ -44,7 +46,7 @@ Item {
                 from: Sizes.LEAST; to: Sizes.MOST
                 editable: true
                 value: device.size.w
-                onValueModified: device.set({w: value, h: device.size.h, dpr: device.size.dpr}, true)
+                onValueModified: device.change({w: value}, true)
                 onActiveFocusChanged: if (activeFocus) contentItem.selectAll()
                 Accessible.name: "Width"
                 QQC2.ToolTip.text: "Width, in the page's pixels"
@@ -57,7 +59,7 @@ Item {
                 from: Sizes.LEAST; to: Sizes.MOST
                 editable: true
                 value: device.size.h
-                onValueModified: device.set({w: device.size.w, h: value, dpr: device.size.dpr}, true)
+                onValueModified: device.change({h: value}, true)
                 onActiveFocusChanged: if (activeFocus) contentItem.selectAll()
                 Accessible.name: "Height"
                 QQC2.ToolTip.text: "Height, in the page's pixels"
@@ -77,15 +79,40 @@ Item {
                 id: ratio
                 // (The device's own where it isn't one of the list.)
                 readonly property var ratios: Sizes.RATIOS.indexOf(device.size.dpr) >= 0 ? Sizes.RATIOS : Sizes.RATIOS.concat([device.size.dpr]).sort((a, b) => a - b)
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 6
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 5.5
                 model: ratios.map(r => "DPR " + r)
                 currentIndex: ratios.indexOf(device.size.dpr)
                 onActivated: index => {
-                    device.set({w: device.size.w, h: device.size.h, dpr: ratios[index]}, true)
+                    device.change({dpr: ratios[index]}, true)
                     currentIndex = Qt.binding(() => ratios.indexOf(device.size.dpr))
                 }
                 Accessible.name: "Device pixel ratio"
                 QQC2.ToolTip.text: "Device pixels to one of the page's (devicePixelRatio)"
+                QQC2.ToolTip.visible: hovered
+                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            QQC2.ComboBox {
+                id: agent
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 6.5
+                model: Sizes.AGENTS.map(a => "UA: " + a.title)
+                currentIndex: Math.max(0, Sizes.AGENTS.findIndex(a => a.id === device.size.ua))
+                onActivated: index => {
+                    device.change({ua: Sizes.AGENTS[index].id}, true)
+                    currentIndex = Qt.binding(() => Math.max(0, Sizes.AGENTS.findIndex(a => a.id === device.size.ua)))
+                }
+                Accessible.name: "User agent"
+                QQC2.ToolTip.text: "The user agent sites are sent: Kite's own, or a device's browser's (Safari on an iPhone or iPad, Chrome on Android). The page is loaded again when it changes."
+                QQC2.ToolTip.visible: hovered
+                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+            }
+            QQC2.ToolButton {
+                icon.name: "input-touchpad"
+                text: "Touch screen: the left mouse button is a finger (the page is loaded again)"
+                display: QQC2.AbstractButton.IconOnly
+                checkable: true
+                checked: device.size.touch
+                onClicked: { device.change({touch: !device.size.touch}, true); checked = Qt.binding(() => device.size.touch) }
+                QQC2.ToolTip.text: text
                 QQC2.ToolTip.visible: hovered
                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
             }

@@ -434,6 +434,7 @@ pub(crate) enum ViewCmd {
     Focus(bool),
     Visible(bool),
     Zoom(f32),
+    Device { user_agent: Option<String>, touch: bool },
     Dark(bool),
     Evaluate(u64, String),
     ExitFullScreen,
@@ -811,6 +812,13 @@ impl View {
     /// 1.0 is the page's own size.
     pub fn set_zoom(&self, zoom: f32) {
         self.send(ViewCmd::Zoom(zoom))
+    }
+    /// A device for the view to stand in for (developer tools' device sizes): its user
+    /// agent in place of any other (None: the view's own), and a touch screen in place
+    /// of a mouse (`navigator.maxTouchPoints`, the `pointer` and `hover` media
+    /// features). The next page the view loads takes it up: reload for the one shown.
+    pub fn set_device(&self, user_agent: Option<String>, touch: bool) {
+        self.send(ViewCmd::Device { user_agent, touch })
     }
     /// What the page is told the user prefers: a dark or a light look.
     pub fn set_dark(&self, dark: bool) {

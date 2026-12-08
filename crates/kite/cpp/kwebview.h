@@ -59,6 +59,13 @@ class KwebView : public QQuickItem
     // outerWidth, …) in place of the real one, in the page's pixels (empty: the real one).
     Q_PROPERTY(qreal pixelRatio READ pixelRatio WRITE setPixelRatio)
     Q_PROPERTY(QSizeF emulatedScreen READ emulatedScreen WRITE setEmulatedScreen)
+    // And the device's user agent ("": the view's own) and whether it has a touch
+    // screen: the left mouse button is then a finger (touch events, panning as a finger
+    // does, a tap for a click), the pointer without it nothing, and pages are told of a
+    // touch screen (navigator.maxTouchPoints, the pointer and hover media features).
+    // Both are taken up by the next page the view loads: reload for the one shown.
+    Q_PROPERTY(QString deviceUserAgent READ deviceUserAgent WRITE setDeviceUserAgent)
+    Q_PROPERTY(bool touchScreen READ touchScreen WRITE setTouchScreen)
 
 public:
     explicit KwebView(QQuickItem *parent = nullptr);
@@ -83,6 +90,10 @@ public:
     void setPixelRatio(qreal ratio);
     QSizeF emulatedScreen() const { return m_emulatedScreen; }
     void setEmulatedScreen(const QSizeF &size);
+    QString deviceUserAgent() const { return m_deviceUserAgent; }
+    void setDeviceUserAgent(const QString &userAgent);
+    bool touchScreen() const { return m_touchScreen; }
+    void setTouchScreen(bool touch);
     void setContainer(const QString &id) { m_container = id; }
     void setSmoothScrolling(bool smooth);
     void setDark(bool dark);
@@ -260,6 +271,12 @@ private:
     QString m_container;
     qreal m_pixelRatio = 0;
     QSizeF m_emulatedScreen;
+    QString m_deviceUserAgent;
+    bool m_touchScreen = false;
+    // (The mouse's left button held as a finger.)
+    bool m_finger = false;
+    void tellDevice();
+    bool finger(QMouseEvent *event, int phase);
     bool m_watchNetwork = false;
     QPointF m_wheelLeft;
     QPointF m_wheelAt;

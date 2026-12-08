@@ -155,7 +155,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/user_agents.rs b/servo-net-traits/user_agents.rs
 --- a/servo-net-traits/user_agents.rs
 +++ b/servo-net-traits/user_agents.rs
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,102 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -217,6 +217,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +/// A webview is gone.
 +pub fn forget_webview(webview: WebViewId) {
 +    WEBVIEWS.write().unwrap().remove(&webview);
++    DEVICES.write().unwrap().remove(&webview);
++}
++
++/// (kweb) A device the embedder has a webview stand in for (developer tools' device
++/// sizes): its user agent, in place of the site's or the preference, and whether it
++/// has a touch screen in place of a mouse (`navigator.maxTouchPoints`, the `pointer`
++/// and `hover` media features). Taken up by the next page the webview loads.
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct Device {
++    pub user_agent: Option<String>,
++    pub touch: bool,
++}
++
++static DEVICES: LazyLock<RwLock<HashMap<WebViewId, Device>>> = LazyLock::new(Default::default);
++
++/// The device a webview stands in for; None: none, it is what it is.
++pub fn set_device(webview: WebViewId, device: Option<Device>) {
++    let mut devices = DEVICES.write().unwrap();
++    match device.filter(|device| *device != Device::default()) {
++        Some(device) => devices.insert(webview, device),
++        None => devices.remove(&webview),
++    };
++}
++
++/// The user agent of the device a webview stands in for, where it has one of its own.
++pub fn device_user_agent(webview: WebViewId) -> Option<String> {
++    let devices = DEVICES.read().unwrap();
++    let user_agent = devices.get(&webview)?.user_agent.as_ref()?;
++    (!user_agent.trim().is_empty() && user_agent.parse::<http::HeaderValue>().is_ok()).then(|| user_agent.clone())
++}
++
++/// Whether a webview stands in for a device with a touch screen.
++pub fn device_has_touch(webview: Option<WebViewId>) -> bool {
++    webview.is_some_and(|webview| DEVICES.read().unwrap().get(&webview).is_some_and(|device| device.touch))
 +}
 +
 +/// Which browser a user agent names, for the values that follow it (`navigator`'s, and
