@@ -35,6 +35,13 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.3" date="2026-12-09">
+      <description>
+        <p>Fixes a crash when Kite is closed after a kweb tab has shown a page with a shared worker, such as GitHub.</p>
+        <p>kweb uses much less memory for videos: a video takes a third less while it plays, a video that is paused, has ended or was never played lets go of its player after 15 seconds and keeps its picture (a setting under Tabs, Unloading), and the players of closed tabs are freed. Memory that was freed goes back to the system.</p>
+        <p>Long pages in kweb stay fast: a video page with all of its comments loaded no longer slows down with every screen of them.</p>
+      </description>
+    </release>
     <release version="1.0.2" date="2026-12-08">
       <description>
         <p>kweb's developer tools, for web design: rulers, layout grids (Bootstrap, Material Design, the 960 Grid or your own), guides dragged out of the rulers, and device sizes that show a page as a phone or tablet would, with its user agent and touch. Elements has its styles, box and computed values in one editable pane; Storage and Sources have sidebars; the network's previews and responses are formatted, JSON as a tree; the console completes what you type.</p>
