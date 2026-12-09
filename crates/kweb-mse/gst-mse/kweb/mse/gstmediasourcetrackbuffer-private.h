@@ -82,6 +82,13 @@ void kweb_media_source_track_buffer_await_new_data_until (
     KwebMediaSourceTrackBuffer * self, gint64 deadline);
 
 KWEB_MSE_PRIVATE
+void kweb_media_source_track_buffer_await_new_data_or_cancel (
+    KwebMediaSourceTrackBuffer * self, gint64 deadline, const gint * cancelled);
+
+KWEB_MSE_PRIVATE
+void kweb_media_source_track_buffer_wake (KwebMediaSourceTrackBuffer * self);
+
+KWEB_MSE_PRIVATE
 gsize kweb_media_source_track_buffer_get_storage_size (
     KwebMediaSourceTrackBuffer * self);
 

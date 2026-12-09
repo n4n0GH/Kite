@@ -799,6 +799,8 @@ stop_track_feed (TrackFeedTask * feed)
   g_return_if_fail (feed != NULL);
   kweb_media_source_track_flush (feed->track);
   g_atomic_int_set (&feed->cancelled, TRUE);
+  /* kweb: the task may be waiting for new data: it is woken (see there). */
+  kweb_media_source_track_buffer_wake (feed->buffer);
   gst_task_join (feed->task);
 }
 
@@ -1982,9 +1984,15 @@ track_feed_task (TrackFeedTask * feed)
         track_id, g_hash_table_size (acc.processed_samples));
     /* kweb: this waited a second, and a seek waits for this task to see that it is
      * cancelled: a seek took a second for every track that had been fed all there
-     * was, before it began. */
-    gint64 deadline = g_get_monotonic_time () + G_TIME_SPAN_SECOND / 50;
-    kweb_media_source_track_buffer_await_new_data_until (buffer, deadline);
+     * was, before it began. So the wait ends when the task is cancelled. It was
+     * first made short instead, a fiftieth of a second: a track that had been fed
+     * all there was then went through all its frames fifty times a second, half a
+     * percent of a processor for each such track. A quarter of a second now, which
+     * is how late new data is fed at worst when its signal came between this task's
+     * look and its wait. */
+    gint64 deadline = g_get_monotonic_time () + G_TIME_SPAN_SECOND / 4;
+    kweb_media_source_track_buffer_await_new_data_or_cancel (buffer, deadline,
+        &feed->cancelled);
   }
   g_clear_pointer (&acc.processed_samples, g_hash_table_unref);
   g_value_unset (&start_dts_value);

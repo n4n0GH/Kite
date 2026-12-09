@@ -331,6 +331,57 @@ diff -ruN gst-mse/kweb/mse/gstmediasource-private.h changed/kweb/mse/gstmediasou
  };
  
  G_END_DECLS
+diff -ruN gst-mse/kweb/mse/gstmediasourcetrackbuffer.c changed/kweb/mse/gstmediasourcetrackbuffer.c
+--- gst-mse/kweb/mse/gstmediasourcetrackbuffer.c
++++ changed/kweb/mse/gstmediasourcetrackbuffer.c
+@@ -197,6 +197,30 @@
+   NEW_DATA_UNLOCK (self);
+ }
+ 
++/* kweb: the same, but not at all once *cancelled is set, and
++ * kweb_media_source_track_buffer_wake() ends it: so that whoever waits can wait
++ * long and still be stopped at once. (The flag is looked at with the lock held that
++ * the waker takes: set before, it is seen; set after, the waker's signal comes
++ * while this waits.) */
++void
++kweb_media_source_track_buffer_await_new_data_or_cancel (KwebMediaSourceTrackBuffer
++    * self, gint64 deadline, const gint * cancelled)
++{
++  NEW_DATA_LOCK (self);
++  if (!g_atomic_int_get (cancelled)) {
++    NEW_DATA_WAIT_UNTIL (self, deadline);
++  }
++  NEW_DATA_UNLOCK (self);
++}
++
++void
++kweb_media_source_track_buffer_wake (KwebMediaSourceTrackBuffer * self)
++{
++  NEW_DATA_LOCK (self);
++  NEW_DATA_SIGNAL (self);
++  NEW_DATA_UNLOCK (self);
++}
++
+ gint
+ kweb_media_source_track_buffer_get_size (KwebMediaSourceTrackBuffer * self)
+ {
+diff -ruN gst-mse/kweb/mse/gstmediasourcetrackbuffer-private.h changed/kweb/mse/gstmediasourcetrackbuffer-private.h
+--- gst-mse/kweb/mse/gstmediasourcetrackbuffer-private.h
++++ changed/kweb/mse/gstmediasourcetrackbuffer-private.h
+@@ -82,6 +82,13 @@
+     KwebMediaSourceTrackBuffer * self, gint64 deadline);
+ 
+ KWEB_MSE_PRIVATE
++void kweb_media_source_track_buffer_await_new_data_or_cancel (
++    KwebMediaSourceTrackBuffer * self, gint64 deadline, const gint * cancelled);
++
++KWEB_MSE_PRIVATE
++void kweb_media_source_track_buffer_wake (KwebMediaSourceTrackBuffer * self);
++
++KWEB_MSE_PRIVATE
+ gsize kweb_media_source_track_buffer_get_storage_size (
+     KwebMediaSourceTrackBuffer * self);
+ 
 diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
 --- gst-mse/kweb/mse/gstmsesrc.c
 +++ changed/kweb/mse/gstmsesrc.c
@@ -941,7 +992,16 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  }
  
  static KwebMediaSourceTrackBuffer *
-@@ -938,6 +965,9 @@
+@@ -772,6 +799,8 @@
+   g_return_if_fail (feed != NULL);
+   kweb_media_source_track_flush (feed->track);
+   g_atomic_int_set (&feed->cancelled, TRUE);
++  /* kweb: the task may be waiting for new data: it is woken (see there). */
++  kweb_media_source_track_buffer_wake (feed->buffer);
+   gst_task_join (feed->task);
+ }
+ 
+@@ -938,6 +967,9 @@
    self->size = 0;
    self->pending_data = NULL;
    g_cond_init (&self->pending_data_cond);
@@ -951,7 +1011,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    self->processed_init_segment = FALSE;
    self->event_queue =
        kweb_mse_event_queue_new ((KwebMseEventQueueCallback) dispatch_event, self);
-@@ -1486,6 +1516,45 @@
+@@ -1486,6 +1518,45 @@
      GstClockTime end, GError ** error)
  {
    g_return_val_if_fail (KWEB_IS_SOURCE_BUFFER (self), FALSE);
@@ -997,7 +1057,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    return TRUE;
  }
  
-@@ -1734,6 +1803,10 @@
+@@ -1734,6 +1805,10 @@
    gst_task_stop (task->task);
    g_atomic_int_set (&task->cancelled, TRUE);
    g_cond_signal (&task->parent->pending_data_cond);
@@ -1008,7 +1068,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  }
  
  static void
-@@ -1761,11 +1834,16 @@
+@@ -1761,11 +1836,16 @@
    }
  
    if (!GST_IS_BUFFER (pending_data)) {
@@ -1026,7 +1086,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    GstFlowReturn result = kweb_append_pipeline_append (self->append_pipeline,
        pending_data);
  
-@@ -1775,6 +1853,30 @@
+@@ -1775,6 +1855,30 @@
      goto done;
    }
  
@@ -1057,19 +1117,27 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    append_successful_unlocked (self, is_ended_unlocked (self));
  
  done:
-@@ -1878,7 +1980,10 @@
+@@ -1878,8 +1982,17 @@
  
      GST_TRACE_OBJECT (self, "%s: resume after %u samples",
          track_id, g_hash_table_size (acc.processed_samples));
 -    gint64 deadline = g_get_monotonic_time () + G_TIME_SPAN_SECOND;
+-    kweb_media_source_track_buffer_await_new_data_until (buffer, deadline);
 +    /* kweb: this waited a second, and a seek waits for this task to see that it is
 +     * cancelled: a seek took a second for every track that had been fed all there
-+     * was, before it began. */
-+    gint64 deadline = g_get_monotonic_time () + G_TIME_SPAN_SECOND / 50;
-     kweb_media_source_track_buffer_await_new_data_until (buffer, deadline);
++     * was, before it began. So the wait ends when the task is cancelled. It was
++     * first made short instead, a fiftieth of a second: a track that had been fed
++     * all there was then went through all its frames fifty times a second, half a
++     * percent of a processor for each such track. A quarter of a second now, which
++     * is how late new data is fed at worst when its signal came between this task's
++     * look and its wait. */
++    gint64 deadline = g_get_monotonic_time () + G_TIME_SPAN_SECOND / 4;
++    kweb_media_source_track_buffer_await_new_data_or_cancel (buffer, deadline,
++        &feed->cancelled);
    }
    g_clear_pointer (&acc.processed_samples, g_hash_table_unref);
-@@ -1935,6 +2040,19 @@
+   g_value_unset (&start_dts_value);
+@@ -1935,6 +2048,19 @@
    g_return_val_if_fail (KWEB_IS_SOURCE_BUFFER (self), FALSE);
    g_return_val_if_fail (GST_IS_BUFFER (buf), FALSE);
  
@@ -1089,7 +1157,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    GST_OBJECT_LOCK (self);
    TRACKS_LOCK (self);
  
-@@ -1956,12 +2074,7 @@
+@@ -1956,12 +2082,7 @@
      open_parent_unlocked (self);
    }
  
@@ -1102,7 +1170,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  
    evict_coded_frames_unlocked (self, buffer_size, self->size_limit, position,
        duration);
-@@ -2077,11 +2190,32 @@
+@@ -2077,11 +2198,32 @@
    return buffered;
  }
  
@@ -1136,7 +1204,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    TRACKS_UNLOCK (self);
    return buffered;
  }
-@@ -2130,6 +2264,14 @@
+@@ -2130,6 +2272,14 @@
  kweb_source_buffer_is_range_buffered (KwebSourceBuffer * self, GstClockTime start,
      GstClockTime end)
  {

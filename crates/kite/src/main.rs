@@ -199,6 +199,34 @@ fn tune_allocator() {
     }
 }
 
+/// No transparent huge pages for Kite, but where a library asks for them itself. On a
+/// system that gives them to everything ("always", as openSUSE and others have it) the
+/// kernel goes through a process's memory in the background and makes one 2 MiB page
+/// of every stretch that has a single 4 KiB page in use: whatever the allocator had
+/// handed back comes back as zeroes, and a large block of which little was touched
+/// becomes all there. 2026-12-09, Kite idle on one search page for a quarter of an
+/// hour: the threads' heaps went from 716 to 1,046 MB, of which 1,034 MB huge pages,
+/// and two blocks of 359 and 228 MiB were there in full. What this costs is some
+/// speed where memory is walked widely; the JavaScript engine's heap had almost none
+/// of them anyway. Processes Kite starts have the same. KITE_HUGE_PAGES=1 leaves the
+/// system's setting.
+fn no_huge_pages() {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("KITE_HUGE_PAGES").is_some_and(|v| v == "1") {
+            return;
+        }
+        // (Since Linux 6.18: off except where asked for with madvise. Before that the
+        // flag is refused, and they are off altogether.)
+        const PR_THP_DISABLE_EXCEPT_ADVISED: libc::c_ulong = 1 << 1;
+        unsafe {
+            if libc::prctl(libc::PR_SET_THP_DISABLE, 1 as libc::c_ulong, PR_THP_DISABLE_EXCEPT_ADVISED, 0 as libc::c_ulong, 0 as libc::c_ulong) != 0 {
+                libc::prctl(libc::PR_SET_THP_DISABLE, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong);
+            }
+        }
+    }
+}
+
 /// Start in the home folder, wherever Kite was started from: file dialogs that aren't
 /// told where to open do so in the working directory, and an AppImage keeps the
 /// one it was launched in.
@@ -233,6 +261,7 @@ fn plasma_defaults_in_flatpak() {
 
 fn main() {
     tune_allocator();
+    no_huge_pages();
     crash::init_logging();
     work_in_home();
     let mut profile = kite_core::profiles::DEFAULT.to_owned();

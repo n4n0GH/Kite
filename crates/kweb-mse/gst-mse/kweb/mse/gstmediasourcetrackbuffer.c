@@ -197,6 +197,30 @@ kweb_media_source_track_buffer_await_new_data_until (KwebMediaSourceTrackBuffer 
   NEW_DATA_UNLOCK (self);
 }
 
+/* kweb: the same, but not at all once *cancelled is set, and
+ * kweb_media_source_track_buffer_wake() ends it: so that whoever waits can wait
+ * long and still be stopped at once. (The flag is looked at with the lock held that
+ * the waker takes: set before, it is seen; set after, the waker's signal comes
+ * while this waits.) */
+void
+kweb_media_source_track_buffer_await_new_data_or_cancel (KwebMediaSourceTrackBuffer
+    * self, gint64 deadline, const gint * cancelled)
+{
+  NEW_DATA_LOCK (self);
+  if (!g_atomic_int_get (cancelled)) {
+    NEW_DATA_WAIT_UNTIL (self, deadline);
+  }
+  NEW_DATA_UNLOCK (self);
+}
+
+void
+kweb_media_source_track_buffer_wake (KwebMediaSourceTrackBuffer * self)
+{
+  NEW_DATA_LOCK (self);
+  NEW_DATA_SIGNAL (self);
+  NEW_DATA_UNLOCK (self);
+}
+
 gint
 kweb_media_source_track_buffer_get_size (KwebMediaSourceTrackBuffer * self)
 {
