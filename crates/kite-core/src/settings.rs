@@ -114,6 +114,7 @@ pub fn defaults() -> Map<String, Value> {
         "shortcuts": {},
         "tabs.unloadInactive": true,
         "tabs.unloadAfterMinutes": 10,
+        "tabs.releaseIdleVideos": true,
         "tabs.unloadKeepPinned": true,
         "browsing.formFillSave": true,
         "browsing.fileFolder": "last",         // where a page's file picker opens: "home" | "last" | "custom"

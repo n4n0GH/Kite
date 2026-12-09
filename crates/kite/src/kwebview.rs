@@ -304,6 +304,7 @@ fn engine() -> &'static kweb::Engine {
         kweb::set_send_referer(a.send_referer.load(std::sync::atomic::Ordering::Relaxed));
         languages_changed();
         kweb::set_scripts_enabled(a.shared.settings().get_bool("web.javascript"));
+        kweb::set_idle_video_release(a.shared.settings().get_bool("tabs.releaseIdleVideos").then_some(15));
         // Sites whose cookies were deleted before it ran, and those kept "until Kite
         // closes" (left over from a session that didn't end normally, as for QtWebEngine).
         let mut sites = std::mem::take(&mut *PENDING_SITES.lock().unwrap());

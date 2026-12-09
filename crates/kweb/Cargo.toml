@@ -10,7 +10,7 @@ description = "kweb — Kite's web engine, built on Servo"
 # development files to build (gstreamer, plugins-base and plugins-bad) and its plugins
 # to play anything. Without this feature a page's <audio> and <video> stay silent.
 default = ["media"]
-media = ["servo/media-gstreamer"]
+media = ["servo/media-gstreamer", "dep:servo-media-gstreamer"]
 
 [dependencies]
 # Without default features: no multiprocess, developer tools server or clipboard yet.
@@ -35,6 +35,8 @@ log = "0.4"
 serde_json = "1"
 # (For addresses of the browser's own: what asks for one, and the answer's headers.)
 servo-net-traits = "0.8.0"
+# (For when a video that stands still lets its player go: set_idle_video_release.)
+servo-media-gstreamer = { version = "0.8.0", optional = true }
 # (For what the network says of a request, for developer tools: its `kweb_observer`.)
 servo-net = "0.8.0"
 # (Servo's cookie type, for cookies handed in: set_cookies.)

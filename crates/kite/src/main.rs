@@ -175,6 +175,30 @@ Environment:
                          The log also goes to <data>/logs/<profile>/kite.log,
                          beside the last crash report (last-crash.txt)";
 
+/// glibc's allocator, told to give memory back. Left to itself it raises two thresholds
+/// each time a large block is freed (to twice a video frame's size and more): the free
+/// end of every thread's heap up to that size is kept, and `malloc_trim` does not touch
+/// those ends, so that after videos or heavy pages some hundreds of megabytes that
+/// were free stayed Kite's (2026-12-08: six videos let go, 187 MB in use, 574 MB held;
+/// twelve sites of which eleven were unloaded, 610 MB against 559). Fixed: a heap's free
+/// end over 1 MiB goes back when it comes about; blocks stay in the heaps up to the
+/// largest size that can (32 MiB), so that a video's frames, one allocated for each
+/// picture shown, reuse memory and are not mapped anew each time (which cost four
+/// times the system time with a threshold of 1 MiB). GLIBC_TUNABLES, if it names the
+/// allocator, is left its say.
+fn tune_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        if std::env::var("GLIBC_TUNABLES").is_ok_and(|t| t.contains("glibc.malloc.")) {
+            return;
+        }
+        unsafe {
+            libc::mallopt(libc::M_MMAP_THRESHOLD, 32 * 1024 * 1024);
+            libc::mallopt(libc::M_TRIM_THRESHOLD, 1024 * 1024);
+        }
+    }
+}
+
 /// Start in the home folder, wherever Kite was started from: file dialogs that aren't
 /// told where to open do so in the working directory, and an AppImage keeps the
 /// one it was launched in.
@@ -208,6 +232,7 @@ fn plasma_defaults_in_flatpak() {
 }
 
 fn main() {
+    tune_allocator();
     crash::init_logging();
     work_in_home();
     let mut profile = kite_core::profiles::DEFAULT.to_owned();

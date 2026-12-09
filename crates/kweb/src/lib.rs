@@ -530,6 +530,18 @@ pub enum When {
     Idle,
 }
 
+/// After how many seconds a video that is paused, has ended or was never played lets go
+/// of its player (the decoder and its pictures, some 80 MB for a 1080p video); its
+/// picture stays, and it takes a moment to go on when played or sought again. None for
+/// never. 15 seconds unless said otherwise; only videos from a file, not those of a media
+/// source. Can be called at any time, from any thread.
+pub fn set_idle_video_release(after_secs: Option<u64>) {
+    #[cfg(feature = "media")]
+    servo_media_gstreamer::player::set_idle_release_secs(after_secs.unwrap_or(0));
+    #[cfg(not(feature = "media"))]
+    let _ = after_secs;
+}
+
 /// Whether a scroll that a page asks to be smooth is smooth (`scroll-behavior: smooth`,
 /// `scrollTo({behavior: "smooth"})`, a link to a place in such a page), or a jump like
 /// every other. On unless said otherwise. Can be called at any time, from any thread.

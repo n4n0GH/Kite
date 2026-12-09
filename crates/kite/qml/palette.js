@@ -47,6 +47,7 @@ const TOGGLES = [
     {page: "browsing", text: "Check spelling while typing", key: "web.spellcheck"},
     {page: "tabs", text: "Unload tabs that haven't been shown for a while", key: "tabs.unloadInactive"},
     {page: "tabs", text: "Keep pinned tabs loaded", key: "tabs.unloadKeepPinned"},
+    {page: "tabs", text: "Let go of a video's player when it has been paused for a while", key: "tabs.releaseIdleVideos"},
     {page: "browsing", text: "Fill in forms with saved addresses", key: "browsing.formFill"},
     {page: "browsing", text: "Offer to save addresses typed into forms", key: "browsing.formFillSave"},
     {page: "privacy", text: "Remember browsing history", key: "privacy.saveHistory"},

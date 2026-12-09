@@ -28,6 +28,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/player.rs b/servo-media-gstreamer/player.rs
 --- a/servo-media-gstreamer/player.rs
 +++ b/servo-media-gstreamer/player.rs
+@@ -4,9 +4,9 @@
+ 
+ use std::cell::{Cell, RefCell};
+ use std::ops::Range;
+-use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ use std::sync::mpsc::{self, Sender};
+-use std::sync::{Arc, Mutex, Once};
++use std::sync::{Arc, Mutex, Once, Weak};
+ use std::time;
+ 
+ use byte_slice_cast::AsSliceOf;
 @@ -23,7 +23,8 @@
  use servo_media_player::metadata::Metadata;
  use servo_media_player::video::VideoFrameRenderer;
@@ -38,12 +50,123 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  };
  use servo_media_streams::registry::{MediaStreamId, get_stream};
  use servo_media_traits::{BackendMsg, ClientContextId, MediaInstance};
-@@ -120,6 +121,117 @@
+@@ -120,6 +121,231 @@
  enum PlayerSource {
      Seekable(ServoSrc),
      Stream(ServoMediaStreamSrc),
 +    /// (kweb) The source element of a media source.
 +    MediaSource(gstreamer::Element),
++}
++
++/// (kweb) After how many seconds a video that stands still is let go of (see `Idle`);
++/// 0 for never. `set_idle_release_secs` is the embedder's; KWEB_MEDIA_IDLE_SECS, read
++/// once, goes before it (for tests).
++static IDLE_RELEASE_SECS: AtomicU64 = AtomicU64::new(15);
++
++pub fn set_idle_release_secs(secs: u64) {
++    IDLE_RELEASE_SECS.store(secs, Ordering::Relaxed);
++}
++
++fn idle_release_after() -> Option<time::Duration> {
++    static FROM_ENV: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
++    let secs = FROM_ENV
++        .get_or_init(|| std::env::var("KWEB_MEDIA_IDLE_SECS").ok()?.parse().ok())
++        .unwrap_or_else(|| IDLE_RELEASE_SECS.load(Ordering::Relaxed));
++    (secs > 0).then(|| time::Duration::from_secs(secs))
++}
++
++/// (kweb) What a player that stands still is to its pipeline. A video that is paused,
++/// or was loaded and never played, kept all of its pipeline: the decoder with its
++/// threads and their pictures, the decoded pictures waiting to be shown, what of the
++/// file was queued: 95 MB for a 1080p video, of which a page of Reddit's or an image
++/// board's has a dozen. After `idle_release_after` such a player lets its pipeline go
++/// (GstPlay stopped: the elements are freed) and remembers where it was. The page
++/// notices nothing: the element keeps its picture (script has its own copy), its
++/// position, duration and state, and no event tells of it. At the next `play()` or seek
++/// the pipeline is made anew, the page's fetch begins again at the file's start (asked
++/// for as a seek of the source to byte 0), and the player seeks to where it was before
++/// anything is shown or told; then it goes on as asked. Only players of a file with a
++/// picture (`StreamType::Seekable`): a media source's pipeline cannot be let go (the
++/// source element closes the media source with it), and sounds are small and are often
++/// played again at once.
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Idle {
++    /// The pipeline is there.
++    Active,
++    /// It was let go at this position, in seconds.
++    Released { position: f64 },
++    /// It is being made anew, to stand at `position`; `tell_seek`: script asked for
++    /// that position by a seek and waits to hear of it; `sought`: the pipeline was
++    /// there again and has been told to seek.
++    Resuming {
++        position: f64,
++        tell_seek: bool,
++        sought: bool,
++    },
++}
++
++/// (kweb) Does `then` with the player once the signal that is being handled has
++/// returned. GstPlay tells of a finished seek with its own lock held, and what a
++/// pipeline made anew does then (seek, play) takes that lock: done from the handler it
++/// waited for itself for ever, and script with it at its next call.
++fn after_signal(
++    inner: &Arc<Mutex<PlayerInner>>,
++    then: impl FnOnce(&mut PlayerInner) + Send + 'static,
++) {
++    let inner = inner.clone();
++    let _ = std::thread::Builder::new()
++        .name("kweb-media-resume".to_owned())
++        .spawn(move || then(&mut inner.lock().unwrap()));
++}
++
++/// (kweb) The players that may be let go when idle, looked at every few seconds by a
++/// thread of its own (none of GStreamer's or script's has the time to spare, and a
++/// player that script holds locked is left for the next round).
++fn watch_for_idleness(inner: &Arc<Mutex<PlayerInner>>) {
++    static PLAYERS: Mutex<Vec<Weak<Mutex<PlayerInner>>>> = Mutex::new(Vec::new());
++    static WATCHER: Once = Once::new();
++    PLAYERS.lock().unwrap().push(Arc::downgrade(inner));
++    WATCHER.call_once(|| {
++        let _ = std::thread::Builder::new()
++            .name("kweb-idle-media".to_owned())
++            .spawn(|| {
++                // (Rounds to go until what the pipelines let go is handed back.)
++                let mut trim_in = 0;
++                loop {
++                    std::thread::sleep(time::Duration::from_secs(3));
++                    // What a pipeline held is freed by GstPlay's thread a moment after
++                    // it is stopped, and stays the allocator's (glibc keeps what is
++                    // freed in its heaps): handed back to the system two rounds later.
++                    if trim_in > 0 {
++                        trim_in -= 1;
++                        if trim_in == 0 {
++                            #[cfg(all(target_os = "linux", target_env = "gnu"))]
++                            {
++                                unsafe extern "C" {
++                                    fn malloc_trim(pad: usize) -> std::ffi::c_int;
++                                }
++                                unsafe { malloc_trim(0) };
++                            }
++                        }
++                    }
++                    let players: Vec<_> = {
++                        let mut players = PLAYERS.lock().unwrap();
++                        players.retain(|player| player.strong_count() > 0);
++                        players.iter().filter_map(Weak::upgrade).collect()
++                    };
++                    let Some(after) = idle_release_after() else {
++                        continue;
++                    };
++                    for player in players {
++                        if let Ok(mut inner) = player.try_lock() &&
++                            inner.release_if_idle(after)
++                        {
++                            trim_in = 2;
++                        }
++                    }
++                }
++            });
++    });
 +}
 +
 +/// (kweb) How many threads a software video decoder gets for a picture this wide:
@@ -67,11 +190,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +/// Firefox gives such a video four threads. The number is set when the decoder learns
 +/// its picture's size, which is before it opens the codec, and again when the size changes.
 +fn limit_decoder_threads(element: &gstreamer::Element) {
-+    let Some(factory) = element.factory() else {
-+        return;
-+    };
-+    if !factory.name().starts_with("avdec_") ||
-+        !factory.has_type(gstreamer::ElementFactoryType::DECODER | gstreamer::ElementFactoryType::MEDIA_VIDEO) ||
++    // (By the element's type, whose name is its factory's with libav's. Not by
++    // `Element::factory`: an element's class can name a factory that is no more, which
++    // the binding then takes for an object, and Kite fell at the start of a video,
++    // now and then, when two began at once.)
++    let is_video_decoder = glib::Type::from_name("GstVideoDecoder")
++        .is_some_and(|video_decoder| element.type_().is_a(video_decoder));
++    if !element.type_().name().starts_with("avdec_") ||
++        !is_video_decoder ||
 +        element.find_property("max-threads").is_none()
 +    {
 +        return;
@@ -156,7 +282,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  struct PlayerInner {
-@@ -127,11 +239,16 @@
+@@ -127,11 +353,16 @@
      signal_adapter: gstreamer_play::PlaySignalAdapter,
      source: Option<PlayerSource>,
      video_sink: gstreamer_app::AppSink,
@@ -173,7 +299,158 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      playback_rate: Cell<f64>,
      muted: Cell<bool>,
      volume: Cell<f64>,
-@@ -170,7 +287,10 @@
+@@ -139,9 +370,150 @@
+     last_metadata: Option<Metadata>,
+     cat: gstreamer::DebugCategory,
+     enough_data: Arc<AtomicBool>,
++    /// (kweb) See `Idle`.
++    idle: Idle,
++    /// (kweb) Since when nothing has been asked of the player.
++    idle_since: time::Instant,
++    /// (kweb) A seek that script asked for is under way.
++    seeking: Arc<AtomicBool>,
++    /// (kweb) A pipeline made anew has been told to seek to its place, and the seek has
++    /// not finished (`Idle::Resuming`'s `sought`, for the handler of `seek-done`, which
++    /// must not wait for the player: see there).
++    resume_sought: Arc<AtomicBool>,
++    /// (kweb) What `buffered` said when the pipeline was let go: its answer meanwhile.
++    released_buffered: Vec<Range<f64>>,
++    /// (kweb) Set while the pipeline is made anew: the new source's first wish for data
++    /// asks the page to fetch from the file's start.
++    restart_fetch: Arc<AtomicBool>,
++    /// (kweb) Cleared while a pipeline made anew has not sought to its place: its first
++    /// picture is the file's first, not the one to show.
++    show_frames: Arc<AtomicBool>,
++    /// (kweb) Set while the pipeline is let go or being made anew: position updates are
++    /// kept from script.
++    quiet: Arc<AtomicBool>,
+ }
+ 
+ impl PlayerInner {
++    /// (kweb) Lets the pipeline go if the player has stood still for `after`: see `Idle`.
++    /// Whether it did.
++    fn release_if_idle(&mut self, after: time::Duration) -> bool {
++        let has_picture = self
++            .last_metadata
++            .as_ref()
++            .is_some_and(|metadata| !metadata.video_tracks.is_empty() && !metadata.is_live);
++        let stands_still = self.at_end.get() ||
++            (self.paused.get() && self.play_state == gstreamer_play::PlayState::Paused);
++        if self.idle != Idle::Active ||
++            self.stream_type != StreamType::Seekable ||
++            !has_picture ||
++            !stands_still ||
++            self.seeking.load(Ordering::Relaxed) ||
++            self.input_size == 0 ||
++            self.source.is_none() ||
++            self.playback_rate.get() != DEFAULT_PLAYBACK_RATE ||
++            self.idle_since.elapsed() < after
++        {
++            return false;
++        }
++        let duration = self
++            .last_metadata
++            .as_ref()
++            .and_then(|metadata| metadata.duration)
++            .map(|duration| duration.as_secs_f64());
++        let position = match (self.at_end.get(), duration) {
++            (true, Some(duration)) => duration,
++            _ => self
++                .player
++                .position()
++                .map_or(0., |position| position.seconds_f64()),
++        };
++        gstreamer::info!(
++            self.cat,
++            obj = &self.player,
++            "Idle: the pipeline is let go at {position} s"
++        );
++        self.released_buffered = self.buffered();
++        self.idle = Idle::Released { position };
++        self.quiet.store(true, Ordering::Relaxed);
++        self.show_frames.store(false, Ordering::Relaxed);
++        self.at_end.set(false);
++        self.paused.set(true);
++        self.can_resume.set(false);
++        self.player.stop();
++        self.source = None;
++        true
++    }
++
++    /// (kweb) Makes the pipeline anew, to stand at `position` (see `Idle`).
++    fn resume_released(&mut self, position: f64, tell_seek: bool) {
++        gstreamer::info!(
++            self.cat,
++            obj = &self.player,
++            "Idle: the pipeline is made anew, for {position} s"
++        );
++        self.idle = Idle::Resuming {
++            position,
++            tell_seek,
++            sought: false,
++        };
++        self.restart_fetch.store(true, Ordering::Relaxed);
++        // (At the start the first picture is the one to show.)
++        self.show_frames.store(position <= 0., Ordering::Relaxed);
++        self.enough_data.store(false, Ordering::Relaxed);
++        self.player.pause();
++    }
++
++    /// (kweb) The pipeline made anew stands at its place: the player is as it was, and
++    /// goes on with what was asked of it meanwhile. What to tell script: the seek it
++    /// asked for, if it did.
++    fn resumed(&mut self) -> Option<f64> {
++        let Idle::Resuming {
++            position,
++            tell_seek,
++            ..
++        } = self.idle
++        else {
++            return None;
++        };
++        self.idle = Idle::Active;
++        self.idle_since = time::Instant::now();
++        self.seeking.store(false, Ordering::Relaxed);
++        self.resume_sought.store(false, Ordering::Relaxed);
++        self.quiet.store(false, Ordering::Relaxed);
++        self.show_frames.store(true, Ordering::Relaxed);
++        if !self.paused.get() {
++            self.player.play();
++        }
++        tell_seek.then_some(position)
++    }
++
++    /// (kweb) The pipeline made anew has its first picture (GstPlay is paused): to its
++    /// place. Whether that is all (it was at the start: no seek).
++    fn resume_seek(&mut self) -> bool {
++        let Idle::Resuming {
++            position,
++            tell_seek,
++            sought: false,
++        } = self.idle
++        else {
++            return false;
++        };
++        if position <= 0. {
++            return true;
++        }
++        self.idle = Idle::Resuming {
++            position,
++            tell_seek,
++            sought: true,
++        };
++        // (From here on a picture is the place's.)
++        self.show_frames.store(true, Ordering::Relaxed);
++        self.resume_sought.store(true, Ordering::Relaxed);
++        self.player
++            .seek(gstreamer::ClockTime::from_nseconds((position * 1_000_000_000.) as u64));
++        false
++    }
++
+     pub fn set_input_size(&mut self, size: u64) -> Result<(), PlayerError> {
+         // Set input_size to proxy its value, since it
+         // could be set by the user before calling .setup().
+@@ -170,7 +542,10 @@
          }
  
          self.muted.set(muted);
@@ -185,7 +462,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          Ok(())
      }
  
-@@ -179,7 +299,7 @@
+@@ -179,7 +554,7 @@
      }
  
      pub fn set_playback_rate(&mut self, playback_rate: f64) -> Result<(), PlayerError> {
@@ -194,15 +471,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              return Err(PlayerError::NonSeekableStream);
          }
  
-@@ -210,6 +330,7 @@
+@@ -210,14 +585,28 @@
  
          self.paused.set(false);
          self.can_resume.set(false);
+-        self.player.play();
 +        self.at_end.set(false);
-         self.player.play();
++        self.idle_since = time::Instant::now();
++        match self.idle {
++            Idle::Active => self.player.play(),
++            // (kweb) It plays when it is there again (`resumed`).
++            Idle::Released { position } => self.resume_released(position, false),
++            Idle::Resuming { .. } => {},
++        }
          Ok(())
      }
-@@ -218,6 +339,7 @@
+ 
+     pub fn stop(&mut self) -> Result<(), PlayerError> {
++        self.idle = Idle::Active;
++        self.seeking.store(false, Ordering::Relaxed);
++        self.resume_sought.store(false, Ordering::Relaxed);
++        self.quiet.store(false, Ordering::Relaxed);
++        self.show_frames.store(true, Ordering::Relaxed);
++        self.restart_fetch.store(false, Ordering::Relaxed);
          self.player.stop();
          self.paused.set(true);
          self.can_resume.set(false);
@@ -210,7 +501,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          self.last_metadata = None;
          self.source = None;
          Ok(())
-@@ -259,10 +381,13 @@
+@@ -230,7 +619,11 @@
+ 
+         self.paused.set(true);
+         self.can_resume.set(true);
+-        self.player.pause();
++        self.idle_since = time::Instant::now();
++        // (kweb: a pipeline let go, or being made anew, is paused as it is.)
++        if self.idle == Idle::Active {
++            self.player.pause();
++        }
+         Ok(())
+     }
+ 
+@@ -259,10 +652,13 @@
      }
  
      pub fn seek(&mut self, time: f64) -> Result<(), PlayerError> {
@@ -226,10 +530,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let Some(ref duration) = metadata.duration &&
              duration < &time::Duration::new(time as u64, 0)
          {
-@@ -270,6 +395,12 @@
+@@ -270,6 +666,36 @@
              return Err(PlayerError::SeekOutOfRange);
          }
  
++        self.idle_since = time::Instant::now();
++        // (kweb) A pipeline that was let go is made anew for the place asked for; one
++        // being made anew goes there instead of where it was.
++        match self.idle {
++            Idle::Active => {},
++            Idle::Released { .. } => {
++                self.resume_released(time, true);
++                return Ok(());
++            },
++            Idle::Resuming { sought, .. } => {
++                self.idle = Idle::Resuming {
++                    position: time,
++                    tell_seek: true,
++                    sought,
++                };
++                if sought {
++                    self.player
++                        .seek(gstreamer::ClockTime::from_nseconds((time * 1_000_000_000.) as u64));
++                }
++                return Ok(());
++            },
++        }
++        self.seeking.store(true, Ordering::Relaxed);
++
 +        // (kweb) At its end the stream still runs in GstPlay: a seek there, the element
 +        // being paused, would play on. GstPlay pausing at the end goes to the start first
 +        // (and forgets the end); then the seek.
@@ -239,7 +567,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let time = time * 1_000_000_000.;
          self.player
              .seek(gstreamer::ClockTime::from_nseconds(time as u64));
-@@ -282,7 +413,10 @@
+@@ -282,7 +708,10 @@
          }
  
          self.volume.set(volume);
@@ -251,7 +579,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          Ok(())
      }
  
-@@ -454,6 +588,8 @@
+@@ -300,6 +729,11 @@
+                 .map(|_| ())
+                 .map_err(|_| PlayerError::BufferPushFailed);
+         }
++        // (kweb) A pipeline let go takes none: the page's fetch stops, as for a full
++        // queue, and begins anew when the pipeline is made again.
++        if self.idle != Idle::Active {
++            return Err(PlayerError::EnoughData);
++        }
+         Err(PlayerError::BufferPushFailed)
+     }
+ 
+@@ -308,6 +742,10 @@
+     }
+ 
+     pub fn buffered(&self) -> Vec<Range<f64>> {
++        // (kweb: see `Idle`.)
++        if self.idle != Idle::Active {
++            return self.released_buffered.clone();
++        }
+         let mut buffered_ranges = vec![];
+ 
+         let Some(duration) = self
+@@ -454,6 +892,8 @@
      /// Whether to enable download buffering. This is only enabled heuristically for some media,
      /// because it causes issues in certain situations. See <https://github.com/servo/servo/issues/23241>.
      download_buffering_enabled: AtomicBool,
@@ -260,7 +611,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  impl GStreamerPlayer {
-@@ -486,6 +622,12 @@
+@@ -486,6 +926,12 @@
              stream_type,
              render: Arc::new(Mutex::new(GStreamerRender::new(gl_context))),
              download_buffering_enabled: AtomicBool::new(false),
@@ -273,7 +624,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
      }
  
-@@ -511,6 +653,7 @@
+@@ -511,6 +957,7 @@
  
          // FIXME(#282): The progressive downloading breaks playback on Windows and Android.
          if !cfg!(any(target_os = "windows", target_os = "android")) &&
@@ -281,7 +632,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              self.download_buffering_enabled.load(Ordering::Relaxed)
          {
              // Set player to perform progressive downloading. This will make the
-@@ -544,9 +687,21 @@
+@@ -544,9 +991,21 @@
          // Set max size for the player buffer.
          pipeline.set_property("buffer-size", MAX_BUFFER_SIZE);
  
@@ -305,7 +656,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          player
              .set_config(config)
              .map_err(|e| PlayerError::Backend(e.to_string()))?;
-@@ -603,6 +758,35 @@
+@@ -603,6 +1062,35 @@
              );
          }
  
@@ -341,7 +692,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let video_sink = self.render.lock().unwrap().setup_video_sink(&pipeline)?;
  
          // There's a known bug in gstreamer that may cause a wrong transition
-@@ -627,6 +811,12 @@
+@@ -627,6 +1115,12 @@
                  })?;
                  "servosrc://".to_value()
              },
@@ -354,7 +705,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          };
          player.set_property("uri", &uri);
  
-@@ -640,11 +830,13 @@
+@@ -640,11 +1134,13 @@
              signal_adapter: signal_adapter.clone(),
              source: None,
              video_sink,
@@ -368,10 +719,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              playback_rate: Cell::new(DEFAULT_PLAYBACK_RATE),
              muted: Cell::new(DEFAULT_MUTED),
              volume: Cell::new(DEFAULT_VOLUME),
-@@ -656,9 +848,26 @@
+@@ -652,13 +1148,52 @@
+             last_metadata: None,
+             cat: gstreamer::DebugCategory::get("servoplayer").unwrap(),
+             enough_data: Arc::new(AtomicBool::new(false)),
++            idle: Idle::Active,
++            idle_since: time::Instant::now(),
++            seeking: Arc::new(AtomicBool::new(false)),
++            resume_sought: Arc::new(AtomicBool::new(false)),
++            released_buffered: vec![],
++            restart_fetch: Arc::new(AtomicBool::new(false)),
++            show_frames: Arc::new(AtomicBool::new(true)),
++            quiet: Arc::new(AtomicBool::new(false)),
+         })));
  
          let inner = self.inner.borrow();
          let inner = inner.as_ref().unwrap();
++        if self.stream_type == StreamType::Seekable && self.video_renderer.is_some() {
++            watch_for_idleness(inner);
++        }
++        let (restart_fetch, show_frames, quiet, seeking, resume_sought) = {
++            let inner = inner.lock().unwrap();
++            (
++                inner.restart_fetch.clone(),
++                inner.show_frames.clone(),
++                inner.quiet.clone(),
++                inner.seeking.clone(),
++                inner.resume_sought.clone(),
++            )
++        };
 +        if let Some(media_source) = self.media_source.as_ref() {
 +            let observer = self.observer.clone();
 +            media_source.source.connect_open(move || {
@@ -387,15 +763,119 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            // end of the stream, went back to the start, so the element's position became
 +            // 0, it was no longer ended, and a `play()` (the controls' Replay, a page's
 +            // "play again") waited for data for ever.
-+            let inner = inner_clone.lock().unwrap();
++            let mut inner = inner_clone.lock().unwrap();
 +            inner.paused.set(true);
 +            inner.can_resume.set(false);
 +            inner.at_end.set(true);
++            inner.idle_since = time::Instant::now();
 +            drop(inner);
              let _ = notify!(observer, PlayerEvent::EndOfStream);
          });
  
-@@ -832,11 +1041,29 @@
+@@ -672,7 +1207,28 @@
+         let observer = self.observer.clone();
+         // Handle `state-changed` signal.
+         signal_adapter.connect_state_changed(move |_, play_state| {
+-            inner_clone.lock().unwrap().play_state = play_state;
++            {
++                let mut inner = inner_clone.lock().unwrap();
++                inner.play_state = play_state;
++                // (kweb) Of a pipeline let go or being made anew script hears nothing
++                // (see `Idle`); one made anew and paused has its first picture, and goes
++                // to its place.
++                if inner.idle != Idle::Active {
++                    if play_state == gstreamer_play::PlayState::Paused &&
++                        matches!(inner.idle, Idle::Resuming { sought: false, .. })
++                    {
++                        let observer = observer.clone();
++                        after_signal(&inner_clone, move |inner| {
++                            if inner.resume_seek() &&
++                                let Some(position) = inner.resumed()
++                            {
++                                let _ = notify!(observer, PlayerEvent::SeekDone(position));
++                            }
++                        });
++                    }
++                    return;
++                }
++            }
+ 
+             let state = match play_state {
+                 gstreamer_play::PlayState::Buffering => Some(PlaybackState::Buffering),
+@@ -688,15 +1244,38 @@
+ 
+         let observer = self.observer.clone();
+         // Handle `position-update` signal.
++        let quiet_ = quiet.clone();
+         signal_adapter.connect_position_updated(move |_, position| {
++            if quiet_.load(Ordering::Relaxed) {
++                return;
++            }
+             if let Some(seconds) = position.map(|p| p.seconds_f64()) {
+                 let _ = notify!(observer, PlayerEvent::PositionChanged(seconds));
+             }
+         });
+ 
+         let observer = self.observer.clone();
++        let inner_clone = inner.clone();
+         // Handle `seek-done` signal.
+         signal_adapter.connect_seek_done(move |_, position| {
++            // (kweb) GstPlay tells of this with its own lock held: the player is not
++            // waited for here (script may hold it while it waits for GstPlay's lock, and
++            // both would wait for ever), only flags are read. The seek of a pipeline
++            // made anew to its place (see `Idle`) is not script's to hear of as it is.
++            if quiet.load(Ordering::Relaxed) {
++                if resume_sought.swap(false, Ordering::Relaxed) {
++                    let observer = observer.clone();
++                    after_signal(&inner_clone, move |inner| {
++                        if matches!(inner.idle, Idle::Resuming { sought: true, .. }) &&
++                            let Some(position) = inner.resumed()
++                        {
++                            let _ = notify!(observer, PlayerEvent::SeekDone(position));
++                        }
++                    });
++                }
++                return;
++            }
++            seeking.store(false, Ordering::Relaxed);
+             let _ = notify!(observer, PlayerEvent::SeekDone(position.seconds_f64()));
+         });
+ 
+@@ -710,9 +1289,11 @@
+ 
+             let mut inner = inner_clone.lock().unwrap();
+ 
+-            if inner.last_metadata.as_ref() == Some(&metadata) {
++            // (kweb: a pipeline made anew tells of the same media again, piece by piece.)
++            if inner.last_metadata.as_ref() == Some(&metadata) || inner.idle != Idle::Active {
+                 return;
+             }
++            inner.idle_since = time::Instant::now();
+ 
+             // TODO: Workaround to generate expected `paused` state change event.
+             // <https://github.com/servo/servo/issues/40740>
+@@ -756,6 +1337,9 @@
+             });
+ 
+             let mut inner = inner_clone.lock().unwrap();
++            if inner.idle != Idle::Active {
++                return;
++            }
+             if let Some(ref mut metadata) = inner.last_metadata &&
+                 metadata.duration != duration
+             {
+@@ -779,6 +1363,10 @@
+                 let weak_video_renderer = Arc::downgrade(&video_renderer);
+ 
+                 move |sample: gstreamer::Sample| {
++                    // (kweb: see `Idle`.)
++                    if !show_frames.load(Ordering::Relaxed) {
++                        return Ok(gstreamer::FlowSuccess::Ok);
++                    }
+                     let Some(frame) = render.lock().unwrap().get_frame_from_sample(sample) else {
+                         return Err(gstreamer::FlowError::Error);
+                     };
+@@ -832,11 +1420,29 @@
              let sender_clone = sender.clone();
              let is_ready_clone = self.is_ready.clone();
              let observer = self.observer.clone();
@@ -425,7 +905,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                      StreamType::Seekable => {
                          let servosrc = source
                              .dynamic_cast::<ServoSrc>()
-@@ -999,8 +1226,38 @@
+@@ -855,6 +1461,8 @@
+                         let servosrc_ = servosrc.clone();
+                         let enough_data_ = inner.enough_data.clone();
+                         let enough_data__ = inner.enough_data.clone();
++                        let restart_fetch = restart_fetch.clone();
++                        let observer____ = observer.clone();
+                         let seek_channel = Arc::new(Mutex::new(SeekChannel::new()));
+                         servosrc.set_callbacks(
+                             gstreamer_app::AppSrcCallbacks::builder()
+@@ -869,6 +1477,24 @@
+                                     });
+ 
+                                     enough_data_.store(false, Ordering::Relaxed);
++                                    // (kweb) The source of a pipeline made anew begins
++                                    // at the file's start, which the page's fetch has
++                                    // long left: asked for as a seek of the source is,
++                                    // and waited for as that is (see `Idle`).
++                                    if restart_fetch.swap(false, Ordering::Relaxed) {
++                                        let channel = SeekChannel::new();
++                                        if notify!(
++                                            observer____,
++                                            PlayerEvent::SeekData(0, channel.sender())
++                                        )
++                                        .is_ok() &&
++                                            let Ok((_, ack_channel)) = channel
++                                                .recv
++                                                .try_recv_timeout(time::Duration::from_secs(10))
++                                        {
++                                            let _ = ack_channel.send(());
++                                        }
++                                    }
+                                     let _ = notify!(observer_, PlayerEvent::NeedData);
+                                 })
+                                 .enough_data(move |_| {
+@@ -999,8 +1625,38 @@
      inner_player_proxy!(seek, time, f64);
      inner_player_proxy!(set_volume, volume, f64);
      inner_player_proxy_getter!(volume, f64, DEFAULT_VOLUME);
@@ -466,7 +980,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      inner_player_proxy!(set_stream, stream, &MediaStreamId, only_stream, bool);
      inner_player_proxy!(set_audio_track, stream_index, i32, enabled, bool);
      inner_player_proxy!(set_video_track, stream_index, i32, enabled, bool);
-@@ -1019,6 +1276,140 @@
+@@ -1019,6 +1675,140 @@
      fn render_use_gl(&self) -> bool {
          self.render.lock().unwrap().is_gl()
      }
