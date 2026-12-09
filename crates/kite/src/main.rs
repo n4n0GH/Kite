@@ -453,6 +453,13 @@ fn main() {
         let _ = std::fs::remove_dir_all(state::app().shared.profile.root());
     }
     kite_core::util::remove_private_temp_dir();
+    if kwebview::engine_left_running() {
+        // Everything of Kite's own is saved by now. See `kwebview::engine_left_running`.
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+        unsafe { libc::_exit(code) }
+    }
     std::process::exit(code);
 }
 

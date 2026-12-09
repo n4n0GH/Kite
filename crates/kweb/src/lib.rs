@@ -697,14 +697,18 @@ impl Engine {
         }
     }
 
-    /// Stops the engine and waits until it has wound down (a few seconds at most): a
-    /// process that ends while the engine still runs ends in a crash. Views that are
-    /// still open stop answering.
-    pub fn shutdown(&self) {
+    /// Stops the engine and waits until it has wound down (a few seconds at most).
+    /// Views that are still open stop answering. `false` if it had not wound down by
+    /// then: its threads still run, and the process must not end with `exit()`, whose
+    /// destructors would take away what those threads use (the JavaScript engine aborts
+    /// when a lock its helper threads wait on is destroyed). End it with `_exit()`.
+    pub fn shutdown(&self) -> bool {
         let (done, wait) = std::sync::mpsc::channel();
-        if self.tx.send(Cmd::Shutdown(done)).is_ok() {
-            let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
+        if self.tx.send(Cmd::Shutdown(done)).is_err() {
+            // (Its thread is gone already.)
+            return true;
         }
+        wait.recv_timeout(std::time::Duration::from_secs(5)).is_ok()
     }
 }
 

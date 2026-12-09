@@ -439,8 +439,24 @@ pub extern "C" fn kweb_available() -> c_int {
 pub extern "C" fn kweb_shutdown() {
     static ONCE: OnceLock<()> = OnceLock::new();
     if STARTED.get().is_some() {
-        ONCE.get_or_init(|| engine().shutdown());
+        ONCE.get_or_init(|| {
+            if !engine().shutdown() {
+                log::warn!("kweb: the engine had not wound down when Kite ended; ending without the C library's exit handlers");
+                LEFT_RUNNING.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
     }
+}
+
+static LEFT_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the engine was told to wind down and had not when the wait for it ended:
+/// its threads still run. Kite then ends with `_exit()` (`main`): `exit()` runs the
+/// destructors of what those threads use, and the JavaScript engine aborts when a lock
+/// that threads wait on is destroyed (Kite 1.0.2 crashed so at exit, 2026-12-09, a
+/// shared worker having kept the engine from shutting down).
+pub fn engine_left_running() -> bool {
+    LEFT_RUNNING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 static STARTED: OnceLock<()> = OnceLock::new();

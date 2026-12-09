@@ -40549,6 +40549,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  None,
                  ports,
              );
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/workers/sharedworker.rs b/servo-script/dom/workers/sharedworker.rs
+--- a/servo-script/dom/workers/sharedworker.rs
++++ b/servo-script/dom/workers/sharedworker.rs
+@@ -317,6 +317,30 @@
+         .is_err()
+ }
+ 
++/// (kweb) Tells every shared worker there is to end. Nothing else does: a shared
++/// worker is not one page's, the list of them is the process's, and a worker's thread
++/// waits in its event loop for as long as somebody could send to it, which the list
++/// itself can. Its JavaScript runtime stayed with it, and the engine waits for every
++/// runtime before it shuts down (`JSEngineSetup`): an embedder that gave up waiting
++/// ended the process under the engine's threads (Kite 1.0.2, with a page of GitHub
++/// open, whose socket worker is a shared one: a crash at every exit).
++pub(crate) fn exit_all_shared_workers() {
++    // (For tests of an embedder that must end with the engine still running.)
++    if std::env::var_os("KWEB_TEST_LEAVE_SHARED_WORKERS").is_some() {
++        return;
++    }
++    let (workers, _) = &*SHARED_WORKERS;
++    let Ok(workers) = workers.lock() else {
++        return;
++    };
++    for entry in workers.iter() {
++        if let SharedWorkerRegistryState::Created(worker) = &entry.state {
++            worker.closing.store(true, Ordering::SeqCst);
++            let _ = worker._control_sender.send(SharedWorkerControlMsg::Exit);
++        }
++    }
++}
++
+ impl SharedWorker {
+     pub(crate) fn unregister_shared_worker(id: Uuid) {
+         let (workers, ready) = &*SHARED_WORKERS;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/workers/workernavigator.rs b/servo-script/dom/workers/workernavigator.rs
 --- a/servo-script/dom/workers/workernavigator.rs
 +++ b/servo-script/dom/workers/workernavigator.rs
@@ -41433,6 +41467,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        true
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/engine/handle.rs b/servo-script/engine/handle.rs
+--- a/servo-script/engine/handle.rs
++++ b/servo-script/engine/handle.rs
+@@ -29,6 +29,9 @@
+         *JS_ENGINE.lock().unwrap() = None;
+ 
+         while !self.0.can_shutdown() {
++            // (kweb) The pages are gone; the shared workers they started are not, and
++            // each has a runtime (again at every look: one may only now have come up).
++            crate::dom::workers::sharedworker::exit_all_shared_workers();
+             thread::sleep(Duration::from_millis(50));
+         }
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/script_thread.rs b/servo-script/event_loop/script_thread.rs
 --- a/servo-script/event_loop/script_thread.rs
 +++ b/servo-script/event_loop/script_thread.rs
