@@ -187,6 +187,11 @@ kweb_mse_src_pad_new (KwebMediaSourceTrack * track, GstStream * stream,
   self->stream = stream;
   self->track = track;
   self->segment.start = start;
+  /* kweb: all of the segment, as a seek sets it. Only the start was set, which was
+   * enough while a new pad's start was always 0; an element that goes on where
+   * another stopped (kweb_mse_src_attach_at) starts elsewhere. */
+  self->segment.time = start;
+  self->segment.position = start;
   self->segment.rate = rate;
 
   return GST_PAD (self);
@@ -263,6 +268,10 @@ struct _KwebMseSrc
   KwebMseSrcReadyState ready_state;
 
   ReadyStateUpdateTask *ready_state_update_task;
+
+  /* kweb: the element was attached to a media source that has its streams already
+   * (kweb_mse_src_attach_at): they are made known once the element runs. */
+  gboolean resumes;
 
   GstFlowCombiner *flow_combiner;
   GMutex flow_combiner_lock;
@@ -567,6 +576,7 @@ kweb_mse_src_init (KwebMseSrc * self)
   self->uri = NULL;
   self->start_time = 0;
   self->rate = 1;
+  self->resumes = FALSE;
   self->media_source = NULL;
   g_mutex_init (&self->media_source_lock);
   g_mutex_init (&self->streams_lock);
@@ -881,6 +891,44 @@ tear_down_all_streams (KwebMseSrc * self)
   }
 }
 
+/* kweb: an element attached to a media source that has its streams already
+ * (kweb_mse_src_attach_at) makes them known itself, once it runs: nothing will be
+ * appended to tell of them. From a thread of its own, as an append's is when it
+ * tells of them: the pads' way through the player is not for the thread that
+ * changes states. The source buffers are first told where to feed from: what they
+ * had fed to the element before is gone with it. */
+static void
+resume_streams (GstElement * element, G_GNUC_UNUSED gpointer user_data)
+{
+  KwebMseSrc *self = KWEB_MSE_SRC (element);
+
+  GstState state = GST_STATE_NULL;
+  gst_element_get_state (element, &state, NULL, 2 * GST_SECOND);
+  if (state <= GST_STATE_READY) {
+    GST_DEBUG_OBJECT (self, "not running, the streams are not made known");
+    return;
+  }
+
+  MEDIA_SOURCE_LOCK (self);
+  KwebMediaSource *media_source =
+      self->media_source ? gst_object_ref (self->media_source) : NULL;
+  MEDIA_SOURCE_UNLOCK (self);
+  if (media_source == NULL) {
+    return;
+  }
+
+  GST_OBJECT_LOCK (self);
+  GstClockTime start_time = self->start_time;
+  GST_OBJECT_UNLOCK (self);
+
+  GST_DEBUG_OBJECT (self, "resuming at %" GST_TIMEP_FORMAT, &start_time);
+  STREAMS_LOCK (self);
+  kweb_media_source_seek (media_source, start_time);
+  STREAMS_UNLOCK (self);
+  kweb_mse_src_emit_streams (self, NULL, 0);
+  gst_object_unref (media_source);
+}
+
 static GstStateChangeReturn
 kweb_mse_src_change_state (GstElement * element, GstStateChange transition)
 {
@@ -900,8 +948,14 @@ kweb_mse_src_change_state (GstElement * element, GstStateChange transition)
     default:
       break;
   }
-  return GST_ELEMENT_CLASS (kweb_mse_src_parent_class)->change_state (element,
+  GstStateChangeReturn result =
+      GST_ELEMENT_CLASS (kweb_mse_src_parent_class)->change_state (element,
       transition);
+  if (transition == GST_STATE_CHANGE_READY_TO_PAUSED &&
+      result != GST_STATE_CHANGE_FAILURE && g_atomic_int_get (&self->resumes)) {
+    gst_element_call_async (element, resume_streams, NULL, NULL);
+  }
+  return result;
 }
 
 static void
@@ -1428,6 +1482,24 @@ kweb_mse_src_attach (KwebMseSrc * self, KwebMediaSource * media_source)
   MEDIA_SOURCE_LOCK (self);
   g_set_object (&self->media_source, media_source);
   MEDIA_SOURCE_UNLOCK (self);
+}
+
+/* kweb: for an element that takes the place of one that was let go while its media
+ * source stayed (kweb_media_source_attach_again): playback goes on at `position`, and
+ * the streams the media source has are made known once the element runs. */
+void
+kweb_mse_src_attach_at (KwebMseSrc * self, KwebMediaSource * media_source,
+    GstClockTime position)
+{
+  g_return_if_fail (KWEB_IS_MSE_SRC (self));
+  g_return_if_fail (KWEB_IS_MEDIA_SOURCE (media_source));
+
+  GST_OBJECT_LOCK (self);
+  self->start_time = GST_CLOCK_TIME_IS_VALID (position) ? position : 0;
+  GST_OBJECT_UNLOCK (self);
+  g_atomic_int_set (&self->resumes, TRUE);
+
+  kweb_mse_src_attach (self, media_source);
 }
 
 void

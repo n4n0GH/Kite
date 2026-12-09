@@ -53,6 +53,10 @@ struct _KwebMediaSource
 
   GstClockTime duration;
   KwebMediaSourceReadyState ready_state;
+
+  /* kweb: where playback stood when the media source was parked
+   * (kweb_media_source_park); none while it is not. */
+  GstClockTime parked_position;
 };
 
 G_END_DECLS

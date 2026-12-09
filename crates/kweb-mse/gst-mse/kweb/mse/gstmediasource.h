@@ -149,6 +149,13 @@ KWEB_MSE_API
 void kweb_media_source_detach (KwebMediaSource * self);
 
 KWEB_MSE_API
+void kweb_media_source_park (KwebMediaSource * self, GstClockTime position);
+
+KWEB_MSE_API
+void kweb_media_source_attach_again (KwebMediaSource * self,
+    KwebMseSrc * element, GstClockTime position);
+
+KWEB_MSE_API
 KwebSourceBufferList * kweb_media_source_get_source_buffers (
     KwebMediaSource * self) G_GNUC_WARN_UNUSED_RESULT;
 

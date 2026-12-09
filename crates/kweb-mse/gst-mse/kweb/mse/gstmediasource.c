@@ -446,6 +446,7 @@ kweb_media_source_init (KwebMediaSource * self)
   self->active_buffers = kweb_source_buffer_list_new ();
   self->ready_state = DEFAULT_READY_STATE;
   self->duration = DEFAULT_DURATION;
+  self->parked_position = GST_CLOCK_TIME_NONE;
   reset_live_seekable_range (self);
   self->element = NULL;
   self->event_queue =
@@ -480,12 +481,81 @@ kweb_media_source_attach (KwebMediaSource * self, KwebMseSrc * element)
   }
 
   self->element = gst_object_ref (element);
+  self->parked_position = GST_CLOCK_TIME_NONE;
   kweb_mse_src_attach (element, self);
 
   self->ready_state = KWEB_MEDIA_SOURCE_READY_STATE_OPEN;
   GST_OBJECT_UNLOCK (self);
 
   schedule_event (self, ON_SOURCE_OPEN);
+}
+
+/**
+ * kweb_media_source_park:
+ * @self: #KwebMediaSource instance
+ * @position: where playback stands
+ *
+ * kweb: Lets go of the source element and stays as it is: open or ended, with its
+ * source buffers and all they hold, which can be appended to and asked as before.
+ * For a player that frees its pipeline while it stands still (a paused video's
+ * decoder and decoded pictures are most of what it takes) and makes it anew when
+ * it is played again: kweb_media_source_attach_again(). Detaching closes the media
+ * source and empties it, and a page cannot be asked to hand everything over a
+ * second time.
+ */
+void
+kweb_media_source_park (KwebMediaSource * self, GstClockTime position)
+{
+  g_return_if_fail (KWEB_IS_MEDIA_SOURCE (self));
+
+  GST_OBJECT_LOCK (self);
+  KwebMseSrc *element = g_steal_pointer (&self->element);
+  self->parked_position = position;
+  GST_OBJECT_UNLOCK (self);
+
+  if (KWEB_IS_MSE_SRC (element)) {
+    kweb_mse_src_detach (element);
+  }
+  gst_clear_object (&element);
+}
+
+/**
+ * kweb_media_source_attach_again:
+ * @self: #KwebMediaSource instance
+ * @element: (transfer none): a new #KwebMseSrc
+ * @position: where playback is to go on
+ *
+ * kweb: Gives a parked media source (kweb_media_source_park()) its new source
+ * element. Nothing of the media source changes and no event tells of it; the
+ * element starts at @position and is given the streams there are once it runs. A
+ * media source that is closed is attached as by kweb_media_source_attach().
+ */
+void
+kweb_media_source_attach_again (KwebMediaSource * self, KwebMseSrc * element,
+    GstClockTime position)
+{
+  g_return_if_fail (KWEB_IS_MEDIA_SOURCE (self));
+  g_return_if_fail (KWEB_IS_MSE_SRC (element));
+
+  GST_OBJECT_LOCK (self);
+  if (self->ready_state == KWEB_MEDIA_SOURCE_READY_STATE_CLOSED) {
+    GST_OBJECT_UNLOCK (self);
+    kweb_media_source_attach (self, element);
+    return;
+  }
+  KwebMseSrc *before = g_steal_pointer (&self->element);
+  self->element = gst_object_ref (element);
+  self->parked_position = GST_CLOCK_TIME_NONE;
+  GstClockTime duration = self->duration;
+  GST_OBJECT_UNLOCK (self);
+
+  if (KWEB_IS_MSE_SRC (before)) {
+    kweb_mse_src_detach (before);
+  }
+  gst_clear_object (&before);
+
+  kweb_mse_src_attach_at (element, self, position);
+  kweb_mse_src_set_duration (element, duration);
 }
 
 static void
@@ -634,11 +704,16 @@ kweb_media_source_get_position (KwebMediaSource * self)
    * pipeline, which may take its time. */
   GST_OBJECT_LOCK (self);
   KwebMseSrc *element = is_attached (self) ? gst_object_ref (self->element) : NULL;
+  /* kweb: a parked media source is where it was parked. An append asks, to know
+   * what it may drop to make room. */
+  GstClockTime position = self->parked_position;
   GST_OBJECT_UNLOCK (self);
 
-  GstClockTime position = DEFAULT_POSITION;
   if (element != NULL) {
-    position = kweb_mse_src_get_position (element);
+    GstClockTime of_element = kweb_mse_src_get_position (element);
+    if (GST_CLOCK_TIME_IS_VALID (of_element)) {
+      position = of_element;
+    }
     gst_object_unref (element);
   }
 

@@ -47,6 +47,10 @@ KWEB_MSE_PRIVATE
 void kweb_mse_src_attach (KwebMseSrc * self, KwebMediaSource * media_source);
 
 KWEB_MSE_PRIVATE
+void kweb_mse_src_attach_at (KwebMseSrc * self, KwebMediaSource * media_source,
+    GstClockTime position);
+
+KWEB_MSE_PRIVATE
 void kweb_mse_src_detach (KwebMseSrc * self);
 
 G_END_DECLS

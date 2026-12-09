@@ -958,7 +958,7 @@ ManagerWindow {
                 // ("tabs.releaseIdleVideos", kweb::set_idle_video_release)
                 Check { Kirigami.FormData.label: "Paused videos:"; text: "Let go of a video's player when it has been paused for a while"; key: "tabs.releaseIdleVideos" }
                 Hint {
-                    text: "A video that is paused, has ended or was never played keeps its picture and gives up its decoder after 15 seconds (some 80 MB for a 1080p video); played again, it takes a moment to go on. In kweb, for videos played from a file."
+                    text: "A video that is paused, has ended or was never played keeps its picture and gives up its decoder after 15 seconds (some 80 MB for a 1080p video); played again, it takes a moment to go on. In kweb; live streams keep theirs."
                 }
             }
         }

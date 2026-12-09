@@ -1,7 +1,34 @@
 diff -ruN gst-mse/kweb/mse/gstappendpipeline.c changed/kweb/mse/gstappendpipeline.c
 --- gst-mse/kweb/mse/gstappendpipeline.c
 +++ changed/kweb/mse/gstappendpipeline.c
-@@ -205,6 +205,18 @@
+@@ -38,6 +38,26 @@
+ #include <gst/app/gstappsrc.h>
+ #include <gst/app/gstappsink.h>
+ 
++/* (kweb) gst_state_change_return_get_name came with GStreamer 1.28; the Flatpak's
++ * runtime has 1.26. */
++#if !GST_CHECK_VERSION(1, 28, 0)
++static const gchar *
++gst_state_change_return_get_name (GstStateChangeReturn ret)
++{
++  switch (ret) {
++    case GST_STATE_CHANGE_FAILURE:
++      return "FAILURE";
++    case GST_STATE_CHANGE_SUCCESS:
++      return "SUCCESS";
++    case GST_STATE_CHANGE_ASYNC:
++      return "ASYNC";
++    case GST_STATE_CHANGE_NO_PREROLL:
++      return "NO_PREROLL";
++  }
++  return "UNKNOWN";
++}
++#endif
++
+ typedef enum
+ {
+   PARSE_ERROR,
+@@ -205,6 +225,18 @@
    }
  }
  
@@ -20,7 +47,7 @@ diff -ruN gst-mse/kweb/mse/gstappendpipeline.c changed/kweb/mse/gstappendpipelin
  static inline void
  call_eos (KwebAppendPipeline * self, KwebMediaSourceTrack * track)
  {
-@@ -332,6 +344,8 @@
+@@ -332,6 +364,8 @@
        if (gst_message_has_name (message, END_OF_APPEND)) {
          GST_TRACE_OBJECT (self, "end of append");
          consume_all_samples (self);
@@ -46,7 +73,98 @@ diff -ruN gst-mse/kweb/mse/gstappendpipeline-private.h changed/kweb/mse/gstappen
 diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
 --- gst-mse/kweb/mse/gstmediasource.c
 +++ changed/kweb/mse/gstmediasource.c
-@@ -611,11 +611,9 @@
+@@ -446,6 +446,7 @@
+   self->active_buffers = kweb_source_buffer_list_new ();
+   self->ready_state = DEFAULT_READY_STATE;
+   self->duration = DEFAULT_DURATION;
++  self->parked_position = GST_CLOCK_TIME_NONE;
+   reset_live_seekable_range (self);
+   self->element = NULL;
+   self->event_queue =
+@@ -480,6 +481,7 @@
+   }
+ 
+   self->element = gst_object_ref (element);
++  self->parked_position = GST_CLOCK_TIME_NONE;
+   kweb_mse_src_attach (element, self);
+ 
+   self->ready_state = KWEB_MEDIA_SOURCE_READY_STATE_OPEN;
+@@ -488,6 +490,74 @@
+   schedule_event (self, ON_SOURCE_OPEN);
+ }
+ 
++/**
++ * kweb_media_source_park:
++ * @self: #KwebMediaSource instance
++ * @position: where playback stands
++ *
++ * kweb: Lets go of the source element and stays as it is: open or ended, with its
++ * source buffers and all they hold, which can be appended to and asked as before.
++ * For a player that frees its pipeline while it stands still (a paused video's
++ * decoder and decoded pictures are most of what it takes) and makes it anew when
++ * it is played again: kweb_media_source_attach_again(). Detaching closes the media
++ * source and empties it, and a page cannot be asked to hand everything over a
++ * second time.
++ */
++void
++kweb_media_source_park (KwebMediaSource * self, GstClockTime position)
++{
++  g_return_if_fail (KWEB_IS_MEDIA_SOURCE (self));
++
++  GST_OBJECT_LOCK (self);
++  KwebMseSrc *element = g_steal_pointer (&self->element);
++  self->parked_position = position;
++  GST_OBJECT_UNLOCK (self);
++
++  if (KWEB_IS_MSE_SRC (element)) {
++    kweb_mse_src_detach (element);
++  }
++  gst_clear_object (&element);
++}
++
++/**
++ * kweb_media_source_attach_again:
++ * @self: #KwebMediaSource instance
++ * @element: (transfer none): a new #KwebMseSrc
++ * @position: where playback is to go on
++ *
++ * kweb: Gives a parked media source (kweb_media_source_park()) its new source
++ * element. Nothing of the media source changes and no event tells of it; the
++ * element starts at @position and is given the streams there are once it runs. A
++ * media source that is closed is attached as by kweb_media_source_attach().
++ */
++void
++kweb_media_source_attach_again (KwebMediaSource * self, KwebMseSrc * element,
++    GstClockTime position)
++{
++  g_return_if_fail (KWEB_IS_MEDIA_SOURCE (self));
++  g_return_if_fail (KWEB_IS_MSE_SRC (element));
++
++  GST_OBJECT_LOCK (self);
++  if (self->ready_state == KWEB_MEDIA_SOURCE_READY_STATE_CLOSED) {
++    GST_OBJECT_UNLOCK (self);
++    kweb_media_source_attach (self, element);
++    return;
++  }
++  KwebMseSrc *before = g_steal_pointer (&self->element);
++  self->element = gst_object_ref (element);
++  self->parked_position = GST_CLOCK_TIME_NONE;
++  GstClockTime duration = self->duration;
++  GST_OBJECT_UNLOCK (self);
++
++  if (KWEB_IS_MSE_SRC (before)) {
++    kweb_mse_src_detach (before);
++  }
++  gst_clear_object (&before);
++
++  kweb_mse_src_attach_at (element, self, position);
++  kweb_mse_src_set_duration (element, duration);
++}
++
+ static void
+ detach_unlocked (KwebMediaSource * self)
+ {
+@@ -611,11 +681,9 @@
  {
    g_return_val_if_fail (KWEB_IS_MEDIA_SOURCE (self), DEFAULT_READY_STATE);
  
@@ -61,7 +179,7 @@ diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
  }
  
  /**
-@@ -632,12 +630,18 @@
+@@ -632,12 +700,23 @@
  {
    g_return_val_if_fail (KWEB_IS_MEDIA_SOURCE (self), DEFAULT_POSITION);
  
@@ -72,18 +190,23 @@ diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
 -      is_attached (self) ? kweb_mse_src_get_position (self->element) :
 -      DEFAULT_POSITION;
 +  KwebMseSrc *element = is_attached (self) ? gst_object_ref (self->element) : NULL;
++  /* kweb: a parked media source is where it was parked. An append asks, to know
++   * what it may drop to make room. */
++  GstClockTime position = self->parked_position;
    GST_OBJECT_UNLOCK (self);
  
-+  GstClockTime position = DEFAULT_POSITION;
 +  if (element != NULL) {
-+    position = kweb_mse_src_get_position (element);
++    GstClockTime of_element = kweb_mse_src_get_position (element);
++    if (GST_CLOCK_TIME_IS_VALID (of_element)) {
++      position = of_element;
++    }
 +    gst_object_unref (element);
 +  }
 +
    return position;
  }
  
-@@ -716,6 +720,11 @@
+@@ -716,6 +795,11 @@
      return;
    }
  
@@ -95,7 +218,7 @@ diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
    GPtrArray *all_tracks = g_ptr_array_new ();
  
    for (guint i = 0;; i++) {
-@@ -729,11 +738,10 @@
+@@ -729,11 +813,10 @@
      gst_object_unref (buf);
    }
  
@@ -109,7 +232,7 @@ diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
    g_ptr_array_unref (all_tracks);
  }
  
-@@ -758,6 +766,12 @@
+@@ -758,6 +841,12 @@
    if (current == max) {
      return;
    }
@@ -122,7 +245,7 @@ diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
    GST_DEBUG_OBJECT (self, "updating %" GST_TIMEP_FORMAT "=>%" GST_TIMEP_FORMAT,
        &current, &max);
    kweb_media_source_set_duration (self, max, NULL);
-@@ -1012,6 +1026,32 @@
+@@ -1012,6 +1101,32 @@
        decode_error (self);
        break;
      default:
@@ -155,7 +278,7 @@ diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
        update_duration (self);
        abort_all_source_buffers (self);
        break;
-@@ -1146,15 +1186,17 @@
+@@ -1146,15 +1261,17 @@
  {
    g_return_if_fail (KWEB_IS_MEDIA_SOURCE (self));
  
@@ -177,6 +300,37 @@ diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
 -done:
 -  GST_OBJECT_UNLOCK (self);
  }
+diff -ruN gst-mse/kweb/mse/gstmediasource.h changed/kweb/mse/gstmediasource.h
+--- gst-mse/kweb/mse/gstmediasource.h
++++ changed/kweb/mse/gstmediasource.h
+@@ -149,6 +149,13 @@
+ void kweb_media_source_detach (KwebMediaSource * self);
+ 
+ KWEB_MSE_API
++void kweb_media_source_park (KwebMediaSource * self, GstClockTime position);
++
++KWEB_MSE_API
++void kweb_media_source_attach_again (KwebMediaSource * self,
++    KwebMseSrc * element, GstClockTime position);
++
++KWEB_MSE_API
+ KwebSourceBufferList * kweb_media_source_get_source_buffers (
+     KwebMediaSource * self) G_GNUC_WARN_UNUSED_RESULT;
+ 
+diff -ruN gst-mse/kweb/mse/gstmediasource-private.h changed/kweb/mse/gstmediasource-private.h
+--- gst-mse/kweb/mse/gstmediasource-private.h
++++ changed/kweb/mse/gstmediasource-private.h
+@@ -53,6 +53,10 @@
+ 
+   GstClockTime duration;
+   KwebMediaSourceReadyState ready_state;
++
++  /* kweb: where playback stood when the media source was parked
++   * (kweb_media_source_park); none while it is not. */
++  GstClockTime parked_position;
+ };
+ 
+ G_END_DECLS
 diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
 --- gst-mse/kweb/mse/gstmsesrc.c
 +++ changed/kweb/mse/gstmsesrc.c
@@ -206,7 +360,19 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
  };
  
  #define MEDIA_SOURCE_LOCK(a) g_mutex_lock (&(a)->media_source_lock)
-@@ -209,6 +217,7 @@
+@@ -179,6 +187,11 @@
+   self->stream = stream;
+   self->track = track;
+   self->segment.start = start;
++  /* kweb: all of the segment, as a seek sets it. Only the start was set, which was
++   * enough while a new pad's start was always 0; an element that goes on where
++   * another stopped (kweb_mse_src_attach_at) starts elsewhere. */
++  self->segment.time = start;
++  self->segment.position = start;
+   self->segment.rate = rate;
+ 
+   return GST_PAD (self);
+@@ -209,6 +222,7 @@
    KwebMseSrcPad *self = KWEB_MSE_SRC_PAD (object);
  
    gst_clear_caps (&self->most_recent_caps);
@@ -214,7 +380,18 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
    g_mutex_clear (&self->linked_or_flushing_lock);
    g_cond_clear (&self->linked_or_flushing_cond);
  
-@@ -545,7 +554,8 @@
+@@ -255,6 +269,10 @@
+ 
+   ReadyStateUpdateTask *ready_state_update_task;
+ 
++  /* kweb: the element was attached to a media source that has its streams already
++   * (kweb_mse_src_attach_at): they are made known once the element runs. */
++  gboolean resumes;
++
+   GstFlowCombiner *flow_combiner;
+   GMutex flow_combiner_lock;
+ 
+@@ -545,7 +563,8 @@
  
    update_ready_state (self);
    gst_object_unref (self);
@@ -224,7 +401,15 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
  }
  
  static void
-@@ -795,6 +805,9 @@
+@@ -557,6 +576,7 @@
+   self->uri = NULL;
+   self->start_time = 0;
+   self->rate = 1;
++  self->resumes = FALSE;
+   self->media_source = NULL;
+   g_mutex_init (&self->media_source_lock);
+   g_mutex_init (&self->streams_lock);
+@@ -795,6 +815,9 @@
      kweb_media_source_track_flush (stream->track);
      gst_pad_stop_task (GST_PAD (pad));
      GST_DEBUG_OBJECT (pad, "stopped task");
@@ -234,7 +419,68 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
      GstSegment *segment = &(pad->segment);
      segment->base = 0;
      segment->start = self->start_time;
-@@ -899,6 +912,14 @@
+@@ -868,6 +891,44 @@
+   }
+ }
+ 
++/* kweb: an element attached to a media source that has its streams already
++ * (kweb_mse_src_attach_at) makes them known itself, once it runs: nothing will be
++ * appended to tell of them. From a thread of its own, as an append's is when it
++ * tells of them: the pads' way through the player is not for the thread that
++ * changes states. The source buffers are first told where to feed from: what they
++ * had fed to the element before is gone with it. */
++static void
++resume_streams (GstElement * element, G_GNUC_UNUSED gpointer user_data)
++{
++  KwebMseSrc *self = KWEB_MSE_SRC (element);
++
++  GstState state = GST_STATE_NULL;
++  gst_element_get_state (element, &state, NULL, 2 * GST_SECOND);
++  if (state <= GST_STATE_READY) {
++    GST_DEBUG_OBJECT (self, "not running, the streams are not made known");
++    return;
++  }
++
++  MEDIA_SOURCE_LOCK (self);
++  KwebMediaSource *media_source =
++      self->media_source ? gst_object_ref (self->media_source) : NULL;
++  MEDIA_SOURCE_UNLOCK (self);
++  if (media_source == NULL) {
++    return;
++  }
++
++  GST_OBJECT_LOCK (self);
++  GstClockTime start_time = self->start_time;
++  GST_OBJECT_UNLOCK (self);
++
++  GST_DEBUG_OBJECT (self, "resuming at %" GST_TIMEP_FORMAT, &start_time);
++  STREAMS_LOCK (self);
++  kweb_media_source_seek (media_source, start_time);
++  STREAMS_UNLOCK (self);
++  kweb_mse_src_emit_streams (self, NULL, 0);
++  gst_object_unref (media_source);
++}
++
+ static GstStateChangeReturn
+ kweb_mse_src_change_state (GstElement * element, GstStateChange transition)
+ {
+@@ -887,8 +948,14 @@
+     default:
+       break;
+   }
+-  return GST_ELEMENT_CLASS (kweb_mse_src_parent_class)->change_state (element,
++  GstStateChangeReturn result =
++      GST_ELEMENT_CLASS (kweb_mse_src_parent_class)->change_state (element,
+       transition);
++  if (transition == GST_STATE_CHANGE_READY_TO_PAUSED &&
++      result != GST_STATE_CHANGE_FAILURE && g_atomic_int_get (&self->resumes)) {
++    gst_element_call_async (element, resume_streams, NULL, NULL);
++  }
++  return result;
+ }
+ 
+ static void
+@@ -899,6 +966,14 @@
    self->rate = rate;
    GST_OBJECT_UNLOCK (self);
  
@@ -249,7 +495,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
    MEDIA_SOURCE_LOCK (self);
    flush_all_streams (self, TRUE);
    if (self->media_source) {
-@@ -910,6 +931,7 @@
+@@ -910,6 +985,7 @@
    }
    MEDIA_SOURCE_UNLOCK (self);
    resume_all_streams (self);
@@ -257,7 +503,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
  }
  
  static gboolean
-@@ -963,10 +985,15 @@
+@@ -963,10 +1039,15 @@
    return flushing;
  }
  
@@ -273,7 +519,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
    gboolean flushing = await_pad_linked_or_flushing (pad);
    if (flushing) {
      GST_TRACE_OBJECT (pad, "pad is flushing");
-@@ -977,7 +1004,11 @@
+@@ -977,7 +1058,11 @@
  
    KwebMediaSourceTrack *track = pad->track;
  
@@ -286,7 +532,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
  
    if (object == NULL) {
      GST_DEBUG_OBJECT (pad, "nothing was popped from track, must be flushing");
-@@ -991,8 +1022,8 @@
+@@ -991,8 +1076,8 @@
      gst_event_set_group_id (event, self->group_id);
      gst_event_set_stream (event, pad->stream);
      if (!gst_pad_push_event (GST_PAD (pad), event)) {
@@ -297,7 +543,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
      }
      GST_TRACE_OBJECT (pad, "stream start");
      g_atomic_int_set (&pad->sent_stream_start, TRUE);
-@@ -1004,8 +1035,8 @@
+@@ -1004,8 +1089,8 @@
      gst_caps_replace (&pad->most_recent_caps, caps);
      GstEvent *event = gst_event_new_caps (caps);
      if (!gst_pad_push_event (GST_PAD (pad), event)) {
@@ -308,7 +554,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
      }
      GST_TRACE_OBJECT (pad, "initial caps %" GST_PTR_FORMAT, caps);
      g_atomic_int_set (&pad->sent_initial_caps, TRUE);
-@@ -1016,8 +1047,8 @@
+@@ -1016,8 +1101,8 @@
          &pad->segment.time);
      GstEvent *event = gst_event_new_segment (&pad->segment);
      if (!gst_pad_push_event (GST_PAD (pad), event)) {
@@ -319,7 +565,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
      }
      GST_TRACE_OBJECT (pad, "segment");
      g_atomic_int_set (&pad->does_need_segment, FALSE);
-@@ -1026,8 +1057,8 @@
+@@ -1026,8 +1111,8 @@
    if (!g_atomic_int_get (&pad->sent_stream_collection)) {
      GstEvent *event = gst_event_new_stream_collection (self->collection);
      if (!gst_pad_push_event (GST_PAD (pad), event)) {
@@ -330,7 +576,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
      }
      GST_TRACE_OBJECT (pad, "stream collection");
      g_atomic_int_set (&pad->sent_stream_collection, TRUE);
-@@ -1038,22 +1069,22 @@
+@@ -1038,22 +1123,22 @@
      GstCaps *sample_caps = gst_sample_get_caps (sample);
  
      if (!gst_caps_is_equal (pad->most_recent_caps, sample_caps)) {
@@ -359,7 +605,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
      }
  
      GstFlowReturn push_result = gst_pad_push (GST_PAD (pad), buffer);
-@@ -1066,9 +1097,12 @@
+@@ -1066,9 +1151,12 @@
  
      switch (combined_result) {
        case GST_FLOW_OK:
@@ -373,7 +619,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
        default:
          GST_ELEMENT_ERROR (self, CORE, PAD, ("failed to push data downstream"),
              ("pad result: %s, combined result %s",
-@@ -1077,13 +1111,13 @@
+@@ -1077,13 +1165,13 @@
          goto pause;
      }
    } else if (GST_IS_EVENT (object)) {
@@ -392,7 +638,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
      }
    } else {
      GST_ERROR_OBJECT (self, "unexpected object on track queue"
-@@ -1091,10 +1125,33 @@
+@@ -1091,10 +1179,33 @@
      g_assert_not_reached ();
    }
  
@@ -426,7 +672,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
    if (!g_atomic_int_get (&pad->flushing)) {
      gst_pad_pause_task (GST_PAD (pad));
    }
-@@ -1116,6 +1173,8 @@
+@@ -1116,6 +1227,8 @@
      set_flushing_and_signal (pad);
      kweb_media_source_track_flush (pad->track);
      gst_pad_stop_task (GST_PAD (pad));
@@ -435,7 +681,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
      clear_flushing (pad);
    }
  
-@@ -1218,7 +1277,51 @@
+@@ -1218,7 +1331,51 @@
  
    update_ready_state_for_init_segment (self);
  
@@ -487,7 +733,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
  
    for (gsize i = 0; i < n_tracks; i++) {
      KwebMediaSourceTrack *track = tracks[i];
-@@ -1250,9 +1353,21 @@
+@@ -1250,9 +1407,21 @@
      FLOW_COMBINER_LOCK (self);
      gst_flow_combiner_add_pad (self->flow_combiner, pad);
      FLOW_COMBINER_UNLOCK (self);
@@ -509,7 +755,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
    gst_element_no_more_pads (element);
    gst_element_post_message (element, gst_message_new_stream_collection (object,
            self->collection));
-@@ -1267,7 +1382,8 @@
+@@ -1267,7 +1436,8 @@
  static const gchar *const *
  kweb_mse_src_uri_get_protocols (GType type)
  {
@@ -519,7 +765,32 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
    return protocols;
  }
  
-@@ -1360,7 +1476,9 @@
+@@ -1314,6 +1484,24 @@
+   MEDIA_SOURCE_UNLOCK (self);
+ }
+ 
++/* kweb: for an element that takes the place of one that was let go while its media
++ * source stayed (kweb_media_source_attach_again): playback goes on at `position`, and
++ * the streams the media source has are made known once the element runs. */
++void
++kweb_mse_src_attach_at (KwebMseSrc * self, KwebMediaSource * media_source,
++    GstClockTime position)
++{
++  g_return_if_fail (KWEB_IS_MSE_SRC (self));
++  g_return_if_fail (KWEB_IS_MEDIA_SOURCE (media_source));
++
++  GST_OBJECT_LOCK (self);
++  self->start_time = GST_CLOCK_TIME_IS_VALID (position) ? position : 0;
++  GST_OBJECT_UNLOCK (self);
++  g_atomic_int_set (&self->resumes, TRUE);
++
++  kweb_mse_src_attach (self, media_source);
++}
++
+ void
+ kweb_mse_src_detach (KwebMseSrc * self)
+ {
+@@ -1360,7 +1548,9 @@
      gst_object_unref (buf);
    }
    if (!all_received_init_segment) {
@@ -530,7 +801,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
    }
    set_ready_state (self, MAX (self->ready_state,
            KWEB_MSE_SRC_READY_STATE_HAVE_METADATA));
-@@ -1456,6 +1574,30 @@
+@@ -1456,6 +1646,30 @@
    return has_data;
  }
  
@@ -561,7 +832,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
  static void
  update_ready_state (KwebMseSrc * self)
  {
-@@ -1469,11 +1611,19 @@
+@@ -1469,11 +1683,19 @@
      goto done;
    }
  
@@ -582,6 +853,20 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
    } else if (has_future_data (self, position, duration)) {
      set_ready_state (self, KWEB_MSE_SRC_READY_STATE_HAVE_FUTURE_DATA);
    } else if (has_current_data (self, position, duration)) {
+diff -ruN gst-mse/kweb/mse/gstmsesrc-private.h changed/kweb/mse/gstmsesrc-private.h
+--- gst-mse/kweb/mse/gstmsesrc-private.h
++++ changed/kweb/mse/gstmsesrc-private.h
+@@ -47,6 +47,10 @@
+ void kweb_mse_src_attach (KwebMseSrc * self, KwebMediaSource * media_source);
+ 
+ KWEB_MSE_PRIVATE
++void kweb_mse_src_attach_at (KwebMseSrc * self, KwebMediaSource * media_source,
++    GstClockTime position);
++
++KWEB_MSE_PRIVATE
+ void kweb_mse_src_detach (KwebMseSrc * self);
+ 
+ G_END_DECLS
 diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
 --- gst-mse/kweb/mse/gstsourcebuffer.c
 +++ changed/kweb/mse/gstsourcebuffer.c

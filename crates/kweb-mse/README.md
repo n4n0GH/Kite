@@ -66,6 +66,24 @@ through it. They are written to be sent upstream.
 | A seek went through the element's streams without the lock that making the streams known holds. A seek that came while the streams appeared could stop no pad's task, empty the tracks under tasks that had just started, and leave those paused (found by reading the code; it is not what kept videos from starting, which was the pad's task above) | The seek holds the streams' lock from its first step to its last | `gstmsesrc.c` (`kweb_mse_src_seek`) |
 | A seek held the media source's lock while it took each source buffer's; an append holds its source buffer's and asks the media source for its state. A seek while a page appended, as a player does when the quality changes, stopped both for ever, and the page with them | A seek goes through the source buffers without the media source's lock, an append asks the media source before it takes its own locks, and the media source's state is read without a lock | `gstmediasource.c` (`kweb_media_source_seek`, the getters), `gstsourcebuffer.c` (`kweb_source_buffer_append_buffer`) |
 | A seek took a second for every track that had been fed all there was: the task that feeds a track slept that long before it saw that it had been cancelled | A fiftieth of a second | `gstsourcebuffer.c` (`track_feed_task`) |
+| A new pad's segment had its start set and nothing else (its time and position stayed 0), which is right only for a pad that starts at 0 | All of it, as a seek sets it | `gstmsesrc.c` (`kweb_mse_src_pad_new`) |
+
+## What kweb adds
+
+Not a fault of the library's, but something it has no way to do: **a media source that
+outlives its pipeline.** A paused video's decoder and decoded pictures are most of what
+its player takes (some 40 MB at 1080p, with Firefox's thread numbers), and kweb lets
+the pipeline of a video that stands still go. A file's player fetches the file again
+when it is played; a page cannot be asked to append everything a second time, and
+detaching closes a media source and empties it. So:
+
+| | |
+|---|---|
+| `kweb_media_source_park (source, position)` | The media source lets go of its source element and stays as it is: open or ended, its source buffers and what they hold kept, appends and removals taken as before. Asked where playback is (an append asks, to know what it may drop for room), it says where it was parked |
+| `kweb_media_source_attach_again (source, element, position)` | A new source element takes the old one's place. No event, no change of state. The element starts at `position` (`kweb_mse_src_attach_at`), and once it runs it makes the streams known that the source buffers have, after telling them to feed from there (`resume_streams`, from a thread of its own, as an append's is when it tells of streams) |
+
+`MediaSource::park` and `MediaSource::attach_again` in `src/lib.rs`; the player's side
+is `Idle` in the patched servo-media-gstreamer (`player.rs`).
 
 ## What is left
 

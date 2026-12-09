@@ -44,6 +44,8 @@ mod ffi {
         pub fn kweb_media_source_is_type_supported(kind: *const c_char) -> gboolean;
         pub fn kweb_media_source_attach(source: *mut GObject, element: *mut gst::ffi::GstElement);
         pub fn kweb_media_source_detach(source: *mut GObject);
+        pub fn kweb_media_source_park(source: *mut GObject, position: u64);
+        pub fn kweb_media_source_attach_again(source: *mut GObject, element: *mut gst::ffi::GstElement, position: u64);
         pub fn kweb_media_source_get_duration(source: *mut GObject) -> u64;
         pub fn kweb_media_source_set_duration(source: *mut GObject, duration: u64, error: *mut *mut GError) -> gboolean;
         pub fn kweb_media_source_add_source_buffer(source: *mut GObject, kind: *const c_char, error: *mut *mut GError) -> *mut GObject;
@@ -194,6 +196,21 @@ impl MediaSource {
 
     pub fn detach(&self) {
         unsafe { ffi::kweb_media_source_detach(self.raw()) }
+    }
+
+    /// Lets go of the source element and stays as it is: open, with its source buffers
+    /// and what they hold. For a player that frees its pipeline while it stands still
+    /// at `position` (seconds); [`MediaSource::attach_again`] gives it the next one.
+    /// (Detaching would close the media source and empty it.)
+    pub fn park(&self, position: f64) {
+        unsafe { ffi::kweb_media_source_park(self.raw(), nanoseconds(position).unwrap_or(0)) }
+    }
+
+    /// Gives a parked media source its new source element, to go on at `position`
+    /// (seconds). No event follows: to the page nothing happened.
+    pub fn attach_again(&self, element: &gst::Element, position: f64) {
+        assert!(is_source(element));
+        unsafe { ffi::kweb_media_source_attach_again(self.raw(), element.to_glib_none().0, nanoseconds(position).unwrap_or(0)) }
     }
 
     /// Calls `callback` when the media source has opened. From a thread of the
