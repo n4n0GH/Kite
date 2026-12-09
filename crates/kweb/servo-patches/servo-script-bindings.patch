@@ -514,7 +514,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -415,9 +418,33 @@
+@@ -415,9 +418,39 @@
      unsafe fn unroot(&self, object: *const dyn JSTraceable) {
          assert_in_script();
          let roots = unsafe { &mut *self.roots.get() };
@@ -544,7 +544,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                .iter()
 +                .rposition(|r| std::ptr::addr_eq(*r as *const (), object as *const ()))
 +        };
-+        if let Some(idx) = found {
++        // (Not when it was the last: roots made and dropped while a vector of roots is
++        // gone through, each of its elements dropped in turn (`for root in vector`),
++        // would move the note from where the vector's next element is, and every one of
++        // those was then looked for from the end again.)
++        if let Some(idx) = found &&
++            idx + 1 != roots.len()
++        {
 +            self.last_removed.set(idx);
 +        }
 +        match found

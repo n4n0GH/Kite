@@ -321,6 +321,144 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          if let Some(disk_cache_path) = disk_cache_path &&
              cache_assignment == HttpCacheAssignment::Public
+@@ -149,9 +156,23 @@
+                 return (None, MemoryCacheLifecycle::empty());
+             }
+ 
++            // (kweb) The size of an entry is kept after its data in a row, and SQLite
++            // reaches it only by going through every page the data is on: asking for
++            // the sizes of all entries read the whole cache file. That was done here
++            // at every start, and (`get_disk_cache_total_size`, gone now) for every
++            // entry stored or taken: with a cache of 127 MB, eleven seconds in the
++            // system out of thirty on a video page, all of it holding the lock every
++            // other request waits for (2026-12-09). An index that has the sizes
++            // answers without the rows; the total is kept as entries come and go. The
++            // entries come oldest first, as they are let go (`delete_until_cache_size`).
++            let _ = db.execute(
++                "CREATE INDEX IF NOT EXISTS disk_cache_age_key_size ON disk_cache (insertion_timestamp, key, size)",
++                (),
++            );
+             let (query, values) = Query::select()
+                 .columns([DiskCacheTable::Key, DiskCacheTable::Size])
+                 .from(DiskCacheTable::Table)
++                .order_by(DiskCacheTable::InsertionTimestamp, sea_query::Order::Asc)
+                 .build_rusqlite(SqliteQueryBuilder);
+ 
+             let (entries, size) = {
+@@ -199,7 +220,7 @@
+             // we lock the metadata before we update the sqlite database so that
+             // the database and metadata are consistent when this lock is released.
+             let mut inner = self.inner.lock().await;
+-            let (bytes, new_size) = {
++            let bytes = {
+                 let _span = profile_traits::trace_span!("query disk cache").entered();
+                 let (query, query_values) = Query::select()
+                     .columns([DiskCacheTable::Data])
+@@ -225,7 +246,7 @@
+                     return None;
+                 }
+ 
+-                (data, self.get_disk_cache_total_size(&inner.db))
++                data
+             };
+ 
+             {
+@@ -234,13 +255,10 @@
+                     .entries
+                     .iter()
+                     .position(|metadata| metadata.key == key);
+-                if let Some(entry_index) = entry_index {
+-                    inner.entries.remove(entry_index);
+-                }
+-                if let Some(new_size) = new_size {
+-                    inner.size = new_size;
+-                } else {
+-                    error!("Could not get disk cache size");
++                if let Some(metadata) =
++                    entry_index.and_then(|entry_index| inner.entries.remove(entry_index))
++                {
++                    inner.size = inner.size.saturating_sub(metadata.size);
+                 }
+             }
+             bytes
+@@ -305,13 +323,21 @@
+             if let Err(e) = inner.db.execute(query.as_str(), &*params.as_params()) {
+                 error!("Could not insert cache data. Error {}", e);
+             }
++            // (kweb) An entry of this key that was there is replaced: it was counted
++            // twice in the list, once in the table.
++            let replaced = inner
++                .entries
++                .iter()
++                .position(|metadata| metadata.key == key)
++                .and_then(|entry_index| inner.entries.remove(entry_index));
++            if let Some(replaced) = replaced {
++                inner.size = inner.size.saturating_sub(replaced.size);
++            }
+             inner.entries.push_back(DiskCacheMetadata {
+                 key,
+                 size: data_size,
+             });
+-            if let Some(new_cache_size) = self.get_disk_cache_total_size(&inner.db) {
+-                inner.size = new_cache_size;
+-            }
++            inner.size += data_size;
+         }
+         self.delete_until_cache_size().await;
+     }
+@@ -321,11 +347,19 @@
+     async fn delete_until_cache_size(&self) {
+         let mut inner = self.inner.lock().await;
+         let mut keys_to_delete = vec![];
++        // (kweb) The oldest first: the newest were taken (the end of the list is
++        // where an entry is added), so a full cache dropped each entry as it came and
++        // kept what it had for good. And not for ever when the list is empty.
+         while self.max_size < inner.size {
+-            if let Some(metadata) = inner.entries.pop_back() {
+-                keys_to_delete.push(metadata.key);
+-                inner.size -= metadata.size;
+-            }
++            let Some(metadata) = inner.entries.pop_front() else {
++                inner.size = 0;
++                break;
++            };
++            keys_to_delete.push(metadata.key);
++            inner.size = inner.size.saturating_sub(metadata.size);
++        }
++        if keys_to_delete.is_empty() {
++            return;
+         }
+ 
+         let keys_ref = keys_to_delete.iter().map(|key| key.as_ref());
+@@ -343,28 +377,6 @@
+         }
+     }
+ 
+-    /// Queries the current disk cache size from the sql database.
+-    #[servo_tracing::instrument(skip(self))]
+-    fn get_disk_cache_total_size(&self, conn: &rusqlite::Connection) -> Option<usize> {
+-        let (size, size_values) = Query::select()
+-            .expr(Expr::col(DiskCacheTable::Size).sum())
+-            .from(DiskCacheTable::Table)
+-            .build_rusqlite(SqliteQueryBuilder);
+-        let Ok(mut st) = conn.prepare(size.as_str()) else {
+-            return None;
+-        };
+-
+-        // According to the sqlite documentation we will return NULL on an empty table.
+-        let query_result =
+-            st.query_one(&*size_values.as_params(), |row| Ok(row.get(0).unwrap_or(0)));
+-        if let Err(query_result) = query_result {
+-            error!("Could nto get new sum size {}", query_result);
+-            None
+-        } else {
+-            query_result.ok()
+-        }
+-    }
+-
+     /// Clears the disk cache.
+     /// Should only be called in sync context and will panic.
+     #[servo_tracing::instrument(skip(self))]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/fetch/methods.rs b/servo-net/fetch/methods.rs
 --- a/servo-net/fetch/methods.rs
 +++ b/servo-net/fetch/methods.rs

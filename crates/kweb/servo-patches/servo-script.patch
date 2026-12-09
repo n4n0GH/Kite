@@ -18685,10 +18685,49 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          );
          let intersection_rect = maybe_intersection_rect.unwrap_or_default();
  
-@@ -651,6 +670,12 @@
+@@ -651,6 +670,51 @@
          )
      }
  
++    /// (kweb) If targets far from the viewport can be passed over (see
++    /// `update_intersection_observations_steps`): how far from it a target has to be,
++    /// in CSS pixels. Only with the viewport as the root (what is far from the viewport
++    /// of its own document is clipped by it, whatever is above), widened by this
++    /// observer's root margin; not with a scroll margin, which widens what boxes that
++    /// scroll show of a target.
++    fn margin_for_far_targets(&self) -> Option<f32> {
++        if self.root.is_some() {
++            return None;
++        }
++        let wide = Rect::from_size(Size2D::new(Au::from_px(100_000), Au::from_px(100_000)));
++        let scroll_margin = Self::resolve_percentages_with_basis(&self.scroll_margin.borrow(), wide);
++        if scroll_margin.top > Au(0) ||
++            scroll_margin.right > Au(0) ||
++            scroll_margin.bottom > Au(0) ||
++            scroll_margin.left > Au(0)
++        {
++            return None;
++        }
++        let Some(ElementOrDocument::Document(document)) = self.concrete_root() else {
++            return None;
++        };
++        let viewport = document.window().viewport_details().size;
++        let viewport = Rect::from_size(Size2D::new(
++            Au::from_f32_px(viewport.width),
++            Au::from_f32_px(viewport.height),
++        ));
++        let margin = Self::resolve_percentages_with_basis(&self.root_margin.borrow(), viewport);
++        Some(
++            margin
++                .top
++                .max(margin.right)
++                .max(margin.bottom)
++                .max(margin.left)
++                .max(Au(0))
++                .to_f32_px(),
++        )
++    }
++
 +    /// (kweb) Whether this observer has to be worked out although nothing on the page
 +    /// moved since it last was; the note of it is taken off.
 +    pub(crate) fn take_needs_update(&self) -> bool {
@@ -18698,17 +18737,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Step 2.2.1-2.2.21 of <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
      pub(crate) fn update_intersection_observations_steps(
          &self,
-@@ -659,6 +684,9 @@
+@@ -659,6 +723,16 @@
          time: CrossProcessInstant,
          root_bounds: Option<Rect<Au, CSSPixel>>,
      ) {
 +        // (kweb) What each container on the way up clips to, and which container is
 +        // next, worked out once for all the targets of this update (see `ContainerCache`).
 +        let mut containers = ContainerCache::default();
++        // (kweb) A target that did not meet the root and is known to be far from what
++        // the viewport shows does not meet it now either: nothing is worked out for
++        // it. Layout knows without looking where it is (the boxes its stacking context
++        // tree left out). On a page with thousands of targets, nearly all of them far
++        // down the page, working each out at every change of the page was most of
++        // what a frame took (YouTube with its comments loaded, 2026-12-09).
++        let far_margin = self.margin_for_far_targets();
          for target in &*self.observation_targets.borrow() {
              // Step 1
              // > Let registration be the IntersectionObserverRegistration record in target’s internal
-@@ -670,7 +698,10 @@
+@@ -670,16 +744,44 @@
              if time - registration.last_update_time.get() <
                  Duration::from_millis(self.delay.get().max(0) as u64)
              {
@@ -18720,8 +18766,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
  
              // Step 3
-@@ -679,7 +710,7 @@
+             // > Set registration.lastUpdateTime to time.
+             registration.last_update_time.set(time);
  
++            if let Some(far_margin) = far_margin &&
++                registration.previous_threshold_index.get() == Some(ThresholdIndex::NotMatching) &&
++                !registration.previous_is_intersecting.get() &&
++                !registration.previous_is_visible.get()
++            {
++                let known = registration.far_known.get();
++                let far = if self.observes_another_document.get() {
++                    target.owner_window().far_from_viewport_query_without_reflow(
++                        target.upcast(),
++                        far_margin,
++                        known,
++                    )
++                } else {
++                    document.window().far_from_viewport_query_without_reflow(
++                        target.upcast(),
++                        far_margin,
++                        known,
++                    )
++                };
++                registration.far_known.set(far);
++                if far != 0 {
++                    continue;
++                }
++            }
++
              // step 4-14
              let intersection_output =
 -                self.maybe_compute_intersection_output(cx, target, root_bounds);
@@ -18729,7 +18801,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // Step 15-17
              // > 15. Let previousThresholdIndex be the registration’s previousThresholdIndex property.
-@@ -930,6 +961,7 @@
+@@ -864,6 +966,9 @@
+     #[no_trace]
+     last_update_time: Cell<CrossProcessInstant>,
+     previous_is_visible: Cell<bool>,
++    /// (kweb) What layout answered the last time it said that the target is far from
++    /// what the viewport shows (`Layout::query_far_from_viewport`), 0 if it did not.
++    far_known: Cell<u64>,
+ }
+ 
+ impl IntersectionObserverRegistration {
+@@ -879,6 +984,7 @@
+             previous_is_intersecting: Cell::new(false),
+             last_update_time: Cell::new(CrossProcessInstant::epoch()),
+             previous_is_visible: Cell::new(false),
++            far_known: Cell::new(0),
+         }
+     }
+ }
+@@ -930,6 +1036,7 @@
      root_bounds: Rect<Au, CSSPixel>,
      mut intersection_rect: Rect<Au, CSSPixel>,
      scroll_margin: &IntersectionObserverMargin,
@@ -18737,7 +18827,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  ) -> Option<Rect<Au, CSSPixel>> {
      // > 1. Let intersectionRect be the result of getting the bounding box for target.
      // We had delegated the computation of this to the caller of the function.
-@@ -964,10 +996,12 @@
+@@ -964,10 +1071,12 @@
  
                      intersection_rect = intersect_rectangle(&intersection_rect, &viewport_rect)?;
  
@@ -18752,7 +18842,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          .origin
                          .to_vector();
                      intersection_rect.origin += current_offset;
-@@ -984,6 +1018,16 @@
+@@ -984,6 +1093,16 @@
              ElementOrDocument::Element(ref root) => root.clone(),
          };
  
@@ -18769,7 +18859,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // > 3.2. Map intersectionRect to the coordinate space of container.
          // TODO(#35767): We don't map the coordinate space per each iteration yet, instead all the rectangles are
          // in the viewport coordinate space. But this would cause the scroll margin calculation to be inaccurate
-@@ -995,7 +1039,7 @@
+@@ -995,7 +1114,7 @@
          // >      by applying container’s clip.
          // TODO(#35767): handle `overflow: clip` and resolve clipping for x-axis and y-axis independently.
          // Additionally, handle css `clip-path` as well.
@@ -18778,7 +18868,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let Some(container_padding_box) = containing_element
                  .upcast::<Node>()
                  .padding_box_without_reflow()
-@@ -1010,9 +1054,10 @@
+@@ -1010,9 +1129,10 @@
                  } else {
                      container_padding_box
                  };
@@ -18792,7 +18882,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3.5. If container is the root element of a browsing context, update container to be the
          // >      browsing context’s document; otherwise, update container to be the containing block
-@@ -1027,6 +1072,10 @@
+@@ -1027,6 +1147,10 @@
              Some(element) => ElementOrDocument::Element(element),
              None => ElementOrDocument::Document(containing_element.owner_document()),
          };
@@ -18803,7 +18893,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      // Step 4
-@@ -1110,3 +1159,14 @@
+@@ -1110,3 +1234,14 @@
  }
  
  impl script_bindings::callback::OwnerWindow<crate::DomTypeHolder> for IntersectionObserver {}
@@ -40144,7 +40234,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3130,8 +3923,8 @@
+@@ -3124,14 +3917,26 @@
+     /// This is used for things like `IntersectionObserver` which should observe the value
+     /// from the most recent reflow, but do not need it to reflect the current state of
+     /// the DOM / style.
++    /// (kweb) See `Layout::query_far_from_viewport`.
++    pub(crate) fn far_from_viewport_query_without_reflow(
++        &self,
++        node: &Node,
++        margin: f32,
++        known: u64,
++    ) -> u64 {
++        self.layout
++            .borrow()
++            .query_far_from_viewport(node.to_trusted_node_address(), margin, known)
++    }
++
+     pub(crate) fn box_area_query_without_reflow(
+         &self,
+         node: &Node,
          area: BoxAreaType,
          exclude_transform_and_inline: bool,
      ) -> Option<Rect<Au, CSSPixel>> {
@@ -40154,7 +40262,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +3955,41 @@
+@@ -3162,6 +3967,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -40196,7 +40304,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3778,6 +4606,28 @@
+@@ -3778,6 +4618,28 @@
          self.throttled.get()
      }
  
@@ -40225,7 +40333,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3924,10 +4774,8 @@
+@@ -3924,10 +4786,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -40236,7 +40344,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,12 +4837,89 @@
+@@ -3989,12 +4849,89 @@
              }
          }
  
@@ -40331,7 +40439,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[expect(unsafe_code)]
-@@ -4150,8 +5075,10 @@
+@@ -4150,8 +5087,10 @@
              script_chan: control_chan,
          };
  
@@ -40342,7 +40450,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4211,8 +5138,30 @@
+@@ -4211,8 +5150,30 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -40373,7 +40481,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5170,18 @@
+@@ -4221,11 +5182,18 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -40392,7 +40500,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5191,7 @@
+@@ -4235,6 +5203,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -40400,7 +40508,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +5464,24 @@
+@@ -4507,6 +5476,24 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
