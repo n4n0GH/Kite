@@ -9513,7 +9513,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      specific_layout_info: Some(info),
                      generated_clip_id: None,
                      generated_scroll_tree_node_id: None,
-@@ -139,6 +164,16 @@
+@@ -123,6 +148,17 @@
+     /// transforms.
+     pub cumulative_parent_content_rect: SyncPhysicalRectAu,
+ 
++    /// (kweb) What `Fragment::update_cumulative_content_rects` last gave this box's
++    /// children as their parent's rect, and whether it has gone through all that is in
++    /// this box since the box was made (see there).
++    pub(crate) cumulative_rect_of_children: SyncPhysicalRectAu,
++    pub(crate) cumulative_rects_below_are_set: AtomicBool,
++
++    /// (kweb) Set to `fragment::container_styles_epoch()` once
++    /// `Fragment::containers_with_sizes` has found that this box is no container of
++    /// container queries and has none in it (see there); 0 while that is not known.
++    pub(crate) no_containers_below: std::sync::atomic::AtomicIsize,
++
+     pub padding: PhysicalSides<Au>,
+     pub border: PhysicalSides<Au>,
+     pub margin: PhysicalSides<Au>,
+@@ -139,6 +175,16 @@
      scrollable_overflow: SyncPhysicalRectAu,
      scrollable_overflow_is_up_to_date: AtomicBool,
  
@@ -9530,7 +9548,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub background_mode: BackgroundMode,
  
      /// Rare data that not all kinds of [`BoxFragment`] would have.
-@@ -167,6 +202,7 @@
+@@ -167,17 +213,23 @@
          specific_layout_info: Option<SpecificLayoutInfo>,
      ) -> Self {
          let rare_data = BoxFragmentRareData::new(specific_layout_info);
@@ -9538,7 +9556,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          Self {
              base: BaseFragment::new(base_fragment_info, content_rect),
              style: style.into(),
-@@ -178,6 +214,8 @@
+             children,
+             cumulative_parent_content_rect: Default::default(),
++            cumulative_rect_of_children: Default::default(),
++            cumulative_rects_below_are_set: AtomicBool::new(false),
++            no_containers_below: Default::default(),
+             padding,
+             border,
+             margin,
              baselines: Baselines::default(),
              scrollable_overflow: Default::default(),
              scrollable_overflow_is_up_to_date: AtomicBool::new(false),
@@ -9547,7 +9572,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              background_mode: BackgroundMode::Normal,
              rare_data,
              block_level_layout_info: None,
-@@ -194,6 +232,17 @@
+@@ -194,6 +246,17 @@
          self.style.borrow()
      }
  
@@ -9565,7 +9590,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn with_style(self: &Arc<Self>) -> BoxFragmentWithStyle<'_> {
          BoxFragmentWithStyle {
              box_fragment: self,
-@@ -227,9 +276,21 @@
+@@ -227,9 +290,21 @@
              let padding = self.padding.to_logical(writing_mode);
              let border = self.border.to_logical(writing_mode);
              let margin = self.margin.to_logical(writing_mode);
@@ -9590,7 +9615,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          baselines
      }
-@@ -280,6 +341,140 @@
+@@ -280,6 +355,143 @@
          self.ensure_rare_data().resolved_sticky_insets = Some(sticky_insets.into());
      }
  
@@ -9660,6 +9685,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            style: self.style.clone(),
 +            children,
 +            cumulative_parent_content_rect: Default::default(),
++            cumulative_rect_of_children: Default::default(),
++            cumulative_rects_below_are_set: AtomicBool::new(false),
++            no_containers_below: Default::default(),
 +            padding: sides(self.padding),
 +            border: sides(self.border),
 +            margin: sides(self.margin),
@@ -9731,7 +9759,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn generated_clip_id(&self) -> Option<ClipId> {
          self.rare_data.get()?.borrow().generated_clip_id
      }
-@@ -321,6 +516,9 @@
+@@ -321,6 +533,9 @@
  
      #[inline]
      pub(crate) fn set_cumulative_content_rect(&self, content_rect: &PhysicalRect<Au>) {
@@ -9741,7 +9769,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.cumulative_parent_content_rect.set(*content_rect);
      }
  
-@@ -371,6 +569,53 @@
+@@ -371,6 +586,53 @@
          self.content_rect().outer_rect(self.padding)
      }
  
@@ -9795,7 +9823,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn border_rect(&self) -> PhysicalRect<Au> {
          self.padding_rect().outer_rect(self.border)
      }
-@@ -631,6 +876,10 @@
+@@ -631,6 +893,10 @@
          let physical_padding_rect = self.padding_rect();
          let content_origin = self.base.rect().origin.to_vector();
  
@@ -9818,7 +9846,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use crate::layout_impl::LayoutThread;
  
  #[derive(Clone, MallocSizeOf)]
-@@ -107,6 +107,26 @@
+@@ -71,6 +71,12 @@
+     pub fragment: ArcRefCell<HoistedSharedFragment>,
+ }
+ 
++/// (kweb) Counts the styles repaired in place that changed whether a box is a container
++/// of container queries: see `Fragment::containers_with_sizes`. (From 1: 0 is "not
++/// known" in the fragments.)
++static CONTAINER_STYLES_EPOCH: std::sync::atomic::AtomicIsize =
++    std::sync::atomic::AtomicIsize::new(1);
++
+ impl LayoutRootFragment {
+     pub(crate) fn inner(&self) -> AtomicRef<'_, Fragment> {
+         AtomicRef::map(self.fragment.borrow(), |fragment| {
+@@ -107,6 +113,26 @@
      /// Whether or not this [`TextFragment`] is an empty fragment added for the
      /// benefit of placing a text cursor on an otherwise empty editable line.
      pub is_empty_for_text_cursor: bool,
@@ -9845,7 +9886,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(MallocSizeOf)]
-@@ -117,6 +137,11 @@
+@@ -117,6 +143,11 @@
      /// selected.
      pub selected_style: SharedStyle,
      pub clip: PhysicalRect<Au>,
@@ -9857,7 +9898,160 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub image_key: Option<ImageKey>,
      pub showing_broken_image_icon: bool,
      pub url: Option<ServoUrl>,
-@@ -433,6 +458,15 @@
+@@ -172,6 +203,70 @@
+         }
+     }
+ 
++    /// (kweb) Sets the cumulative rect of this fragment and of all in it, as going
++    /// through the whole tree with `set_cumulative_content_rect` does, without going
++    /// into what cannot have changed.
++    ///
++    /// The whole tree was gone through at the first question about a box's place after
++    /// every layout: on a page of a hundred thousand boxes a quarter of the time of a
++    /// script that changes a little and asks (2026-12-09). But a layout makes new
++    /// fragments only for what it lays out anew and for what that is in; all else is the
++    /// fragments of the last layout, with all in them as it was. So a box whose children
++    /// were gone through since it was made, and are given the same rect as then, is not
++    /// gone into. What is replaced inside a fragment that stays is the box of an
++    /// absolutely positioned element laid out anew on its own (a layout root): what
++    /// holds one is always gone into, as far as to it.
++    ///
++    /// Returns whether nothing in here can be replaced without this fragment being
++    /// made anew.
++    pub(crate) fn update_cumulative_content_rects(
++        &self,
++        parent_content_rect: &PhysicalRect<Au>,
++    ) -> bool {
++        use std::sync::atomic::Ordering;
++        let (children, rect, rect_of_children, are_set) = match self {
++            Fragment::LayoutRoot(layout_root_fragment) => {
++                let inner = layout_root_fragment.inner();
++                inner.set_cumulative_content_rect(parent_content_rect);
++                inner.update_cumulative_content_rects(parent_content_rect);
++                return false;
++            },
++            Fragment::Box(fragment) | Fragment::Float(fragment) => {
++                fragment.set_cumulative_content_rect(parent_content_rect);
++                (
++                    &fragment.children,
++                    fragment.content_rect(),
++                    &fragment.cumulative_rect_of_children,
++                    &fragment.cumulative_rects_below_are_set,
++                )
++            },
++            Fragment::Positioning(fragment) => {
++                fragment.set_cumulative_content_rect(parent_content_rect);
++                (
++                    &fragment.children,
++                    fragment.base.rect(),
++                    &fragment.cumulative_rect_of_children,
++                    &fragment.cumulative_rects_below_are_set,
++                )
++            },
++            Fragment::AbsoluteOrFixedPositionedPlaceholder(..) |
++            Fragment::Text(..) |
++            Fragment::Image(..) |
++            Fragment::IFrame(..) => return true,
++        };
++        let for_children = rect.translate(parent_content_rect.origin.to_vector());
++        if are_set.load(Ordering::Relaxed) && rect_of_children.get() == for_children {
++            return true;
++        }
++        let mut sealed = true;
++        for child in children {
++            sealed &= child.update_cumulative_content_rects(&for_children);
++        }
++        rect_of_children.set(for_children);
++        are_set.store(sealed, Ordering::Relaxed);
++        sealed
++    }
++
+     pub fn tag(&self) -> Option<Tag> {
+         self.base().and_then(|base| base.tag)
+     }
+@@ -410,9 +505,81 @@
+             Fragment::IFrame(fragment) => &fragment.style,
+             Fragment::Float(fragment) => &fragment.style,
+         };
++        // (kweb) A box that becomes a container of container queries, or stops being
++        // one, without being laid out anew: what was found out about where containers
++        // are is no longer so (see `containers_with_sizes`).
++        if shared_style.borrow().get_box().container_type != new_style.get_box().container_type {
++            CONTAINER_STYLES_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++        }
+         *shared_style.borrow_mut() = new_style.clone();
+     }
+ 
++    /// (kweb) Notes in `now` every container of container queries in this fragment
++    /// with the size of its content box, as `LayoutThread::update_container_sizes`
++    /// wants them after a layout.
++    ///
++    /// That went through every fragment of the page after every layout (2026-12-09, a
++    /// YouTube page with all its comments loaded: a seventh of the script thread while
++    /// the preview on the time line was shown). Most of a page has no containers, and
++    /// most of its fragments are those of the layout before (see
++    /// `update_cumulative_content_rects`): a box found to be none and to have none in
++    /// it is not gone into again. As there, what holds a layout root is gone into as
++    /// far as to it. A style repaired in place that changes whether a box is a
++    /// container makes all of this unknown again (`CONTAINER_STYLES_EPOCH`).
++    ///
++    /// Returns whether there is no container here and none can come to be without this
++    /// fragment being made anew.
++    pub(crate) fn containers_with_sizes(
++        &self,
++        now: &mut rustc_hash::FxHashMap<style::dom::OpaqueNode, (Au, Au)>,
++    ) -> bool {
++        use std::sync::atomic::Ordering;
++        let epoch = CONTAINER_STYLES_EPOCH.load(Ordering::Relaxed);
++        let (children, none_below, mut none) = match self {
++            Fragment::LayoutRoot(layout_root_fragment) => {
++                layout_root_fragment.inner().containers_with_sizes(now);
++                return false;
++            },
++            Fragment::Box(fragment) | Fragment::Float(fragment) => {
++                if fragment.no_containers_below.load(Ordering::Relaxed) == epoch {
++                    return true;
++                }
++                let mut none = true;
++                if let Some(tag) = fragment.base.tag &&
++                    tag.pseudo_element_chain.is_empty()
++                {
++                    let style = fragment.style();
++                    let style_box = style.get_box();
++                    if !style_box.container_type.is_normal() && !style_box.display.is_inline_flow()
++                    {
++                        let size = fragment.content_rect().size;
++                        // (Of an element in several pieces, the first.)
++                        now.entry(tag.node).or_insert((size.width, size.height));
++                        none = false;
++                    }
++                }
++                (&fragment.children, &fragment.no_containers_below, none)
++            },
++            Fragment::Positioning(fragment) => {
++                if fragment.no_containers_below.load(Ordering::Relaxed) == epoch {
++                    return true;
++                }
++                (&fragment.children, &fragment.no_containers_below, true)
++            },
++            Fragment::AbsoluteOrFixedPositionedPlaceholder(..) |
++            Fragment::Text(..) |
++            Fragment::Image(..) |
++            Fragment::IFrame(..) => return true,
++        };
++        for child in children {
++            none &= child.containers_with_sizes(now);
++        }
++        if none {
++            none_below.store(epoch, Ordering::Relaxed);
++        }
++        none
++    }
++
+     pub(crate) fn retrieve_box_fragment(&self) -> Option<RefOrAtomicRef<'_, Arc<BoxFragment>>> {
+         match self {
+             Fragment::LayoutRoot(layout_root_fragment) => Some(RefOrAtomicRef::AtomicRef(
+@@ -433,6 +600,15 @@
  
  impl TextFragment {
      pub(crate) fn style<'a>(&'a self) -> AtomicRef<'a, ServoArc<ComputedValues>> {
@@ -9889,11 +10083,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let scrollable_overflow =
              self.root_fragments
                  .iter()
+@@ -134,6 +140,23 @@
+             .find_map(|child| child.find(&self.initial_containing_block, 0, &mut process_func))
+     }
+ 
++    /// (kweb) See `Fragment::containers_with_sizes`.
++    pub(crate) fn containers_with_sizes(
++        &self,
++        now: &mut rustc_hash::FxHashMap<style::dom::OpaqueNode, (Au, Au)>,
++    ) {
++        for fragment in &self.root_fragments {
++            fragment.containers_with_sizes(now);
++        }
++    }
++
++    /// (kweb) See `Fragment::update_cumulative_content_rects`.
++    pub(crate) fn update_cumulative_content_rects(&self) {
++        for fragment in &self.root_fragments {
++            fragment.update_cumulative_content_rects(&self.initial_containing_block);
++        }
++    }
++
+     /// Find the `<body>` element's [`Fragment`], if it exists in this [`FragmentTree`].
+     pub(crate) fn body_fragment(&self) -> Option<Arc<BoxFragment>> {
+         fn find_body_from_box_fragment(
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/fragment_tree/positioning_fragment.rs b/servo-layout/fragment_tree/positioning_fragment.rs
 --- a/servo-layout/fragment_tree/positioning_fragment.rs
 +++ b/servo-layout/fragment_tree/positioning_fragment.rs
-@@ -39,6 +39,11 @@
+@@ -37,8 +37,18 @@
+     /// any transforms.
+     pub cumulative_parent_content_rect: SyncPhysicalRectAu,
  
++    /// (kweb) As `BoxFragment`'s.
++    pub(crate) cumulative_rect_of_children: SyncPhysicalRectAu,
++    pub(crate) cumulative_rects_below_are_set: AtomicBool,
++    pub(crate) no_containers_below: std::sync::atomic::AtomicIsize,
++
      /// Whether or not this [`PositioningFragment`] is a line box.
      is_line_box: bool,
 +
@@ -9904,9 +10129,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  impl PositioningFragment {
-@@ -80,6 +85,26 @@
+@@ -79,7 +89,33 @@
+             scrollable_overflow: Default::default(),
              scrollable_overflow_is_up_to_date: AtomicBool::new(false),
              cumulative_parent_content_rect: Default::default(),
++            cumulative_rect_of_children: Default::default(),
++            cumulative_rects_below_are_set: AtomicBool::new(false),
++            no_containers_below: Default::default(),
              is_line_box,
 +            first_line_area: None,
 +        })
@@ -9926,6 +10155,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            scrollable_overflow: Default::default(),
 +            scrollable_overflow_is_up_to_date: AtomicBool::new(false),
 +            cumulative_parent_content_rect: Default::default(),
++            cumulative_rect_of_children: Default::default(),
++            cumulative_rects_below_are_set: AtomicBool::new(false),
++            no_containers_below: Default::default(),
 +            is_line_box: true,
 +            first_line_area: Some(area),
          })
@@ -10776,7 +11008,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              iframe_sizes: Some(iframe_sizes),
              reflow_statistics,
              changed_web_fonts,
-@@ -1203,6 +1754,48 @@
+@@ -1203,6 +1754,30 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -10789,26 +11021,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        }
 +        let mut now: FxHashMap<OpaqueNode, (Au, Au)> = Default::default();
 +        if let Some(fragment_tree) = self.fragment_tree.borrow().as_ref() {
-+            fragment_tree.find(|fragment, _, _| -> Option<()> {
-+                let (crate::fragment_tree::Fragment::Box(fragment) |
-+                    crate::fragment_tree::Fragment::Float(fragment)) = fragment
-+                else {
-+                    return None;
-+                };
-+                let tag = fragment.base.tag?;
-+                if !tag.pseudo_element_chain.is_empty() {
-+                    return None;
-+                }
-+                let style = fragment.style();
-+                let style_box = style.get_box();
-+                if style_box.container_type.is_normal() || style_box.display.is_inline_flow() {
-+                    return None;
-+                }
-+                let size = fragment.content_rect().size;
-+                // (Of an element in several pieces, the first.)
-+                now.entry(tag.node).or_insert((size.width, size.height));
-+                None
-+            });
++            // (Not the whole tree: see `Fragment::containers_with_sizes`.)
++            fragment_tree.containers_with_sizes(&mut now);
 +        }
 +        let changed = layout_api::container_sizes::update(&mut self.container_nodes, now);
 +        if changed.is_empty() {
@@ -10825,7 +11039,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
-@@ -1245,6 +1838,33 @@
+@@ -1245,6 +1820,33 @@
              self.have_added_user_agent_stylesheets = true;
          }
  
@@ -10859,7 +11073,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if reflow_request.stylesheets_changed() {
              self.stylist
                  .force_stylesheet_origins_dirty(Origin::Author.into());
-@@ -1326,12 +1946,48 @@
+@@ -1326,12 +1928,48 @@
              .invalidation_set
              .process_style(dangerous_root_element, Some(&snapshot_map));
  
@@ -10908,7 +11122,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let layout_context = LayoutContext {
              style_context: self.build_shared_style_context(
                  guards,
-@@ -1351,6 +2007,13 @@
+@@ -1351,6 +1989,13 @@
              parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
              parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
              device_size: reflow_request.viewport_details.device_size.cast_unit(),
@@ -10922,7 +11136,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let restyle = reflow_request
-@@ -1387,7 +2050,8 @@
+@@ -1387,7 +2032,8 @@
          }
  
          let root_node = root_element.as_node();
@@ -10932,7 +11146,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              LayoutDamage::Relayout
          } else {
              LayoutDamage::empty()
-@@ -1415,12 +2079,47 @@
+@@ -1415,12 +2061,47 @@
              }
          };
  
@@ -10980,7 +11194,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut insert_accessibility_damage_if_necessary = |node: ServoLayoutNode<'dom>| {
              if let Some(map) = accessibility_damage.as_mut() {
-@@ -1618,6 +2317,17 @@
+@@ -1618,6 +2299,17 @@
          // ensuring that the Epoch is passed to any method that can creates `StackingContextTree`.
          stacking_context_tree.paint_info.epoch = reflow_request.epoch;
  
@@ -10998,7 +11212,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut paint_timing_handler = self.paint_timing_handler.borrow_mut();
          // This ensures that we only create the PaintTimingHandler once per layout thread.
          let paint_timing_handler = match paint_timing_handler.as_mut() {
-@@ -1643,6 +2353,10 @@
+@@ -1643,6 +2335,10 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
@@ -11009,7 +11223,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
-@@ -1713,6 +2427,20 @@
+@@ -1713,6 +2409,20 @@
                  external_scroll_id,
              );
  
@@ -11030,7 +11244,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -1728,6 +2456,26 @@
+@@ -1728,6 +2438,26 @@
          }
      }
  
@@ -11057,7 +11271,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Returns profiling information which is passed to the time profiler.
      fn profiler_metadata(&self) -> Option<TimerMetadata> {
          Some(TimerMetadata {
-@@ -1788,6 +2536,80 @@
+@@ -1788,17 +2518,90 @@
          })
      }
  
@@ -11138,7 +11352,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn ensure_containing_block_calculation(&self) {
          if !self.need_containing_block_calculation.get() {
              return;
-@@ -1816,6 +2638,44 @@
+         }
+         let fragment_tree = self.fragment_tree.borrow();
+-        fragment_tree.as_ref().expect("missing fragment tree").find(
+-            |fragment, _level, content_rect| {
+-                fragment.set_cumulative_content_rect(content_rect);
+-                None::<()>
+-            },
+-        );
++        // (kweb: not the whole tree, only what can have changed.)
++        fragment_tree
++            .as_ref()
++            .expect("missing fragment tree")
++            .update_cumulative_content_rects();
+         self.need_containing_block_calculation.set(false)
+     }
+ }
+@@ -1816,6 +2619,44 @@
      })
  }
  
@@ -11183,7 +11413,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  fn get_ua_stylesheets(shared_lock: &SharedRwLock) -> Rc<UserAgentStylesheets> {
      // There is an assumption here that there is only a single ScriptThread per thread, which
      // is currently the case in Servo. If this were to change, these user agent stylesheets
-@@ -1854,6 +2714,7 @@
+@@ -1854,6 +2695,7 @@
                  let user_agent_stylesheets = vec![
                      parse_ua_stylesheet(shared_lock, "user-agent.css", USER_AGENT_CSS),
                      parse_ua_stylesheet(shared_lock, "servo.css", SERVO_CSS),
@@ -11191,7 +11421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      parse_ua_stylesheet(
                          shared_lock,
                          "presentational-hints.css",
-@@ -1951,7 +2812,7 @@
+@@ -1951,7 +2793,7 @@
          _vertical: bool,
          font: &Font,
          base_size: CSSPixelLength,
@@ -11200,7 +11430,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> FontMetrics {
          let font_context = &self.0;
          let font_group = self
-@@ -1991,17 +2852,46 @@
+@@ -1991,17 +2833,46 @@
              })
              .map(CSSPixelLength::from);
  
@@ -11249,7 +11479,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length {
          Length::new(match generic {
              GenericFontFamily::Monospace => pref!(fonts_default_monospace_size),
-@@ -2117,12 +3007,14 @@
+@@ -2117,12 +2988,14 @@
                  QueryMsg::NodesFromPointQuery => {
                      Self::StackingContextTreeConstruction | Self::DisplayListConstruction
                  },
