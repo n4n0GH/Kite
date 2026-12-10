@@ -26,6 +26,11 @@ carries `kite.flatpak` as a single file to download, which updates from the same
 AppImage that needs no Flatpak (see [AppImage](#appimage) below). Each keeps its profiles apart: the
 Flatpak's are in `~/.var/app/io.github.n4n0gh.kite/data/kite`, the AppImage's in `~/.local/share/kite`.
 
+Discover and other software centres show Kite's icon and what an update changes when the repository is
+one they list. An install from before that was arranged (December 2026), or from the `kite.flatpak`
+file, has it as `kite-origin`, which they pass over: `flatpak remote-modify --user --enumerate kite-origin`
+changes that (without `--user` for a system-wide install).
+
 Inside Flatpak's sandbox, a few things are off unless you allow them with Flatseal or `flatpak override`:
 native messaging hosts (KeePassXC's, say), importing from other browsers' profiles, Web MIDI
 (`--device=all`), and placing the picture-in-picture window on Wayland (`--talk-name=org.kde.KWin`).

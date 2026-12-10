@@ -68,12 +68,17 @@ rm -rf "$site"
 mkdir -p "$site"
 cp -a "$repo" "$site/repo"
 
-# Installs Kite and adds the repository, for updates.
+# Installs Kite and adds the repository, for updates. With a name suggested for
+# the repository, Flatpak keeps it as a remote of its own ("kite") that software
+# centres read the catalogue of: Kite's icon, the version an update brings and
+# what changed in it. Without, it becomes "kite-origin", marked as not to be
+# listed, and Discover shows a box, "1.0.4 -> stable" and no notes.
 cat > "$site/kite.flatpakref" <<REF
 [Flatpak Ref]
 Name=$app
 Branch=$branch
 Title=Kite
+SuggestRemoteName=kite
 Url=$url/repo/
 RuntimeRepo=$runtime_repo
 IsRuntime=false
