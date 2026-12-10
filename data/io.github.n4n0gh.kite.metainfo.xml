@@ -35,6 +35,13 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.4" date="2026-12-10">
+      <description>
+        <p>Fixes two serious faults of kweb sessions: WebAssembly that trapped on a page ended Kite, and on computers with two graphics cards Kite's own pages were drawn as garbled blocks once a page had used WebGL.</p>
+        <p>In kweb, date, time, month and week inputs are fields of parts in your system's format with a calendar or clock, colour inputs open the desktop's colour dialog, and buttons, fields, check boxes and sliders are drawn in Breeze's style with your accent colour.</p>
+        <p>In kweb, Backspace works in Reddit's comment box, the caret keys work in rich-text editors, and a tab shows that it is loading from the moment a link is opened.</p>
+      </description>
+    </release>
     <release version="1.0.3" date="2026-12-09">
       <description>
         <p>Fixes a crash when Kite is closed after a kweb tab has shown a page with a shared worker, such as GitHub.</p>
