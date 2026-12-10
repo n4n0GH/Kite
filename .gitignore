@@ -5,4 +5,5 @@ RELEASE_PREP.md
 .flatpak-builder/
 build-flatpak/
 AUDIT.md
+work.txt
 third_party/
