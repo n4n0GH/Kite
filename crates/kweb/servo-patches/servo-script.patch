@@ -20860,6 +20860,100 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    make_getter!(Align, "align");
 +    make_setter!(SetAlign, "align");
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/indexeddb/idbdatabase.rs b/servo-script/dom/indexeddb/idbdatabase.rs
+--- a/servo-script/dom/indexeddb/idbdatabase.rs
++++ b/servo-script/dom/indexeddb/idbdatabase.rs
+@@ -265,7 +265,7 @@
+         // stores named in scope.
+         let durability = options.durability;
+         let scope = DOMStringList::new(cx, &self.global(), scope);
+-        let transaction = IDBTransaction::new(cx, &self.global(), self, mode, durability, &scope);
++        let transaction = IDBTransaction::new(cx, &self.global(), self, mode, durability, &scope)?;
+ 
+         // Step 8. Set transaction’s cleanup event loop to the current event loop.
+         transaction.set_cleanup_event_loop();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/indexeddb/idbfactory.rs b/servo-script/dom/indexeddb/idbfactory.rs
+--- a/servo-script/dom/indexeddb/idbfactory.rs
++++ b/servo-script/dom/indexeddb/idbfactory.rs
+@@ -336,16 +336,17 @@
+                 old_version,
+             } => {
+                 let global = self.global();
++                // (kweb) (None: the connection closed while the message was on its way,
++                // which the backend learns of by the close.)
+                 let Some(request) = self.get_request(name.clone(), &id) else {
+-                    return debug_assert!(
+-                        false,
+-                        "There should be a request to handle ConnectionMsg::VersionChange."
+-                    );
++                    return;
+                 };
+                 let connection = request.connection();
+ 
+                 // Step 10.2: fire a version change event named versionchange at entry with db’s version and version.
+-                connection.dispatch_versionchange(cx, old_version, Some(version));
++                // (kweb) Version 0, which no database has, is the backend's word for a
++                // database being deleted: the event's new version is null then.
++                connection.dispatch_versionchange(cx, old_version, (version != 0).then_some(version));
+ 
+                 // Step 10.3: Wait for all of the events to be fired.
+                 // Note: backend is at this step; sending a message to continue algo there.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/indexeddb/idbtransaction.rs b/servo-script/dom/indexeddb/idbtransaction.rs
+--- a/servo-script/dom/indexeddb/idbtransaction.rs
++++ b/servo-script/dom/indexeddb/idbtransaction.rs
+@@ -141,10 +141,18 @@
+         mode: IDBTransactionMode,
+         durability: IDBTransactionDurability,
+         scope: &DOMStringList,
+-    ) -> DomRoot<IDBTransaction> {
+-        let serial_number =
+-            IDBTransaction::create_transaction(global, connection.get_name(), mode, scope);
+-        IDBTransaction::new_with_serial(
++    ) -> Fallible<DomRoot<IDBTransaction>> {
++        // (kweb) The backend may have no such database (any more): an exception for the
++        // page. Upstream panicked here, which ended the page's thread: Kite 1.0.5, a
++        // database deleted while a connection to it was open, and that connection used.
++        let Some(serial_number) =
++            IDBTransaction::create_transaction(global, connection.get_name(), mode, scope)
++        else {
++            return Err(Error::InvalidState(Some(
++                "The database is no longer there".into(),
++            )));
++        };
++        Ok(IDBTransaction::new_with_serial(
+             cx,
+             global,
+             connection,
+@@ -152,7 +160,7 @@
+             durability,
+             scope,
+             serial_number,
+-        )
++        ))
+     }
+ 
+     pub(crate) fn new_with_serial(
+@@ -182,7 +190,7 @@
+         db_name: DOMString,
+         mode: IDBTransactionMode,
+         scope: &DOMStringList,
+-    ) -> u64 {
++    ) -> Option<u64> {
+         let backend_mode = match mode {
+             IDBTransactionMode::Readonly => IndexedDBTxnMode::Readonly,
+             IDBTransactionMode::Readwrite => IndexedDBTxnMode::Readwrite,
+@@ -203,9 +211,9 @@
+                 mode: backend_mode,
+                 scope,
+             }))
+-            .expect("Failed to send IndexedDBThreadMsg::Sync");
++            .ok()?;
+ 
+-        receiver.recv().unwrap().expect("CreateTransaction failed")
++        receiver.recv().ok()?.ok()
+     }
+ 
+     /// <https://w3c.github.io/IndexedDB/#transaction-lifecycle>
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/indexeddb/key.rs b/servo-script/dom/indexeddb/key.rs
 --- a/servo-script/dom/indexeddb/key.rs
 +++ b/servo-script/dom/indexeddb/key.rs

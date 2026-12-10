@@ -1,12 +1,245 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/cache_storage.rs b/servo-storage/cache_storage.rs
+--- a/servo-storage/cache_storage.rs
++++ b/servo-storage/cache_storage.rs
+@@ -228,7 +228,9 @@
+             .name("CacheStorageThread".to_owned())
+             .spawn(move || {
+                 // Keep temp_dir alive while the thread runs.
+-                let _ = temp_dir;
++                // (kweb) (Bound to a name: `let _ = temp_dir` takes nothing into the
++                // closure, and the folder was removed as `new` returned.)
++                let _temp_dir = temp_dir;
+                 let engine = MemCacheStorageEngine {
+                     name_to_cache_map: Default::default(),
+                 };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/client_storage.rs b/servo-storage/client_storage.rs
+--- a/servo-storage/client_storage.rs
++++ b/servo-storage/client_storage.rs
+@@ -694,7 +694,9 @@
+             .name("ClientStorageThread".to_owned())
+             .spawn(move || {
+                 // Keep temp_dir alive while the thread runs.
+-                let _ = temp_dir;
++                // (kweb) (Bound to a name: `let _ = temp_dir` takes nothing into the
++                // closure, and the folder was removed as `new` returned.)
++                let _temp_dir = temp_dir;
+                 let engine = SqliteEngine::new(storage_dir).unwrap_or_else(|error| {
+                     warn!("Failed to initialize ClientStorage engine into storage dir: {error:?}");
+                     SqliteEngine::memory().unwrap()
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/indexeddb/mod.rs b/servo-storage/indexeddb/mod.rs
+--- a/servo-storage/indexeddb/mod.rs
++++ b/servo-storage/indexeddb/mod.rs
+@@ -867,6 +867,18 @@
+ 
+         /// <https://storage.spec.whatwg.org/#storage-proxy-map>
+         proxy_map: StorageProxyMap,
++
++        /// (kweb) Whether the connections open on the database have been told of the
++        /// deletion (a `versionchange` event with no new version): once, when the
++        /// request is first at the front of its queue.
++        asked: bool,
++
++        /// (kweb) This request is pending on these connections to close, and on these to
++        /// have fired their `versionchange` event, as an open request that upgrades is.
++        /// Servo deleted the database under its open connections, and a page that then
++        /// asked one of them for a transaction ended its thread.
++        pending_close: HashSet<Uuid>,
++        pending_versionchange: HashSet<Uuid>,
+     },
+ }
+ 
+@@ -891,6 +903,7 @@
+                 processed: _,
+                 proxy_map: _,
+                 id,
++                ..
+             } => id,
+         };
+         *id
+@@ -916,6 +929,7 @@
+                 processed: _,
+                 proxy_map: _,
+                 id: _,
++                ..
+             } => false,
+         }
+     }
+@@ -947,6 +961,7 @@
+                 processed,
+                 id: _,
+                 proxy_map: _,
++                ..
+             } => !processed,
+         }
+     }
+@@ -984,6 +999,7 @@
+                 processed: _,
+                 id: _,
+                 proxy_map: _,
++                ..
+             } => {
+                 if sender.send(Err(BackendError::DbNotFound)).is_err() {
+                     error!("Failed to send result of database delete to script.");
+@@ -1684,12 +1700,23 @@
+             origin,
+         };
+         let (can_upgrade, version) = {
++            // (kweb) (No queue: the request that waited on this is done already.)
+             let Some(queue) = self.connection_queues.get_mut(&key) else {
+-                return debug_assert!(false, "A connection queue should exist.");
++                return;
+             };
+             let Some(open_request) = queue.front_mut() else {
+                 return debug_assert!(false, "An open request should be in the queue.");
+             };
++            // (kweb) A request to delete the database waits on the same events.
++            if let OpenRequest::Delete {
++                pending_versionchange,
++                ..
++            } = open_request
++            {
++                pending_versionchange.remove(&from_id);
++                self.continue_delete_database(key);
++                return;
++            }
+             let OpenRequest::Open {
+                 sender,
+                 db_name: _,
+@@ -1707,10 +1734,12 @@
+                     "An request to open a connection should be in the queue."
+                 );
+             };
+-            debug_assert!(
+-                pending_versionchange.contains(&from_id),
+-                "The open request should be pending on the versionchange event for the connection sending the message."
+-            );
++            // (kweb) A message for a request that no longer waits on it (the connection
++            // closed first, which ends the wait for it too): nothing to do. Upstream
++            // asserted here, and went on to upgrade.
++            if !pending_versionchange.contains(&from_id) {
++                return;
++            }
+ 
+             pending_versionchange.remove(&from_id);
+ 
+@@ -1998,6 +2027,9 @@
+             processed: false,
+             proxy_map,
+             id,
++            asked: false,
++            pending_close: Default::default(),
++            pending_versionchange: Default::default(),
+         };
+ 
+         let should_continue = {
+@@ -2016,6 +2048,15 @@
+         }
+     }
+ 
++    /// (kweb) A request to delete a database that waited on its connections is looked at
++    /// again; done, the queue moves on.
++    fn continue_delete_database(&mut self, key: IndexedDBDescription) {
++        self.delete_database(key.clone());
++        if self.maybe_remove_front_from_queue(&key) {
++            self.advance_connection_queue(key);
++        }
++    }
++
+     /// <https://www.w3.org/TR/IndexedDB/#delete-a-database>
+     fn delete_database(&mut self, key: IndexedDBDescription) {
+         let Some(queue) = self.connection_queues.get_mut(&key) else {
+@@ -2031,6 +2072,9 @@
+             processed,
+             id: _,
+             proxy_map,
++            asked,
++            pending_close,
++            pending_versionchange,
+         } = open_request
+         else {
+             return debug_assert!(
+@@ -2039,6 +2083,46 @@
+             );
+         };
+ 
++        // (kweb) Steps 5 to 9, which Servo left out (it deleted the database at once):
++        // the connections open on the database are told (a `versionchange` event with no
++        // new version, sent as version 0, which no database has), and the request waits
++        // until they have closed; `handle_version_change_done` and `close_database`
++        // come back here. The `blocked` event at the request (step 8) is not fired: its
++        // callback takes a result only.
++        if !*asked {
++            *asked = true;
++            let old_version = self
++                .databases
++                .get(&key)
++                .and_then(|db| db.version().ok())
++                .unwrap_or(0);
++            if let Some(connections) = self.connections.get(&key) {
++                for (connection_id, connection) in connections
++                    .iter()
++                    .filter(|(_, connection)| !connection.close_pending)
++                {
++                    if connection
++                        .sender
++                        .send(ConnectionMsg::VersionChange {
++                            name: db_name.clone(),
++                            id: *connection_id,
++                            version: 0,
++                            old_version,
++                        })
++                        .is_err()
++                    {
++                        // (Its page is gone: nothing to wait for.)
++                        continue;
++                    }
++                    pending_close.insert(*connection_id);
++                    pending_versionchange.insert(*connection_id);
++                }
++            }
++        }
++        if !pending_close.is_empty() || !pending_versionchange.is_empty() {
++            return;
++        }
++
+         // Step 4: Let db be the database named name in storageKey, if one exists. Otherwise, return 0 (zero).
+         let version = if let Some(db) = self.databases.remove(&key) {
+             // Step 5: Let openConnections be the set of all connections associated with db.
+@@ -2135,6 +2219,23 @@
+         let (can_upgrade, version) = {
+             self.remove_connection(&key, &id);
+ 
++            // (kweb) A request to delete the database that waits for its connections to
++            // close (a closed one fires no event any more either).
++            if let Some(OpenRequest::Delete {
++                pending_close,
++                pending_versionchange,
++                ..
++            }) = self
++                .connection_queues
++                .get_mut(&key)
++                .and_then(|queue| queue.front_mut())
++            {
++                pending_close.remove(&id);
++                pending_versionchange.remove(&id);
++                self.continue_delete_database(key);
++                return;
++            }
++
+             let Some(queue) = self.connection_queues.get_mut(&key) else {
+                 return;
+             };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/lib.rs b/servo-storage/lib.rs
 --- a/servo-storage/lib.rs
 +++ b/servo-storage/lib.rs
-@@ -12,5 +12,5 @@
+@@ -12,5 +12,7 @@
  pub use cache_storage::CacheStorageThreadFactory;
  pub use client_storage::ClientStorageThreadFactory;
  pub(crate) use indexeddb::IndexedDBThreadFactory;
 -pub use storage_thread::new_storage_threads;
-+pub use storage_thread::{new_storage_thread_group, new_storage_threads};
++pub use storage_thread::{
++    new_private_storage_thread_group, new_storage_thread_group, new_storage_threads,
++};
  pub(crate) use webstorage::WebStorageThreadFactory;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/storage_thread.rs b/servo-storage/storage_thread.rs
 --- a/servo-storage/storage_thread.rs
@@ -23,3 +256,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
      mem_profiler_chan: MemProfilerChan,
      config_dir: Option<PathBuf>,
      temporary_storage: bool,
+@@ -39,6 +42,34 @@
+ 
+     StorageThreads::new(
+         client_storage.into(),
++        idb,
++        web_storage,
++        cache_storage.into(),
++    )
++}
++
++/// (kweb) The private set: what it must have in files (client storage's registry, and
++/// through it the IndexedDB databases) in `folder`, which is the embedder's to remove;
++/// local storage in memory only, as before.
++pub fn new_private_storage_thread_group(
++    mem_profiler_chan: MemProfilerChan,
++    folder: PathBuf,
++) -> StorageThreads {
++    let client_storage: ClientStorageThreadHandle =
++        ClientStorageThreadFactory::new(Some(folder.clone()), true);
++    let idb: GenericSender<IndexedDBThreadMsg> = IndexedDBThreadFactory::new(
++        mem_profiler_chan.clone(),
++        "indexedDB-reporter-private".to_owned(),
++    );
++    let web_storage: GenericSender<WebStorageThreadMsg> = WebStorageThreadFactory::new(
++        None,
++        mem_profiler_chan,
++        "storage-reporter-private".to_owned(),
++    );
++    let cache_storage: CacheStorageThreadHandle = CacheStorageThreadFactory::new(Some(folder), true);
++
++    StorageThreads::new(
++        client_storage.into(),
+         idb,
+         web_storage,
+         cache_storage.into(),
