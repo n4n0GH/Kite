@@ -43729,7 +43729,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/downloads.rs b/servo-script/downloads.rs
 --- a/servo-script/downloads.rs
 +++ b/servo-script/downloads.rs
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,358 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -43743,11 +43743,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +//! response goes on, its body handed to the embedder as it comes
 +//! (`ScriptThread::handle_page_headers_available`, `handle_navigation_response`). The
 +//! embedder decides where it goes, and may call it off ([`cancel_download`]).
++//!
++//! One that failed partway (the connection lost) can be fetched again
++//! ([`resume_download`]): the rest alone, where the server gave something to know its
++//! file by and takes a `Range`; else from the start.
 +
-+use std::collections::HashSet;
++use std::collections::{HashMap, HashSet};
 +use std::sync::{Mutex, OnceLock};
 +
-+use net_traits::Metadata;
++use http::header::{self, HeaderValue};
++use net_traits::blob_url_store::UrlWithBlobClaim;
++use net_traits::request::{CacheMode, RedirectMode, RequestBuilder, RequestId};
++use net_traits::{CoreResourceThread, FetchResponseMsg, Metadata};
 +use servo_base::id::WebViewId;
 +
 +/// What the embedder is told of a download.
@@ -43766,6 +43773,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    Data { id: u64, bytes: &'a [u8] },
 +    /// It has all come (`ok`), or failed.
 +    End { id: u64, ok: bool },
++    /// Fetched again ([`resume_download`]), it comes from its start after all (the
++    /// server gave the whole file, not the rest): what was kept of it is to go. `total`:
++    /// its size, if known.
++    Restart { id: u64, total: Option<u64> },
 +}
 +
 +pub type DownloadSink = Box<dyn Fn(DownloadEvent<'_>) + Send + Sync>;
@@ -43800,6 +43811,156 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub(crate) fn forget(id: u64) {
 +    if let Some(set) = CANCELLED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
 +        set.remove(&id);
++    }
++}
++
++/// What is kept of a download to fetch it again.
++struct Again {
++    /// Its request: the address the response came from, asked for as a navigation of
++    /// its page's (cookies, referrer), redirects followed.
++    request: RequestBuilder,
++    core: CoreResourceThread,
++    /// What the server gave to know the file by (a strong `ETag`, else `Last-Modified`),
++    /// if the body came as the server has it (not compressed for the way): then the rest
++    /// alone can be asked for, and the server says if the file has changed since.
++    validator: Option<HeaderValue>,
++    /// The request [`resume_download`] has running for it.
++    running: Option<RequestId>,
++}
++
++static AGAIN: Mutex<Option<HashMap<u64, Again>>> = Mutex::new(None);
++
++fn again<T>(f: impl FnOnce(&mut HashMap<u64, Again>) -> T) -> T {
++    f(AGAIN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default())
++}
++
++/// A download begins: what fetching it again takes is kept, until the embedder is done
++/// with it ([`forget_download`]). Only what was asked for with GET over HTTP: a form
++/// sent is not sent a second time.
++pub(crate) fn remember(id: u64, mut request: RequestBuilder, core: CoreResourceThread, metadata: &Metadata) {
++    if request.method != http::Method::GET || !matches!(metadata.final_url.scheme(), "http" | "https") {
++        return;
++    }
++    let url = UrlWithBlobClaim::from_url_without_having_claimed_blob(metadata.final_url.clone());
++    request.url_list = vec![url.clone()];
++    request.url = url;
++    request.body = None;
++    request.redirect_mode = RedirectMode::Follow;
++    request.cache_mode = CacheMode::NoStore;
++    request.reload_navigation = false;
++    request.history_navigation = false;
++    let headers = metadata.headers.as_ref().map(|headers| &**headers);
++    let encoded = headers
++        .and_then(|headers| headers.get(header::CONTENT_ENCODING))
++        .is_some_and(|value| !value.as_bytes().eq_ignore_ascii_case(b"identity"));
++    let validator = headers.filter(|_| !encoded).and_then(|headers| {
++        headers
++            .get(header::ETAG)
++            .filter(|tag| !tag.as_bytes().starts_with(b"W/"))
++            .or_else(|| headers.get(header::LAST_MODIFIED))
++            .cloned()
++    });
++    again(|map| map.insert(id, Again { request, core, validator, running: None }));
++}
++
++/// The first byte a `206` response carries, from its `Content-Range`.
++fn range_start(metadata: &Metadata) -> Option<u64> {
++    let value = metadata.headers.as_ref()?.get(header::CONTENT_RANGE)?.to_str().ok()?;
++    value.trim().strip_prefix("bytes")?.trim_start().split('-').next()?.trim().parse().ok()
++}
++
++/// The embedder asks for a download that failed to be fetched again, having `have` bytes
++/// of it. What comes goes to the sink as before: the rest (`Data`, then `End`), or, if the
++/// server gives the whole file, `Restart` first. False if it cannot be asked for again
++/// (a form's answer, a page's own data, one the embedder is done with, one still coming).
++pub fn resume_download(id: u64, have: u64) -> bool {
++    let Some(sink) = sink() else {
++        return false;
++    };
++    if shutting_down() {
++        return false;
++    }
++    let Some((request, core, ranged)) = again(|map| {
++        let again = map.get_mut(&id).filter(|again| again.running.is_none())?;
++        let mut request = again.request.clone();
++        request.id = RequestId::default();
++        let ranged = have > 0 && again.validator.is_some();
++        if let Some(validator) = again.validator.clone().filter(|_| ranged) {
++            if let Ok(range) = HeaderValue::from_str(&format!("bytes={have}-")) {
++                request.headers.insert(header::RANGE, range);
++                request.headers.insert(header::IF_RANGE, validator);
++            }
++        }
++        again.running = Some(request.id);
++        Some((request, again.core.clone(), ranged))
++    }) else {
++        return false;
++    };
++    forget(id);
++    let request_id = request.id;
++    let core_for_callback = core.clone();
++    let mut over = false;
++    let callback = Box::new(move |message: FetchResponseMsg| {
++        if over {
++            return;
++        }
++        // It ends here: no more of the response is wanted, and the embedder is told.
++        let mut end = |ok: bool, stop: bool| {
++            over = true;
++            if stop {
++                net_traits::cancel_async_fetch(vec![request_id], &core_for_callback);
++            }
++            again(|map| {
++                if let Some(again) = map.get_mut(&id).filter(|again| again.running == Some(request_id)) {
++                    again.running = None;
++                }
++            });
++            forget(id);
++            sink(DownloadEvent::End { id, ok });
++        };
++        if is_cancelled(id) || shutting_down() {
++            end(false, true);
++            return;
++        }
++        match message {
++            FetchResponseMsg::ProcessResponse(_, Ok(metadata)) => {
++                let metadata = metadata.metadata();
++                match metadata.status.raw_code() {
++                    // The rest, from where the file breaks off.
++                    206 if ranged && range_start(metadata) == Some(have) => {},
++                    206 => end(false, true),
++                    // The whole file (the server takes no ranges, or its file has changed).
++                    200..=299 => {
++                        let total = metadata
++                            .headers
++                            .as_ref()
++                            .and_then(|headers| headers.get(header::CONTENT_LENGTH))
++                            .and_then(|value| value.to_str().ok())
++                            .and_then(|value| value.trim().parse::<u64>().ok());
++                        sink(DownloadEvent::Restart { id, total });
++                    },
++                    _ => end(false, true),
++                }
++            },
++            FetchResponseMsg::ProcessResponse(_, Err(_)) => end(false, false),
++            FetchResponseMsg::ProcessResponseChunk(_, chunk) => {
++                sink(DownloadEvent::Data { id, bytes: chunk.as_ref() });
++            },
++            FetchResponseMsg::ProcessResponseEOF(_, result, _) => end(result.is_ok(), false),
++            _ => {},
++        }
++    });
++    net_traits::fetch_async(&core, request, None, callback);
++    true
++}
++
++/// The embedder is done with a download: it will not be fetched again, and what
++/// [`resume_download`] has running for it is called off.
++pub fn forget_download(id: u64) {
++    if let Some(again) = again(|map| map.remove(&id)) &&
++        let Some(request_id) = again.running
++    {
++        net_traits::cancel_async_fetch(vec![request_id], &again.core);
 +    }
 +}
 +
@@ -44654,7 +44815,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return;
              },
              None => {
-@@ -3230,6 +3501,56 @@
+@@ -3230,6 +3501,62 @@
              return None;
          };
  
@@ -44676,8 +44837,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            if let Some((file_name, mime)) = crate::downloads::to_save(metadata, &requested, shown) &&
 +                let Some(sink) = crate::downloads::sink()
 +            {
-+                let load = self.incomplete_loads.borrow_mut().remove(idx);
++                let mut load = self.incomplete_loads.borrow_mut().remove(idx);
 +                let id = crate::downloads::next_id();
++                crate::downloads::remember(
++                    id,
++                    load.request_builder(),
++                    self.resource_threads.core_thread.clone(),
++                    metadata,
++                );
 +                let total = metadata
 +                    .headers
 +                    .as_ref()
@@ -44711,7 +44878,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let load = self.incomplete_loads.borrow_mut().remove(idx);
          metadata.map(|meta| self.load(cx, meta, load, origin))
      }
-@@ -3255,6 +3576,10 @@
+@@ -3255,6 +3582,10 @@
          // Abort the parser, if any,
          // to prevent any further incoming networking messages from being handled.
          let document = self.documents.borrow_mut().remove(pipeline_id);
@@ -44722,7 +44889,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(document) = document {
              // We should never have a pipeline that's still an incomplete load, but also has a Document.
              debug_assert!(
-@@ -3269,6 +3594,9 @@
+@@ -3269,6 +3600,9 @@
                  parser.abort(cx, AbortReason::PipelineExited);
              }
  
@@ -44732,7 +44899,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if !document.window_detached() {
                  debug!("{pipeline_id}: Shutting down layout");
                  document.window().layout_mut().exit_now();
-@@ -3326,9 +3654,89 @@
+@@ -3326,9 +3660,89 @@
          // or that have been dropped on other threads.
          LivePromiseReferences::expensive_prune_dropped_promises();
  
@@ -44822,7 +44989,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Handles a request to exit the script thread and shut down layout.
      fn handle_exit_script_thread_msg(&self, cx: &mut JSContext) {
          debug!("Exiting script thread.");
-@@ -3638,6 +4046,14 @@
+@@ -3638,6 +4052,14 @@
              Some(final_url.clone()),
          );
  
@@ -44837,7 +45004,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +4072,12 @@
+@@ -3656,6 +4078,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -44850,7 +45017,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -3873,6 +4295,8 @@
+@@ -3873,6 +4301,8 @@
  
          if incomplete.throttled {
              window.set_throttled(true);
@@ -44859,7 +45026,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          document
-@@ -4156,7 +4580,7 @@
+@@ -4156,7 +4586,7 @@
          }
  
          let source_origin = origin_from_snapshot();
@@ -44868,7 +45035,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              incomplete.webview_id(),
              incomplete.pipeline_id,
              incomplete.load_data.url.clone(),
-@@ -4165,6 +4589,10 @@
+@@ -4165,6 +4595,10 @@
              incomplete.target_snapshot_params,
              source_origin,
          );
@@ -44879,7 +45046,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.incomplete_parser_contexts
              .0
              .borrow_mut()
-@@ -4192,6 +4620,18 @@
+@@ -4192,6 +4626,18 @@
              return;
          };
  
@@ -44898,7 +45065,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match message {
              FetchResponseMsg::ProcessResponse(_request_id, metadata) => {
                  self.handle_fetch_metadata(cx, pipeline_id, metadata)
-@@ -4210,6 +4650,37 @@
+@@ -4210,6 +4656,37 @@
          }
      }
  
@@ -44936,7 +45103,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn handle_fetch_metadata(
          &self,
          cx: &mut JSContext,
-@@ -4231,6 +4702,10 @@
+@@ -4231,6 +4708,10 @@
          if let Some(&mut (_, ref mut ctxt)) = parser {
              ctxt.process_response(self, cx, fetch_metadata);
          }
@@ -44947,7 +45114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn handle_fetch_chunk(&self, cx: &mut JSContext, pipeline_id: PipelineId, chunk: Bytes) {
-@@ -4616,18 +5091,53 @@
+@@ -4616,18 +5097,53 @@
              return;
          };
  
@@ -45008,7 +45175,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
-@@ -4805,3 +5315,47 @@
+@@ -4805,3 +5321,47 @@
      // TODO
      Some(browsing_context)
  }

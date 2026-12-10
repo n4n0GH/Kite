@@ -232,6 +232,19 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "uniqueDownloadPath"]
         fn unique_download_path(self: &Browser, dir: &QString, name: &QString) -> QString;
+        /// What failed downloads of an earlier run left beside their files goes
+        /// (kite_core::downloads::Downloads::remove_parts). Once, as Kite starts.
+        #[qinvokable]
+        #[cxx_name = "removeDownloadParts"]
+        fn remove_download_parts(self: &Browser);
+        /// A download of kweb's (kweb::downloads), by its number, whatever became of the
+        /// page it is from. `what`: "accept" (`path`: where it goes; "1" if it could be),
+        /// "retry" ("1" if it is on its way again), "cancel", "forget", and "state"
+        /// ({received, total (-1: not known), state: "in_progress" | "complete" |
+        /// "failed" | "failed_file" | "cancelled" | "unknown"}).
+        #[qinvokable]
+        #[cxx_name = "kwebDownload"]
+        fn kweb_download(self: &Browser, what: &QString, id: &QString, path: &QString) -> QString;
         #[qsignal]
         #[cxx_name = "downloadsChanged"]
         fn downloads_changed(self: Pin<&mut Browser>);
@@ -1722,12 +1735,54 @@ impl qobject::Browser {
             Some((s, e)) if !s.is_empty() => (s.to_owned(), format!(".{e}")),
             _ => (name.clone(), String::new()),
         };
+        // (Taken too: the name of a file still coming, which is there with `.part`
+        // (kweb) or `.download` (QtWebEngine) after it until it is whole.)
+        let taken = |p: &std::path::Path| {
+            p.exists() || [".part", ".download"].iter().any(|ending| std::path::Path::new(&format!("{}{ending}", p.to_string_lossy())).exists())
+        };
         let mut i = 1;
-        while p.exists() {
+        while taken(&p) {
             p = dir.join(format!("{stem} ({i}){ext}"));
             i += 1;
         }
         q(p.to_string_lossy())
+    }
+    fn remove_download_parts(&self) {
+        app().shared.downloads().remove_parts();
+    }
+    #[allow(unused_variables)]
+    fn kweb_download(&self, what: &QString, id: &QString, path: &QString) -> QString {
+        #[cfg(feature = "kweb")]
+        {
+            let id = id.to_string().parse::<u64>().unwrap_or(0);
+            let yes = |b: bool| q(if b { "1" } else { "" });
+            match what.to_string().as_str() {
+                "accept" => return yes(kweb::downloads::accept(id, std::path::Path::new(&path.to_string()))),
+                "retry" => return yes(kweb::downloads::retry(id)),
+                "cancel" => kweb::downloads::cancel(id),
+                "forget" => kweb::downloads::forget(id),
+                "state" => {
+                    use kweb::downloads::State;
+                    let (received, total, state) = match kweb::downloads::state(id) {
+                        Some((received, total, state)) => (
+                            received,
+                            total.map_or(-1, |total| total as i64),
+                            match state {
+                                State::InProgress => "in_progress",
+                                State::Complete => "complete",
+                                State::Failed => "failed",
+                                State::Cancelled => "cancelled",
+                                State::FailedToWrite => "failed_file",
+                            },
+                        ),
+                        None => (0, -1, "unknown"),
+                    };
+                    return js(&serde_json::json!({"received": received, "total": total, "state": state}));
+                }
+                _ => {}
+            }
+        }
+        QString::default()
     }
 
     // ---- search engines -----------------------------------------------------

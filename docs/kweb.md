@@ -1042,6 +1042,32 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   written on there. Called off, the fetch stops and the file goes. Not paused (the
   panel shows no pause button for it). `kwebt/downloads.py` (in Kite, with
   `dlserver.py`), `kwebt/dlcancel.py`.
+  Until it has all come the file is there with `.part` after its name (2026-12-10; it
+  was written under the name asked for from the start, so what a download that broke
+  off or a Kite that closed left looked like a whole file). One that breaks off keeps
+  its part and can be fetched again (`downloads::retry`, Servo's
+  `script::downloads::resume_download`): the navigation's request is kept (`remember`:
+  GET over HTTP only, a form is not sent twice), and asked again from the fetch thread
+  with no page needed, as a navigation of its page's (cookies, referrer), redirects
+  followed, not through the cache. With something to know the file by (a strong `ETag`,
+  else `Last-Modified`) and a body that came as the server has it (not compressed for
+  the way), the rest alone is asked for (`Range` with `If-Range`; Servo then asks for
+  no compression, as the standard has it); a `206` from where the file breaks off is
+  written after the part, a `200` (no ranges, or the file has changed) empties the part
+  first (`DownloadEvent::Restart`). The part goes when Kite is done with the download
+  (off the list, called off), when the engine shuts down, and, after a crash, as the
+  next run starts (Kite's `Downloads::remove_parts`, and `downloads-on-their-way/` is
+  emptied). Kite's side is in `Main.startDownload` for both engines: tried again by
+  itself ("downloads.autoRetry", waits of "downloads.autoRetryDelays", counted anew
+  whenever a try brought more), then failed and kept for "Try again" in the panel and
+  the Library; of an earlier run, the address is downloaded anew. Kite's downloads go
+  by their number (`Browser.kwebDownload`), not through the page: one whose tab closed
+  was no longer followed and stayed "under way" in the list. A new tab whose address
+  turned out to be a file has no address afterwards (`KwebView`'s "download" event; it
+  kept the file's, and a session restored with the tab fetched the file again).
+  `kwebt/dlretry.py` for both engines, with `dlcut.py`, a server whose downloads break
+  off (once with ranges, the file changed meanwhile, three times, always; a slow one
+  for closing Kite and the tab; one that stalls for a kill and a new start).
 - A video or an animated picture out of sight no longer has the page painted for its
   frames (2026-12-05: thelibre.news's page turn stuttered). The issue keeps a 1080p loop
   and GIFs on hidden sheets; each of their frames had the whole page painted anew, in
@@ -1164,7 +1190,7 @@ walk through `WebTab.qml`):
 |---|---|
 | `alert`/`confirm`/`prompt` | Servo asks for them; kweb dismisses them (`show_embedder_control` in `engine.rs`). To be shown with Kite's own dialogs, as the context menu, drop-down lists, the file dialog and the pickers of colour, date and time inputs are. |
 | Context menu entries | Cut, copy, paste, select all, the link and picture addresses, opening in tabs and windows, searching for the selection work. Block Element too. Undo, saving a link or picture and copying a picture do not. Servo says that text is selected somewhere in the page, not whether the click was on it. |
-| Downloads | Done (below). Not paused or resumed: the response keeps coming. |
+| Downloads | Done (below). Not paused: the response keeps coming. One that broke off is fetched again, the rest alone where the server allows. |
 | Save Page | Done (below): complete, HTML only, MHTML. |
 | Find in page | Servo has none (asked for upstream in November 2026). |
 | Print | Servo has none. |

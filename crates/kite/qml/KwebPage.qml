@@ -598,7 +598,7 @@ KwebView {
     // A file the page saves: Kite decides where it goes as for any download
     // (Main.onDownloadRequested), with an object that answers as QtWebEngine's does.
     onDownloadRequested: info => {
-        const d = Qt.createComponent("KwebDownload.qml").createObject(wt.app, {page: page, kwebId: info.id,
+        const d = wt.app.newKwebDownload({page: page, kwebId: info.id,
             url: info.url, mimeType: info.mime, suggestedFileName: info.name, totalBytes: info.total})
         // The page's own file, to a place already chosen (Save Page As, "HTML only").
         const to = d ? _saveTo[info.url] : undefined

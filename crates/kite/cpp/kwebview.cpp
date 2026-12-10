@@ -688,6 +688,7 @@ void KwebView::pump()
             frame = true;
         } else if (t == QLatin1String("url")) {
             const QUrl url(e.value(QLatin1String("url")).toString());
+            m_shownAPage = true;
             if (url != m_url) { m_url = url; Q_EMIT urlChanged(); }
         } else if (t == QLatin1String("title")) {
             const QString title = e.value(QLatin1String("title")).toString();
@@ -776,6 +777,10 @@ void KwebView::pump()
         } else if (t == QLatin1String("close")) {
             Q_EMIT windowCloseRequested();
         } else if (t == QLatin1String("download")) {
+            // The address a view was made for turned out to be a file to save: the view
+            // shows no page, and has no address (as QtWebEngine's has none then). It
+            // kept the file's, and a session restored with the tab fetched the file again.
+            if (!m_shownAPage && !m_url.isEmpty()) { m_url = QUrl(); Q_EMIT urlChanged(); }
             // (Nobody to ask where it goes: it is called off.)
             if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::downloadRequested))) Q_EMIT downloadRequested(e.toVariantMap());
             else kweb_download_cancel(e.value(QLatin1String("id")).toString().toULongLong());
@@ -1113,9 +1118,9 @@ QVariantMap KwebView::downloadState(const QString &id)
 {
     qint64 received = 0, total = -1;
     const int state = kweb_download_state(id.toULongLong(), &received, &total);
-    static const char *names[] = {"in_progress", "complete", "failed", "cancelled"};
+    static const char *names[] = {"in_progress", "complete", "failed", "cancelled", "failed_file"};
     return {{QStringLiteral("received"), received}, {QStringLiteral("total"), total},
-            {QStringLiteral("state"), state >= 0 && state < 4 ? QString::fromLatin1(names[state]) : QStringLiteral("unknown")}};
+            {QStringLiteral("state"), state >= 0 && state < 5 ? QString::fromLatin1(names[state]) : QStringLiteral("unknown")}};
 }
 
 void KwebView::forgetDownload(const QString &id)

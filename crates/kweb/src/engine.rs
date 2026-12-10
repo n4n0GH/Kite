@@ -408,6 +408,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                 Cmd::Shutdown(done) => {
                     // (Downloads on their way no longer hold their script threads.)
                     script::downloads::shut_down();
+                    crate::downloads::shut_down();
                     // The pages go first, then Servo, and only then what they painted on:
                     // Servo still uses the surfaces while it winds down.
                     let pages: Vec<Page> = core.pages.borrow_mut().drain().map(|(_, page)| page).collect();

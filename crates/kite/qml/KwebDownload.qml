@@ -1,12 +1,15 @@
 import QtQuick
 import QtWebEngine
+import org.kde.kite
 
 // A download of a kweb page's (crates/kweb/src/downloads.rs), standing in for QtWebEngine's
 // WebEngineDownloadRequest: what Main.onDownloadRequested and the downloads panel read and
 // call is here under the same names, so a kweb download goes the way of any other (where
 // it goes, asking, the panel, the notification). The engine has the file on its way
 // already; accept() names its place. It cannot be paused (the response keeps coming):
-// `canPause` is false and the panel shows no button for it.
+// `canPause` is false and the panel shows no button for it. One that broke off is
+// fetched again by resume(), as QtWebEngine's are. The engine is asked by the download's
+// number (Browser.kwebDownload), not through the page, which may be gone by then.
 QtObject {
     id: download
 
@@ -29,11 +32,14 @@ QtObject {
     readonly property int savePageFormat: WebEngineDownloadRequest.UnknownSaveFormat
     readonly property var view: page
     property string interruptReasonString: ""
+    // (Of QtWebEngine's reasons the two kweb tells apart: the network, the file.)
+    property int interruptReason: WebEngineDownloadRequest.NoReason
 
     function accept() {
         if (state !== WebEngineDownloadRequest.DownloadRequested) return
-        if (!page.acceptDownload(kwebId, downloadDirectory + "/" + downloadFileName)) {
+        if (Browser.kwebDownload("accept", kwebId, downloadDirectory + "/" + downloadFileName) !== "1") {
             interruptReasonString = "The file could not be written"
+            interruptReason = WebEngineDownloadRequest.FileFailed
             state = WebEngineDownloadRequest.DownloadInterrupted
             return
         }
@@ -42,36 +48,45 @@ QtObject {
         // listens for that after accepting, as QtWebEngine's are only heard of later.)
         watch.running = true
     }
+    // (Also for one that broke off: what the engine kept of its file goes with it.)
     function cancel() {
         if (isFinished) return
-        page.cancelDownload(kwebId)
+        Browser.kwebDownload("cancel", kwebId, "")
         watch.running = false
         state = WebEngineDownloadRequest.DownloadCancelled
         isFinished = true
-        page.forgetDownload(kwebId)
+        Browser.kwebDownload("forget", kwebId, "")
     }
     function pause() {}
-    function resume() {}
+    // One that broke off is fetched again: the rest of it, where the server allows that,
+    // else from its start. If the engine cannot ask for it again it stays interrupted.
+    function resume() {
+        if (isFinished || state !== WebEngineDownloadRequest.DownloadInterrupted) return
+        if (Browser.kwebDownload("retry", kwebId, "") !== "1") return
+        state = WebEngineDownloadRequest.DownloadInProgress
+        watch.running = true
+    }
 
     // How far it is, from the engine.
     function follow() {
-        const s = page.downloadState(kwebId)
-        if (s.total >= 0) totalBytes = s.total
+        const s = JSON.parse(Browser.kwebDownload("state", kwebId, ""))
+        // (Fetched again from its start, its size may be another, or not known now.)
+        totalBytes = s.total
         receivedBytes = s.received
         if (s.state === "complete") {
             state = WebEngineDownloadRequest.DownloadCompleted
             isFinished = true
-        } else if (s.state === "failed" || s.state === "unknown") {
-            interruptReasonString = "The download failed"
+        } else if (s.state === "failed" || s.state === "failed_file" || s.state === "unknown") {
+            interruptReasonString = s.state === "failed_file" ? "The file could not be written" : "The download failed"
+            interruptReason = s.state === "failed_file" ? WebEngineDownloadRequest.FileFailed : WebEngineDownloadRequest.NetworkFailed
             state = WebEngineDownloadRequest.DownloadInterrupted
         } else if (s.state === "cancelled") {
             state = WebEngineDownloadRequest.DownloadCancelled
             isFinished = true
         }
-        if (isFinished || state === WebEngineDownloadRequest.DownloadInterrupted) {
-            watch.running = false
-            page.forgetDownload(kwebId)
-        }
+        // (One that broke off is kept by the engine, to go on from: until cancel().)
+        if (isFinished || state === WebEngineDownloadRequest.DownloadInterrupted) watch.running = false
+        if (isFinished) Browser.kwebDownload("forget", kwebId, "")
     }
     property Timer watch: Timer {
         interval: 250

@@ -702,6 +702,32 @@ QQC2.ApplicationWindow {
         }
     }
 
+    // Closing the last window (or quitting) with downloads under way
+    // ("downloads.askOnQuit", Main.askBeforeQuit): `then` if they may stop.
+    function askAboutDownloads(count, then) {
+        const d = part(downloadsUnderWayPart)
+        d.count = count
+        d.then = then
+        d.open()
+    }
+    Component {
+        id: downloadsUnderWayPart
+        Kirigami.PromptDialog {
+            id: downloadsUnderWay
+            property int count: 1
+            property var then
+            parent: bw.contentItem
+            title: "Stop Downloads?"
+            subtitle: (count === 1 ? "A download is still under way. Closing Kite stops it" : count + " downloads are still under way. Closing Kite stops them")
+                + ", and what has come so far is not kept."
+            standardButtons: Kirigami.Dialog.NoButton
+            customFooterActions: [
+                Kirigami.Action { text: "Close Kite"; icon.name: "application-exit"; onTriggered: { downloadsUnderWay.close(); if (downloadsUnderWay.then) downloadsUnderWay.then() } },
+                Kirigami.Action { text: "Keep Downloading"; icon.name: "download"; onTriggered: downloadsUnderWay.close() }
+            ]
+        }
+    }
+
     // Menu bar shown briefly after tapping Alt while it's otherwise hidden.
     // The C++ input filter (bootstrap.cpp) calls altTapped(), and
     // windowPressed() for presses while it is shown: web pages consume

@@ -194,7 +194,12 @@ pub fn defaults() -> Map<String, Value> {
         "engine.kwebFirefoxIdentity": true,
         "downloads.saveAsFolder": "",
         "downloads.saveAsFormat": "complete",
-        "downloads.notifications": true,       // "Download complete" (and Plasma's download jobs)
+        "downloads.notifications": true,       // "Download complete", "Download failed" (and Plasma's download jobs)
+        "downloads.autoRetry": true,           // one that breaks off is tried again by itself, a few times
+        "downloads.askOnQuit": true,           // ask before Kite closes with downloads under way
+        // Seconds before each try in a row that brought nothing new; after the last, the
+        // download has failed. (Not in Settings.)
+        "downloads.autoRetryDelays": [2, 5, 15, 30, 60],
         "downloads.notificationTimeout": 0,    // seconds a notification stays; 0 = the desktop's default
         "downloads.external": false,           // hand downloads to another program (external.rs)
         "downloads.externalProgram": "",

@@ -457,6 +457,8 @@ QtObject {
         const session = JSON.parse(Browser.lastSession())
         const crashed = Browser.crashedLastTime()
         Browser.setRunning(true)
+        // (What downloads that failed left beside their files, if the last run crashed.)
+        Browser.removeDownloadParts()
         // Nothing to wait for (no content-blocking extension still loading):
         // the first pages load right away, not on the timer's first tick,
         // which only comes once the windows are made and drawn.
@@ -747,6 +749,13 @@ QtObject {
     // Settings has changes not applied: asked about in `win` (the window being
     // closed; else the active one), and `then` once answered. True if it asks.
     function askBeforeQuit(then, win) {
+        // Downloads under way, which closing stops ("downloads.askOnQuit"): asked first.
+        const coming = Object.keys(activeDownloads).length
+        const w0 = win || activeWindow
+        if (coming > 0 && !_downloadsMayStop && w0 && setting("downloads.askOnQuit")) {
+            w0.askAboutDownloads(coming, () => { _downloadsMayStop = true; then(); _downloadsMayStop = false })
+            return true
+        }
         const prefs = _singletons["preferences"]
         if (!prefs || !prefs.hasUnsaved()) return false
         const w = win || activeWindow
@@ -754,10 +763,14 @@ QtObject {
         else { prefs.show(); prefs.raise(); prefs.requestActivate() }
         return true
     }
+    // The user said closing may stop the downloads, for the closing that follows at once.
+    property bool _downloadsMayStop: false
     function quit(sessionSaved) {
         if (quitting) return
         if (askBeforeQuit(() => quit(sessionSaved))) return
         quitting = true
+        // (What failed downloads kept to go on from is of no use to the next run.)
+        for (const id of Object.keys(failedDownloads)) dropFailedDownload(Number(id))
         if (!sessionSaved) saveSession()
         Browser.setRunning(false)
         Browser.deleteSessionCookies()
@@ -1255,6 +1268,8 @@ QtObject {
         case "downloads.pause": case "downloads.resume": case "downloads.cancel": {
             const d = activeDownloads[a[0]]
             if (d) { if (method === "downloads.pause") d.pause(); else if (method === "downloads.resume") d.resume(); else d.cancel() }
+            // (One that failed and can be gone on with: resumed is fetched again.)
+            else if (method === "downloads.resume" && failedDownloads[a[0]]) retryDownload(a[0])
             return null
         }
         case "search.search": {
@@ -1339,6 +1354,72 @@ QtObject {
     // ---- downloads --------------------------------------------------------------
     property var activeDownloads: ({})
     property var pendingDownloadNames: ({})
+    // Downloads that failed and can be gone on with (startDownload), for as long as Kite
+    // runs and they are in the list of downloads: id → {again(), drop()}.
+    property var failedDownloads: ({})
+    // Those under way that broke off and are about to be tried again by themselves
+    // ("downloads.autoRetry"): id → true. (A new object with each change, for what
+    // shows it.)
+    property var downloadsWaiting: ({})
+    // A kweb page's download (KwebPage.onDownloadRequested), made here and not by the
+    // page: one the page made stopped being followed when its tab closed, and stayed
+    // "under way" in the list for good.
+    property Component _kwebDownloadComponent: Component { KwebDownload {} }
+    function newKwebDownload(properties) { return _kwebDownloadComponent.createObject(app, properties) }
+    property Component _downloadTimerComponent: Component { Timer { property var then; onTriggered: { const f = then; destroy(); f() } } }
+    // Whether trying again by itself can help: not where the file could not be written
+    // or the server refused (QtWebEngine's reasons; kweb's stand-in has the two it knows).
+    function downloadWorthRetrying(download) {
+        const R = WebEngineDownloadRequest
+        return ![R.FileFailed, R.FileAccessDenied, R.FileNoSpace, R.FileNameTooLong, R.FileTooLarge, R.FileVirusInfected, R.FileBlocked,
+                 R.FileSecurityCheckFailed, R.FileTooShort, R.FileHashMismatch, R.ServerBadContent, R.ServerUnauthorized, R.ServerCertProblem,
+                 R.ServerForbidden].includes(download.interruptReason)
+    }
+    // A failed download fetched again (the panel's and the Library's "Try again", the
+    // notification's): gone on with from where it broke off where that can be, as long
+    // as Kite has run since; else (one of an earlier run) the address is downloaded
+    // anew, under the same name if it is free.
+    function retryDownload(id) {
+        const failed = failedDownloads[id]
+        if (failed) { failed.again(); return }
+        const rec = JSON.parse(Browser.downloads()).find(r => r.id === id)
+        const w = activeWindow || windows[0]
+        if (!rec || rec.state !== "interrupted" || !w) return
+        if (!/^https?:/i.test(rec.url)) { w.toast("That download can't be started again from here.", "dialog-warning"); return }
+        Browser.removeDownload(id)
+        pendingDownloadNames[rec.url] = rec.path.substring(rec.path.lastIndexOf("/") + 1)
+        const tab = w.currentTab
+        // (kweb's page saves an address whatever its type. Else the address is gone to in
+        // a tab of its own behind the others, where what a server sends to be saved is
+        // downloaded; the tab, empty then, closes as its download begins.)
+        if (tab && tab.shownByKweb && tab.view.saveUrl) tab.view.saveUrl(rec.url, "", false)
+        else _retryTabs.push(openUrl(rec.url, "background", w))
+    }
+    property var _retryTabs: []
+    function closeRetryTab(download) {
+        const tab = _retryTabs.find(t => t && t.view === download.view)
+        if (!tab) return
+        _retryTabs = _retryTabs.filter(t => t && t !== tab)
+        Qt.callLater(() => { if (tab.window) tab.window.closeTabById(tab.tabId) })
+    }
+    // A failed download is let go of: nothing goes on with it, and what it kept of the
+    // file goes.
+    function dropFailedDownload(id) {
+        const failed = failedDownloads[id]
+        if (!failed) return
+        delete failedDownloads[id]
+        failed.drop()
+    }
+    // (Those taken off the list of downloads, there or in the Library.)
+    property Connections _failedDownloadsConn: Connections {
+        target: Browser
+        function onDownloadsChanged() {
+            const ids = Object.keys(app.failedDownloads)
+            if (ids.length === 0) return
+            const listed = new Set(JSON.parse(Browser.downloads()).map(r => r.id))
+            for (const id of ids) if (!listed.has(Number(id))) app.dropFailedDownload(Number(id))
+        }
+    }
 
     // Downloads from private windows, until startDownload takes them.
     property var _privateDownloads: []
@@ -1375,6 +1456,12 @@ QtObject {
             {label: "Open Folder", run: token => showInFolder(path, token)},
         ], setting("downloads.notificationTimeout"))
     }
+    function notifyDownloadFailed(id, path, nameless) {
+        if (!setting("downloads.notifications")) return
+        showNotification("Download failed", nameless ? "" : path.substring(path.lastIndexOf("/") + 1), "", null, null, [
+            {label: "Try Again", run: () => retryDownload(id)},
+        ], setting("downloads.notificationTimeout"))
+    }
     // A size for people: "3.4 MB"; "?" when it isn't known.
     function formatBytes(n) {
         if (n <= 0) return "?"
@@ -1384,6 +1471,7 @@ QtObject {
     }
     function onDownloadRequested(download) {
         const url = download.url.toString()
+        closeRetryTab(download)
         // One for a file the Page Info window was asked to save (MediaSaver.qml)?
         // Then it goes where that was told to put it.
         const media = mediaSaver ? mediaSaver.claim(download) : null
@@ -1497,21 +1585,99 @@ QtObject {
             Browser.downloadUpdate(JSON.stringify({id: id, received: download.receivedBytes, total: download.totalBytes}))
             downloadProgress(id, download)
         })
-        let ended = false
-        const end = () => {
+        // What becomes of it. Complete or cancelled, it is over (`ended`). Interrupted, as
+        // by a lost connection (which never counts as finished), it is tried again by
+        // itself a few times ("downloads.autoRetry"; `tries` in a row that brought nothing
+        // new, each after a longer wait), still under way to all that show it; then, or
+        // without that setting, it has failed (`failed`), and is kept so that the user
+        // can ask for it again (failedDownloads, retryDownload) until it leaves the list.
+        const path = download.downloadDirectory + "/" + download.downloadFileName
+        const record = st => Browser.downloadUpdate(JSON.stringify({id: id, received: download.receivedBytes, total: download.totalBytes, state: st}))
+        const interrupted = () => download.state === WebEngineDownloadRequest.DownloadInterrupted
+        const mayNotify = () => !claimedDownloads[id] && (!inPrivate || setting("privacy.privateNotifications"))
+        let ended = false, failed = false, tries = 0, most = 0, timer = null
+        const wait = (seconds, then) => {
+            if (timer) timer.destroy()
+            timer = _downloadTimerComponent.createObject(app, {interval: Math.max(0.1, seconds) * 1000, running: true, then: () => { timer = null; then() }})
+        }
+        const stopWaiting = () => {
+            if (timer) { timer.destroy(); timer = null }
+            if (downloadsWaiting[id]) { const w = Object.assign({}, downloadsWaiting); delete w[id]; downloadsWaiting = w }
+        }
+        // Over: complete, cancelled, or interrupted for good (QtWebEngine counts one it
+        // cannot go on with as finished).
+        const finish = () => {
             if (ended) return
             ended = true
+            stopWaiting()
             const st = download.state === WebEngineDownloadRequest.DownloadCompleted ? "complete"
                      : download.state === WebEngineDownloadRequest.DownloadCancelled ? "cancelled" : "interrupted"
-            Browser.downloadUpdate(JSON.stringify({id: id, received: download.receivedBytes, total: download.totalBytes, state: st}))
+            record(st)
             delete activeDownloads[id]
-            downloadEnded(id, download, st)
-            if (st === "complete" && !claimedDownloads[id] && (!inPrivate || setting("privacy.privateNotifications"))) notifyDownloadComplete(download.downloadDirectory + "/" + download.downloadFileName, inPrivate)
+            delete failedDownloads[id]
+            // (One that had failed was told of as ended then.)
+            if (!failed) downloadEnded(id, download, st)
+            if (st === "complete" && mayNotify()) notifyDownloadComplete(path, inPrivate)
+            else if (st === "interrupted" && !failed && mayNotify()) notifyDownloadFailed(id, path, inPrivate)
             delete claimedDownloads[id]
         }
-        download.isFinishedChanged.connect(() => { if (download.isFinished) end() })
-        // (Interrupted, as by a lost connection, it never counts as finished.)
-        download.stateChanged.connect(() => { if (download.state === WebEngineDownloadRequest.DownloadInterrupted) end() })
+        const giveUp = () => {
+            stopWaiting()
+            failed = true
+            record("interrupted")
+            delete activeDownloads[id]
+            failedDownloads[id] = {again: again, drop: drop}
+            downloadEnded(id, download, "interrupted")
+            if (mayNotify()) notifyDownloadFailed(id, path, inPrivate)
+            delete claimedDownloads[id]
+        }
+        const tryAgain = () => {
+            stopWaiting()
+            download.resume()
+            // (kweb's says at once that it cannot be fetched again; QtWebEngine's says
+            // nothing then and stays as it is, which is found out after a while.)
+            if (download.kwebId !== undefined && interrupted()) { giveUp(); return }
+            wait(20, () => { if (interrupted()) broke() })
+        }
+        const broke = () => {
+            if (ended || failed) return
+            if (download.isFinished) { finish(); return }
+            if (timer) { timer.destroy(); timer = null }
+            if (download.receivedBytes > most) { most = download.receivedBytes; tries = 0 }
+            const delays = setting("downloads.autoRetryDelays") || []
+            if (setting("downloads.autoRetry") && tries < delays.length && downloadWorthRetrying(download)) {
+                const w = Object.assign({}, downloadsWaiting); w[id] = true; downloadsWaiting = w
+                wait(delays[tries++], tryAgain)
+                return
+            }
+            giveUp()
+        }
+        // The user asks for one that had failed.
+        const again = () => {
+            if (ended || !failed) return
+            failed = false
+            tries = 0
+            delete failedDownloads[id]
+            activeDownloads[id] = download
+            record("in_progress")
+            downloadBegan(id, download, inPrivate)
+            if (activeWindow) activeWindow.downloadStarted(id)
+            tryAgain()
+        }
+        // One that had failed leaves the list, or Kite closes: its request is called
+        // off, which takes what it kept of the file with it. (Its record is not touched.)
+        const drop = () => {
+            if (ended) return
+            ended = true
+            stopWaiting()
+            download.cancel()
+        }
+        download.isFinishedChanged.connect(() => { if (download.isFinished) finish() })
+        download.stateChanged.connect(() => {
+            if (interrupted()) broke()
+            // (Fetched again, it shows itself: nothing to find out any more.)
+            else if (download.state === WebEngineDownloadRequest.DownloadInProgress && timer && !downloadsWaiting[id]) { timer.destroy(); timer = null }
+        })
         if (activeWindow) activeWindow.downloadStarted(id)
     }
 

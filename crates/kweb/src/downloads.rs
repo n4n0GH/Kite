@@ -4,10 +4,15 @@
 //! ([`set_folder`]); the view it is from is told ([`crate::Event::Download`]); the browser
 //! names the place for it ([`accept`]), and the file is moved there, the rest written
 //! after it, or calls it off ([`cancel`]).
+//!
+//! Until it has all come the file there has `.part` after its name: a file under the
+//! name asked for is a whole one. One that fails partway keeps its part, so that it can
+//! be fetched again from where it broke off ([`retry`]); the part goes when the browser
+//! is done with the download ([`forget`]), calls it off, or the engine shuts down.
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -18,16 +23,20 @@ use crate::{Event, Shared};
 pub enum State {
     InProgress,
     Complete,
+    /// The connection was lost, or the server would not give it.
     Failed,
     Cancelled,
+    /// Its file could not be written.
+    FailedToWrite,
 }
 
 struct Download {
     file: Option<File>,
-    /// Where the file is now: the folder for files on their way, then the place named.
+    /// Where the file is now: the folder for files on their way; once a place is named,
+    /// there with `.part` after its name; that place itself when it has all come.
     path: PathBuf,
     /// The place named for it, once it is.
-    named: bool,
+    named: Option<PathBuf>,
     received: u64,
     total: Option<u64>,
     state: State,
@@ -44,7 +53,23 @@ fn with<T>(f: impl FnOnce(&mut HashMap<u64, Download>) -> T) -> T {
 /// The folder for files on their way (the engine's profile, else the system's temporary
 /// folder).
 pub(crate) fn set_folder(folder: PathBuf) {
+    // (What an engine that did not shut down left there, a crash's: nothing can go on
+    // with those.)
+    if let Ok(entries) = std::fs::read_dir(&folder) {
+        for entry in entries.flatten() {
+            if entry.path().extension().is_some_and(|extension| extension == "part") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
     *FOLDER.lock().unwrap() = Some(folder);
+}
+
+/// The name a file has while it comes: the name asked for with `.part` after it.
+fn part_of(path: &Path) -> PathBuf {
+    let mut name = path.file_name().map(|name| name.to_owned()).unwrap_or_default();
+    name.push(".part");
+    path.with_file_name(name)
 }
 
 fn folder() -> PathBuf {
@@ -77,7 +102,7 @@ pub(crate) fn sink(event: script::downloads::DownloadEvent<'_>) {
             let file = File::create(&path).ok();
             let failed = file.is_none();
             with(|downloads| {
-                downloads.insert(id, Download { file, path, named: false, received: 0, total, state: if failed { State::Failed } else { State::InProgress } })
+                downloads.insert(id, Download { file, path, named: None, received: 0, total, state: if failed { State::FailedToWrite } else { State::InProgress } })
             });
             match view(webview_id) {
                 Some(shared) => shared.push(Event::Download { id, url, file_name, mime, total }),
@@ -90,7 +115,8 @@ pub(crate) fn sink(event: script::downloads::DownloadEvent<'_>) {
                 match download.file.as_mut().map(|file| file.write_all(bytes)) {
                     Some(Ok(())) => download.received += bytes.len() as u64,
                     _ => {
-                        download.state = State::Failed;
+                        download.state = State::FailedToWrite;
+                        download.file = None;
                         script::downloads::cancel_download(id);
                     },
                 }
@@ -98,12 +124,45 @@ pub(crate) fn sink(event: script::downloads::DownloadEvent<'_>) {
         }),
         DownloadEvent::End { id, ok } => with(|downloads| {
             if let Some(download) = downloads.get_mut(&id).filter(|download| download.state == State::InProgress) {
-                if let Some(mut file) = download.file.take() {
-                    let _ = file.flush();
+                let flushed = download.file.take().is_none_or(|mut file| file.flush().is_ok());
+                download.state = if !ok {
+                    State::Failed
+                } else if !flushed {
+                    State::FailedToWrite
+                } else {
+                    State::Complete
+                };
+                match (&download.named, download.state) {
+                    // It has all come: the file takes the name asked for.
+                    (Some(named), State::Complete) => {
+                        if std::fs::rename(&download.path, named).is_ok() {
+                            download.path = named.clone();
+                        } else {
+                            download.state = State::FailedToWrite;
+                        }
+                    },
+                    // (Its part stays, to go on from: `retry`.)
+                    (Some(_), _) => {},
+                    (None, State::Complete) => {},
+                    (None, _) => {
+                        let _ = std::fs::remove_file(&download.path);
+                    },
                 }
-                download.state = if ok { State::Complete } else { State::Failed };
-                if !ok && !download.named {
-                    let _ = std::fs::remove_file(&download.path);
+            }
+        }),
+        // Fetched again, it comes from its start: what there was of it goes.
+        DownloadEvent::Restart { id, total } => with(|downloads| {
+            if let Some(download) = downloads.get_mut(&id).filter(|download| download.state == State::InProgress) {
+                let emptied = download
+                    .file
+                    .as_mut()
+                    .is_some_and(|file| file.set_len(0).is_ok() && file.rewind().is_ok());
+                download.received = 0;
+                download.total = total;
+                if !emptied {
+                    download.state = State::FailedToWrite;
+                    download.file = None;
+                    script::downloads::cancel_download(id);
                 }
             }
         }),
@@ -117,25 +176,58 @@ pub fn accept(id: u64, path: &Path) -> bool {
         let Some(download) = downloads.get_mut(&id) else {
             return false;
         };
-        if download.state == State::Cancelled || download.state == State::Failed {
+        if !matches!(download.state, State::InProgress | State::Complete) || download.named.is_some() {
             return false;
         }
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        // While it comes the file is there as a part (see the top); one that has all come
+        // already takes the name itself.
+        let to = if download.state == State::Complete { path.to_owned() } else { part_of(path) };
         // (The file goes on being written where it is now, under its new name; across file
         // systems it is copied, and opened there to be written on.)
-        if std::fs::rename(&download.path, path).is_err() {
-            if std::fs::copy(&download.path, path).is_err() {
+        if std::fs::rename(&download.path, &to).is_err() {
+            if std::fs::copy(&download.path, &to).is_err() {
                 return false;
             }
             let _ = std::fs::remove_file(&download.path);
             if download.file.is_some() {
-                download.file = std::fs::OpenOptions::new().append(true).open(path).ok();
+                download.file = std::fs::OpenOptions::new().append(true).open(&to).ok();
             }
         }
-        download.path = path.to_owned();
-        download.named = true;
+        download.path = to;
+        download.named = Some(path.to_owned());
+        true
+    })
+}
+
+/// The browser asks for a download that failed to be fetched again: the rest of it, after
+/// the part there is, where the server allows that, else from its start. False if it
+/// cannot be (it never had a place, its part is gone, the engine cannot ask for it again:
+/// `script::downloads::resume_download`); then it stays failed.
+pub fn retry(id: u64) -> bool {
+    with(|downloads| {
+        let Some(download) = downloads.get_mut(&id) else {
+            return false;
+        };
+        if !matches!(download.state, State::Failed | State::FailedToWrite) || download.named.is_none() {
+            return false;
+        }
+        let Ok(file) = std::fs::OpenOptions::new().append(true).create(true).open(&download.path) else {
+            return false;
+        };
+        // (What is in the file, not what was counted: a write that failed may have left less.)
+        let have = file.metadata().map_or(0, |metadata| metadata.len());
+        let before = (download.received, download.state);
+        download.received = have;
+        download.file = Some(file);
+        download.state = State::InProgress;
+        if !script::downloads::resume_download(id, have) {
+            (download.received, download.state) = before;
+            download.file = None;
+            return false;
+        }
         true
     })
 }
@@ -157,7 +249,25 @@ pub fn state(id: u64) -> Option<(u64, Option<u64>, State)> {
     with(|downloads| downloads.get(&id).map(|download| (download.received, download.total, download.state)))
 }
 
-/// The browser is done with a download: it is forgotten.
+/// The browser is done with a download: it is forgotten, and what is left of one that
+/// did not all come goes.
 pub fn forget(id: u64) {
-    with(|downloads| downloads.remove(&id));
+    script::downloads::forget_download(id);
+    if let Some(download) = with(|downloads| downloads.remove(&id)).filter(|download| download.state != State::Complete) {
+        let _ = std::fs::remove_file(&download.path);
+    }
+}
+
+/// The engine shuts down: nothing goes on with the downloads that have not all come, and
+/// their files go (a part is of no use to the next run).
+pub(crate) fn shut_down() {
+    with(|downloads| {
+        for download in downloads.values_mut().filter(|download| download.state != State::Complete) {
+            download.file = None;
+            if download.state == State::InProgress {
+                download.state = State::Failed;
+            }
+            let _ = std::fs::remove_file(&download.path);
+        }
+    });
 }

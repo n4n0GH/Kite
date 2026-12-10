@@ -1908,12 +1908,15 @@ ManagerWindow {
                     FolderDialog { id: folderDialog; onAccepted: { dir.text = selectedFolder.toString().replace("file://", ""); w.set("downloads.directory", dir.text) } }
                 }
                 Check { text: "Always ask where to save files"; key: "downloads.askWhereToSave" }
+                Check { Kirigami.FormData.label: "Lost connection:"; text: "Try a download that breaks off again automatically"; key: "downloads.autoRetry" }
+                Hint { text: "A few times, each after a longer wait, going on from where the download broke off where the server allows that. One that still fails can be tried again from the downloads list." }
+                Check { Kirigami.FormData.label: "Closing Kite:"; text: "Ask first while downloads are under way"; key: "downloads.askOnQuit" }
             }
 
             // ---- notifications ("downloads.notifications", Main.notifyDownloadComplete) ----
             SectionHeader { text: "Notifications" }
             Form {
-                Check { id: dlNotify; Kirigami.FormData.label: "Finished downloads:"; text: "Show a notification when a download finishes"; key: "downloads.notifications" }
+                Check { id: dlNotify; Kirigami.FormData.label: "Finished downloads:"; text: "Show a notification when a download finishes or fails"; key: "downloads.notifications" }
                 RowLayout {
                     Kirigami.FormData.label: "Close after:"
                     enabled: dlNotify.checked

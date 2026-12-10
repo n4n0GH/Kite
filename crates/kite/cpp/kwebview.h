@@ -114,7 +114,9 @@ public:
     Q_INVOKABLE void stop() {}
     // A download of this engine's (downloadRequested): saved to `path` (false if it can't
     // be), called off, how far it is ({received, total (-1: not known), state:
-    // "in_progress" | "complete" | "failed" | "cancelled" | "unknown"}), forgotten.
+    // "in_progress" | "complete" | "failed" | "failed_file" | "cancelled" | "unknown"}),
+    // forgotten. (Kite's own downloads go by their number, Browser.kwebDownload, so that
+    // they outlive the page: KwebDownload.qml.)
     Q_INVOKABLE bool acceptDownload(const QString &id, const QString &path);
     Q_INVOKABLE void cancelDownload(const QString &id);
     Q_INVOKABLE QVariantMap downloadState(const QString &id);
@@ -276,6 +278,8 @@ private:
     // (Servo's own "Servo crashed!" with a backtrace): none of the view's business, the
     // tab says what happened. Until the user goes somewhere or reloads.
     bool m_crashPage = false;
+    // Whether the engine has told of a page's address yet (see the "download" event).
+    bool m_shownAPage = false;
     QString m_adopt;
     // The newest picture and whether the scene graph has it yet.
     QImage m_frame;

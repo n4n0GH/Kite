@@ -58,6 +58,21 @@ impl Downloads {
         let _ = self.save();
     }
 
+    /// What downloads that failed left beside their files, of a run that did not clean
+    /// up after itself (a crash, or a version that left them): the file with `.part`
+    /// (kweb's) or `.download` (QtWebEngine's) after its name. Nothing can go on with
+    /// those in a new run. For the start of a run, before any download of its own.
+    pub fn remove_parts(&self) {
+        for i in self.items.iter().filter(|i| i.state == "interrupted" && !i.path.is_empty()) {
+            for ending in [".part", ".download"] {
+                let part = format!("{}{ending}", i.path);
+                if std::fs::symlink_metadata(&part).is_ok_and(|m| m.is_file()) {
+                    let _ = std::fs::remove_file(&part);
+                }
+            }
+        }
+    }
+
     pub fn remove(&mut self, id: u64) {
         self.items.retain(|i| i.id != id);
         let _ = self.save();
@@ -100,5 +115,27 @@ mod tests {
 
         d.forget_private();
         assert_eq!(d.items.iter().map(|i| i.id).collect::<Vec<_>>(), [3, 1]);
+    }
+
+    #[test]
+    fn parts_of_failed_downloads_go_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        for name in ["a.bin.part", "b.bin.download", "c.bin", "c.bin.part", "d.bin.part", "other.part"] {
+            std::fs::write(at(name), b"x").unwrap();
+        }
+        let path = dir.path().join("downloads.json");
+        let mut d = Downloads::load(path.clone());
+        let with = |id: u64, name: &str, state: &str| DownloadRecord { path: at(name), ..rec(id, "https://x.example/", false, state) };
+        d.upsert(with(1, "a.bin", "in_progress"));
+        d.upsert(with(2, "b.bin", "interrupted"));
+        d.upsert(with(3, "c.bin", "complete"));
+        d.upsert(with(4, "d.bin", "cancelled"));
+        // (As the next run finds them: what was under way has failed.)
+        let d = Downloads::load(path);
+        d.remove_parts();
+        let mut left: Vec<String> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["c.bin", "c.bin.part", "d.bin.part", "downloads.json", "other.part"]);
     }
 }

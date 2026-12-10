@@ -145,6 +145,8 @@ ship changes every four weeks, so check the newest versions before relying on a 
 | Bookmark import and export | ✅ | ✅ | ✅ | Kite imports HTML (as Chrome and Firefox export it) or Falkon's bookmarks.json, and exports HTML. |
 | Import straight from an installed browser | ⚠️ | ✅ | ✅ | Kite: bookmarks, on the welcome page of a new profile (`kite:welcome`); anything else needs an exported file. |
 | Download manager | ✅ | ✅ | ✅ | Kite: a panel on the toolbar button and the list in the Library. |
+| Go on with a download that broke off | ✅ | ✅ | ✅ | Kite: tried again by itself a few times (a setting), then "Try again" in the list; from where it broke off where the server allows, else from the start. |
+| Ask before closing with downloads under way | ✅ | ✅ | ✅ | Kite: a setting, on by default. |
 | Show a downloaded file in the file manager, selected | ✅ | ✅ | ✅ | |
 | Hand downloads to an external download manager | ✅ | ⚠️ | ⚠️ | Kite: a program and its arguments, as in Falkon. Chrome and Firefox: through an extension. |
 | Printing with the system dialog | ✅ | ⚠️ | ✅ | Chrome has its own print preview, with the system dialog a step away. |

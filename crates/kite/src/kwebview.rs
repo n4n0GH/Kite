@@ -767,7 +767,8 @@ pub extern "C" fn kweb_download_cancel(id: u64) {
 }
 
 /// How far a download is: `received` and `total` (-1: not known) bytes; the return value
-/// 0 under way, 1 complete, 2 failed, 3 cancelled, -1 not known.
+/// 0 under way, 1 complete, 2 failed, 3 cancelled, 4 failed because its file could not be
+/// written, -1 not known.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_download_state(id: u64, received: *mut i64, total: *mut i64) -> c_int {
     match kweb::downloads::state(id) {
@@ -779,6 +780,7 @@ pub unsafe extern "C" fn kweb_download_state(id: u64, received: *mut i64, total:
                 kweb::downloads::State::Complete => 1,
                 kweb::downloads::State::Failed => 2,
                 kweb::downloads::State::Cancelled => 3,
+                kweb::downloads::State::FailedToWrite => 4,
             }
         }
         None => -1,

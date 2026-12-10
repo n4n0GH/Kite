@@ -105,6 +105,8 @@ QQC2.ToolButton {
                     readonly property var request: modelData.request
                     readonly property var record: modelData.record
                     readonly property bool complete: !!record && record.state === "complete"
+                    // Under way, but broken off and about to be tried again (Main.downloadsWaiting).
+                    readonly property bool waiting: !!request && !!button.win.app.downloadsWaiting[modelData.id]
                     width: ListView.view.width
                     spacing: Kirigami.Units.smallSpacing
                     Kirigami.Icon {
@@ -129,12 +131,12 @@ QQC2.ToolButton {
                             visible: !!row.request
                             Layout.fillWidth: true
                             from: 0; to: row.request ? Math.max(1, row.request.totalBytes) : 1; value: row.request ? row.request.receivedBytes : 0
-                            indeterminate: !!row.request && row.request.totalBytes <= 0 && !row.request.isPaused
+                            indeterminate: !!row.request && row.request.totalBytes <= 0 && !row.request.isPaused && !row.waiting
                         }
                         QQC2.Label {
                             font: Kirigami.Theme.smallFont
                             opacity: 0.7
-                            text: row.request ? (row.request.isPaused ? "Paused — " : "") + button.win.app.formatBytes(row.request.receivedBytes) + " of " + button.win.app.formatBytes(row.request.totalBytes)
+                            text: row.request ? (row.waiting ? "Connection lost, trying again — " : row.request.isPaused ? "Paused — " : "") + button.win.app.formatBytes(row.request.receivedBytes) + " of " + button.win.app.formatBytes(row.request.totalBytes)
                                 : row.complete ? button.win.app.formatBytes(row.record.total) + " — " + Browser.hostOf(row.record.url)
                                 : "Failed"
                             elide: Text.ElideRight
@@ -144,7 +146,7 @@ QQC2.ToolButton {
                     // Under way.
                     QQC2.ToolButton {
                         // (Not for one that can't be paused: a kweb page's, KwebDownload.qml.)
-                        visible: !!row.request && row.request.canPause !== false
+                        visible: !!row.request && row.request.canPause !== false && !row.waiting
                         icon.name: row.request && row.request.isPaused ? "media-playback-start" : "media-playback-pause"
                         display: QQC2.AbstractButton.IconOnly
                         text: row.request && row.request.isPaused ? "Resume" : "Pause"
@@ -174,6 +176,15 @@ QQC2.ToolButton {
                         display: QQC2.AbstractButton.IconOnly
                         text: "Show in folder"
                         onClicked: { button.win.app.showInFolder(row.record.path); panel.close() }
+                        QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                    // Failed: fetched again (Main.retryDownload).
+                    QQC2.ToolButton {
+                        visible: !!row.record && !row.complete
+                        icon.name: "view-refresh"
+                        display: QQC2.AbstractButton.IconOnly
+                        text: "Try again"
+                        onClicked: button.win.app.retryDownload(row.record.id)
                         QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                     }
                     QQC2.ToolButton {
