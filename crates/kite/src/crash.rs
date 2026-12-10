@@ -282,18 +282,39 @@ fn write_number(fd: libc::c_int, mut n: u64) {
     write_fd(fd, &buf[i..]);
 }
 
+/// Where the thread that got a signal goes on when the handler returns (0 if not known).
+fn resumes_at(context: *mut libc::c_void) -> usize {
+    if context.is_null() {
+        return 0;
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        (*(context as *const libc::ucontext_t)).uc_mcontext.gregs[libc::REG_RIP as usize] as usize
+    }
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        (*(context as *const libc::ucontext_t)).uc_mcontext.pc as usize
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    0
+}
+
 extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
-    // Only async-signal-safe calls from here: open, write, close, sigaction, raise
-    // (and backtrace, loaded beforehand).
+    // Only async-signal-safe calls from here: open, write, lseek, ftruncate, unlink,
+    // close, sigaction, raise (and backtrace, loaded beforehand).
     // Called back by the handler Kite's has called: that one is through, and Kite's
     // goes on below where it called it.
     if IN_PREVIOUS_HANDLER.with(|flag| flag.get()) {
         return;
     }
+    // The report, written before anything else is asked (the handler from before may
+    // not come back): its file, and how long that was before.
+    let mut report: Option<(libc::c_int, libc::off_t)> = None;
     if !IN_HANDLER.swap(true, Relaxed) {
         if let Some(path) = CRASH_PATH.get() {
             let fd = unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND | libc::O_CLOEXEC, 0o600) };
             if fd >= 0 {
+                let before = unsafe { libc::lseek(fd, 0, libc::SEEK_END) }.max(0);
                 let name = SIGNALS.iter().find(|(s, _)| *s == sig).map(|(_, n)| *n).unwrap_or("?");
                 write_fd(fd, concat!("Kite ", env!("CARGO_PKG_VERSION"), " crashed\nsignal: ").as_bytes());
                 write_number(fd, sig as u64);
@@ -307,13 +328,13 @@ extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, context: *
                 let mut frames = [std::ptr::null_mut(); 64];
                 let n = unsafe { backtrace(frames.as_mut_ptr(), frames.len() as libc::c_int) };
                 unsafe { backtrace_symbols_fd(frames.as_ptr(), n, fd) };
-                unsafe { libc::close(fd) };
+                report = Some((fd, before));
             }
         }
     }
-    // On to the handler from before (std's stack overflow check, Chromium's…), then
-    // the system's: the process ends with a core dump, whatever the one before did.
-    // (Raised now, it's delivered once this returns.)
+    // On to the handler from before (std's stack overflow check, Chromium's, the
+    // JavaScript engine's…).
+    let at = resumes_at(context);
     unsafe {
         if let Some(previous) = (*std::ptr::addr_of!(PREVIOUS))[sig as usize] {
             let h = previous.sa_sigaction;
@@ -329,6 +350,32 @@ extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, context: *
                 IN_PREVIOUS_HANDLER.with(|flag| flag.set(false));
             }
         }
+        // That handler took care of it if the thread is to go on somewhere else than
+        // where the signal came: no crash, then, but a fault that was meant to be
+        // caught. kweb's JavaScript engine runs WebAssembly so: what a page's module
+        // must not do (reach `unreachable`, divide by zero, read outside its memory) is
+        // left to the processor to refuse, and the engine's handler turns that into the
+        // exception the page gets. Kite 1.0.0 to 1.0.3 ended here all the same, with a
+        // crash report, whenever a page's WebAssembly trapped. The report written above
+        // is taken back, and the next fault is looked at anew.
+        if at != 0 && resumes_at(context) != at {
+            if let Some((fd, before)) = report {
+                libc::ftruncate(fd, before);
+                libc::close(fd);
+                if before == 0 {
+                    if let Some(path) = CRASH_PATH.get() {
+                        libc::unlink(path.as_ptr());
+                    }
+                }
+                IN_HANDLER.store(false, Relaxed);
+            }
+            return;
+        }
+        if let Some((fd, _)) = report {
+            libc::close(fd);
+        }
+        // A crash: on to the system's handling, so the process ends with a core dump.
+        // (Raised now, it's delivered once this returns.)
         libc::signal(sig, libc::SIG_DFL);
         libc::raise(sig);
     }
