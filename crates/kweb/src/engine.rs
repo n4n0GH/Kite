@@ -945,7 +945,15 @@ impl WebViewDelegate for Delegate {
     }
 
     fn request_navigation(&self, _: WebView, request: NavigationRequest) {
+        // (Addresses a server answers: only those end in a page or in being called off.)
+        if request.main_frame && matches!(request.url.scheme(), "http" | "https") {
+            self.shared.push(Event::Navigating(request.url.as_str().to_owned()));
+        }
         request.allow();
+    }
+
+    fn notify_navigation_called_off(&self, _: WebView) {
+        self.shared.push(Event::NavigationCalledOff);
     }
 
     fn request_create_new(&self, parent: WebView, request: CreateNewWebViewRequest) {

@@ -10,7 +10,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  use storage_traits::StorageThreads;
  #[cfg(feature = "multiprocess")]
  use style::global_style_data::StyleThreadPool;
-@@ -1069,6 +1069,41 @@
+@@ -859,14 +859,21 @@
+     fn handle_constellation_embedder_message(&self, message: ConstellationToEmbedderMsg) {
+         match message {
+             ConstellationToEmbedderMsg::ShutdownComplete => self.finish_shutting_down(),
++            ConstellationToEmbedderMsg::NavigationCalledOff(webview_id) => {
++                if let Some(webview) = self.get_webview_handle(webview_id) {
++                    webview.delegate().notify_navigation_called_off(webview);
++                }
++            },
+             ConstellationToEmbedderMsg::AllowNavigationRequest(
+                 webview_id,
+                 pipeline_id,
+                 servo_url,
++                main_frame,
+             ) => {
+                 if let Some(webview) = self.get_webview_handle(webview_id) {
+                     let request = NavigationRequest {
+                         url: servo_url.into_url(),
++                        main_frame,
+                         pipeline_id,
+                         constellation_proxy: self.constellation_proxy.clone(),
+                         response_sent: false,
+@@ -1069,6 +1076,41 @@
          });
  
          let protocols = Arc::new(protocols);
@@ -52,7 +74,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          let (public_resource_threads, private_resource_threads, async_runtime) =
              new_resource_threads(
                  devtools_sender.clone(),
-@@ -1081,11 +1116,17 @@
+@@ -1081,11 +1123,17 @@
                  protocols.clone(),
              );
  
@@ -71,7 +93,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  
          create_constellation(
              embedder_to_constellation_receiver,
-@@ -1103,6 +1144,7 @@
+@@ -1103,6 +1151,7 @@
              async_runtime,
              public_storage_threads.clone(),
              private_storage_threads.clone(),
@@ -79,7 +101,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          );
  
          net::connector::prewarm_tls();
-@@ -1328,6 +1370,7 @@
+@@ -1328,6 +1377,7 @@
      async_runtime: Box<dyn net_traits::AsyncRuntime>,
      public_storage_threads: StorageThreads,
      private_storage_threads: StorageThreads,
@@ -87,7 +109,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  ) {
      // Global configuration options, parsed from the command line.
      let opts = opts::get();
-@@ -1359,6 +1402,7 @@
+@@ -1359,6 +1409,7 @@
          private_resource_threads,
          public_storage_threads,
          private_storage_threads,
@@ -167,6 +189,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/sit
      /// Clears all cookies from both the public and private cookie jars.
      ///
      /// An optional callback is provided for async operation.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/webview_delegate.rs b/servo/webview_delegate.rs
+--- a/servo/webview_delegate.rs
++++ b/servo/webview_delegate.rs
+@@ -31,6 +31,8 @@
+ /// asynchronously. If not handled, the request will automatically be allowed.
+ pub struct NavigationRequest {
+     pub url: Url,
++    /// (kweb) Whether it is the web view's own page that is to go there, not a frame in it.
++    pub main_frame: bool,
+     pub(crate) pipeline_id: PipelineId,
+     pub(crate) constellation_proxy: ConstellationProxy,
+     pub(crate) response_sent: bool,
+@@ -983,6 +985,10 @@
+     /// Whether or not to allow a [`WebView`] to load a URL in its main frame or one of its
+     /// nested `<iframe>`s. [`NavigationRequest`]s are accepted by default.
+     fn request_navigation(&self, _webview: WebView, _navigation_request: NavigationRequest) {}
++    /// (kweb) A navigation of the [`WebView`]'s own page that was allowed (a
++    /// [`NavigationRequest`] with `main_frame`) was called off once the server had
++    /// answered: there was nothing to show (a 204), or a file to save. The page stays.
++    fn notify_navigation_called_off(&self, _webview: WebView) {}
+     /// Whether or not to allow a [`WebView`]  to unload a `Document` in its main frame or one
+     /// of its nested `<iframe>`s. By default, unloads are allowed.
+     fn request_unload(&self, _webview: WebView, _unload_request: AllowOrDenyRequest) {}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/webview.rs b/servo/webview.rs
 --- a/servo/webview.rs
 +++ b/servo/webview.rs

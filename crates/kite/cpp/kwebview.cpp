@@ -416,6 +416,8 @@ static void shareGpuWithKweb()
     kweb_set_gpu_share(egl->display(), egl->nativeContext());
 }
 
+static bool asksServer(const QUrl &url, const QUrl &shown);
+
 void KwebView::start()
 {
     if (m_view || !isComponentComplete() || !available()) return;
@@ -433,6 +435,8 @@ void KwebView::start()
         m_view = kweb_view_new(m_url.toString(QUrl::FullyEncoded).toUtf8().constData(), quint32(qMax(1.0, width() * s)), quint32(qMax(1.0, height() * s)), float(s), m_dark, m_private, m_container.toUtf8().constData(), notifyView, this);
     }
     if (!m_view) return;
+    // (A view made for an address is on its way there; one adopted says so itself.)
+    if (m_adopt.isEmpty() && asksServer(m_url, QUrl())) setNavigating(m_url);
     tellScreen();
     if (!m_deviceUserAgent.isEmpty() || m_touchScreen) tellDevice();
     if (!qFuzzyCompare(m_zoom, 1.0)) kweb_view_zoom(m_view, float(m_zoom));
@@ -440,6 +444,30 @@ void KwebView::start()
     kweb_view_set(m_view, 0, hasActiveFocus());
     kweb_view_set(m_view, 3, m_smoothScrolling);
     if (m_watchNetwork) kweb_view_watch_network(m_view, 1);
+}
+
+// The page is on its way to an address whose server has not answered yet (or, with an
+// empty one, no longer is): shown as loading for that time. The engine tells of a page's
+// load only once the first of it has come, which a slow site takes seconds for; until
+// then a tab opened from a link said "New Tab" and nothing more.
+void KwebView::setNavigating(const QUrl &to)
+{
+    if (to == m_navigatingUrl) return;
+    const bool wasLoading = loading();
+    const int wasProgress = loadProgress();
+    m_navigatingUrl = to;
+    Q_EMIT navigatingUrlChanged();
+    if (loadProgress() != wasProgress) Q_EMIT loadProgressChanged();
+    if (loading() != wasLoading) Q_EMIT loadingChanged();
+}
+
+// Whether loading `url` in a view that shows `shown` asks a server for a page: a web
+// address, and not only another place in the page that is shown (a fragment), which
+// brings no load to end the wait.
+static bool asksServer(const QUrl &url, const QUrl &shown)
+{
+    if (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https")) return false;
+    return !(url.hasFragment() && url.adjusted(QUrl::RemoveFragment) == shown.adjusted(QUrl::RemoveFragment));
 }
 
 void KwebView::setUrl(const QUrl &url)
@@ -453,6 +481,7 @@ void KwebView::setUrl(const QUrl &url)
         return;
     }
     kweb_view_load(m_view, url.toString(QUrl::FullyEncoded).toUtf8().constData());
+    if (asksServer(url, m_url)) setNavigating(url);
 }
 
 void KwebView::setZoomFactor(qreal zoom)
@@ -639,6 +668,12 @@ void KwebView::pump()
     for (const QJsonValue &value : events) {
         const QJsonObject e = value.toObject();
         const QString t = e.value(QLatin1String("t")).toString();
+        // (KWEB_TRACE_EVENTS: what each view is told, in order, for telling why one shows what it does.)
+        static const bool trace = qEnvironmentVariableIsSet("KWEB_TRACE_EVENTS");
+        if (trace && t != QLatin1String("frame")) {
+            fprintf(stderr, "KWEBTRACE %p %s\n", (void *)this, QJsonDocument(e).toJson(QJsonDocument::Compact).left(160).constData());
+            fflush(stderr);
+        }
         if (t == QLatin1String("frame")) {
             frame = true;
         } else if (t == QLatin1String("url")) {
@@ -647,21 +682,34 @@ void KwebView::pump()
         } else if (t == QLatin1String("title")) {
             const QString title = e.value(QLatin1String("title")).toString();
             if (title != m_title) { m_title = title; Q_EMIT titleChanged(); }
+        } else if (t == QLatin1String("navigating")) {
+            // The page is on its way somewhere (a link, a script, a new view's first
+            // page), or that was called off (an empty address).
+            setNavigating(QUrl(e.value(QLatin1String("url")).toString()));
         } else if (t == QLatin1String("load")) {
             const QString state = e.value(QLatin1String("state")).toString();
             const bool started = state == QLatin1String("started");
             const bool showing = state == QLatin1String("showing");
-            const bool loading = started || showing;
-            const int progress = started ? 10 : showing ? 60 : 100;
-            if (progress != m_progress) { m_progress = progress; Q_EMIT loadProgressChanged(); }
+            const bool busy = started || showing;
+            const bool wasLoading = loading();
+            const int wasProgress = loadProgress();
+            // (The page that was on its way has come. An end, of the page before's
+            // load, leaves the one on its way as it is; so does the empty page a new
+            // view starts with, whose load is told after the navigation away from it.)
+            const bool blank = m_url.isEmpty() || m_url == QUrl(QStringLiteral("about:blank"));
+            if (busy && !blank && !m_navigatingUrl.isEmpty()) { m_navigatingUrl = QUrl(); Q_EMIT navigatingUrlChanged(); }
+            m_progress = started ? 10 : showing ? 60 : 100;
+            if (loadProgress() != wasProgress) Q_EMIT loadProgressChanged();
             if (started && m_crashed) { m_crashed = false; Q_EMIT crashedChanged(); }
-            if (loading != m_loading) {
-                m_loading = loading;
-                Q_EMIT loadingChanged();
+            if (busy != m_loading) {
+                m_loading = busy;
+                if (loading() != wasLoading) Q_EMIT loadingChanged();
                 // (The page before's icon is not this one's: it says so if it has one.)
-                if (loading) m_icon = QUrl();
-                if (loading) Q_EMIT loadStarted(m_url);
+                if (busy) m_icon = QUrl();
+                if (busy) Q_EMIT loadStarted(m_url);
                 else Q_EMIT loadFinished(m_url);
+            } else if (loading() != wasLoading) {
+                Q_EMIT loadingChanged();
             }
         } else if (t == QLatin1String("hover")) {
             Q_EMIT linkHovered(QUrl(e.value(QLatin1String("url")).toString()));
@@ -765,7 +813,10 @@ void KwebView::pump()
         } else if (t == QLatin1String("crashed")) {
             qWarning("kweb: a page's content failed: %s", qPrintable(e.value(QLatin1String("reason")).toString()));
             if (!m_crashed) { m_crashed = true; Q_EMIT crashedChanged(); }
-            if (m_loading) { m_loading = false; Q_EMIT loadingChanged(); }
+            const bool wasLoading = loading();
+            m_loading = false;
+            if (!m_navigatingUrl.isEmpty()) { m_navigatingUrl = QUrl(); Q_EMIT navigatingUrlChanged(); }
+            if (wasLoading) Q_EMIT loadingChanged();
         }
     }
     if (frame && (m_gpu || kweb_view_paints_shared(m_view))) {

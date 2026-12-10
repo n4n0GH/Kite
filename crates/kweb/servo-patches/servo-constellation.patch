@@ -128,6 +128,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          debug!("{webview_id}: Closing");
  
          // Step 1. Let browsingContext be traversable's active browsing context.
+@@ -4137,11 +4188,17 @@
+             self.handle_allow_navigation_response(source_id, true);
+         } else {
+             // Allow the embedder to handle the url itself
++            // (kweb) and tell it whether the web view's own page is to go there: it
++            // shows that as loading from now on, not only once the server has answered.
++            let main_frame = self.pipelines.get(&source_id).is_some_and(|pipeline| {
++                pipeline.browsing_context_id == BrowsingContextId::from(webview_id)
++            });
+             self.constellation_to_embedder_proxy.send(
+                 ConstellationToEmbedderMsg::AllowNavigationRequest(
+                     webview_id,
+                     source_id,
+                     load_data.url,
++                    main_frame,
+                 ),
+             );
+         }
+@@ -4354,13 +4411,17 @@
+ 
+     #[servo_tracing::instrument(skip_all)]
+     fn handle_abort_load_url_msg(&mut self, webview_id: WebViewId, new_pipeline_id: PipelineId) {
+-        if self
++        let Some(change) = self
+             .webviews
+             .get_mut(&webview_id)
+             .and_then(|webview| webview.remove_pending_change_for_pipeline(new_pipeline_id))
+-            .is_none()
+-        {
++        else {
+             return;
++        };
++        // (kweb) The embedder has shown the page as loading since the navigation began.
++        if change.browsing_context_id == BrowsingContextId::from(webview_id) {
++            self.constellation_to_embedder_proxy
++                .send(ConstellationToEmbedderMsg::NavigationCalledOff(webview_id));
+         }
+ 
+         self.close_pipeline(
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/embedder.rs b/servo-constellation/embedder.rs
+--- a/servo-constellation/embedder.rs
++++ b/servo-constellation/embedder.rs
+@@ -36,8 +36,14 @@
+     ),
+     /// Whether or not to allow script to open a new tab/browser
+     AllowOpeningWebView(WebViewId, GenericSender<Option<NewWebViewDetails>>),
+-    /// Whether or not to allow a pipeline to load a url.
+-    AllowNavigationRequest(WebViewId, PipelineId, ServoUrl),
++    /// Whether or not to allow a pipeline to load a url. (kweb) With whether it is the
++    /// web view's own page that is to go somewhere, not a frame in it.
++    AllowNavigationRequest(WebViewId, PipelineId, ServoUrl, bool),
++    /// (kweb) A navigation of the web view's own page that was allowed was called off
++    /// once the server had answered: nothing to show came (a 204), or a file to save.
++    /// The page that was there stays; the embedder, which showed the page as loading
++    /// since it allowed the navigation, is told that nothing more comes of it.
++    NavigationCalledOff(WebViewId),
+     /// The history state has changed.
+     HistoryChanged(WebViewId, Vec<ServoUrl>, usize),
+     /// A pipeline exited, whether cleanly or because its content process died.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/event_loop.rs b/servo-constellation/event_loop.rs
 --- a/servo-constellation/event_loop.rs
 +++ b/servo-constellation/event_loop.rs

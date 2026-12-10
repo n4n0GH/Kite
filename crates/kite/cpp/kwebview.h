@@ -28,7 +28,11 @@ class KwebView : public QQuickItem
     // Setting it loads the address.
     Q_PROPERTY(QUrl url READ url WRITE setUrl NOTIFY urlChanged)
     Q_PROPERTY(QString title READ title NOTIFY titleChanged)
+    // True from when a page is asked for (a link followed, an address loaded), not only
+    // once its server has answered.
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
+    // Where the page is going while its server has not answered yet; empty otherwise.
+    Q_PROPERTY(QUrl navigatingUrl READ navigatingUrl NOTIFY navigatingUrlChanged)
     // kweb doesn't say how far a load is, only its stages: 10, 60, then 100.
     Q_PROPERTY(int loadProgress READ loadProgress NOTIFY loadProgressChanged)
     Q_PROPERTY(bool canGoBack READ canGoBack NOTIFY canGoBackChanged)
@@ -74,8 +78,9 @@ public:
     QUrl url() const { return m_url; }
     void setUrl(const QUrl &url);
     QString title() const { return m_title; }
-    bool loading() const { return m_loading; }
-    int loadProgress() const { return m_progress; }
+    bool loading() const { return m_loading || !m_navigatingUrl.isEmpty(); }
+    int loadProgress() const { return m_navigatingUrl.isEmpty() ? m_progress : 5; }
+    QUrl navigatingUrl() const { return m_navigatingUrl; }
     bool canGoBack() const { return m_canGoBack; }
     bool canGoForward() const { return m_canGoForward; }
     qreal zoomFactor() const { return m_zoom; }
@@ -159,6 +164,7 @@ Q_SIGNALS:
     void urlChanged();
     void titleChanged();
     void loadingChanged();
+    void navigatingUrlChanged();
     void loadProgressChanged();
     void canGoBackChanged();
     void canGoForwardChanged();
@@ -256,6 +262,9 @@ private:
     QUrl m_url;
     QString m_title;
     bool m_loading = false;
+    // See navigatingUrl; setNavigating keeps `loading` and `loadProgress` in step.
+    QUrl m_navigatingUrl;
+    void setNavigating(const QUrl &to);
     int m_progress = 0;
     bool m_canGoBack = false;
     bool m_canGoForward = false;

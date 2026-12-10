@@ -99,7 +99,15 @@ Item {
     readonly property bool pointerInside: kwebLoader.item ? kwebLoader.item.pointerInside : qtLoader.item ? qtLoader.item.pointerInside : false
     // (Reader view: the page the article is from, for everything but the view
     // itself: the address bar, bookmarks, the saved session, extensions.)
-    property string url: heldUrl !== "" ? heldUrl : pendingUrl !== "" ? pendingUrl : sourceOf(view.url.toString())
+    // (A page kweb opened in this tab that is still on its way, its server not having
+    // answered: the address it is going to, so the tab says more than "New Tab". One
+    // that already shows a page keeps that page's address until the next one comes.)
+    readonly property string _viewUrl: {
+        const u = view.url.toString()
+        const to = view.navigatingUrl ? view.navigatingUrl.toString() : ""
+        return (u === "" || u === "about:blank") && to !== "" ? to : u
+    }
+    property string url: heldUrl !== "" ? heldUrl : pendingUrl !== "" ? pendingUrl : sourceOf(_viewUrl)
     // Tabs that haven't loaded yet (restored ones load when first activated)
     // show the title and icon they had before.
     property string title: view.title !== "" ? view.title : ((pendingUrl !== "" || heldUrl !== "") && _restoredTitle !== "" ? _restoredTitle : (url === "" || url === "about:blank" ? "New Tab" : url))

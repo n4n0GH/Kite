@@ -183,6 +183,14 @@ pub enum Event {
     Url(String),
     Title(String),
     Load(Load),
+    /// The view's page is on its way to this address (a link, a script, a page opened
+    /// in a new view): the server has been asked and has not answered yet. `Load`
+    /// follows once it has, or `NavigationCalledOff`. (A `View::load` is not told so:
+    /// who called it knows.)
+    Navigating(String),
+    /// What `Navigating` told of came to nothing: the server sent nothing to show (a
+    /// 204) or a file to save. The page that was there stays.
+    NavigationCalledOff,
     /// The link under the pointer, or None when it left one.
     HoveredLink(Option<String>),
     /// The advisory information (`title`) of what is under the pointer changed: the text
