@@ -8266,6 +8266,7 @@ dependencies = [
  "time",
  "unicode-bidi",
  "unicode-script",
+ "unicode-segmentation",
  "url",
  "urlpattern",
  "uuid 1.29.0",

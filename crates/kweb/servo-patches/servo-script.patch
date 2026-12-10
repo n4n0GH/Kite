@@ -1,3 +1,16 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/Cargo.toml b/servo-script/Cargo.toml
+--- a/servo-script/Cargo.toml
++++ b/servo-script/Cargo.toml
+@@ -443,6 +443,9 @@
+ [dependencies.unicode-script]
+ version = "0.5"
+ 
++[dependencies.unicode-segmentation]
++version = "1"
++
+ [dependencies.url]
+ version = "2.5"
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/animationeffect.rs b/servo-script/dom/animations/animationeffect.rs
 --- a/servo-script/dom/animations/animationeffect.rs
 +++ b/servo-script/dom/animations/animationeffect.rs
@@ -12667,7 +12680,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/editing.rs b/servo-script/dom/document/editing.rs
 --- a/servo-script/dom/document/editing.rs
 +++ b/servo-script/dom/document/editing.rs
-@@ -895,6 +895,22 @@
+@@ -394,8 +394,36 @@
+         // This function does not do any checks for whether or not we are actually inside an
+         // editing host, since those checks are performed by exec_command_for_command_id either way.
+         let (command, argument) = match editing_action {
++            // (kweb) The keys that move a caret, in editable content: Servo did nothing
++            // for them there. As `Selection.modify()` does it; a page up or down is
++            // left to the scrolling of the page.
++            EditingAction::MoveCursor(direction, motion, modify_selection) => {
++                use crate::dom::execcommand::contenteditable::caret::CaretStep;
++                let step = match motion {
++                    EditingMotion::Character | EditingMotion::Grapheme => CaretStep::Character,
++                    EditingMotion::Word => CaretStep::Word,
++                    EditingMotion::Line => CaretStep::Line,
++                    EditingMotion::LineStartOrEnd => CaretStep::LineBoundary,
++                    EditingMotion::DocumentStartOrEnd => CaretStep::DocumentBoundary,
++                    EditingMotion::Page => return false,
++                };
++                let Some(selection) = self.GetSelection(cx) else {
++                    return false;
++                };
++                if !selection
++                    .GetFocusNode(cx)
++                    .is_some_and(|focus| focus.is_editable_or_editing_host())
++                {
++                    return false;
++                }
++                return selection.move_focus(
++                    cx,
++                    matches!(modify_selection, ModifySelection::Yes),
++                    matches!(direction, EditingDirection::Forward),
++                    step,
++                );
++            },
+             // TODO: composition should be supported once editing hosts have selection support
+-            EditingAction::MoveCursor(..) |
+             EditingAction::StartComposition |
+             EditingAction::EndComposition(..) => return false,
+             EditingAction::SelectAll | EditingAction::Clipboard(_) => {
+@@ -895,6 +923,22 @@
                  update_selection,
              ))
          })
@@ -14055,6 +14106,618 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.event.IsTrusted()
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/contenteditable/caret.rs b/servo-script/dom/execcommand/contenteditable/caret.rs
+--- a/servo-script/dom/execcommand/contenteditable/caret.rs
++++ b/servo-script/dom/execcommand/contenteditable/caret.rs
+@@ -0,0 +1,597 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Where a caret goes when it is moved by a character, a word, a line, or to
++//! the end of one: for `Selection.modify()` and for the arrow keys in editable
++//! content, neither of which Servo had. (Reddit's comment box, an editor built on
++//! Lexical, asks `Selection.modify("extend", "backward", "character")` what Backspace
++//! is to delete, and deleted nothing.)
++//!
++//! The content of a root (the editing host the caret is in, or the document's body)
++//! is laid out as a row of stops, the places a caret can be, in the order of the
++//! document: before and after each character as the user sees it (a grapheme
++//! cluster; a run of collapsed white space is one), each picture or other box that
++//! is one thing to a caret, and one on each line that has nothing on it. Between two
++//! stops is one such thing, or the break between two lines: a `<br>`, a line feed
++//! that is kept, the edge of a block. A move by a character is a step to the next
++//! stop; by a word, over the stops of one; to a line's end or by a line it asks layout
++//! where the stops are (`Window::text_rects_query`), since where a line wraps is not
++//! in the document.
++//!
++//! Not done: the visual order of text that runs both ways (the order is the
++//! document's), sentences, and a column kept over several moves by a line.
++
++use std::cmp::Ordering;
++
++use app_units::Au;
++use euclid::default::Rect as UntypedRect;
++use js::context::{JSContext, NoGC};
++use script_bindings::inheritance::Castable;
++use servo_base::text::Utf32CodeUnits;
++use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
++use style::values::specified::box_::DisplayOutside;
++use unicode_segmentation::UnicodeSegmentation;
++
++use crate::dom::abstractrange::bp_position;
++use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
++use crate::dom::bindings::codegen::Bindings::HTMLElementBinding::HTMLElementMethods;
++use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
++use crate::dom::bindings::inheritance::{ElementTypeId, HTMLElementTypeId, NodeTypeId};
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::element::Element;
++use crate::dom::html::htmlbrelement::HTMLBRElement;
++use crate::dom::html::htmlelement::HTMLElement;
++use crate::dom::node::node::{Node, NodeTraits};
++use crate::dom::text::Text;
++
++/// By how much a caret is moved.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(crate) enum CaretStep {
++    /// To the next character as the user sees it.
++    Character,
++    /// To the next end of a word (the start of one, going backward).
++    Word,
++    /// To the line above or below, as near as can be to where it is across.
++    Line,
++    /// To the start or the end of the line as it is laid out.
++    LineBoundary,
++    /// To the start or the end of the line as the document has it (to the next break).
++    ParagraphBoundary,
++    /// To the start or the end of all there is.
++    DocumentBoundary,
++}
++
++/// What is between a stop and the next one.
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Class {
++    /// A letter or digit of a word; the number is the word's, for two words that
++    /// stand side by side with nothing between them.
++    Word(u32),
++    Space,
++    Punctuation,
++    /// A picture, a control, a box that is not to be edited: one thing.
++    Atomic,
++}
++
++/// A boundary point of the document: a node of `Stops::nodes` and an offset in it
++/// (UTF-16 code units of a text node, children of another).
++#[derive(Clone, Copy, Debug, PartialEq)]
++struct Point {
++    node: u32,
++    offset: u32,
++}
++
++struct Stop {
++    /// Where the stop is, as the end of what is before it on its line.
++    up: Point,
++    /// Where it is as the start of what follows it on its line. (`<b>ab</b>cd`: after
++    /// "b" these are the end of one text node and the start of the other.)
++    down: Point,
++    /// For the first stop of a line but the first of all: where in the document the
++    /// break before it is. What is at or after that point is on this stop's line.
++    breaks_before: Option<Point>,
++    /// What is between this stop and the next, if they are on one line.
++    after: Option<Class>,
++}
++
++struct Stops {
++    nodes: Vec<DomRoot<Node>>,
++    stops: Vec<Stop>,
++    /// A line has ended and the next has not begun: where it ended.
++    pending_break: Option<Point>,
++    line_has_content: bool,
++    /// The last thing on the line is a run of collapsed white space, which is not
++    /// there if the line ends with it.
++    ends_with_collapsed_space: bool,
++    /// Whether what is not editable in the root is one thing to the caret.
++    editable: bool,
++    /// The number of the word that is being gone through (`Class::Word`).
++    word: u32,
++}
++
++impl Stops {
++    fn of(root: &Node) -> Stops {
++        let mut stops = Stops {
++            nodes: vec![],
++            stops: vec![],
++            pending_break: None,
++            line_has_content: false,
++            ends_with_collapsed_space: false,
++            editable: root.is_editing_host(),
++            word: 0,
++        };
++        stops.walk(root);
++        stops.trim_line_end();
++        stops
++    }
++
++    fn node(&mut self, node: &Node) -> u32 {
++        self.nodes.push(DomRoot::from_ref(node));
++        (self.nodes.len() - 1) as u32
++    }
++
++    fn walk(&mut self, parent: &Node) {
++        let parent_index = self.node(parent);
++        for (index, child) in parent.children().enumerate() {
++            let index = index as u32;
++            if let Some(text) = child.downcast::<Text>() {
++                self.text(&child, text);
++                continue;
++            }
++            let Some(element) = child.downcast::<Element>() else {
++                continue;
++            };
++            let display = match element.resolved_display_value() {
++                None | Some(DisplayOutside::None) => continue,
++                Some(display) => display,
++            };
++            if child.is::<HTMLBRElement>() {
++                self.line_break(
++                    Point { node: parent_index, offset: index },
++                    Point { node: parent_index, offset: index + 1 },
++                );
++                continue;
++            }
++            let block = display != DisplayOutside::Inline;
++            if block {
++                self.block_edge(Point { node: parent_index, offset: index });
++            }
++            if self.is_one_thing(&child) {
++                self.unit(
++                    Point { node: parent_index, offset: index },
++                    Point { node: parent_index, offset: index + 1 },
++                    Class::Atomic,
++                );
++                self.ends_with_collapsed_space = false;
++            } else {
++                self.walk(&child);
++            }
++            if block {
++                self.block_edge(Point { node: parent_index, offset: index + 1 });
++            }
++        }
++    }
++
++    /// Whether a caret does not go into `node`: it is before it or after it.
++    fn is_one_thing(&self, node: &Node) -> bool {
++        if matches!(
++            node.type_id(),
++            NodeTypeId::Element(ElementTypeId::HTMLElement(
++                HTMLElementTypeId::HTMLImageElement |
++                    HTMLElementTypeId::HTMLInputElement |
++                    HTMLElementTypeId::HTMLTextAreaElement |
++                    HTMLElementTypeId::HTMLSelectElement |
++                    HTMLElementTypeId::HTMLButtonElement |
++                    HTMLElementTypeId::HTMLIFrameElement |
++                    HTMLElementTypeId::HTMLCanvasElement |
++                    HTMLElementTypeId::HTMLObjectElement |
++                    HTMLElementTypeId::HTMLEmbedElement |
++                    HTMLElementTypeId::HTMLHRElement |
++                    HTMLElementTypeId::HTMLMediaElement(_)
++            )) | NodeTypeId::Element(ElementTypeId::SVGElement(_))
++        ) {
++            return true;
++        }
++        self.editable &&
++            node.downcast::<HTMLElement>()
++                .is_some_and(|element| element.ContentEditable().str() == "false")
++    }
++
++    /// A block begins or ends at `at`: the line before it is over.
++    fn block_edge(&mut self, at: Point) {
++        if self.line_has_content {
++            self.trim_line_end();
++            self.pending_break = Some(at);
++            self.line_has_content = false;
++        }
++    }
++
++    /// A `<br>`, or a line feed that is kept, from `before` to `after`.
++    fn line_break(&mut self, before: Point, after: Point) {
++        if self.line_has_content {
++            // It ends its line. (If the block ends with it, it is all it does: the
++            // break is the block's edge then.)
++            self.trim_line_end();
++            self.line_has_content = false;
++        } else {
++            // Nothing is on its line: the caret can be on it, before the break.
++            let breaks_before = self.pending_break.take().filter(|_| !self.stops.is_empty());
++            self.stops.push(Stop { up: before, down: before, breaks_before, after: None });
++        }
++        self.pending_break = Some(after);
++    }
++
++    /// One thing between two stops, from `start` to `end`.
++    fn unit(&mut self, start: Point, end: Point, class: Class) {
++        match self.stops.last_mut() {
++            Some(last) if self.pending_break.is_none() => {
++                last.down = start;
++                last.after = Some(class);
++            },
++            _ => {
++                let breaks_before = self.pending_break.take().filter(|_| !self.stops.is_empty());
++                self.stops.push(Stop { up: start, down: start, breaks_before, after: Some(class) });
++            },
++        }
++        self.pending_break = None;
++        self.stops.push(Stop { up: end, down: end, breaks_before: None, after: None });
++        self.line_has_content = true;
++    }
++
++    /// White space that is collapsed is not there at the end of a line.
++    fn trim_line_end(&mut self) {
++        if self.ends_with_collapsed_space && self.line_has_content && self.stops.len() > 1 {
++            self.stops.pop();
++            if let Some(last) = self.stops.last_mut() {
++                last.after = None;
++                last.down = last.up;
++            }
++        }
++        self.ends_with_collapsed_space = false;
++    }
++
++    fn text(&mut self, node: &Node, text: &Text) {
++        let collapse = node
++            .GetParentElement()
++            .and_then(|parent| parent.style())
++            .map_or(WhiteSpaceCollapse::Collapse, |style| {
++                style.get_inherited_text().white_space_collapse
++            });
++        let (spaces_collapse, breaks_kept) = match collapse {
++            WhiteSpaceCollapse::Collapse => (true, false),
++            WhiteSpaceCollapse::PreserveBreaks => (true, true),
++            _ => (false, true),
++        };
++        let data = text.data();
++        if data.is_empty() {
++            return;
++        }
++        let index = self.node(node);
++        let point = |offset: u32| Point { node: index, offset };
++        let mut offset = 0u32;
++        // A run of white space that collapses, from where to where.
++        let mut run: Option<(u32, u32)> = None;
++        // Words are what Unicode says they are ("foo.bar" and "can't" are one each,
++        // "baz-qux" is two and a hyphen): a browser's Ctrl+Backspace takes that much.
++        // A word that goes on in the next text node (`ab<b>cd</b>`) is still one.
++        let mut after_word_here = false;
++        for segment in data.split_word_bounds() {
++            let is_word = segment.chars().any(|c| c.is_alphanumeric() || c == '_');
++            if is_word && after_word_here {
++                self.word += 1;
++            }
++            after_word_here = is_word;
++            for grapheme in segment.graphemes(true) {
++                let start = offset;
++                offset += grapheme.encode_utf16().count() as u32;
++                let is_break = grapheme == "\n" || grapheme == "\r\n";
++                let collapses = spaces_collapse &&
++                    (matches!(grapheme, " " | "\t" | "\r") || (is_break && !breaks_kept));
++                if collapses {
++                    run = Some((run.map_or(start, |run| run.0), offset));
++                    continue;
++                }
++                if let Some((from, _)) = run.take() {
++                    self.collapsed_space(point(from), point(from + 1));
++                }
++                if is_break && breaks_kept {
++                    self.line_break(point(start), point(offset));
++                    continue;
++                }
++                let class = match grapheme.chars().next() {
++                    _ if is_word => Class::Word(self.word),
++                    Some(c) if c.is_whitespace() => Class::Space,
++                    _ => Class::Punctuation,
++                };
++                self.unit(point(start), point(offset), class);
++                self.ends_with_collapsed_space = false;
++            }
++        }
++        if let Some((from, _)) = run.take() {
++            self.collapsed_space(point(from), point(from + 1));
++        }
++        if !after_word_here {
++            // (What follows in another node is another word.)
++            self.word += 1;
++        }
++    }
++
++    /// A run of white space that is shown as one space, or not at all at the start
++    /// of a line and after another: its first character is the one that is shown
++    /// (from `start` to `end`), the rest are not there (a caret after the space is
++    /// after its first character, as in Chromium).
++    fn collapsed_space(&mut self, start: Point, end: Point) {
++        if !self.line_has_content || self.ends_with_collapsed_space {
++            return;
++        }
++        self.unit(start, end, Class::Space);
++        self.ends_with_collapsed_space = true;
++    }
++
++    fn compare(&self, no_gc: &NoGC, point: Point, node: &Node, offset: u32) -> Ordering {
++        bp_position(no_gc, &self.nodes[point.node as usize], point.offset, node, offset)
++    }
++
++    /// The stop a caret at (`node`, `offset`) is at.
++    fn at(&self, no_gc: &NoGC, node: &Node, offset: u32) -> usize {
++        let before_or_at = self
++            .stops
++            .partition_point(|stop| self.compare(no_gc, stop.up, node, offset) != Ordering::Greater);
++        let index = before_or_at.saturating_sub(1);
++        // What is at or after the break before the next stop is on that stop's line.
++        match self.stops.get(index + 1).and_then(|next| next.breaks_before) {
++            Some(at) if before_or_at > 0 && self.compare(no_gc, at, node, offset) != Ordering::Greater => {
++                index + 1
++            },
++            _ => index,
++        }
++    }
++
++    fn starts_line(&self, index: usize) -> bool {
++        index == 0 || self.stops[index].breaks_before.is_some()
++    }
++
++    fn ends_line(&self, index: usize) -> bool {
++        index + 1 >= self.stops.len() || self.stops[index + 1].breaks_before.is_some()
++    }
++
++    /// The point of the document for the stop `index`, come to going `forward` or not:
++    /// at the end of what was passed, where there are two.
++    fn point(&self, index: usize, forward: bool) -> (DomRoot<Node>, u32) {
++        let stop = &self.stops[index];
++        let point = if forward {
++            if self.starts_line(index) { stop.down } else { stop.up }
++        } else if stop.after.is_some() && stop.up.node != stop.down.node {
++            stop.down
++        } else {
++            // (Also where the two are in one text node: they differ by white space
++            // that is not shown, and a caret is after the space that is, as in
++            // Chromium.)
++            stop.up
++        };
++        (self.nodes[point.node as usize].clone(), point.offset)
++    }
++
++    fn by_word(&self, from: usize, forward: bool) -> usize {
++        let mut index = from;
++        if forward {
++            if self.ends_line(index) {
++                return (index + 1).min(self.stops.len() - 1);
++            }
++            while !self.ends_line(index) && self.stops[index].after == Some(Class::Space) {
++                index += 1;
++            }
++            match self.stops[index].after.filter(|_| !self.ends_line(index)) {
++                Some(Class::Atomic) => index += 1,
++                Some(class) => {
++                    while !self.ends_line(index) && self.stops[index].after == Some(class) {
++                        index += 1;
++                    }
++                },
++                None => {},
++            }
++        } else {
++            if self.starts_line(index) {
++                return index.saturating_sub(1);
++            }
++            while !self.starts_line(index) && self.stops[index - 1].after == Some(Class::Space) {
++                index -= 1;
++            }
++            match self.stops.get(index.wrapping_sub(1)).and_then(|stop| stop.after).filter(|_| !self.starts_line(index)) {
++                Some(Class::Atomic) => index -= 1,
++                Some(class) => {
++                    while !self.starts_line(index) && self.stops[index - 1].after == Some(class) {
++                        index -= 1;
++                    }
++                },
++                None => {},
++            }
++        }
++        index
++    }
++
++    /// Where a caret at the stop `index` is drawn: its left edge, top and bottom.
++    fn place(&self, cx: &mut JSContext, index: usize) -> Option<(Au, Au, Au)> {
++        let point = self.stops[index].down;
++        let node = self.nodes[point.node as usize].clone();
++        if node.is::<Text>() {
++            let offset = Utf32CodeUnits(node.to_sibling_or_utf32_offset(point.offset).0);
++            let rect: UntypedRect<Au> = node
++                .owner_window()
++                .text_rects_query(cx, &node, offset..offset)
++                .into_iter()
++                .last()?
++                .to_untyped();
++            return Some((rect.min_x(), rect.min_y(), rect.max_y()));
++        }
++        // Before a box (a picture, a `<br>` on a line of its own) or after one.
++        if let Some(child) = node.children().nth(point.offset as usize) {
++            if child.is::<Element>() {
++                let rect = child.border_box(cx)?.to_untyped();
++                return Some((rect.min_x(), rect.min_y(), rect.max_y()));
++            }
++        }
++        let before = point.offset.checked_sub(1)?;
++        let child = node.children().nth(before as usize)?;
++        let rect = child.border_box(cx)?.to_untyped();
++        Some((rect.max_x(), rect.min_y(), rect.max_y()))
++    }
++
++    /// The stops from `from` going `forward` or not that are on the line laid out
++    /// that `from` is on: the last of them.
++    fn line_boundary(&self, cx: &mut JSContext, from: usize, forward: bool) -> usize {
++        let Some(line) = self.place(cx, from) else {
++            return self.paragraph_boundary(from, forward);
++        };
++        let mut index = from;
++        loop {
++            if (forward && self.ends_line(index)) || (!forward && self.starts_line(index)) {
++                return index;
++            }
++            let next = if forward { index + 1 } else { index - 1 };
++            match self.place(cx, next) {
++                Some(place) if !same_line(line, place) => return index,
++                _ => index = next,
++            }
++        }
++    }
++
++    fn paragraph_boundary(&self, from: usize, forward: bool) -> usize {
++        let mut index = from;
++        if forward {
++            while !self.ends_line(index) {
++                index += 1;
++            }
++        } else {
++            while !self.starts_line(index) {
++                index -= 1;
++            }
++        }
++        index
++    }
++
++    /// The stop on the next line (or the one before) that is nearest across to where
++    /// `from` is; the end of all (or the start) if there is no such line. A line ends
++    /// where the document breaks it and where layout wraps it.
++    fn by_line(&self, cx: &mut JSContext, from: usize, forward: bool) -> usize {
++        // (Not without end in a document that is all one line, or not laid out.)
++        const LOOKED_AT: usize = 4000;
++        let last = self.stops.len() - 1;
++        let here = self.place(cx, from);
++        let across = here.map(|here| here.0);
++        // The place of the stop before the one looked at, and how many lines on.
++        let mut before = here;
++        let mut lines_on = 0;
++        let mut best: Option<(usize, Option<Au>)> = None;
++        let mut index = from;
++        for _ in 0..LOOKED_AT {
++            if (forward && index == last) || (!forward && index == 0) {
++                break;
++            }
++            let broken = if forward { self.ends_line(index) } else { self.starts_line(index) };
++            index = if forward { index + 1 } else { index - 1 };
++            let place = self.place(cx, index);
++            let wrapped = matches!((before, place), (Some(a), Some(b)) if !same_line(a, b));
++            if broken || wrapped {
++                lines_on += 1;
++            }
++            if place.is_some() || broken {
++                before = place;
++            }
++            match lines_on {
++                0 => continue,
++                1 => {},
++                _ => break,
++            }
++            let away = match (across, place) {
++                (Some(across), Some(place)) => Some((place.0 - across).abs()),
++                // (From a line with nothing on it, where layout has no caret: the
++                // caret is at that line's start, so to the start of the other.)
++                (None, Some(place)) => Some(place.0),
++                _ => None,
++            };
++            let nearer = match (best, away) {
++                (None, _) => true,
++                (Some((_, Some(nearest))), Some(away)) => away < nearest,
++                (Some((_, None)), Some(_)) => true,
++                _ => false,
++            };
++            if nearer {
++                best = Some((index, away));
++            }
++        }
++        match best {
++            Some((index, _)) => index,
++            None if forward => last,
++            None => 0,
++        }
++    }
++}
++
++/// Whether a caret at `b` is on the line a caret at `a` is on: the middle of one is
++/// within the other, up and down.
++fn same_line(a: (Au, Au, Au), b: (Au, Au, Au)) -> bool {
++    let middle_of_b = (b.1 + b.2) / 2;
++    let middle_of_a = (a.1 + a.2) / 2;
++    (middle_of_b >= a.1 && middle_of_b <= a.2) || (middle_of_a >= b.1 && middle_of_a <= b.2)
++}
++
++/// Where a caret at (`node`, `offset`) is after a move by `step`, `forward` or not:
++/// `None` if it cannot be anywhere (nothing is there for a caret). With `anchor`, the
++/// other end of a selection that is being extended, also where that is as one end of
++/// the selection (in `ab<i hidden>X</i>|cd` the end of "ab" for a selection that goes
++/// backward from there, the start of "cd" for one that goes forward), as Chromium has
++/// it, so that what is between the two ends is what is seen between them.
++pub(crate) fn moved(
++    cx: &mut JSContext,
++    node: &Node,
++    offset: u32,
++    forward: bool,
++    step: CaretStep,
++    anchor: Option<(&Node, u32)>,
++) -> Option<((DomRoot<Node>, u32), Option<(DomRoot<Node>, u32)>)> {
++    // The editing host the caret is in, and not out of it; else all of the page.
++    let root = match node.editing_host_of() {
++        Some(host) => host,
++        None => {
++            let document = node.owner_doc();
++            DomRoot::upcast::<Node>(document.GetBody()?)
++        },
++    };
++    if !root.is_inclusive_ancestor_of(node) {
++        return None;
++    }
++    let stops = Stops::of(&root);
++    if stops.stops.is_empty() {
++        return None;
++    }
++    let last = stops.stops.len() - 1;
++    let from = stops.at(cx.no_gc(), node, offset);
++    let to = match step {
++        CaretStep::Character if forward => (from + 1).min(last),
++        CaretStep::Character => from.saturating_sub(1),
++        CaretStep::Word => stops.by_word(from, forward),
++        CaretStep::Line => stops.by_line(cx, from, forward),
++        CaretStep::LineBoundary => stops.line_boundary(cx, from, forward),
++        CaretStep::ParagraphBoundary => stops.paragraph_boundary(from, forward),
++        CaretStep::DocumentBoundary if forward => last,
++        CaretStep::DocumentBoundary => 0,
++    };
++    let Some(anchor) = anchor
++        .filter(|(anchor, _)| root.is_inclusive_ancestor_of(anchor))
++        .map(|(anchor, offset)| stops.at(cx.no_gc(), anchor, offset))
++        .filter(|anchor| *anchor != to)
++    else {
++        return Some((stops.point(to, forward), None));
++    };
++    // The two ends of a selection: the one it starts at is said as the start of what
++    // follows it, the one it ends at as the end of what is before it, so that what
++    // is not shown beside an end (hidden text, collapsed white space) is outside.
++    let end = |index: usize, starts: bool| {
++        let stop = &stops.stops[index];
++        let point = if starts { stop.down } else { stop.up };
++        (stops.nodes[point.node as usize].clone(), point.offset)
++    };
++    Some((end(to, to < anchor), Some(end(anchor, anchor < to))))
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/contenteditable/mod.rs b/servo-script/dom/execcommand/contenteditable/mod.rs
+--- a/servo-script/dom/execcommand/contenteditable/mod.rs
++++ b/servo-script/dom/execcommand/contenteditable/mod.rs
+@@ -2,6 +2,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++pub(crate) mod caret;
+ mod element;
+ pub(crate) mod htmlelement;
+ pub(crate) mod node;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/execcommands.rs b/servo-script/dom/execcommand/execcommands.rs
 --- a/servo-script/dom/execcommand/execcommands.rs
 +++ b/servo-script/dom/execcommand/execcommands.rs
@@ -24942,7 +25605,145 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/selection.rs b/servo-script/dom/selection.rs
 --- a/servo-script/dom/selection.rs
 +++ b/servo-script/dom/selection.rs
-@@ -1689,7 +1689,23 @@
+@@ -774,6 +774,69 @@
+         }
+     }
+ 
++    /// (kweb) The focus is moved by `step`, `forward` or not, as a user moves a caret;
++    /// with `extend` the anchor stays, else the selection is a caret there. Whether
++    /// anything could be moved. For `Selection.modify()` and for the keys that move a
++    /// caret in editable content (`Document::perform_editing_action`). See
++    /// `execcommand::contenteditable::caret`.
++    pub(crate) fn move_focus(
++        &self,
++        cx: &mut JSContext,
++        extend: bool,
++        forward: bool,
++        step: crate::dom::execcommand::contenteditable::caret::CaretStep,
++    ) -> bool {
++        use crate::dom::execcommand::contenteditable::caret::{self, CaretStep};
++        if self.RangeCount() == 0 {
++            return false;
++        }
++        // A selection that is not a caret, moved by a character without being
++        // extended, becomes a caret at its end that way, as in browsers.
++        if !extend && step == CaretStep::Character && !self.IsCollapsed(cx) {
++            let (node, offset) = if forward {
++                self.end_boundary(cx)
++            } else {
++                self.start_boundary(cx)
++            };
++            let _ = self.Collapse(cx, Some(&node), offset);
++            return true;
++        }
++        let Some(focus) = self.GetFocusNode(cx) else {
++            return false;
++        };
++        let offset = self.FocusOffset(cx);
++        // (Where things are is asked of layout, and whether they are shown of style.)
++        focus.owner_window().layout_reflow(cx, QueryMsg::StyleQuery);
++        let anchor = self.GetAnchorNode(cx).filter(|_| extend);
++        let anchor_offset = self.AnchorOffset(cx);
++        let Some(((node, offset), anchor_place)) = caret::moved(
++            cx,
++            &focus,
++            offset,
++            forward,
++            step,
++            anchor.as_deref().map(|anchor| (anchor, anchor_offset)),
++        ) else {
++            return false;
++        };
++        if !extend {
++            let _ = self.Collapse(cx, Some(&node), offset);
++            return true;
++        }
++        match (anchor, anchor_place) {
++            // (The anchor is said at another point of the same place.)
++            (Some(anchor), Some((place, place_offset)))
++                if *anchor != *place || anchor_offset != place_offset =>
++            {
++                let _ = self.SetBaseAndExtent(cx, &place, place_offset, &node, offset);
++            },
++            _ => {
++                let _ = self.Extend(cx, &node, offset);
++            },
++        }
++        true
++    }
++
+     /// Call [`Selection::SetBaseAndExtent`] with the given `anchor` and `focus`
+     /// arguments. Like `SetBaseAndExtent` the selection direction is determined by the
+     /// order of `anchor` and `focus` in the DOM.
+@@ -885,6 +948,67 @@
+         }
+     }
+ 
++    /// (kweb) <https://w3c.github.io/selection-api/#dom-selection-modify>
++    fn Modify(
++        &self,
++        cx: &mut JSContext,
++        alter: DOMString,
++        direction: DOMString,
++        granularity: DOMString,
++    ) {
++        use crate::dom::execcommand::contenteditable::caret::CaretStep;
++        // Steps 1 to 3. If alter, direction or granularity is none of the words it
++        // may be (in whatever case), abort these steps.
++        let extend = match alter.str().to_ascii_lowercase().as_str() {
++            "extend" => true,
++            "move" => false,
++            _ => return,
++        };
++        let direction = direction.str().to_ascii_lowercase();
++        if !matches!(direction.as_str(), "forward" | "backward" | "left" | "right") {
++            return;
++        }
++        let step = match granularity.str().to_ascii_lowercase().as_str() {
++            "character" => CaretStep::Character,
++            "word" => CaretStep::Word,
++            "line" => CaretStep::Line,
++            "lineboundary" => CaretStep::LineBoundary,
++            // (A paragraph is taken for what is between two breaks.)
++            "paragraph" | "paragraphboundary" => CaretStep::ParagraphBoundary,
++            "documentboundary" => CaretStep::DocumentBoundary,
++            // (Not done: the selection stays as it is.)
++            "sentence" | "sentenceboundary" => return,
++            _ => return,
++        };
++        // Step 4. If this selection is empty, abort these steps.
++        if self.RangeCount() == 0 {
++            return;
++        }
++        // Steps 5 to 8. The effective direction: "left" and "right" by the inline
++        // base direction of the focus.
++        let mut right_to_left = || {
++            self.GetFocusNode(cx)
++                .and_then(|focus| {
++                    focus
++                        .inclusive_ancestors(crate::dom::iterators::ShadowIncluding::No)
++                        .find_map(|node| node.downcast::<crate::dom::element::Element>()?.style())
++                })
++                .is_some_and(|style| {
++                    style.get_inherited_box().direction ==
++                        style::computed_values::direction::T::Rtl
++                })
++        };
++        let forward = match direction.as_str() {
++            "forward" => true,
++            "backward" => false,
++            "right" => !right_to_left(),
++            _ => right_to_left(),
++        };
++        // Steps 9 to 11. The focus (and with "move" the anchor) goes where a user
++        // would have moved it to.
++        self.move_focus(cx, extend, forward, step);
++    }
++
+     /// <https://w3c.github.io/selection-api/#dom-selection-getrangeat>
+     fn GetRangeAt(&self, cx: &mut JSContext, index: u32) -> Fallible<DomRoot<Range>> {
+         // > The method must throw an IndexSizeError exception if index is not 0, or if this
+@@ -1689,7 +1813,23 @@
      fn traversal(&self) -> VisibleSelectionTraversal<'no_gc> {
          let start_position = position_in_flat_tree_for_selection(self.no_gc, &self.start);
          let end_position = position_in_flat_tree_for_selection(self.no_gc, &self.end);
@@ -24966,7 +25767,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              following: start_position
                  .node()
                  .following_flat_tree_nodes_unrooted(self.no_gc),
-@@ -1707,6 +1723,9 @@
+@@ -1707,6 +1847,9 @@
      end: FlatTreeNodePosition,
      finished: bool,
      skip_subtree: bool,
@@ -24976,7 +25777,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl<'no_gc> Iterator for VisibleSelectionTraversal<'no_gc> {
-@@ -1737,6 +1756,9 @@
+@@ -1737,6 +1880,9 @@
                      {
                          self.skip_subtree = true;
                      }
@@ -24986,7 +25787,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      return Some(node);
                  },
                  PrePostIteration::Leave(node) => {
-@@ -1843,7 +1865,13 @@
+@@ -1843,7 +1989,13 @@
                  flat_tree_selection.range_for_character_data(character_data)
              });
              self.set_character_data_selection(character_data, range);

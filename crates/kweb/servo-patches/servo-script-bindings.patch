@@ -349,7 +349,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1204,8 +1411,12 @@
+@@ -1128,6 +1335,7 @@
+         'GetFocusNode',
+         'GetRangeAt',
+         'IsCollapsed',
++        'Modify',
+         'SelectAllChildren',
+         'SetBaseAndExtent',
+         'SetPosition',
+@@ -1204,8 +1412,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -363,7 +371,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1458,6 +1669,7 @@
+@@ -1458,6 +1670,7 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -371,7 +379,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1684,7 @@
+@@ -1472,6 +1685,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -3091,6 +3099,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  readonly attribute Element? source;
 +  readonly attribute ScrollAxis axis;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Selection.webidl b/servo-script-bindings/webidls/Selection.webidl
+--- a/servo-script-bindings/webidls/Selection.webidl
++++ b/servo-script-bindings/webidls/Selection.webidl
+@@ -30,6 +30,8 @@
+   [CEReactions, Throws]
+   undefined deleteFromDocument();
+   boolean containsNode(Node node, optional boolean allowPartialContainment = false);
++  // (kweb) https://w3c.github.io/selection-api/#dom-selection-modify
++  undefined modify(optional DOMString alter = "", optional DOMString direction = "", optional DOMString granularity = "");
+   stringifier;
+ };
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SnapEvent.webidl b/servo-script-bindings/webidls/SnapEvent.webidl
 --- a/servo-script-bindings/webidls/SnapEvent.webidl
 +++ b/servo-script-bindings/webidls/SnapEvent.webidl
