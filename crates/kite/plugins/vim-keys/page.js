@@ -361,6 +361,9 @@ function run() {
     function hintsAbandoned() { kitePluginSend({cmd: "hintsCancel"}) }
     function hintsFilter(typed) {
         for (const h of hints) {
+            // (A frame that answered too late to be given labels has hints without:
+            // what is typed is told to every frame.)
+            if (!h.mark) continue
             const on = h.label.startsWith(typed)
             h.mark.style.display = on ? "" : "none"
             if (!on) continue
