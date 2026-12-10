@@ -630,7 +630,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  fn set_cookie_for_url(cookie_jar: &RwLock<CookieStorage>, request: &ServoUrl, cookie_val: &str) {
      let mut cookie_jar = cookie_jar.write();
      let source = CookieSource::HTTP;
-@@ -648,7 +742,7 @@
+@@ -453,6 +547,8 @@
+     Chunk(GenericSharedMemory),
+     /// Body is done.
+     Done,
++    /// (kweb) The body could not be read to its end: there is nothing to send.
++    Failed,
+ }
+ 
+ /// The stream side of the body passed to hyper.
+@@ -501,6 +597,19 @@
+             },
+         }
+     }
++
++    /// (kweb) The body's source failed. A buffered body was sent as far as it had come, under
++    /// headers that promise all of it: the server waited for the rest and the request never
++    /// ended (a file sent to an address that redirects with 307, whose body cannot be read
++    /// a second time).
++    fn fail(self) {
++        match self {
++            BodySink::Chunked(_) => {},
++            BodySink::Buffered(sender) => {
++                let _ = sender.send(BodyChunk::Failed);
++            },
++        }
++    }
+ }
+ 
+ fn request_body_stream_closed_error(action: &str) -> NetworkError {
+@@ -606,7 +715,12 @@
+                             body.extend_from_slice(&bytes);
+                         },
+                         Some(BodyChunk::Done) => break,
+-                        None => warn!("Failed to read all chunks from request body."),
++                        // (kweb) Or the request fails; with the sender gone this looped
++                        // without end.
++                        Some(BodyChunk::Failed) | None => {
++                            warn!("Failed to read all chunks from request body.");
++                            return Err(NetworkError::ConnectionFailure);
++                        },
+                     }
+                 }
+                 Full::new(body.into()).map_err(|_| unreachable!()).boxed()
+@@ -648,7 +762,7 @@
          Ok(request) => request,
          Err(error) => return Err(NetworkError::HttpError(error.to_string())),
      };
@@ -639,7 +682,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      let connect_end = CrossProcessInstant::now();
      fetch_params
-@@ -674,11 +768,15 @@
+@@ -674,11 +788,15 @@
      fetch_params
          .timing_info
          .set_attribute(ResourceAttribute::RequestStart);
@@ -656,7 +699,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              #[cfg(feature = "devtools")]
              let msg = if let Some(request_id) = request_id {
                  let send_end = CrossProcessInstant::now();
-@@ -984,7 +1082,15 @@
+@@ -819,7 +937,7 @@
+                         );
+                     }
+                     if let Some(sink) = sink.take() {
+-                        sink.close();
++                        sink.fail();
+                     }
+ 
+                     return;
+@@ -984,7 +1102,15 @@
  
          // Step 4.5. If the TAO check for request and response returns failure,
          // then set request’s timing allow failed flag.
@@ -673,7 +725,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              fetch_params.timing_info.inner().mark_timing_check_failed();
          }
          fetch_result.return_internal = false;
-@@ -1495,7 +1601,9 @@
+@@ -1495,7 +1621,9 @@
          Referrer::Client(ref http_request_referrer) => {
              // Step 8.11.1: Let referrerValue be httpRequest’s referrer, serialized and isomorphic
              // encoded.
@@ -684,7 +736,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  // Step 8.11.2: Append (`Referer`, referrerValue) to httpRequest’s header list.
                  http_request.headers.typed_insert(referer);
              } else {
-@@ -1525,9 +1633,34 @@
+@@ -1525,9 +1653,34 @@
      // Step 8.15: If httpRequest’s header list does not contain `User-Agent`, then user agents
      // should append (`User-Agent`, default `User-Agent` value) to httpRequest’s header list.
      if !http_request.headers.contains_key(header::USER_AGENT) {
@@ -722,7 +774,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      }
  
      // Steps 8.16 to 8.18
-@@ -1556,11 +1689,14 @@
+@@ -1556,11 +1709,14 @@
          // Substep 1
          // TODO http://mxr.mozilla.org/servo/source/components/net/http_loader.rs#504
          // XXXManishearth http_loader has block_cookies: support content blocking here too
@@ -742,7 +794,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          // Substep 2
          if !http_request.headers.contains_key(header::AUTHORIZATION) {
              // Substep 3
-@@ -1692,6 +1828,16 @@
+@@ -1692,6 +1848,16 @@
      let http_request = &mut http_fetch_params.request;
      let mut response = response.unwrap();
  
@@ -759,7 +811,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 11. Set response’s URL list to a clone of httpRequest’s URL list.
      response.url_list = http_request
          .url_list
-@@ -2170,6 +2316,8 @@
+@@ -2170,6 +2336,8 @@
  
      // Step 1: Let request be fetchParams’s request.
      let request = &mut fetch_params.request;
@@ -768,7 +820,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // TODO Step 2. If request’s client is offline, then return a network error.
  
-@@ -2270,7 +2418,16 @@
+@@ -2270,7 +2438,16 @@
              // This will only get the headers, the body is read later
              let (response_stream, msg) = match response_future.await {
                  Ok(wrapped_response) => wrapped_response,
@@ -786,7 +838,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              };
              (response_stream, msg)
          },
-@@ -2335,6 +2492,16 @@
+@@ -2335,6 +2512,16 @@
      response.referrer = request.referrer.to_url().cloned();
      response.referrer_policy = request.referrer_policy;
  
@@ -803,7 +855,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let response_body = response.body.clone();
  
      // We're about to spawn a future to be waited on here
-@@ -2424,6 +2591,8 @@
+@@ -2424,6 +2611,8 @@
                  #[cfg(feature = "devtools")]
                  let devtools_response_body =
                      devtools_chan.is_some().then(|| completed_body.clone());
@@ -812,7 +864,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  *body = ResponseBody::Done(completed_body);
                  #[cfg(feature = "devtools")]
                  send_response_values_to_devtools(
-@@ -2435,6 +2604,9 @@
+@@ -2435,6 +2624,9 @@
                      devtools_chan,
                  );
                  timing_ptr2.set_attribute(ResourceAttribute::ResponseEnd);
@@ -822,7 +874,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _ = done_sender2.send(Data::Done);
                  future::ready(Ok(()))
              })
-@@ -2454,6 +2626,9 @@
+@@ -2454,6 +2646,9 @@
                  };
                  *body = ResponseBody::Done(completed_body);
                  timing_ptr3.set_attribute(ResourceAttribute::ResponseEnd);
@@ -832,7 +884,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _ = done_sender3.send(Data::Done);
              }),
      );
-@@ -2475,7 +2650,7 @@
+@@ -2475,7 +2670,7 @@
  
      // TODO this step isn't possible yet
      // Step 15

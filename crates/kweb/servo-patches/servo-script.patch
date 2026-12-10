@@ -15218,7 +15218,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/globalscope/globalscope.rs b/servo-script/dom/globalscope/globalscope.rs
 --- a/servo-script/dom/globalscope/globalscope.rs
 +++ b/servo-script/dom/globalscope/globalscope.rs
-@@ -2816,6 +2816,15 @@
+@@ -1856,12 +1856,34 @@
+         GlobalScope::read_msg(recv)
+     }
+ 
++    /// (kweb) A slice of a file on disk, before it is read as a stream: the file manager is
++    /// asked for an entry for those bytes of the file, and the blob becomes that file. Read
++    /// by its parent's entry, the stream gave the file from its first byte on, whatever
++    /// the slice's start: an upload in pieces (`fetch(url, { body: file.slice(a, b) })`)
++    /// sent the file's start with every piece. (A parent whose bytes are in memory is
++    /// sliced there.)
++    fn give_file_slice_its_own_entry(&self, blob_id: &BlobId) {
++        let mut blob_state = self.blob_state.borrow_mut();
++        let (parent_id, rel_pos) = match blob_state.get(blob_id).map(|info| info.blob_impl.blob_data()) {
++            Some(BlobData::Sliced(parent, rel_pos)) => (*parent, *rel_pos),
++            _ => return,
++        };
++        let (parent_file_id, parent_size) = match blob_state.get(&parent_id).map(|info| info.blob_impl.blob_data()) {
++            Some(BlobData::File(file)) if file.get_cache().is_none() => (file.get_id(), file.get_size()),
++            _ => return,
++        };
++        if let Some(blob_info) = blob_state.get_mut(blob_id) {
++            self.create_sliced_url_id(blob_info, &parent_file_id, &rel_pos, parent_size);
++        }
++    }
++
+     /// <https://w3c.github.io/FileAPI/#blob-get-stream>
+     pub(crate) fn get_blob_stream(
+         &self,
+         cx: &mut JSContext,
+         blob_id: &BlobId,
+     ) -> Fallible<DomRoot<ReadableStream>> {
++        self.give_file_slice_its_own_entry(blob_id);
+         let (file_id, size) = match self.get_blob_bytes_or_file_id(blob_id) {
+             BlobResult::Bytes(bytes) => {
+                 // If we have all the bytes in memory, queue them and close the stream.
+@@ -2816,6 +2838,15 @@
          }
      }
  
@@ -15234,7 +15269,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Returns the ["current"] global object.
      ///
      /// ["current"]: https://html.spec.whatwg.org/multipage/#current
-@@ -2867,6 +2876,7 @@
+@@ -2867,6 +2898,7 @@
              || {
                  EntryType::VARIANTS
                      .iter()
@@ -15242,7 +15277,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      .map(|t| DOMString::from(t.as_str()))
                      .collect()
              },
-@@ -3233,6 +3243,8 @@
+@@ -3233,6 +3265,8 @@
  ) -> DomRoot<GlobalScope> {
      unsafe {
          assert!(!global.is_null());
@@ -15251,7 +15286,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let clasp = get_object_class(global);
          assert_ne!(
              ((*clasp).flags & (JSCLASS_IS_DOMJSCLASS | JSCLASS_IS_GLOBAL)),
-@@ -3246,6 +3258,8 @@
+@@ -3246,6 +3280,8 @@
  #[expect(unsafe_code)]
  unsafe fn global_scope_from_global_static(global: *mut JSObject) -> DomRoot<GlobalScope> {
      assert!(!global.is_null());
@@ -45307,6 +45342,106 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 13. Set uniqueHandle to the result of running steps after a timeout given global,
          // "setTimeout/setInterval", timeout, and completionStep.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/fetch/body.rs b/servo-script/fetch/body.rs
+--- a/servo-script/fetch/body.rs
++++ b/servo-script/fetch/body.rs
+@@ -4,6 +4,8 @@
+ 
+ use std::io::Cursor;
+ use std::rc::Rc;
++use std::sync::Arc;
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::{fs, ptr, str};
+ 
+ use encoding_rs::{Encoding, UTF_8};
+@@ -115,6 +117,10 @@
+ struct TransmitBodyConnectHandler {
+     body: SendableBody,
+     bytes_sender: Option<IpcSender<BodyChunkResponse>>,
++    /// (kweb) Whether the body's stream was given the reader its chunks are read
++    /// with: set on the script thread by the task `start_reading` queues, and looked at
++    /// there by the tasks that read.
++    has_reader: Arc<AtomicBool>,
+ }
+ 
+ impl TransmitBodyConnectHandler {
+@@ -122,6 +128,7 @@
+         TransmitBodyConnectHandler {
+             body,
+             bytes_sender: None,
++            has_reader: Arc::new(AtomicBool::new(false)),
+         }
+     }
+ 
+@@ -184,6 +191,10 @@
+                     "ReadableStream(Null) sources should not re-direct."
+                 );
+                 warn!("Re-directs for file-based Blobs not supported yet.");
++                // (kweb) The fetch is told so: it waited for this body without end.
++                if let Some(bytes_sender) = self.bytes_sender.take() {
++                    let _ = bytes_sender.send(BodyChunkResponse::Error);
++                }
+             },
+         }
+     }
+@@ -194,13 +205,23 @@
+         self.bytes_sender = Some(sender);
+ 
+         // If we're using an actual ReadableStream, acquire a reader for it.
++        // (kweb) Whatever its source: this was done for a stream script gave as the body
++        // only, and not for the stream of a blob that is a file on disk (a picked file, or a
++        // slice of one, sent as the body: Reddit's video upload). The first chunk asked
++        // for then found no reader and ended the script thread ("Native reading of a chunk
++        // can only be done with a default reader"). Once only: after a redirect this is
++        // called again for the same stream, which is not read a second time.
+         if let SendableBody::Stream {
+-            source: BodySource::Null,
+             stream,
+             task_source,
++            ..
+         } = &self.body
+         {
++            if self.has_reader.load(Ordering::Relaxed) {
++                return;
++            }
+             let stream = stream.clone();
++            let has_reader = self.has_reader.clone();
+             task_source.queue(task!(start_reading_request_body_stream: move |cx| {
+                 // Step 1, Let body be request’s body.
+                 let rooted_stream = stream.root();
+@@ -208,8 +229,12 @@
+                 // TODO: Step 2, If body is null.
+ 
+                 // Step 3, get a reader for stream.
+-                rooted_stream.acquire_default_reader(cx)
+-                    .expect("Couldn't acquire a reader for the body stream.");
++                // (kweb) A stream that cannot be read (script locked it meanwhile) fails
++                // the request when its first chunk is asked for, and no more than that.
++                match rooted_stream.acquire_default_reader(cx) {
++                    Ok(_) => has_reader.store(true, Ordering::Relaxed),
++                    Err(error) => warn!("No reader for the stream of a request's body: {error:?}"),
++                }
+ 
+                 // Note: this algorithm continues when the first chunk is requested by `net`.
+             }));
+@@ -251,10 +276,17 @@
+                 ..
+             } => {
+                 let stream = stream.clone();
++                let has_reader = self.has_reader.clone();
+                 task_source.queue(task!(setup_native_body_promise_handler: move |cx| {
+                     let rooted_stream = stream.root();
+                     let global = rooted_stream.global();
+ 
++                    // (kweb) Without the reader of `start_reading` there is nothing to read with.
++                    if !has_reader.load(Ordering::Relaxed) || !rooted_stream.has_default_reader() {
++                        let _ = bytes_sender.send(BodyChunkResponse::Error);
++                        return;
++                    }
++
+                     // Step 4, the result of reading a chunk from body’s stream with reader.
+                     let promise = rooted_stream.read_a_chunk(cx);
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/layout_dom/servo_dangerous_style_document.rs b/servo-script/layout_dom/servo_dangerous_style_document.rs
 --- a/servo-script/layout_dom/servo_dangerous_style_document.rs
 +++ b/servo-script/layout_dom/servo_dangerous_style_document.rs
