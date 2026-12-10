@@ -39451,7 +39451,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn webview_state(&self) -> Rc<WebViewState> {
          self.webview_state.clone()
      }
-@@ -818,6 +971,14 @@
+@@ -571,6 +724,10 @@
+         self.stop_geolocation_watches();
+         self.as_global_scope()
+             .remove_web_messaging_and_dedicated_workers_infra();
++        // (kweb) And the shared workers this window owns are no longer its.
++        crate::dom::workers::sharedworker::SharedWorker::owner_gone(
++            self.as_global_scope() as *const GlobalScope as usize,
++        );
+         self.current_state.set(WindowState::Zombie);
+         self.as_global_scope()
+             .task_manager()
+@@ -818,6 +975,14 @@
          no_gc: &NoGC,
          response: RasterizationCompleteResponse,
      ) {
@@ -39466,7 +39477,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut images = self.pending_images_for_rasterization.borrow_mut();
          let nodes = images.entry((response.image_id, response.requested_size));
          let nodes = match nodes {
-@@ -830,6 +991,30 @@
+@@ -830,6 +995,30 @@
          nodes.remove();
      }
  
@@ -39497,7 +39508,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn pending_image_notification(
          &self,
          response: PendingImageResponse,
-@@ -863,6 +1048,23 @@
+@@ -863,6 +1052,23 @@
          &self.paint_api
      }
  
@@ -39521,7 +39532,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -1579,6 +1781,11 @@
+@@ -1579,6 +1785,11 @@
          self.Document().history(cx)
      }
  
@@ -39533,7 +39544,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1692,7 +1899,15 @@
+@@ -1692,7 +1903,15 @@
              return None;
          }
          // Step 7.
@@ -39550,7 +39561,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1897,6 +2112,12 @@
+@@ -1897,6 +2116,12 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -39563,7 +39574,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2254,61 @@
+@@ -2033,10 +2258,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -39625,7 +39636,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2316,14 @@
+@@ -2044,6 +2320,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -39640,7 +39651,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2461,10 @@
+@@ -2181,7 +2465,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -39652,7 +39663,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2534,6 +2817,21 @@
+@@ -2534,6 +2821,21 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -39674,7 +39685,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +2929,395 @@
+@@ -2631,11 +2933,395 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -40072,7 +40083,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3343,8 @@
+@@ -2661,6 +3347,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -40081,7 +40092,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2827,6 +3511,7 @@
+@@ -2827,6 +3515,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -40089,7 +40100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2848,7 +3533,27 @@
+@@ -2848,7 +3537,27 @@
              accessibility,
          };
  
@@ -40118,7 +40129,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +3568,35 @@
+@@ -2863,11 +3572,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -40156,7 +40167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +3617,51 @@
+@@ -2888,6 +3621,51 @@
  
          document.update_animations_post_reflow();
  
@@ -40208,7 +40219,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3841,25 @@
+@@ -3067,6 +3845,25 @@
          );
      }
  
@@ -40234,7 +40245,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +3917,26 @@
+@@ -3124,14 +3921,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -40262,7 +40273,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +3967,41 @@
+@@ -3162,6 +3971,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -40304,7 +40315,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3778,6 +4618,28 @@
+@@ -3778,6 +4622,28 @@
          self.throttled.get()
      }
  
@@ -40333,7 +40344,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3924,10 +4786,8 @@
+@@ -3924,10 +4790,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -40344,7 +40355,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,12 +4849,89 @@
+@@ -3989,14 +4853,91 @@
              }
          }
  
@@ -40389,7 +40400,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                }
 +            }
 +            *self.svgs_missing_references.borrow_mut() = still;
-         }
++        }
 +        for svg in pending {
 +            if !svgs.iter().any(|other| *other == svg) {
 +                svgs.push(svg);
@@ -40422,9 +40433,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            self.Document().add_rendering_update_reason(
 +                crate::dom::document::RenderingUpdateReason::SvgSerializationPending,
 +            );
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// (kweb) See `svgs_missing_references`.
 +    pub(crate) fn watch_svg_missing_references(&self, svg: &SVGSVGElement) {
 +        let mut watched = self.svgs_missing_references.borrow_mut();
@@ -40436,10 +40447,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            watched.remove(0);
 +        }
 +        watched.push(Dom::from_ref(svg));
-     }
- 
++    }
++
      #[expect(unsafe_code)]
-@@ -4150,8 +5087,10 @@
+     fn handle_accessibility_actions(
+         &self,
+@@ -4150,8 +5091,10 @@
              script_chan: control_chan,
          };
  
@@ -40450,7 +40463,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4211,8 +5150,30 @@
+@@ -4211,8 +5154,30 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -40481,7 +40494,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5182,18 @@
+@@ -4221,11 +5186,18 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -40500,7 +40513,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5203,7 @@
+@@ -4235,6 +5207,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -40508,7 +40521,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +5476,24 @@
+@@ -4507,6 +5480,24 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -40552,7 +40565,122 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/workers/sharedworker.rs b/servo-script/dom/workers/sharedworker.rs
 --- a/servo-script/dom/workers/sharedworker.rs
 +++ b/servo-script/dom/workers/sharedworker.rs
-@@ -317,6 +317,30 @@
+@@ -142,6 +142,70 @@
+ struct SharedWorkerRegistryEntry {
+     key: SharedWorkerKey,
+     state: SharedWorkerRegistryState,
++    /// (kweb) The worker's owner set: the windows that made a `SharedWorker` object
++    /// for it and are still there, each as often as it did (a window is named by the
++    /// address of its global scope, which is its own for as long as it lives). When
++    /// the last goes the worker ends (`SharedWorker::owner_gone`).
++    /// <https://html.spec.whatwg.org/multipage/#concept-WorkerGlobalScope-owner-set>
++    owners: Vec<usize>,
++    /// (kweb) How often the owner set became empty: what was decided for one time
++    /// is not done after another.
++    emptied: u64,
++}
++
++/// (kweb) How long a shared worker stays once nobody owns it: a page that is loaded
++/// anew, or opened again at once, finds it as it was.
++/// <https://html.spec.whatwg.org/multipage/#permissible-worker> ("a short
++/// implementation-defined timeout value"); longer for a worker made with
++/// `extendedLifetime`, which asks for time to finish what it does after its pages
++/// are gone.
++const KEPT_WITHOUT_OWNERS: std::time::Duration = std::time::Duration::from_secs(5);
++const KEPT_WITHOUT_OWNERS_EXTENDED: std::time::Duration = std::time::Duration::from_secs(30);
++
++/// (kweb) Called with the list locked, after owners were taken from `entry`: if
++/// nobody owns the worker now, who has to look again and when.
++fn note_owners_taken(entry: &mut SharedWorkerRegistryEntry) -> Option<(Uuid, u64, std::time::Duration)> {
++    let SharedWorkerRegistryState::Created(worker) = &entry.state else {
++        return None;
++    };
++    if !entry.owners.is_empty() || worker.closing.load(Ordering::SeqCst) {
++        return None;
++    }
++    entry.emptied += 1;
++    let kept = if worker.extended_lifetime {
++        KEPT_WITHOUT_OWNERS_EXTENDED
++    } else {
++        KEPT_WITHOUT_OWNERS
++    };
++    Some((worker.id, entry.emptied, kept))
++}
++
++/// (kweb) Ends the worker `id` once `kept` has passed, if nobody has come to own it
++/// meanwhile: its closing flag is set and its event loop is told, as for a worker
++/// that closes itself.
++fn end_if_still_without_owners(id: Uuid, emptied: u64, kept: std::time::Duration) {
++    let look = move || {
++        std::thread::sleep(kept);
++        let (workers, _) = &*SHARED_WORKERS;
++        let Ok(workers) = workers.lock() else {
++            return;
++        };
++        for entry in workers.iter() {
++            if let SharedWorkerRegistryState::Created(worker) = &entry.state {
++                if worker.id == id && entry.owners.is_empty() && entry.emptied == emptied {
++                    worker.closing.store(true, Ordering::SeqCst);
++                    let _ = worker._control_sender.send(SharedWorkerControlMsg::Exit);
++                }
++            }
++        }
++    };
++    if std::thread::Builder::new()
++        .name("SharedWorkerEnd".to_owned())
++        .spawn(look)
++        .is_err()
++    {
++        warn!("No thread to end a shared worker without owners.");
++    }
+ }
+ 
+ // A `SharedWorkerGlobalScope` object has associated constructor origin (an origin), constructor URL (a URL record), and credentials (a credentials mode), and extended lifetime (a boolean).
+@@ -198,7 +262,11 @@
+ 
+ /// <https://html.spec.whatwg.org/multipage/#dom-sharedworker>
+ /// <https://html.spec.whatwg.org/multipage/#shared-worker-manager>
+-fn find_or_claim_shared_worker(key: SharedWorkerKey) -> SharedWorkerClaimResult {
++/// (kweb: `owner` is added to the owner set of the worker that is found or claimed,
++/// here, with the list locked: a worker found is not ended for want of owners before
++/// the one that found it is counted. Who then does not use it takes it out again,
++/// `release_owner`.)
++fn find_or_claim_shared_worker(key: SharedWorkerKey, owner: usize) -> SharedWorkerClaimResult {
+     let (workers, ready) = &*SHARED_WORKERS;
+     let mut workers = workers.lock().expect("SharedWorker registry poisoned");
+ 
+@@ -208,6 +276,8 @@
+         workers.push(SharedWorkerRegistryEntry {
+             key,
+             state: SharedWorkerRegistryState::Creating { waiters: 0 },
++            owners: vec![owner],
++            emptied: 0,
+         });
+         return SharedWorkerClaimResult::Claimed;
+     };
+@@ -215,7 +285,9 @@
+     match &mut workers[index].state {
+         SharedWorkerRegistryState::Creating { waiters } => *waiters += 1,
+         SharedWorkerRegistryState::Created(registration) => {
+-            return SharedWorkerClaimResult::Created(registration.clone());
++            let registration = registration.clone();
++            workers[index].owners.push(owner);
++            return SharedWorkerClaimResult::Created(registration);
+         },
+         SharedWorkerRegistryState::Failed { waiters } => *waiters += 1,
+     };
+@@ -230,7 +302,9 @@
+         match &mut workers[index].state {
+             SharedWorkerRegistryState::Creating { .. } => {},
+             SharedWorkerRegistryState::Created(registration) => {
+-                return SharedWorkerClaimResult::Created(registration.clone());
++                let registration = registration.clone();
++                workers[index].owners.push(owner);
++                return SharedWorkerClaimResult::Created(registration);
+             },
+             SharedWorkerRegistryState::Failed { waiters } => {
+                 debug_assert!(*waiters > 0);
+@@ -317,7 +391,81 @@
          .is_err()
  }
  
@@ -40580,9 +40708,111 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +}
 +
++/// (kweb) `owner` made a `SharedWorker` object for the worker `id` that it cannot use
++/// (the options differ from the worker's, the connection failed): it is not one of
++/// its owners for that.
++fn release_owner(id: Uuid, owner: usize) {
++    let (workers, _) = &*SHARED_WORKERS;
++    let Ok(mut workers) = workers.lock() else {
++        return;
++    };
++    let mut look = None;
++    for entry in workers.iter_mut() {
++        if !matches!(&entry.state, SharedWorkerRegistryState::Created(worker) if worker.id == id) {
++            continue;
++        }
++        if let Some(at) = entry.owners.iter().position(|one| *one == owner) {
++            entry.owners.swap_remove(at);
++            look = note_owners_taken(entry);
++        }
++    }
++    drop(workers);
++    if let Some((id, emptied, kept)) = look {
++        end_if_still_without_owners(id, emptied, kept);
++    }
++}
++
  impl SharedWorker {
++    /// (kweb) The window whose global scope is at `owner` goes (its page is closed,
++    /// or left and no longer kept for going back): it owns no shared worker any more,
++    /// and a worker nobody owns ends after a moment.
++    /// <https://html.spec.whatwg.org/multipage/#unloading-document-cleanup-steps>
++    /// ("remove document from the owner set of each WorkerGlobalScope object whose
++    /// set contains document"). Until this, a shared worker lived until the process
++    /// ended, with what it held: GitHub's kept its connection after its tab was closed.
++    pub(crate) fn owner_gone(owner: usize) {
++        let (workers, _) = &*SHARED_WORKERS;
++        let Ok(mut workers) = workers.lock() else {
++            return;
++        };
++        let mut looks = vec![];
++        for entry in workers.iter_mut() {
++            let before = entry.owners.len();
++            entry.owners.retain(|one| *one != owner);
++            if entry.owners.len() != before {
++                looks.extend(note_owners_taken(entry));
++            }
++        }
++        drop(workers);
++        for (id, emptied, kept) in looks {
++            end_if_still_without_owners(id, emptied, kept);
++        }
++    }
++
      pub(crate) fn unregister_shared_worker(id: Uuid) {
          let (workers, ready) = &*SHARED_WORKERS;
+         let mut workers = workers.lock().expect("SharedWorker registry poisoned");
+@@ -503,7 +651,10 @@
+         // Servo also atomically records a Creating entry here when no matching
+         // scope exists, so another same-key constructor cannot race into the
+         // Step 11.6 fresh-worker path.
+-        let shared_worker = find_or_claim_shared_worker(shared_worker_key.clone());
++        // (kweb) This window is one of the worker's owners from here on (Step 11.5.8,
++        // and for a new worker Step 11.6's "run a worker").
++        let owner = global as *const GlobalScope as usize;
++        let shared_worker = find_or_claim_shared_worker(shared_worker_key.clone(), owner);
+ 
+         match shared_worker {
+             SharedWorkerClaimResult::Created(registration) => {
+@@ -518,6 +669,7 @@
+                     registration.credentials != credentials ||
+                     registration.extended_lifetime != extended_lifetime
+                 {
++                    release_owner(registration.id, owner);
+                     // Step 11.4.1. Queue a global task on the DOM manipulation task source given worker's relevant global object to fire an event named error at worker.
+                     SharedWorker::queue_simple_error(global, worker_addr);
+                     // Step 11.4.2. Abort these steps.
+@@ -529,6 +681,7 @@
+                 // Step 11.5.2. Let workerIsSecureContext be true if insideSettings is a secure context; otherwise, false.
+                 // Step 11.5.3. If workerIsSecureContext is not callerIsSecureContext:
+                 if registration.worker_is_secure_context != caller_is_secure_context {
++                    release_owner(registration.id, owner);
+                     // Step 11.5.3.1. Queue a global task on the DOM manipulation task source given worker's relevant global object to fire an event named error at worker.
+                     SharedWorker::queue_simple_error(global, worker_addr);
+                     // Step 11.5.3.2. Abort these steps.
+@@ -539,12 +692,20 @@
+                 // Step 11.5.5. Let insidePort be a new MessagePort in insideSettings's realm.
+                 // Step 11.5.6. Entangle outsidePort and insidePort.
+                 let inside_port_impl =
+-                    SharedWorker::create_entangled_inside_port(cx, global, &outside_port)?;
++                    match SharedWorker::create_entangled_inside_port(cx, global, &outside_port) {
++                        Ok(inside_port_impl) => inside_port_impl,
++                        Err(error) => {
++                            release_owner(registration.id, owner);
++                            return Err(error);
++                        },
++                    };
+                 // Step 11.5.7. Queue a global task on the DOM manipulation task source given workerGlobalScope to fire an event named connect at workerGlobalScope, using MessageEvent, with the data attribute initialized to the empty string, the ports attribute initialized to a new frozen array containing only insidePort, and the source attribute initialized to insidePort.
+                 if send_connect_to_created_worker(&registration, inside_port_impl) {
++                    release_owner(registration.id, owner);
+                     SharedWorker::queue_simple_error(global, worker_addr);
+                 }
+-                // TODO Step 11.5.8. Append the relevant owner to add given outsideSettings to workerGlobalScope's owner set.
++                // Step 11.5.8. Append the relevant owner to add given outsideSettings to workerGlobalScope's owner set.
++                // (kweb: done where the worker was found, `find_or_claim_shared_worker`.)
+                 return Ok(worker);
+             },
+             SharedWorkerClaimResult::Failed => {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/workers/workernavigator.rs b/servo-script/dom/workers/workernavigator.rs
 --- a/servo-script/dom/workers/workernavigator.rs
 +++ b/servo-script/dom/workers/workernavigator.rs
