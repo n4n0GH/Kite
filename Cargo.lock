@@ -8199,6 +8199,7 @@ dependencies = [
  "ipc-channel",
  "itertools 0.15.0",
  "keyboard-types",
+ "kurbo",
  "libc",
  "log",
  "malloc_size_of_derive",

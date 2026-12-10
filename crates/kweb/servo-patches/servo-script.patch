@@ -1,7 +1,17 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/Cargo.toml b/servo-script/Cargo.toml
 --- a/servo-script/Cargo.toml
 +++ b/servo-script/Cargo.toml
-@@ -443,6 +443,9 @@
+@@ -221,6 +221,9 @@
+ version = "=0.8.0"
+ package = "servo-jstraceable-derive"
+ 
++[dependencies.kurbo]
++version = "0.13"
++
+ [dependencies.keyboard-types]
+ version = "0.8.3"
+ features = [
+@@ -443,6 +446,9 @@
  [dependencies.unicode-script]
  version = "0.5"
  
@@ -3010,7 +3020,153 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let Some(resolved_font_style) =
              window.resolved_font_style_query(cx, node, String::from(value))
-@@ -2721,6 +2745,21 @@
+@@ -2516,56 +2540,11 @@
+         text: &'text str,
+         font_group: &FontGroup,
+     ) -> Vec<UnshapedTextRun<'text>> {
+-        let mut runs = Vec::new();
+         // TODO: canvas also has experimental `lang` attribute (https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/lang),
+         // which Servo doesn't support yet. When this attribute is supported, some changes may be needed here.
+         let x_language = self.font_style()._x_lang.clone();
+         let language = x_language.0.parse().unwrap_or(Language::UNKNOWN);
+-        let mut current_text_run = UnshapedTextRun::new(language);
+-        let mut current_text_run_start_index = 0;
+-
+-        // Variation Selectors (U+FE00–U+FE0F) and Variation Selectors Supplement (U+E0100–U+E01EF)
+-        // are used to select specific glyph variants (e.g., text vs. emoji presentation).
+-        // They must be attached to the preceding base character and do not start new runs.
+-        // - VS1–VS16 (U+FE00..U+FE0F) in the Variation Selectors block.
+-        // - VS17–VS256 (U+E0100..U+E01EF) in the Variation Selectors Supplement block.
+-        fn is_variation_selector(c: char) -> bool {
+-            matches!(c as u32, 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
+-        }
+-
+-        for (index, character) in text.char_indices() {
+-            let next_char = text[index + character.len_utf8()..].chars().next();
+-
+-            let script = Script::from(character);
+-
+-            let font = font_group.find_by_codepoint(font_context, character, next_char, language);
+-
+-            if !is_variation_selector(character) &&
+-                !current_text_run.script_and_font_compatible(script, &font)
+-            {
+-                let previous_text_run = std::mem::replace(
+-                    &mut current_text_run,
+-                    UnshapedTextRun {
+-                        font: font.clone(),
+-                        script,
+-                        string: Default::default(),
+-                        language,
+-                    },
+-                );
+-                current_text_run_start_index = index;
+-                if !previous_text_run.string.is_empty() && previous_text_run.font.is_some() {
+-                    runs.push(previous_text_run);
+-                }
+-            }
+-
+-            current_text_run.string =
+-                &text[current_text_run_start_index..index + character.len_utf8()];
+-        }
+-
+-        if !current_text_run.string.is_empty() && current_text_run.font.is_some() {
+-            runs.push(current_text_run);
+-        }
+-        runs
++        unshaped_text_runs(font_context, text, font_group, language)
+     }
+ 
+     /// Find the *anchor_point* for the given parameters of a line of text.
+@@ -2621,6 +2600,87 @@
+     }
+ }
+ 
++/// (kweb) A text cut into runs of one font and script each, to be shaped: the canvas's
++/// way of setting text, also for measuring text that is not a canvas's
++/// ([`measure_plain_text`]).
++fn unshaped_text_runs<'text>(
++    font_context: &FontContext,
++    text: &'text str,
++    font_group: &FontGroup,
++    language: Language,
++) -> Vec<UnshapedTextRun<'text>> {
++    let mut runs = Vec::new();
++    let mut current_text_run = UnshapedTextRun::new(language);
++    let mut current_text_run_start_index = 0;
++
++    // Variation Selectors (U+FE00–U+FE0F) and Variation Selectors Supplement (U+E0100–U+E01EF)
++    // are used to select specific glyph variants (e.g., text vs. emoji presentation).
++    // They must be attached to the preceding base character and do not start new runs.
++    // - VS1–VS16 (U+FE00..U+FE0F) in the Variation Selectors block.
++    // - VS17–VS256 (U+E0100..U+E01EF) in the Variation Selectors Supplement block.
++    fn is_variation_selector(c: char) -> bool {
++        matches!(c as u32, 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
++    }
++
++    for (index, character) in text.char_indices() {
++        let next_char = text[index + character.len_utf8()..].chars().next();
++
++        let script = Script::from(character);
++
++        let font = font_group.find_by_codepoint(font_context, character, next_char, language);
++
++        if !is_variation_selector(character) &&
++            !current_text_run.script_and_font_compatible(script, &font)
++        {
++            let previous_text_run = std::mem::replace(
++                &mut current_text_run,
++                UnshapedTextRun {
++                    font: font.clone(),
++                    script,
++                    string: Default::default(),
++                    language,
++                },
++            );
++            current_text_run_start_index = index;
++            if !previous_text_run.string.is_empty() && previous_text_run.font.is_some() {
++                runs.push(previous_text_run);
++            }
++        }
++
++        current_text_run.string =
++            &text[current_text_run_start_index..index + character.len_utf8()];
++    }
++
++    if !current_text_run.string.is_empty() && current_text_run.font.is_some() {
++        runs.push(current_text_run);
++    }
++    runs
++}
++
++/// (kweb) The advance of a text set in a font, with the font's ascent and descent, in
++/// pixels: for the measures of SVG text (`dom::svg::geometry`), which is drawn by
++/// another library but must be measured here.
++pub(crate) fn measure_plain_text(
++    font_context: &FontContext,
++    font_style: ServoArc<Font>,
++    text: &str,
++) -> (f64, f64, f64) {
++    let language = font_style._x_lang.0.parse().unwrap_or(Language::UNKNOWN);
++    let font_group = font_context.font_group(font_style);
++    let Some(font) = font_group.first(font_context) else {
++        return (0., 0., 0.);
++    };
++    let ascent = font.metrics().ascent.to_f64_px();
++    let descent = font.metrics().descent.to_f64_px();
++    let mut advance = 0.0;
++    for run in unshaped_text_runs(font_context, text, &font_group, language) {
++        if let Some(shaped) = run.into_shaped_text_run(advance) {
++            advance += shaped.advance;
++        }
++    }
++    (advance as f64, ascent, descent)
++}
++
+ struct UnshapedTextRun<'a> {
+     font: Option<FontRef>,
+     script: Script,
+@@ -2721,6 +2781,21 @@
      string: &DOMString,
  ) -> Result<AbsoluteColor, ()> {
      let string = string.str();
@@ -3032,7 +3188,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      let mut parser = Parser::new(&string);
      let context = parser_context_for_anonymous_content(
          CssRuleType::Style,
-@@ -2738,6 +2777,13 @@
+@@ -2738,6 +2813,13 @@
          //
          // Fast path: if the parsed color is already absolute we can return immediately.
          if let ComputedColor::Absolute(color) = color {
@@ -3046,6 +3202,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return color;
          }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/canvas/2d/mod.rs b/servo-script/dom/canvas/2d/mod.rs
+--- a/servo-script/dom/canvas/2d/mod.rs
++++ b/servo-script/dom/canvas/2d/mod.rs
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ mod canvas_state;
++pub(crate) use canvas_state::measure_plain_text;
+ pub(crate) mod canvasgradient;
+ pub(crate) mod canvaspattern;
+ pub(crate) mod canvasrenderingcontext2d;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/caretposition.rs b/servo-script/dom/caretposition.rs
 --- a/servo-script/dom/caretposition.rs
 +++ b/servo-script/dom/caretposition.rs
@@ -13213,7 +13380,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          0 => None,
 -                        s => Some(s as i32),
 +                        s => Some(specified::NoCalcLength::from_servo_character_width(s as i32)),
-                     },
++                    },
 +                    // An unknown type is a text field.
 +                    Some(kind)
 +                        if !matches!(
@@ -13227,7 +13394,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                                s as i32,
 +                            )),
 +                        }
-+                    },
+                     },
 +                    _ => Some(specified::NoCalcLength::from_servo_character_width(20)),
                  }
              });
@@ -13380,7 +13547,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  )
              })
              .collect();
-@@ -3404,10 +3621,10 @@
+@@ -3399,15 +3616,22 @@
+     /// <https://drafts.csswg.org/cssom-view/#dom-element-getboundingclientrect>
+     fn GetBoundingClientRect(&self, cx: &mut JSContext) -> DomRoot<DOMRect> {
+         let win = self.owner_window();
++        // (kweb) What is drawn in an `<svg>` has no box of the page's layout: its own
++        // box, through the matrix to the screen.
++        if self.is::<crate::dom::svg::svggraphicselement::SVGGraphicsElement>() &&
++            let Some(rect) = crate::dom::svg::geometry::client_rect(cx, self)
++        {
++            return DOMRect::new(cx, win.upcast(), rect.x0, rect.y0, rect.width(), rect.height());
++        }
+         let rect = self.upcast::<Node>().border_box(cx).unwrap_or_default();
+         debug_assert!(rect.size.width.to_f64_px() >= 0.0 && rect.size.height.to_f64_px() >= 0.0);
          DOMRect::new(
              cx,
              win.upcast(),
@@ -13395,7 +13574,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          )
      }
  
-@@ -3441,19 +3658,26 @@
+@@ -3441,19 +3665,26 @@
          let delta_top = options.top.unwrap_or(0.0f64);
          let left = self.ScrollLeft();
          let top = self.ScrollTop();
@@ -13422,7 +13601,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-scrolltop>
-@@ -4745,6 +4969,21 @@
+@@ -4745,6 +4976,21 @@
          part
      }
  
@@ -13444,7 +13623,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4780,11 +5019,19 @@
+@@ -4780,11 +5026,19 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -13464,7 +13643,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent)
              },
          };
-@@ -4802,14 +5049,53 @@
+@@ -4802,14 +5056,53 @@
              Some(Some(&timeline)),
          );
  
@@ -13520,7 +13699,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +5124,23 @@
+@@ -4838,6 +5131,23 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -13544,7 +13723,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -4889,14 +5192,14 @@
+@@ -4889,14 +5199,14 @@
                              if let Some(old_value) = old_value {
                                  let old_value = old_value.as_atom();
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -13562,7 +13741,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  } else {
                                      document.register_element_id(cx, self, &value);
                                  }
-@@ -4905,9 +5208,9 @@
+@@ -4905,9 +5215,9 @@
                          AttributeMutation::Removed => {
                              if value != atom!("") {
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -13574,7 +13753,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  }
                              }
                          },
-@@ -4933,15 +5236,15 @@
+@@ -4933,15 +5243,15 @@
                      match mutation {
                          AttributeMutation::Set(old_value) => {
                              if let Some(old_value) = old_value {
@@ -13593,7 +13772,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              }
                          },
                      }
-@@ -5075,17 +5378,71 @@
+@@ -5075,17 +5385,71 @@
              s.children_changed(cx, mutation);
          }
  
@@ -13666,7 +13845,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5450,9 @@
+@@ -5093,6 +5457,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -13676,7 +13855,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +5568,11 @@
+@@ -5208,6 +5575,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -13688,7 +13867,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +5685,9 @@
+@@ -5320,6 +5692,9 @@
              return;
          }
  
@@ -13698,7 +13877,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Add a pending restyle for this node which captures a snapshot of the state
          // before the change.
          {
-@@ -5648,3 +6016,25 @@
+@@ -5648,3 +6023,25 @@
          Some(NodeTraits::owner_window(self))
      }
  }
@@ -28731,19 +28910,796 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn register_slot(&self, slot: &HTMLSlotElement) {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/geometry.rs b/servo-script/dom/svg/geometry.rs
+--- a/servo-script/dom/svg/geometry.rs
++++ b/servo-script/dom/svg/geometry.rs
+@@ -0,0 +1,771 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The measures script asks of what is in an `<svg>`: the box of an element in
++//! its own user space (`getBBox`), the matrices to its viewport and to the screen
++//! (`getCTM`, `getScreenCTM`), the length of a text and of a shape's outline. Servo had
++//! none of these, and a chart library that measures its labels to lay itself out
++//! (Highcharts on coingecko.com) came to NaN for every place and size.
++//!
++//! An inline `<svg>` is drawn from a copy by another library, which lays its text out
++//! itself; nothing of that is here to ask. These are worked out from the document: the
++//! shapes from their attributes, text from the fonts the page's own text is set in (the
++//! canvas's way of measuring), a group from what is in it. Text is taken as plain lines:
++//! each `<tspan>` with an `x` starts one anew, `text-anchor` moves a line as a whole.
++//! Left out: text on a path, per-character positions and rotations, lengths in CSS
++//! properties (`r` set by a style sheet), `<use>`, and strokes and markers in the box.
++
++use std::collections::HashMap;
++
++use js::context::JSContext;
++use kurbo::{Affine, BezPath, ParamCurve, ParamCurveArclen, PathEl, Point, Rect, Shape};
++use servo_arc::Arc as ServoArc;
++use style::properties::ComputedValues;
++
++use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::characterdata::CharacterData;
++use crate::dom::element::Element;
++use crate::dom::iterators::ShadowIncluding;
++use crate::dom::node::{Node, NodeTraits};
++use crate::dom::svg::svgelement::SVGElement;
++use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
++use crate::dom::text::Text;
++
++/// An attribute's text, by its name as written (`viewBox` has a capital).
++fn attribute(element: &Element, name: &str) -> Option<String> {
++    element
++        .attrs()
++        .borrow()
++        .iter()
++        .find(|attribute| &**attribute.local_name() == name)
++        .map(|attribute| (**attribute.value()).to_owned())
++}
++
++/// The numbers in a list (`points`, `viewBox`, a transform's arguments).
++fn numbers(text: &str) -> Vec<f64> {
++    let mut numbers = Vec::new();
++    let mut rest = text.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
++    while !rest.is_empty() {
++        let Some((number, length)) = number_at_start(rest) else {
++            break;
++        };
++        numbers.push(number);
++        rest = rest[length..].trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
++    }
++    numbers
++}
++
++/// The number a text starts with, and how many bytes of it that is.
++fn number_at_start(text: &str) -> Option<(f64, usize)> {
++    let bytes = text.as_bytes();
++    let mut end = 0;
++    if matches!(bytes.first(), Some(b'+' | b'-')) {
++        end = 1;
++    }
++    let digits_from = end;
++    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
++        end += 1;
++    }
++    if bytes.get(end) == Some(&b'.') {
++        end += 1;
++        while bytes.get(end).is_some_and(u8::is_ascii_digit) {
++            end += 1;
++        }
++    }
++    if end == digits_from || (end == digits_from + 1 && bytes[digits_from] == b'.') {
++        return None;
++    }
++    if matches!(bytes.get(end), Some(b'e' | b'E')) {
++        let mut exponent = end + 1;
++        if matches!(bytes.get(exponent), Some(b'+' | b'-')) {
++            exponent += 1;
++        }
++        if bytes.get(exponent).is_some_and(u8::is_ascii_digit) {
++            while bytes.get(exponent).is_some_and(u8::is_ascii_digit) {
++                exponent += 1;
++            }
++            end = exponent;
++        }
++    }
++    text[..end].parse().ok().map(|number| (number, end))
++}
++
++/// Which way a length runs, for a percentage of the viewport.
++#[derive(Clone, Copy)]
++enum Along {
++    Width,
++    Height,
++    Other,
++}
++
++/// A length in user units: a number, or one with a unit. `viewport` is the size
++/// percentages are of, `font_size` what an `em` is.
++fn length(text: &str, along: Along, viewport: (f64, f64), font_size: f64) -> Option<f64> {
++    let text = text.trim();
++    let (number, used) = number_at_start(text)?;
++    let unit = text[used..].trim();
++    let factor = match unit {
++        "" | "px" => 1.,
++        "%" => {
++            let of = match along {
++                Along::Width => viewport.0,
++                Along::Height => viewport.1,
++                Along::Other => (viewport.0.powi(2) + viewport.1.powi(2)).sqrt() / 2f64.sqrt(),
++            };
++            of / 100.
++        },
++        "em" => font_size,
++        "ex" => font_size / 2.,
++        "pt" => 96. / 72.,
++        "pc" => 16.,
++        "in" => 96.,
++        "cm" => 96. / 2.54,
++        "mm" => 96. / 25.4,
++        _ => return None,
++    };
++    let value = number * factor;
++    value.is_finite().then_some(value)
++}
++
++/// The `transform` attribute's matrix; the identity for one that is not there or cannot
++/// be read (as one with `NaN` in it).
++pub(crate) fn own_transform(element: &Element) -> Affine {
++    attribute(element, "transform")
++        .and_then(|text| parse_transform(&text))
++        .unwrap_or(Affine::IDENTITY)
++}
++
++fn parse_transform(text: &str) -> Option<Affine> {
++    let mut matrix = Affine::IDENTITY;
++    let mut rest = text.trim();
++    while !rest.is_empty() {
++        let open = rest.find('(')?;
++        let close = rest[open..].find(')')? + open;
++        let name = rest[..open].trim();
++        let arguments = &rest[open + 1..close];
++        let a = numbers(arguments);
++        // (What is not a number in there, as `NaN`, makes the list short or the text long.)
++        let read: usize = arguments
++            .split(|c: char| c.is_ascii_whitespace() || c == ',')
++            .filter(|part| !part.is_empty())
++            .count();
++        if read != a.len() {
++            return None;
++        }
++        let one = match (name, a.as_slice()) {
++            ("matrix", &[a, b, c, d, e, f]) => Affine::new([a, b, c, d, e, f]),
++            ("translate", &[x]) => Affine::translate((x, 0.)),
++            ("translate", &[x, y]) => Affine::translate((x, y)),
++            ("scale", &[s]) => Affine::scale(s),
++            ("scale", &[x, y]) => Affine::scale_non_uniform(x, y),
++            ("rotate", &[angle]) => Affine::rotate(angle.to_radians()),
++            ("rotate", &[angle, x, y]) => Affine::rotate_about(angle.to_radians(), (x, y)),
++            ("skewX", &[angle]) => Affine::new([1., 0., angle.to_radians().tan(), 1., 0., 0.]),
++            ("skewY", &[angle]) => Affine::new([1., angle.to_radians().tan(), 0., 1., 0., 0.]),
++            _ => return None,
++        };
++        matrix = matrix * one;
++        rest = rest[close + 1..].trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
++    }
++    matrix.as_coeffs().iter().all(|c| c.is_finite()).then_some(matrix)
++}
++
++fn is_svg(element: &Element, name: &str) -> bool {
++    element.is::<SVGElement>() && &**element.local_name() == name
++}
++
++fn parent_element(element: &Element) -> Option<DomRoot<Element>> {
++    element.upcast::<Node>().GetParentElement()
++}
++
++/// The `<svg>` an element is in (the nearest above it).
++fn viewport_element(element: &Element) -> Option<DomRoot<Element>> {
++    let mut current = parent_element(element);
++    while let Some(parent) = current {
++        if is_svg(&parent, "svg") {
++            return Some(parent);
++        }
++        current = parent_element(&parent);
++    }
++    None
++}
++
++/// Whether an `<svg>` is the outermost one: not itself inside an SVG element.
++fn is_outermost(svg: &Element) -> bool {
++    !parent_element(svg).is_some_and(|parent| parent.is::<SVGElement>())
++}
++
++/// The box the page's layout gives the outermost `<svg>`, as the window shows it.
++fn page_box(cx: &mut JSContext, svg: &Element) -> Rect {
++    let rect = svg.upcast::<Node>().border_box(cx).unwrap_or_default();
++    let (x, y) = (rect.origin.x.to_f64_px(), rect.origin.y.to_f64_px());
++    Rect::new(x, y, x + rect.size.width.to_f64_px(), y + rect.size.height.to_f64_px())
++}
++
++/// The size of an `<svg>`'s viewport: its box on the page for the outermost one, its
++/// `width` and `height` for one inside another.
++fn viewport_size(cx: &mut JSContext, svg: &Element) -> (f64, f64) {
++    if is_outermost(svg) {
++        let rect = page_box(cx, svg);
++        return (rect.width(), rect.height());
++    }
++    let of = |name: &str| {
++        attribute(svg, name)
++            .and_then(|text| length(&text, Along::Other, (0., 0.), 16.))
++            .unwrap_or(0.)
++    };
++    (of("width"), of("height"))
++}
++
++/// The size lengths in percent are of for what is in this `<svg>`: its `viewBox`'s, or
++/// its viewport's.
++fn user_space_size(cx: &mut JSContext, svg: &Element) -> (f64, f64) {
++    match attribute(svg, "viewBox").map(|text| numbers(&text)).as_deref() {
++        Some(&[_, _, width, height]) if width > 0. && height > 0. => (width, height),
++        _ => viewport_size(cx, svg),
++    }
++}
++
++/// From an `<svg>`'s user space to its viewport: the `viewBox` fitted into it as
++/// `preserveAspectRatio` says.
++fn view_box_transform(cx: &mut JSContext, svg: &Element) -> Affine {
++    let Some(&[min_x, min_y, width, height]) =
++        attribute(svg, "viewBox").map(|text| numbers(&text)).as_deref()
++    else {
++        return Affine::IDENTITY;
++    };
++    let (viewport_width, viewport_height) = viewport_size(cx, svg);
++    if width <= 0. || height <= 0. || viewport_width <= 0. || viewport_height <= 0. {
++        return Affine::IDENTITY;
++    }
++    let ratio = attribute(svg, "preserveAspectRatio").unwrap_or_default();
++    let mut words = ratio.split_ascii_whitespace();
++    let align = words.next().unwrap_or("xMidYMid");
++    let slice = words.next() == Some("slice");
++    let (mut scale_x, mut scale_y) = (viewport_width / width, viewport_height / height);
++    let (mut dx, mut dy) = (0., 0.);
++    if align != "none" {
++        let scale = if slice { scale_x.max(scale_y) } else { scale_x.min(scale_y) };
++        (scale_x, scale_y) = (scale, scale);
++        let free = (viewport_width - width * scale, viewport_height - height * scale);
++        dx = if align.contains("xMin") {
++            0.
++        } else if align.contains("xMax") {
++            free.0
++        } else {
++            free.0 / 2.
++        };
++        dy = if align.contains("YMin") {
++            0.
++        } else if align.contains("YMax") {
++            free.1
++        } else {
++            free.1 / 2.
++        };
++    }
++    Affine::translate((dx, dy)) *
++        Affine::scale_non_uniform(scale_x, scale_y) *
++        Affine::translate((-min_x, -min_y))
++}
++
++/// Where an `<svg>` inside another is put: its `x` and `y`.
++fn nested_position(svg: &Element) -> Affine {
++    let of = |name: &str| {
++        attribute(svg, name)
++            .and_then(|text| length(&text, Along::Other, (0., 0.), 16.))
++            .unwrap_or(0.)
++    };
++    Affine::translate((of("x"), of("y")))
++}
++
++/// <https://svgwg.org/svg2-draft/types.html#__svg__SVGGraphicsElement__getCTM>: from the
++/// element's user space to the viewport of the `<svg>` it is in. None outside an `<svg>`.
++pub(crate) fn ctm(cx: &mut JSContext, element: &Element) -> Option<Affine> {
++    if is_svg(element, "svg") {
++        return Some(view_box_transform(cx, element));
++    }
++    let mut matrix = own_transform(element);
++    let mut current = parent_element(element)?;
++    loop {
++        if !current.is::<SVGElement>() {
++            return None;
++        }
++        if is_svg(&current, "svg") {
++            return Some(view_box_transform(cx, &current) * matrix);
++        }
++        matrix = own_transform(&current) * matrix;
++        current = parent_element(&current)?;
++    }
++}
++
++/// <https://svgwg.org/svg2-draft/types.html#__svg__SVGGraphicsElement__getScreenCTM>:
++/// from the element's user space to the page as the window shows it (where
++/// `getBoundingClientRect` counts from). Transforms of CSS on what the `<svg>` is in are
++/// not in it.
++pub(crate) fn screen_ctm(cx: &mut JSContext, element: &Element) -> Option<Affine> {
++    let mut matrix = Affine::IDENTITY;
++    let mut current = DomRoot::from_ref(element);
++    loop {
++        if !current.is::<SVGElement>() {
++            return None;
++        }
++        if is_svg(&current, "svg") {
++            matrix = view_box_transform(cx, &current) * matrix;
++            if is_outermost(&current) {
++                let rect = page_box(cx, &current);
++                return Some(Affine::translate((rect.x0, rect.y0)) * matrix);
++            }
++            matrix = nested_position(&current) * matrix;
++        } else {
++            matrix = own_transform(&current) * matrix;
++        }
++        current = parent_element(&current)?;
++    }
++}
++
++/// What is never drawn where it stands: it adds nothing to the box of what it is in.
++fn never_rendered(element: &Element) -> bool {
++    matches!(
++        &**element.local_name(),
++        "defs" |
++            "clipPath" |
++            "mask" |
++            "marker" |
++            "pattern" |
++            "linearGradient" |
++            "radialGradient" |
++            "filter" |
++            "symbol" |
++            "title" |
++            "desc" |
++            "metadata" |
++            "style" |
++            "script"
++    )
++}
++
++/// A run of text of one text node, set in a line.
++struct Run {
++    node: DomRoot<Node>,
++    text: String,
++    font: ServoArc<style::properties::style_structs::Font>,
++    line: usize,
++    /// The pen's place when the run starts, before its line is moved by its anchor.
++    x: f64,
++    y: f64,
++    advance: f64,
++    ascent: f64,
++    descent: f64,
++}
++
++/// A line of text: where its anchor moves it to.
++#[derive(Clone, Copy, PartialEq)]
++enum Anchor {
++    Start,
++    Middle,
++    End,
++}
++
++/// The measures of the elements of one `<svg>`, with the styles they take.
++pub(crate) struct Measures {
++    styles: HashMap<*const Node, ServoArc<ComputedValues>>,
++    /// The size lengths in percent are of.
++    viewport: (f64, f64),
++}
++
++impl Measures {
++    /// For `element` and what is in it; for a part of a text, the whole `<text>`.
++    pub(crate) fn of(cx: &mut JSContext, element: &Element) -> Measures {
++        let window = element.owner_window();
++        // (Styles as they are now: what script has just set counts.)
++        window.reflow_for_non_flushing_update_the_rendering_queries(cx);
++        let root = text_root(element).unwrap_or_else(|| DomRoot::from_ref(element));
++        let nodes: Vec<DomRoot<Node>> = root
++            .upcast::<Node>()
++            .traverse_preorder(ShadowIncluding::No)
++            .filter(|node| node.is::<Element>())
++            .collect();
++        let styles = window
++            .element_styles_query_without_reflow(&nodes)
++            .into_iter()
++            .zip(nodes.iter())
++            .filter_map(|(style, node)| Some((&**node as *const Node, style?)))
++            .collect();
++        let viewport = match viewport_element(element) {
++            Some(svg) => user_space_size(cx, &svg),
++            None if is_svg(element, "svg") => user_space_size(cx, element),
++            None => (0., 0.),
++        };
++        Measures { styles, viewport }
++    }
++
++    fn style(&self, element: &Element) -> Option<&ServoArc<ComputedValues>> {
++        self.styles.get(&(element.upcast::<Node>() as *const Node))
++    }
++
++    fn displayed(&self, element: &Element) -> bool {
++        !self
++            .style(element)
++            .is_some_and(|style| style.get_box().display.is_none())
++    }
++
++    fn font_size(&self, element: &Element) -> f64 {
++        self.style(element)
++            .map_or(16., |style| style.get_font().font_size.computed_size().px() as f64)
++    }
++
++    fn length(&self, element: &Element, name: &str, along: Along) -> f64 {
++        attribute(element, name)
++            .and_then(|text| length(&text, along, self.viewport, self.font_size(element)))
++            .unwrap_or(0.)
++    }
++
++    /// The outline of a shape, in its user space. None for what is no shape, or has none.
++    pub(crate) fn path(&self, element: &Element) -> Option<BezPath> {
++        let l = |name: &str, along: Along| self.length(element, name, along);
++        let path = match &**element.local_name() {
++            "path" => BezPath::from_svg(&attribute(element, "d")?).ok()?,
++            "rect" => {
++                let (x, y) = (l("x", Along::Width), l("y", Along::Height));
++                let (width, height) = (l("width", Along::Width), l("height", Along::Height));
++                Rect::new(x, y, x + width, y + height).to_path(0.01)
++            },
++            "circle" => {
++                kurbo::Circle::new((l("cx", Along::Width), l("cy", Along::Height)), l("r", Along::Other))
++                    .to_path(0.01)
++            },
++            "ellipse" => kurbo::Ellipse::new(
++                (l("cx", Along::Width), l("cy", Along::Height)),
++                (l("rx", Along::Width), l("ry", Along::Height)),
++                0.,
++            )
++            .to_path(0.01),
++            "line" => kurbo::Line::new(
++                (l("x1", Along::Width), l("y1", Along::Height)),
++                (l("x2", Along::Width), l("y2", Along::Height)),
++            )
++            .to_path(0.01),
++            name @ ("polyline" | "polygon") => {
++                let points = numbers(&attribute(element, "points")?);
++                let mut path = BezPath::new();
++                for (index, point) in points.chunks_exact(2).enumerate() {
++                    if index == 0 {
++                        path.move_to((point[0], point[1]));
++                    } else {
++                        path.line_to((point[0], point[1]));
++                    }
++                }
++                if name == "polygon" && !path.elements().is_empty() {
++                    path.close_path();
++                }
++                path
++            },
++            _ => return None,
++        };
++        path.elements()
++            .iter()
++            .all(|element| match element {
++                PathEl::MoveTo(a) | PathEl::LineTo(a) => a.is_finite(),
++                PathEl::QuadTo(a, b) => a.is_finite() && b.is_finite(),
++                PathEl::CurveTo(a, b, c) => a.is_finite() && b.is_finite() && c.is_finite(),
++                PathEl::ClosePath => true,
++            })
++            .then_some(path)
++    }
++
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGGraphicsElement__getBBox>: the
++    /// box of the element's fill in its own user space. None for what has no box.
++    pub(crate) fn bbox(&self, element: &Element) -> Option<Rect> {
++        if !element.is::<SVGElement>() || never_rendered(element) || !self.displayed(element) {
++            return None;
++        }
++        let l = |name: &str, along: Along| self.length(element, name, along);
++        match &**element.local_name() {
++            "path" | "polyline" | "polygon" => {
++                let path = self.path(element)?;
++                (!path.elements().is_empty()).then(|| path.bounding_box())
++            },
++            "rect" | "image" | "foreignObject" => {
++                let (x, y) = (l("x", Along::Width), l("y", Along::Height));
++                Some(Rect::new(
++                    x,
++                    y,
++                    x + l("width", Along::Width),
++                    y + l("height", Along::Height),
++                ))
++            },
++            "circle" => {
++                let (cx, cy, r) = (l("cx", Along::Width), l("cy", Along::Height), l("r", Along::Other));
++                Some(Rect::new(cx - r, cy - r, cx + r, cy + r))
++            },
++            "ellipse" => {
++                let (cx, cy) = (l("cx", Along::Width), l("cy", Along::Height));
++                let (rx, ry) = (l("rx", Along::Width), l("ry", Along::Height));
++                Some(Rect::new(cx - rx, cy - ry, cx + rx, cy + ry))
++            },
++            "line" => Some(
++                Rect::from_points(
++                    (l("x1", Along::Width), l("y1", Along::Height)),
++                    (l("x2", Along::Width), l("y2", Along::Height)),
++                ),
++            ),
++            "text" | "tspan" | "textPath" => self.text_box(element),
++            "g" | "svg" | "a" | "switch" => {
++                let mut all: Option<Rect> = None;
++                for child in element.upcast::<Node>().children() {
++                    let Some(child) = child.downcast::<Element>() else {
++                        continue;
++                    };
++                    let Some(inner) = self.bbox(child) else {
++                        continue;
++                    };
++                    let placed = if is_svg(child, "svg") {
++                        nested_position(child)
++                    } else {
++                        own_transform(child)
++                    }
++                    .transform_rect_bbox(inner);
++                    all = Some(all.map_or(placed, |all| all.union(placed)));
++                }
++                all
++            },
++            _ => None,
++        }
++    }
++
++    /// The runs of a `<text>`, each where its line's anchor puts it.
++    fn runs(&self, text: &Element) -> Vec<Run> {
++        let mut runs = Vec::new();
++        let mut anchors = vec![self.anchor(text)];
++        let mut pen = (0., 0.);
++        let mut after_space = true;
++        self.collect_runs(text, &mut pen, &mut runs, &mut anchors, &mut after_space);
++        // (White space at the end of the text is not set.)
++        if let Some(last) = runs.last_mut() {
++            let trimmed = last.text.trim_end().len();
++            last.text.truncate(trimmed);
++        }
++        runs.retain(|run| !run.text.is_empty());
++        let fonts = text.owner_global().font_context();
++        for run in &mut runs {
++            let (advance, ascent, descent) =
++                crate::dom::canvas::measure_plain_text(&fonts, run.font.clone(), &run.text);
++            (run.advance, run.ascent, run.descent) = (advance, ascent, descent);
++        }
++        // Each line as the pen goes, then moved as a whole by its anchor.
++        for line in 0..anchors.len() {
++            let mut x = None;
++            let mut width = 0.;
++            for run in runs.iter_mut().filter(|run| run.line == line) {
++                let start = *x.get_or_insert(run.x);
++                run.x = start + width;
++                width += run.advance;
++            }
++            let shift = match anchors[line] {
++                Anchor::Start => 0.,
++                Anchor::Middle => -width / 2.,
++                Anchor::End => -width,
++            };
++            for run in runs.iter_mut().filter(|run| run.line == line) {
++                run.x += shift;
++            }
++        }
++        runs
++    }
++
++    fn collect_runs(
++        &self,
++        element: &Element,
++        pen: &mut (f64, f64),
++        runs: &mut Vec<Run>,
++        anchors: &mut Vec<Anchor>,
++        after_space: &mut bool,
++    ) {
++        let Some(style) = self.style(element) else {
++            return;
++        };
++        if style.get_box().display.is_none() {
++            return;
++        }
++        let font_size = self.font_size(element);
++        let first = |name: &str, along: Along| {
++            let text = attribute(element, name)?;
++            let first = text.split(|c: char| c.is_ascii_whitespace() || c == ',').find(|part| !part.is_empty())?;
++            length(first, along, self.viewport, font_size)
++        };
++        // A place of its own starts a line anew.
++        if let Some(x) = first("x", Along::Width) {
++            pen.0 = x;
++            if !runs.is_empty() || anchors.len() > 1 || is_svg(element, "tspan") {
++                anchors.push(self.anchor(element));
++            }
++        }
++        if let Some(y) = first("y", Along::Height) {
++            pen.1 = y;
++        }
++        pen.0 += first("dx", Along::Width).unwrap_or(0.);
++        pen.1 += first("dy", Along::Height).unwrap_or(0.);
++        let font = style.clone_font();
++        for child in element.upcast::<Node>().children() {
++            if child.is::<Text>() {
++                let data = child.downcast::<CharacterData>().unwrap().data();
++                // White space as SVG has it by default: any run of it is one space, none
++                // at the start of the text.
++                let mut set = String::new();
++                for character in data.chars() {
++                    if character.is_ascii_whitespace() {
++                        if !*after_space {
++                            set.push(' ');
++                        }
++                        *after_space = true;
++                    } else {
++                        set.push(character);
++                        *after_space = false;
++                    }
++                }
++                if !set.is_empty() {
++                    runs.push(Run {
++                        node: child.clone(),
++                        text: set,
++                        font: font.clone(),
++                        line: anchors.len() - 1,
++                        x: pen.0,
++                        y: pen.1,
++                        advance: 0.,
++                        ascent: 0.,
++                        descent: 0.,
++                    });
++                }
++            } else if let Some(child) = child.downcast::<Element>() &&
++                matches!(&**child.local_name(), "tspan" | "a" | "textPath")
++            {
++                self.collect_runs(child, pen, runs, anchors, after_space);
++            }
++        }
++    }
++
++    /// `text-anchor` of an element: its own attribute or inline style, else what is
++    /// above it in the text says.
++    fn anchor(&self, element: &Element) -> Anchor {
++        let mut current = Some(DomRoot::from_ref(element));
++        while let Some(element) = current {
++            let named = attribute(&element, "style")
++                .and_then(|style| {
++                    style.split(';').find_map(|declaration| {
++                        let (name, value) = declaration.split_once(':')?;
++                        (name.trim() == "text-anchor").then(|| value.trim().to_owned())
++                    })
++                })
++                .or_else(|| attribute(&element, "text-anchor"));
++            match named.as_deref() {
++                Some("middle") => return Anchor::Middle,
++                Some("end") => return Anchor::End,
++                Some("start") => return Anchor::Start,
++                _ => {},
++            }
++            if is_svg(&element, "svg") {
++                break;
++            }
++            current = parent_element(&element).filter(|parent| parent.is::<SVGElement>());
++        }
++        Anchor::Start
++    }
++
++    /// The runs of the text that `element` (a `<text>` or a part of one) holds.
++    fn runs_in(&self, element: &Element) -> Vec<Run> {
++        let Some(text) = text_root(element) else {
++            return Vec::new();
++        };
++        let node = element.upcast::<Node>();
++        self.runs(&text)
++            .into_iter()
++            .filter(|run| node.is_inclusive_ancestor_of(&run.node))
++            .collect()
++    }
++
++    fn text_box(&self, element: &Element) -> Option<Rect> {
++        self.runs_in(element)
++            .iter()
++            .map(|run| Rect::new(run.x, run.y - run.ascent, run.x + run.advance, run.y + run.descent))
++            .reduce(|all, run| all.union(run))
++    }
++
++    /// <https://svgwg.org/svg2-draft/text.html#__svg__SVGTextContentElement__getComputedTextLength>
++    pub(crate) fn text_length(&self, element: &Element) -> f64 {
++        self.runs_in(element).iter().map(|run| run.advance).sum()
++    }
++
++    /// <https://svgwg.org/svg2-draft/text.html#__svg__SVGTextContentElement__getSubStringLength>:
++    /// the advance of `count` UTF-16 code units from `from` on. None if `from` is past
++    /// the text.
++    pub(crate) fn substring_length(&self, element: &Element, from: usize, count: usize) -> Option<f64> {
++        let fonts = element.owner_global().font_context();
++        let mut at = 0;
++        let mut length = 0.;
++        let mut total = 0;
++        for run in self.runs_in(element) {
++            let units: Vec<u16> = run.text.encode_utf16().collect();
++            total += units.len();
++            let start = from.saturating_sub(at).min(units.len());
++            let end = (from.saturating_add(count)).saturating_sub(at).min(units.len());
++            if start < end {
++                let part = String::from_utf16_lossy(&units[start..end]);
++                length += crate::dom::canvas::measure_plain_text(&fonts, run.font.clone(), &part).0;
++            }
++            at += units.len();
++        }
++        (from < total).then_some(length)
++    }
++}
++
++/// The `<text>` an element is, or is a part of.
++fn text_root(element: &Element) -> Option<DomRoot<Element>> {
++    let mut current = Some(DomRoot::from_ref(element));
++    while let Some(element) = current {
++        if is_svg(&element, "text") {
++            return Some(element);
++        }
++        if !matches!(&**element.local_name(), "tspan" | "a" | "textPath") {
++            return None;
++        }
++        current = parent_element(&element).filter(|parent| parent.is::<SVGElement>());
++    }
++    None
++}
++
++/// The length of a path's outline.
++pub(crate) fn path_length(path: &BezPath) -> f64 {
++    path.segments().map(|segment| segment.arclen(1e-3)).sum()
++}
++
++/// The point this far along a path's outline (its end, for a distance past it).
++pub(crate) fn point_at(path: &BezPath, distance: f64) -> Point {
++    let mut left = distance.max(0.);
++    let mut last = Point::ZERO;
++    for segment in path.segments() {
++        let length = segment.arclen(1e-3);
++        if left <= length {
++            return segment.eval(segment.inv_arclen(left, 1e-3));
++        }
++        left -= length;
++        last = segment.eval(1.);
++    }
++    match path.elements().first() {
++        Some(PathEl::MoveTo(start)) if path.segments().next().is_none() => *start,
++        _ => last,
++    }
++}
++
++/// The box on the page of something drawn in an `<svg>`, for `getBoundingClientRect`:
++/// its own box through the matrix to the screen. None for what is not in an `<svg>` (the
++/// outermost `<svg>` itself is a box of the page's layout).
++pub(crate) fn client_rect(cx: &mut JSContext, element: &Element) -> Option<Rect> {
++    if !element.is::<SVGGraphicsElement>() || !parent_element(element)?.is::<SVGElement>() {
++        return None;
++    }
++    let inner = Measures::of(cx, element).bbox(element)?;
++    Some(screen_ctm(cx, element)?.transform_rect_bbox(inner))
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/mod.rs b/servo-script/dom/svg/mod.rs
 --- a/servo-script/dom/svg/mod.rs
 +++ b/servo-script/dom/svg/mod.rs
-@@ -3,6 +3,8 @@
+@@ -2,7 +2,10 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
++pub(crate) mod geometry;
  pub(crate) mod svgaelement;
 +pub(crate) mod svganimatedlength;
 +pub(crate) mod svganimatedrect;
  pub(crate) mod svgcircleelement;
  pub(crate) mod svgdefselement;
  pub(crate) mod svgelement;
-@@ -12,6 +14,7 @@
+@@ -12,6 +15,7 @@
  pub(crate) mod svggradientelement;
  pub(crate) mod svggraphicselement;
  pub(crate) mod svgimageelement;
@@ -28751,7 +29707,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod svglineargradientelement;
  pub(crate) mod svglineelement;
  pub(crate) mod svgpathelement;
-@@ -21,6 +24,7 @@
+@@ -21,6 +25,7 @@
  pub(crate) mod svgradialgradientelement;
  pub(crate) mod svgrectelement;
  pub(crate) mod svgstopelement;
@@ -29173,6 +30129,130 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Parse geometry attributes based on element type
          // <circle>: https://svgwg.org/svg2-draft/shapes.html#CircleElement
          if element.downcast::<SVGCircleElement>().is_some() {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svggeometryelement.rs b/servo-script/dom/svg/svggeometryelement.rs
+--- a/servo-script/dom/svg/svggeometryelement.rs
++++ b/servo-script/dom/svg/svggeometryelement.rs
+@@ -4,10 +4,18 @@
+ 
+ use dom_struct::dom_struct;
+ use html5ever::{LocalName, Prefix};
++use js::context::JSContext;
+ use stylo_dom::ElementState;
+ 
++use crate::dom::bindings::codegen::Bindings::SVGGeometryElementBinding::SVGGeometryElementMethods;
+ use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::num::Finite;
++use crate::dom::bindings::root::DomRoot;
+ use crate::dom::document::Document;
++use crate::dom::dompoint::DOMPoint;
++use crate::dom::element::Element;
++use crate::dom::node::NodeTraits;
++use crate::dom::svg::geometry;
+ use crate::dom::node::virtualmethods::VirtualMethods;
+ use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
+ 
+@@ -44,6 +52,28 @@
+     }
+ }
+ 
++/// (kweb) See `dom::svg::geometry`.
++impl SVGGeometryElementMethods<crate::DomTypeHolder> for SVGGeometryElement {
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGGeometryElement__getTotalLength>
++    fn GetTotalLength(&self, cx: &mut JSContext) -> Finite<f32> {
++        let element = self.upcast::<Element>();
++        let length = geometry::Measures::of(cx, element)
++            .path(element)
++            .map_or(0., |path| geometry::path_length(&path));
++        Finite::new(length as f32).unwrap_or(Finite::wrap(0.))
++    }
++
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGGeometryElement__getPointAtLength>
++    fn GetPointAtLength(&self, cx: &mut JSContext, distance: Finite<f32>) -> DomRoot<DOMPoint> {
++        let element = self.upcast::<Element>();
++        let point = geometry::Measures::of(cx, element)
++            .path(element)
++            .map_or(kurbo::Point::ZERO, |path| geometry::point_at(&path, *distance as f64));
++        let global = element.owner_global();
++        DOMPoint::new(cx, &global, point.x, point.y, 0., 1.)
++    }
++}
++
+ impl VirtualMethods for SVGGeometryElement {
+     fn super_type(&self) -> Option<&dyn VirtualMethods> {
+         Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svggraphicselement.rs b/servo-script/dom/svg/svggraphicselement.rs
+--- a/servo-script/dom/svg/svggraphicselement.rs
++++ b/servo-script/dom/svg/svggraphicselement.rs
+@@ -3,12 +3,23 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use dom_struct::dom_struct;
++use euclid::default::Transform3D;
+ use html5ever::{LocalName, Prefix};
++use js::context::JSContext;
+ use stylo_dom::ElementState;
+ 
++use crate::dom::bindings::codegen::Bindings::SVGGraphicsElementBinding::{
++    SVGBoundingBoxOptions, SVGGraphicsElementMethods,
++};
+ use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::DomRoot;
+ use crate::dom::document::Document;
++use crate::dom::dommatrix::DOMMatrix;
++use crate::dom::domrect::DOMRect;
++use crate::dom::element::Element;
++use crate::dom::node::NodeTraits;
+ use crate::dom::node::virtualmethods::VirtualMethods;
++use crate::dom::svg::geometry;
+ use crate::dom::svg::svgelement::SVGElement;
+ 
+ #[dom_struct]
+@@ -42,6 +53,45 @@
+     }
+ }
+ 
++impl SVGGraphicsElement {
++    /// (kweb) A matrix of the plane as script's `DOMMatrix`.
++    fn matrix(&self, cx: &mut JSContext, matrix: kurbo::Affine) -> DomRoot<DOMMatrix> {
++        let [a, b, c, d, e, f] = matrix.as_coeffs();
++        let global = self.upcast::<Element>().owner_global();
++        DOMMatrix::new(
++            cx,
++            &global,
++            true,
++            Transform3D::new(a, b, 0., 0., c, d, 0., 0., 0., 0., 1., 0., e, f, 0., 1.),
++        )
++    }
++}
++
++/// (kweb) See `dom::svg::geometry`.
++impl SVGGraphicsElementMethods<crate::DomTypeHolder> for SVGGraphicsElement {
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGGraphicsElement__getBBox>
++    fn GetBBox(&self, cx: &mut JSContext, _options: &SVGBoundingBoxOptions) -> DomRoot<DOMRect> {
++        let element = self.upcast::<Element>();
++        let rect = geometry::Measures::of(cx, element)
++            .bbox(element)
++            .unwrap_or(kurbo::Rect::ZERO);
++        let global = element.owner_global();
++        DOMRect::new(cx, &global, rect.x0, rect.y0, rect.width(), rect.height())
++    }
++
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGGraphicsElement__getCTM>
++    fn GetCTM(&self, cx: &mut JSContext) -> Option<DomRoot<DOMMatrix>> {
++        let matrix = geometry::ctm(cx, self.upcast())?;
++        Some(self.matrix(cx, matrix))
++    }
++
++    /// <https://svgwg.org/svg2-draft/types.html#__svg__SVGGraphicsElement__getScreenCTM>
++    fn GetScreenCTM(&self, cx: &mut JSContext) -> Option<DomRoot<DOMMatrix>> {
++        let matrix = geometry::screen_ctm(cx, self.upcast())?;
++        Some(self.matrix(cx, matrix))
++    }
++}
++
+ impl VirtualMethods for SVGGraphicsElement {
+     fn super_type(&self) -> Option<&dyn VirtualMethods> {
+         Some(self.upcast::<SVGElement>() as &dyn VirtualMethods)
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svglength.rs b/servo-script/dom/svg/svglength.rs
 --- a/servo-script/dom/svg/svglength.rs
 +++ b/servo-script/dom/svg/svglength.rs
@@ -31601,19 +32681,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgtextcontentelement.rs b/servo-script/dom/svg/svgtextcontentelement.rs
 --- a/servo-script/dom/svg/svgtextcontentelement.rs
 +++ b/servo-script/dom/svg/svgtextcontentelement.rs
-@@ -6,8 +6,11 @@
+@@ -4,10 +4,18 @@
+ 
+ use dom_struct::dom_struct;
  use html5ever::{LocalName, Prefix};
++use js::context::JSContext;
  use stylo_dom::ElementState;
  
 +use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 +use crate::dom::bindings::codegen::Bindings::SVGTextContentElementBinding::SVGTextContentElementMethods;
++use crate::dom::bindings::error::{Error, Fallible};
  use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::num::Finite;
  use crate::dom::document::Document;
++use crate::dom::element::Element;
++use crate::dom::svg::geometry;
 +use crate::dom::node::Node;
  use crate::dom::node::virtualmethods::VirtualMethods;
  use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
  
-@@ -49,3 +52,16 @@
+@@ -49,3 +57,33 @@
          Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
      }
  }
@@ -31628,6 +32715,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.upcast::<Node>()
 +            .GetTextContent()
 +            .map_or(0, |text| text.str().encode_utf16().count() as i32)
++    }
++
++    /// <https://svgwg.org/svg2-draft/text.html#__svg__SVGTextContentElement__getComputedTextLength>
++    /// (kweb) See `dom::svg::geometry`.
++    fn GetComputedTextLength(&self, cx: &mut JSContext) -> Finite<f32> {
++        let element = self.upcast::<Element>();
++        let length = geometry::Measures::of(cx, element).text_length(element);
++        Finite::new(length as f32).unwrap_or(Finite::wrap(0.))
++    }
++
++    /// <https://svgwg.org/svg2-draft/text.html#__svg__SVGTextContentElement__getSubStringLength>
++    fn GetSubStringLength(&self, cx: &mut JSContext, charnum: u32, nchars: u32) -> Fallible<Finite<f32>> {
++        let element = self.upcast::<Element>();
++        let length = geometry::Measures::of(cx, element)
++            .substring_length(element, charnum as usize, nchars as usize)
++            .ok_or(Error::IndexSize(None))?;
++        Ok(Finite::new(length as f32).unwrap_or(Finite::wrap(0.)))
 +    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/url/url.rs b/servo-script/dom/url/url.rs

@@ -286,7 +286,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -989,7 +1148,40 @@
+@@ -989,7 +1148,52 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -314,6 +314,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    'cx': ['ViewBox'],
 +},
 +
++'SVGGraphicsElement': {
++    'cx': ['GetBBox', 'GetCTM', 'GetScreenCTM'],
++},
++
++'SVGGeometryElement': {
++    'cx': ['GetTotalLength', 'GetPointAtLength'],
++},
++
++'SVGTextContentElement': {
++    'cx': ['GetComputedTextLength', 'GetSubStringLength'],
++},
++
 +'SVGLength': {
 +    'cx': ['SetValue', 'SetValueInSpecifiedUnits', 'SetValueAsString', 'NewValueSpecifiedUnits', 'ConvertToSpecifiedUnits'],
 +},
@@ -327,7 +339,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,6 +1240,18 @@
+@@ -1048,6 +1252,18 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -346,7 +358,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'PerformancePaintTiming': {
      'cx': ['PaintTime', 'GetPresentationTime'],
  },
-@@ -1071,6 +1275,10 @@
+@@ -1071,6 +1287,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -357,7 +369,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1128,6 +1336,7 @@
+@@ -1128,6 +1348,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -365,7 +377,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1204,8 +1413,12 @@
+@@ -1204,8 +1425,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -379,7 +391,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1458,6 +1671,7 @@
+@@ -1458,6 +1683,7 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -387,7 +399,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1686,7 @@
+@@ -1472,6 +1698,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -3307,6 +3319,52 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [SameObject] readonly attribute SVGAnimatedRect viewBox;
 +  //[SameObject] readonly attribute SVGAnimatedPreserveAspectRatio preserveAspectRatio;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGGeometryElement.webidl b/servo-script-bindings/webidls/SVGGeometryElement.webidl
+--- a/servo-script-bindings/webidls/SVGGeometryElement.webidl
++++ b/servo-script-bindings/webidls/SVGGeometryElement.webidl
+@@ -9,6 +9,6 @@
+ 
+   //boolean isPointInFill(optional DOMPointInit point = {});
+   //boolean isPointInStroke(optional DOMPointInit point = {});
+-  //float getTotalLength();
+-  //DOMPoint getPointAtLength(float distance);
++  float getTotalLength();
++  DOMPoint getPointAtLength(float distance);
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGGraphicsElement.webidl b/servo-script-bindings/webidls/SVGGraphicsElement.webidl
+--- a/servo-script-bindings/webidls/SVGGraphicsElement.webidl
++++ b/servo-script-bindings/webidls/SVGGraphicsElement.webidl
+@@ -3,20 +3,21 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://svgwg.org/svg2-draft/types.html#InterfaceSVGGraphicsElement
+-//dictionary SVGBoundingBoxOptions {
+-//  boolean fill = true;
+-//  boolean stroke = false;
+-//  boolean markers = false;
+-//  boolean clipped = false;
+-//};
++dictionary SVGBoundingBoxOptions {
++  boolean fill = true;
++  boolean stroke = false;
++  boolean markers = false;
++  boolean clipped = false;
++};
+ 
+ [Exposed=Window, Abstract]
+ interface SVGGraphicsElement : SVGElement {
+   //[SameObject] readonly attribute SVGAnimatedTransformList transform;
+ 
+-  //DOMRect getBBox(optional SVGBoundingBoxOptions options);
+-  //DOMMatrix? getCTM();
+-  //DOMMatrix? getScreenCTM();
++  // (kweb) The fill's box, whatever the options say.
++  DOMRect getBBox(optional SVGBoundingBoxOptions options = {});
++  DOMMatrix? getCTM();
++  DOMMatrix? getScreenCTM();
+ };
+ 
+ //SVGGraphicsElement includes SVGTests;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGLength.webidl b/servo-script-bindings/webidls/SVGLength.webidl
 --- a/servo-script-bindings/webidls/SVGLength.webidl
 +++ b/servo-script-bindings/webidls/SVGLength.webidl
@@ -3411,15 +3469,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGTextContentElement.webidl b/servo-script-bindings/webidls/SVGTextContentElement.webidl
 --- a/servo-script-bindings/webidls/SVGTextContentElement.webidl
 +++ b/servo-script-bindings/webidls/SVGTextContentElement.webidl
-@@ -12,7 +12,7 @@
+@@ -12,9 +12,9 @@
    // [SameObject] readonly attribute SVGAnimatedLength textLength;
    // [SameObject] readonly attribute SVGAnimatedEnumeration lengthAdjust;
  
 -  // long getNumberOfChars();
+-  // float getComputedTextLength();
+-  // float getSubStringLength(unsigned long charnum, unsigned long nchars);
 +  long getNumberOfChars();
-   // float getComputedTextLength();
-   // float getSubStringLength(unsigned long charnum, unsigned long nchars);
++  float getComputedTextLength();
++  [Throws] float getSubStringLength(unsigned long charnum, unsigned long nchars);
    // DOMPoint getStartPositionOfChar(unsigned long charnum);
+   // DOMPoint getEndPositionOfChar(unsigned long charnum);
+   // DOMRect getExtentOfChar(unsigned long charnum);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/TaskAttributionTiming.webidl b/servo-script-bindings/webidls/TaskAttributionTiming.webidl
 --- a/servo-script-bindings/webidls/TaskAttributionTiming.webidl
 +++ b/servo-script-bindings/webidls/TaskAttributionTiming.webidl
