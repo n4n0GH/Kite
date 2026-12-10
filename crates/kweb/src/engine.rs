@@ -580,7 +580,8 @@ fn new_context(width: u32, height: u32, painting: Painting) -> Option<(Rc<dyn Re
             },
         }
     }
-    match SoftwareRenderingContext::new(size) {
+    // (Servo's context on the CPU sets LIBGL_ALWAYS_SOFTWARE for the whole process.)
+    match crate::gpu::with_environment_kept(|| SoftwareRenderingContext::new(size)) {
         Ok(context) => {
             let _ = context.make_current();
             Some((Rc::new(context), None))

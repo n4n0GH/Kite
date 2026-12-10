@@ -20,7 +20,43 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgl/webgl_thread.rs b/servo-webgl/webgl_thread.rs
 --- a/servo-webgl/webgl_thread.rs
 +++ b/servo-webgl/webgl_thread.rs
-@@ -393,6 +393,9 @@
+@@ -272,6 +272,35 @@
+ // A size at which it should be safe to create GL contexts
+ const SAFE_VIEWPORT_DIMS: [u32; 2] = [1024, 1024];
+ 
++/// (kweb) Runs `make` and puts the environment variables LIBGL_ALWAYS_SOFTWARE and
++/// DRI_PRIME back as they were. surfman sets them for the whole process each time it
++/// makes a context descriptor: for a hardware adapter `DRI_PRIME=1`, which stays set.
++/// The contexts made here are not touched by that (their display is open already), but
++/// whatever opens a display later is: in a browser that starts a second engine late
++/// (Kite's QtWebEngine, for its own pages), that engine then drew on the machine's
++/// other graphics card, and its pages came out as garbled blocks in the window (seen
++/// on a desktop with a Radeon card and the processor's own; a page with WebGL shown
++/// first was all it took).
++fn with_graphics_environment_kept<T>(make: impl FnOnce() -> T) -> T {
++    const KEPT: [&str; 2] = ["LIBGL_ALWAYS_SOFTWARE", "DRI_PRIME"];
++    let before = KEPT.map(std::env::var_os);
++    let made = make();
++    for (name, value) in KEPT.iter().zip(before) {
++        if std::env::var_os(name) == value {
++            continue;
++        }
++        // SAFETY: as surfman's own setting of them a moment ago, on this thread.
++        #[allow(unused_unsafe)]
++        unsafe {
++            match value {
++                Some(value) => std::env::set_var(name, value),
++                None => std::env::remove_var(name),
++            }
++        }
++    }
++    made
++}
++
+ impl WebGLThread {
+     /// Create a new instance of WebGLThread.
+     pub(crate) fn new(
+@@ -393,6 +422,9 @@
              WebGLMsg::RemoveContext(ctx_id) => {
                  self.remove_webgl_context(ctx_id);
              },
@@ -30,7 +66,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
              WebGLMsg::WebGLCommand(ctx_id, command, backtrace) => {
                  self.handle_webgl_command(ctx_id, command, backtrace);
              },
-@@ -633,6 +636,9 @@
+@@ -575,9 +607,9 @@
+         };
+ 
+         let device = self.get_or_create_device_for_painter(painter_id)?;
+-        let context_descriptor = device
+-            .create_context_descriptor(context_attributes)
+-            .map_err(|err| format!("Failed to create context descriptor: {:?}", err))?;
++        let context_descriptor =
++            with_graphics_environment_kept(|| device.create_context_descriptor(context_attributes))
++                .map_err(|err| format!("Failed to create context descriptor: {:?}", err))?;
+ 
+         let safe_size = Size2D::new(
+             requested_size.width.min(SAFE_VIEWPORT_DIMS[0]).max(1),
+@@ -633,6 +665,9 @@
              })
          };
  
@@ -40,7 +89,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
          let limits = GLLimits::detect(&gl, webgl_version);
  
          let size = clamp_viewport(&gl, requested_size);
-@@ -775,6 +781,27 @@
+@@ -775,6 +810,27 @@
          }
      }
  
@@ -68,7 +117,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
      /// Removes a WebGLContext and releases attached resources.
      fn remove_webgl_context(&mut self, context_id: WebGLContextId) {
          {
-@@ -2577,6 +2604,39 @@
+@@ -2577,6 +2633,39 @@
                      .collect();
                  unsafe { gl.draw_buffers(&buffers) }
              },
@@ -108,7 +157,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
          }
  
          // If debug asertions are enabled, then check the error state.
-@@ -3448,3 +3508,63 @@
+@@ -3448,3 +3537,63 @@
          };
      }
  }

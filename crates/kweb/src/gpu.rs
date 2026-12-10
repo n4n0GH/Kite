@@ -314,7 +314,10 @@ fn make_target(gl: &Rc<dyn Gl>, size: PhysicalSize<u32>) -> Target {
 }
 
 /// Runs `make` with LIBGL_ALWAYS_SOFTWARE and DRI_PRIME put back as they were afterwards.
-fn with_environment_kept<T>(make: impl FnOnce() -> T) -> T {
+/// (surfman sets them for the whole process when it makes a context descriptor; what
+/// opens a display later, QtWebEngine started late, would follow them: see
+/// `with_graphics_environment_kept` in servo-webgl for what that looked like.)
+pub(crate) fn with_environment_kept<T>(make: impl FnOnce() -> T) -> T {
     const KEPT: [&str; 2] = ["LIBGL_ALWAYS_SOFTWARE", "DRI_PRIME"];
     let before: Vec<Option<std::ffi::OsString>> = KEPT.iter().map(std::env::var_os).collect();
     let made = make();
