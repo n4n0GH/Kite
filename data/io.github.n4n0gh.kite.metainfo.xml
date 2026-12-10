@@ -35,6 +35,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.5" date="2026-12-10">
+      <description>
+        <p>Fixes a crash of kweb sessions: Kite could end some seconds after a tab with a streamed video, such as YouTube's, was closed or left. In 1.0.3 and 1.0.4.</p>
+      </description>
+    </release>
     <release version="1.0.4" date="2026-12-10">
       <description>
         <p>Fixes two serious faults of kweb sessions: WebAssembly that trapped on a page ended Kite, and on computers with two graphics cards Kite's own pages were drawn as garbled blocks once a page had used WebGL.</p>
