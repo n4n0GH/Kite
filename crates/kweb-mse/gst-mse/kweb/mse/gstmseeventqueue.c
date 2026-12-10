@@ -37,7 +37,7 @@ struct _KwebMseEventQueue
   gpointer user_data;
 
   GstTask *task;
-  GRecMutex lock;
+  /* kweb: the task's lock is the task's own (see kweb_mse_event_queue_init). */
   GstDataQueue *queue;
 };
 
@@ -74,8 +74,15 @@ kweb_mse_background_event_queue_finalize (GObject * obj)
 {
   KwebMseEventQueue *self = KWEB_MSE_EVENT_QUEUE (obj);
 
-  gst_task_join (self->task);
-  g_rec_mutex_clear (&self->lock);
+  /* kweb: the last to hold the queue can be its own task's thread: what it tells of
+   * an event (a signal's emission) holds the queue's owner for that time, and the
+   * owner is disposed of there when everyone else has let go meanwhile. That thread
+   * cannot wait for itself (GstTask warns and does not stop the task); it is told to
+   * stop, and leaves when the callback it is in returns. */
+  gst_task_stop (self->task);
+  if (self->task->thread != g_thread_self ()) {
+    gst_task_join (self->task);
+  }
   gst_clear_object (&self->task);
   gst_clear_object (&self->queue);
 
@@ -115,13 +122,27 @@ never_full (GstDataQueue * queue, guint visible, guint bytes, guint64 time,
   return FALSE;
 }
 
+static void
+free_task_lock (GRecMutex * lock)
+{
+  g_rec_mutex_clear (lock);
+  g_free (lock);
+}
+
 void
 kweb_mse_event_queue_init (KwebMseEventQueue * self)
 {
   self->queue = gst_data_queue_new (never_full, NULL, NULL, NULL);
   self->task = gst_task_new ((GstTaskFunction) task_func, self, NULL);
-  g_rec_mutex_init (&self->lock);
-  gst_task_set_lock (self->task, &self->lock);
+  /* kweb: the lock was a part of this object and was freed with it, while the task's
+   * thread, which may be the one that frees the object (see finalize), still had to
+   * unlock it. It is the task's now and is freed with the task, which that thread
+   * holds until it is done. */
+  GRecMutex *lock = g_new0 (GRecMutex, 1);
+  g_rec_mutex_init (lock);
+  gst_task_set_lock (self->task, lock);
+  g_object_set_data_full (G_OBJECT (self->task), "kweb-task-lock", lock,
+      (GDestroyNotify) free_task_lock);
 }
 
 gboolean

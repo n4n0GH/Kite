@@ -237,6 +237,7 @@ static AppendToBufferTask *append_to_buffer_task_new (KwebSourceBuffer * parent)
 static void append_to_buffer_task_free (AppendToBufferTask * task);
 static void track_feed_task (TrackFeedTask * feed);
 static void clear_track_feed (TrackFeedTask * feed);
+static void free_track_feed (TrackFeedTask * feed);
 static void stop_track_feed (TrackFeedTask * feed);
 static void start_track_feed (TrackFeedTask * feed);
 static void reset_track_feed (TrackFeedTask * feed);
@@ -768,7 +769,9 @@ add_track_feed_unlocked (KwebMediaSourceTrack * track,
     KwebMediaSourceTrackBuffer * track_buffer, KwebSourceBuffer * self)
 {
   TrackFeedTask *feed = g_new0 (TrackFeedTask, 1);
-  GstTask *task = gst_task_new ((GstTaskFunction) track_feed_task, feed, NULL);
+  /* kweb: the feed is the task's, and is freed with it (free_track_feed). */
+  GstTask *task = gst_task_new ((GstTaskFunction) track_feed_task, feed,
+      (GDestroyNotify) free_track_feed);
   g_rec_mutex_init (&feed->lock);
   gst_task_set_lock (task, &feed->lock);
   const gchar *track_id = kweb_media_source_track_get_id (track);
@@ -783,10 +786,31 @@ add_track_feed_unlocked (KwebMediaSourceTrack * track,
   g_hash_table_insert (self->track_feeds, track, feed);
 }
 
+/* kweb: the source buffer lets go of a feed. This freed the feed and its lock on the
+ * spot, and the thread that does it is, more often than not, the feed's own: the
+ * task holds the source buffer while it feeds, so once a page has let go of its
+ * media source the task is the last to hold it, and the source buffer is disposed
+ * of from inside the task's function, when a push fails because the player went.
+ * GstTask then unlocked a lock in freed memory: nothing to see most times, a crash
+ * when that memory had been given out again (Kite 1.0.3, which first freed the
+ * players of pages that were left). Another thread's letting go at the moment the
+ * task begins had the same end. So the task is only told to end here, and the feed
+ * with its lock lives until the task is freed, which the task's thread holds off
+ * until it has left the lock. */
 static void
 clear_track_feed (TrackFeedTask * feed)
 {
+  g_atomic_int_set (&feed->cancelled, TRUE);
+  kweb_media_source_track_buffer_wake (feed->buffer);
+  gst_task_stop (feed->task);
+  /* (The feed may be gone with this.) */
   gst_object_unref (feed->task);
+}
+
+/* kweb: the task of a feed is freed, no thread is in it any more. */
+static void
+free_track_feed (TrackFeedTask * feed)
+{
   g_rec_mutex_clear (&feed->lock);
   gst_object_unref (feed->track);
   g_weak_ref_clear (&feed->parent);

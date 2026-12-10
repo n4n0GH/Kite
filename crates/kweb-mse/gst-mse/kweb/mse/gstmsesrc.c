@@ -165,6 +165,7 @@ static void pad_task (KwebMseSrcPad * pad);
 
 static ReadyStateUpdateTask *ready_state_update_task_new (KwebMseSrc * parent);
 static void ready_state_update_task_free (ReadyStateUpdateTask * task);
+static void ready_state_update_task_gone (ReadyStateUpdateTask * task);
 static void ready_state_update_task_func (ReadyStateUpdateTask * task);
 static void ready_state_update_task_start (ReadyStateUpdateTask * task);
 static void ready_state_update_task_stop (ReadyStateUpdateTask * task);
@@ -508,18 +509,34 @@ ready_state_update_task_new (KwebMseSrc * parent)
   ReadyStateUpdateTask *task = g_new0 (ReadyStateUpdateTask, 1);
   g_rec_mutex_init (&task->mutex);
   g_weak_ref_init (&task->parent, parent);
+  /* kweb: freed with its GstTask (ready_state_update_task_gone). */
   task->task =
-      gst_task_new ((GstTaskFunction) ready_state_update_task_func, task, NULL);
+      gst_task_new ((GstTaskFunction) ready_state_update_task_func, task,
+      (GDestroyNotify) ready_state_update_task_gone);
   gst_task_set_lock (task->task, &task->mutex);
   return task;
 }
 
+/* kweb: the element lets go of the task. The task's function holds the element while
+ * it looks at its state, so it can be the last to hold it, and this is then called
+ * on the task's own thread: which cannot wait for itself, and still has to unlock
+ * the lock that was freed here. The task is told to end; what it uses is freed with
+ * the GstTask, when no thread is in it any more. */
 static void
 ready_state_update_task_free (ReadyStateUpdateTask * task)
 {
   g_weak_ref_set (&task->parent, NULL);
-  gst_task_join (task->task);
-  gst_clear_object (&task->task);
+  gst_task_stop (task->task);
+  if (task->task->thread != g_thread_self ()) {
+    gst_task_join (task->task);
+  }
+  /* (The task may be gone with this.) */
+  gst_object_unref (task->task);
+}
+
+static void
+ready_state_update_task_gone (ReadyStateUpdateTask * task)
+{
   g_weak_ref_clear (&task->parent);
   g_rec_mutex_clear (&task->mutex);
   g_free (task);
