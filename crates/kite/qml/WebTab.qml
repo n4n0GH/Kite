@@ -1468,7 +1468,14 @@ Item {
             Loader {
                 anchors.fill: parent
                 active: wt.crashed
-                sourceComponent: Item {
+                // (Opaque: kweb puts a page of its own in a crashed one's place, Servo's
+                // "Servo crashed!" with a backtrace, which is nothing to show.)
+                sourceComponent: Rectangle {
+                    Kirigami.Theme.colorSet: Kirigami.Theme.View
+                    Kirigami.Theme.inherit: false
+                    color: Kirigami.Theme.backgroundColor
+                    // (Nothing under it takes the pointer.)
+                    MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; hoverEnabled: true; onWheel: wheel => wheel.accepted = true }
                     Kirigami.PlaceholderMessage {
                         anchors.centerIn: parent
                         width: parent.width - Kirigami.Units.gridUnit * 4

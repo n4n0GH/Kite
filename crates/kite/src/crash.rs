@@ -187,8 +187,8 @@ pub fn clean_exit() {
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        let message = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
         if let Some(dir) = DIR.get() {
-            let message = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
             let thread = std::thread::current();
             let text = format!(
                 "Kite {} panicked\nthread: {}\nat: {}\npid: {}\nmessage: {message}\n\nBacktrace:\n{}\n",
@@ -203,6 +203,11 @@ fn install_panic_hook() {
                 let _ = f.write_all(text.as_bytes());
             }
         }
+        // A thread of kweb that runs pages: their tabs say that they crashed, and can be
+        // reloaded. (Unheard of, such a tab stood still without a word: Reddit's, on a
+        // video upload, 2026-12-10.)
+        #[cfg(feature = "kweb")]
+        kweb::report_panic(&format!("{message} ({})", info.location().map(|l| l.to_string()).unwrap_or_default()));
         previous(info);
     }));
 }

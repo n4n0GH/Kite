@@ -91,6 +91,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     let opts = Opts {
         config_dir: config.profile_dir.clone().or_else(|| scratch.clone()),
         temporary_storage: config.profile_dir.is_none(),
+        // A page whose thread panicked is shown as crashed (`Event::Crashed`); Servo's
+        // default is to end the whole process, for its test runners.
+        hard_fail: false,
         ..Default::default()
     };
     let mut preferences = Preferences::default();
@@ -388,6 +391,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         .protocol_registry(protocols)
         .event_loop_waker(Box::new(Waker(waker)))
         .build();
+    let _ = crate::PANIC_LOGGER.set(Box::new(servo.constellation_logger()));
     for name in &config.enable {
         servo.set_preference(name, PrefValue::Bool(true));
     }

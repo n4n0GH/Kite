@@ -509,6 +509,26 @@ pub(crate) enum ViewCmd {
 /// of its answer; the answer's content; or that there was none.
 pub use net::kweb_observer::{Answered as NetworkExchange, Observed as NetworkEvent, Times as NetworkTimes};
 
+/// The engine's logger towards its constellation, which learns of panics by it.
+pub(crate) static PANIC_LOGGER: std::sync::OnceLock<Box<dyn log::Log + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Tells the engine that the thread this is called on is panicking: to be called from the
+/// program's panic hook, with what the panic said. If the thread is one that runs pages'
+/// script, its pages are closed and their views get [`Event::Crashed`]; a page whose
+/// thread ended otherwise stands still, takes no input, and nothing says why. For other
+/// threads, and before the engine has started, this does nothing.
+///
+/// (Servo learns of panics through the `log` logger it installs, which a program with a
+/// logger of its own does not use.)
+pub fn report_panic(message: &str) {
+    if !std::thread::panicking() {
+        return;
+    }
+    if let Some(logger) = PANIC_LOGGER.get() {
+        logger.log(&log::Record::builder().level(log::Level::Error).target("kweb::panic").args(format_args!("{message}")).build());
+    }
+}
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn next_id() -> u64 {

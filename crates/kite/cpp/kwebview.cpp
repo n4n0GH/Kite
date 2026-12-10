@@ -480,6 +480,7 @@ void KwebView::setUrl(const QUrl &url)
         start();
         return;
     }
+    m_crashPage = false;
     kweb_view_load(m_view, url.toString(QUrl::FullyEncoded).toUtf8().constData());
     if (asksServer(url, m_url)) setNavigating(url);
 }
@@ -523,9 +524,18 @@ QVariantMap KwebView::networkContent(const QString &id)
     return said;
 }
 
-void KwebView::goBack() { if (m_view) kweb_view_do(m_view, 1); }
-void KwebView::goForward() { if (m_view) kweb_view_do(m_view, 2); }
-void KwebView::reload() { if (m_view) kweb_view_do(m_view, 0); }
+void KwebView::goBack() { m_crashPage = false; if (m_view) kweb_view_do(m_view, 1); }
+void KwebView::goForward() { m_crashPage = false; if (m_view) kweb_view_do(m_view, 2); }
+void KwebView::reload()
+{
+    // A crashed page is loaded anew by its address. The engine's reload starts from the
+    // page it put in the crashed one's place, which is sandboxed: the page came back
+    // with its scripts blocked.
+    const bool afresh = m_crashPage && m_view && !m_url.isEmpty();
+    m_crashPage = false;
+    if (afresh) kweb_view_load(m_view, m_url.toString(QUrl::FullyEncoded).toUtf8().constData());
+    else if (m_view) kweb_view_do(m_view, 0);
+}
 void KwebView::exitFullScreen() { if (m_view) kweb_view_do(m_view, 3); }
 void KwebView::copy() { if (m_view) kweb_view_do(m_view, 4); }
 void KwebView::cut() { if (m_view) kweb_view_do(m_view, 5); }
@@ -681,7 +691,8 @@ void KwebView::pump()
             if (url != m_url) { m_url = url; Q_EMIT urlChanged(); }
         } else if (t == QLatin1String("title")) {
             const QString title = e.value(QLatin1String("title")).toString();
-            if (title != m_title) { m_title = title; Q_EMIT titleChanged(); }
+            // (Not the title of the engine's page for a crashed one: the tab keeps its page's.)
+            if (title != m_title && !m_crashPage) { m_title = title; Q_EMIT titleChanged(); }
         } else if (t == QLatin1String("navigating")) {
             // The page is on its way somewhere (a link, a script, a new view's first
             // page), or that was called off (an empty address).
@@ -690,6 +701,9 @@ void KwebView::pump()
             const QString state = e.value(QLatin1String("state")).toString();
             const bool started = state == QLatin1String("started");
             const bool showing = state == QLatin1String("showing");
+            // The load of the engine's page for a crashed one is no load of the tab's: it
+            // would take the tab's word of the crash away the moment it was put up.
+            if (m_crashPage) continue;
             const bool busy = started || showing;
             const bool wasLoading = loading();
             const int wasProgress = loadProgress();
@@ -813,6 +827,7 @@ void KwebView::pump()
         } else if (t == QLatin1String("crashed")) {
             qWarning("kweb: a page's content failed: %s", qPrintable(e.value(QLatin1String("reason")).toString()));
             if (!m_crashed) { m_crashed = true; Q_EMIT crashedChanged(); }
+            m_crashPage = true;
             const bool wasLoading = loading();
             m_loading = false;
             if (!m_navigatingUrl.isEmpty()) { m_navigatingUrl = QUrl(); Q_EMIT navigatingUrlChanged(); }

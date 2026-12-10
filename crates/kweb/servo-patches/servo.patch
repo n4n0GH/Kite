@@ -101,7 +101,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          );
  
          net::connector::prewarm_tls();
-@@ -1328,6 +1377,7 @@
+@@ -1179,6 +1228,15 @@
+         log::set_max_level(filter);
+     }
+ 
++    /// (kweb) For an embedder with a logger of its own, which `setup_logging` cannot be
++    /// used by: the logger that tells the constellation of a panic. An error logged to it
++    /// by a panicking thread (from the panic hook) has the pages of that thread closed and
++    /// their web views told that they crashed; without, such pages stand still and nobody
++    /// is told.
++    pub fn constellation_logger(&self) -> impl Log + Send + Sync + 'static {
++        FromEmbedderLogger::new(self.0.constellation_proxy.sender())
++    }
++
+     pub fn create_memory_report(&self, snd: GenericCallback<MemoryReportResult>) {
+         self.0
+             .constellation_proxy
+@@ -1328,6 +1386,7 @@
      async_runtime: Box<dyn net_traits::AsyncRuntime>,
      public_storage_threads: StorageThreads,
      private_storage_threads: StorageThreads,
@@ -109,7 +125,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  ) {
      // Global configuration options, parsed from the command line.
      let opts = opts::get();
-@@ -1359,6 +1409,7 @@
+@@ -1359,6 +1418,7 @@
          private_resource_threads,
          public_storage_threads,
          private_storage_threads,

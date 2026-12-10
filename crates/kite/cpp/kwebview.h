@@ -272,6 +272,10 @@ private:
     QUrl m_icon;
     bool m_dark = false;
     bool m_crashed = false;
+    // The engine is loading, or showing, the page it puts in a crashed page's place
+    // (Servo's own "Servo crashed!" with a backtrace): none of the view's business, the
+    // tab says what happened. Until the user goes somewhere or reloads.
+    bool m_crashPage = false;
     QString m_adopt;
     // The newest picture and whether the scene graph has it yet.
     QImage m_frame;

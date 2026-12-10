@@ -3343,6 +3343,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://developer.mozilla.org/en-US/docs/Web/API/Console/clear>
+@@ -1329,6 +1366,11 @@
+ 
+     /// <https://console.spec.whatwg.org/#count>
+     fn Count(cx: &mut JSContext, global: &GlobalScope, label: DOMString) {
++        // (kweb) For tests of what the browser does when a page's thread ends, there being no
++        // page that does it on demand: with KWEB_TEST_PANIC set, `console.count("kweb-test-panic")`.
++        if label == "kweb-test-panic" && std::env::var_os("KWEB_TEST_PANIC").is_some() {
++            panic!("kweb-test-panic: a page asked for it, with KWEB_TEST_PANIC set");
++        }
+         let count = global.increment_console_count(&label);
+         let message = format!("{label}: {count}");
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/credentialmanagement/credential.rs b/servo-script/dom/credentialmanagement/credential.rs
 --- a/servo-script/dom/credentialmanagement/credential.rs
 +++ b/servo-script/dom/credentialmanagement/credential.rs
