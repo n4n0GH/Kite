@@ -462,7 +462,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/fetch/methods.rs b/servo-net/fetch/methods.rs
 --- a/servo-net/fetch/methods.rs
 +++ b/servo-net/fetch/methods.rs
-@@ -1246,7 +1246,13 @@
+@@ -925,6 +925,10 @@
+                         response.termination_reason = Some(TerminationReason::Fatal);
+                     }
+                     response.set_network_error(network_error);
++                    // (kweb) What came of it is not kept to answer later requests from
++                    // (the cache takes a response marked so for unusable, and whoever
++                    // waits on it asks the network again).
++                    response.aborted.store(true, Ordering::Release);
+ 
+                     break;
+                 },
+@@ -1246,7 +1250,13 @@
      }
  
      // 1.2. request’s URL is a potentially trustworthy URL.
@@ -477,7 +488,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          return false;
      }
  
-@@ -1278,11 +1284,10 @@
+@@ -1278,11 +1288,10 @@
      }
  
      // 1.2. response’s url is a potentially trustworthy URL.
@@ -855,7 +866,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let response_body = response.body.clone();
  
      // We're about to spawn a future to be waited on here
-@@ -2424,6 +2611,8 @@
+@@ -2391,6 +2578,19 @@
+     let _ = done_sender.send(Data::ContentLength(prealloc_size));
+     *response_body.lock() = ResponseBody::Receiving(Vec::with_capacity(prealloc_size));
+     let response_body2 = response_body.clone();
++    // (kweb) Whether the answer says where its body ends (a length, chunks, or HTTP/2's
++    // and HTTP/3's own frames): then a body that breaks off before that is known to be
++    // cut short, and is an error below. One that ends where the connection closes
++    // (HTTP/1 with neither) cannot be told from a whole one, and many a server closes
++    // such a connection uncleanly: taken as whole, as before.
++    let body_end_is_told = response_stream.version() >= http::Version::HTTP_2 ||
++        response_stream.headers().contains_key(http::header::CONTENT_LENGTH) ||
++        response_stream
++            .headers()
++            .get_all(http::header::TRANSFER_ENCODING)
++            .iter()
++            .filter_map(|value| value.to_str().ok())
++            .any(|value| value.to_ascii_lowercase().contains("chunked"));
+ 
+     spawn_task(
+         response_stream
+@@ -2424,6 +2624,8 @@
                  #[cfg(feature = "devtools")]
                  let devtools_response_body =
                      devtools_chan.is_some().then(|| completed_body.clone());
@@ -864,7 +895,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  *body = ResponseBody::Done(completed_body);
                  #[cfg(feature = "devtools")]
                  send_response_values_to_devtools(
-@@ -2435,6 +2624,9 @@
+@@ -2435,6 +2637,9 @@
                      devtools_chan,
                  );
                  timing_ptr2.set_attribute(ResourceAttribute::ResponseEnd);
@@ -874,7 +905,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _ = done_sender2.send(Data::Done);
                  future::ready(Ok(()))
              })
-@@ -2454,6 +2646,9 @@
+@@ -2445,6 +2650,15 @@
+                     let mut body = response_body2.lock();
+ 
+                     *body = ResponseBody::Done(vec![]);
++                } else if body_end_is_told && error.kind() != std::io::ErrorKind::Interrupted {
++                    // (kweb) The connection was lost before the body's end: an error for
++                    // whoever reads it (a download fails, not saved short as if whole; a
++                    // script cut in half is not run). Servo ended such a body as if it
++                    // were all there. (`Interrupted` is the fetch called off, told above.)
++                    debug!("Body cut short for {:?}: {error}", url2);
++                    let _ = done_sender3.send(Data::Error(NetworkError::ResourceLoadError(
++                        "The connection was lost before the whole answer had come".into(),
++                    )));
+                 }
+                 debug!("finished response for {:?}", url2);
+                 let mut body = response_body2.lock();
+@@ -2454,6 +2668,9 @@
                  };
                  *body = ResponseBody::Done(completed_body);
                  timing_ptr3.set_attribute(ResourceAttribute::ResponseEnd);
@@ -884,7 +931,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _ = done_sender3.send(Data::Done);
              }),
      );
-@@ -2475,7 +2670,7 @@
+@@ -2475,7 +2692,7 @@
  
      // TODO this step isn't possible yet
      // Step 15
