@@ -1,3 +1,15 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/lib.rs b/servo/lib.rs
+--- a/servo/lib.rs
++++ b/servo/lib.rs
+@@ -115,7 +115,7 @@
+ pub use crate::network_manager::{CacheEntry, NetworkManager};
+ #[cfg(feature = "multiprocess")]
+ pub use crate::servo::run_content_process;
+-pub use crate::servo::{Servo, ServoBuilder};
++pub use crate::servo::{Servo, ServoBuilder, set_private_storage_folder};
+ pub use crate::servo_delegate::{ServoDelegate, ServoError};
+ pub use crate::site_data_manager::{SiteData, SiteDataManager, StorageType};
+ pub use crate::user_content_manager::UserContentManager;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/servo.rs b/servo/servo.rs
 --- a/servo/servo.rs
 +++ b/servo/servo.rs
@@ -10,7 +22,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  use storage_traits::StorageThreads;
  #[cfg(feature = "multiprocess")]
  use style::global_style_data::StyleThreadPool;
-@@ -859,14 +859,21 @@
+@@ -115,6 +115,15 @@
+     FilePicker, NavigationRequest, PermissionRequest, ProtocolHandlerRegistration, WebResourceLoad,
+ };
+ 
++/// (kweb) Where the private set of storage threads keeps its files while Servo runs: a
++/// folder of the embedder's, which it removes when Servo has shut down. Servo made a
++/// temporary folder of its own for them, which nothing removed. Before Servo is built.
++static PRIVATE_STORAGE_FOLDER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
++
++pub fn set_private_storage_folder(folder: std::path::PathBuf) {
++    let _ = PRIVATE_STORAGE_FOLDER.set(folder);
++}
++
+ #[cfg(all(
+     feature = "media-gstreamer",
+     not(any(target_os = "android", target_env = "ohos"))
+@@ -859,14 +868,21 @@
      fn handle_constellation_embedder_message(&self, message: ConstellationToEmbedderMsg) {
          match message {
              ConstellationToEmbedderMsg::ShutdownComplete => self.finish_shutting_down(),
@@ -32,7 +60,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
                          pipeline_id,
                          constellation_proxy: self.constellation_proxy.clone(),
                          response_sent: false,
-@@ -1069,6 +1076,41 @@
+@@ -1069,6 +1085,41 @@
          });
  
          let protocols = Arc::new(protocols);
@@ -74,7 +102,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          let (public_resource_threads, private_resource_threads, async_runtime) =
              new_resource_threads(
                  devtools_sender.clone(),
-@@ -1081,11 +1123,17 @@
+@@ -1081,11 +1132,25 @@
                  protocols.clone(),
              );
  
@@ -88,12 +116,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
              opts.temporary_storage,
 +            "public",
          );
-+        let private_storage_threads =
-+            new_storage_thread_group(mem_profiler_chan.clone(), None, true, "private");
++        // (kweb) Its files (the registry of the private pages' storage, their IndexedDB
++        // databases) in the folder the embedder gave for them and removes afterwards
++        // (`set_private_storage_folder`); without one in a temporary folder, as before.
++        let private_storage_threads = match PRIVATE_STORAGE_FOLDER.get() {
++            Some(folder) => storage::new_private_storage_thread_group(
++                mem_profiler_chan.clone(),
++                folder.clone(),
++            ),
++            None => new_storage_thread_group(mem_profiler_chan.clone(), None, true, "private"),
++        };
  
          create_constellation(
              embedder_to_constellation_receiver,
-@@ -1103,6 +1151,7 @@
+@@ -1103,6 +1168,7 @@
              async_runtime,
              public_storage_threads.clone(),
              private_storage_threads.clone(),
@@ -101,7 +137,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          );
  
          net::connector::prewarm_tls();
-@@ -1179,6 +1228,15 @@
+@@ -1179,6 +1245,15 @@
          log::set_max_level(filter);
      }
  
@@ -117,7 +153,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
      pub fn create_memory_report(&self, snd: GenericCallback<MemoryReportResult>) {
          self.0
              .constellation_proxy
-@@ -1328,6 +1386,7 @@
+@@ -1328,6 +1403,7 @@
      async_runtime: Box<dyn net_traits::AsyncRuntime>,
      public_storage_threads: StorageThreads,
      private_storage_threads: StorageThreads,
@@ -125,7 +161,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  ) {
      // Global configuration options, parsed from the command line.
      let opts = opts::get();
-@@ -1359,6 +1418,7 @@
+@@ -1359,6 +1435,7 @@
          private_resource_threads,
          public_storage_threads,
          private_storage_threads,

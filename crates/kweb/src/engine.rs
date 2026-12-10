@@ -385,6 +385,11 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             log::warn!("kweb: the scheme {scheme} could not be registered: {error:?}");
         }
     }
+    // The private pages' storage, in a folder of kweb's that goes with the engine
+    // (`private_storage.rs`).
+    if let Some(folder) = crate::private_storage::claim(&std::env::temp_dir()) {
+        servo::set_private_storage_folder(folder);
+    }
     let servo = ServoBuilder::default()
         .opts(opts)
         .preferences(preferences)
@@ -419,6 +424,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     if let Some(dir) = &scratch {
                         let _ = std::fs::remove_dir_all(dir);
                     }
+                    crate::private_storage::release();
                     let _ = done.send(());
                     return;
                 },

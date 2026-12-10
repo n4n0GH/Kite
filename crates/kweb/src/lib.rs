@@ -43,6 +43,7 @@ pub fn engine_versions() -> (&'static str, &'static str, &'static str) {
 }
 pub mod downloads;
 mod gpu;
+mod private_storage;
 pub use gpu::{QtShare, SharedFrame};
 mod userscripts;
 
