@@ -32,7 +32,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout-api/lib.rs b/servo-layout-api/lib.rs
 --- a/servo-layout-api/lib.rs
 +++ b/servo-layout-api/lib.rs
-@@ -293,10 +293,74 @@
+@@ -293,15 +293,146 @@
      }
  }
  
@@ -104,10 +104,82 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    pub colors: HighlightColors,
 +}
 +
++/// (kweb) What changed at an element, for asking whether a `:has()` of the style sheets
++/// may look at it ([`has_looks_at`]).
++#[derive(Clone, Debug)]
++pub enum HasQuery<'a> {
++    /// An attribute of this name was set, changed or removed.
++    Attribute(&'a html5ever::LocalName),
++    /// The element had or has this class, or this id.
++    Class(&'a Atom),
++    Id(&'a Atom),
++    /// Text in the element changed (which only `:empty` can tell).
++    Text,
++    /// Nodes came to the element's children or went.
++    Children,
++}
++
++/// (kweb) Whether a `:has()` among these rules may look at what `query` says changed.
++/// By what the style system keeps for the selectors inside `:has()` (which Gecko's
++/// invalidation goes by): the classes, ids and attribute names in them. A page whose
++/// sheet has `body:has(.open) .x` had the whole body matched anew for any attribute set
++/// anywhere, an inline style among them.
++pub fn has_looks_at(
++    data: &style::stylist::CascadeData,
++    query: &HasQuery<'_>,
++    quirks_mode: QuirksMode,
++) -> bool {
++    let more = data.relative_invalidation_map_attributes();
++    if !more.used {
++        return false;
++    }
++    let map = data.relative_selector_invalidation_map();
++    match query {
++        HasQuery::Attribute(name) => {
++            if map.other_attribute_affecting_selectors.contains_key(*name) {
++                return true;
++            }
++            // A pseudo-class may go by an attribute without the element having a state
++            // that script tells of when it changes (`:link` by `href`, `:lang()`), and
++            // the form controls' states hang on many: those attributes count wherever a
++            // `:has()` has a pseudo-class in it. Others are only looked at by name (an
++            // inline style, a `data-` attribute, what a chart sets on its shapes).
++            const OF_PSEUDO_CLASSES: &[&str] = &[
++                "href", "lang", "dir", "disabled", "checked", "selected", "required", "readonly",
++                "contenteditable", "open", "type", "value", "placeholder", "multiple", "min", "max",
++                "step", "pattern", "minlength", "maxlength", "popover", "inert", "hidden",
++                "tabindex", "for", "form", "name", "novalidate", "default", "muted", "controls",
++            ];
++            let text: &str = name;
++            OF_PSEUDO_CLASSES.contains(&text) &&
++                (matches!(text, "lang" | "dir") || !map.state_affecting_selectors.is_empty())
++        },
++        HasQuery::Class(class) => map.class_to_selector.get(class, quirks_mode).is_some(),
++        HasQuery::Id(id) => map.id_to_selector.get(id, quirks_mode).is_some(),
++        HasQuery::Text => !more.ts_state_to_selector.is_empty(),
++        HasQuery::Children => true,
++    }
++}
++
  pub trait Layout {
      /// Get a reference to this Layout's Stylo `Device` used to handle media queries and
      /// resolve font metrics.
-@@ -369,6 +433,63 @@
+     fn device(&self) -> &Device;
+ 
++    /// (kweb) Whether a `:has()` of the document's style sheets (the browser's, the
++    /// user's, the page's) may look at what any of `queries` says changed.
++    fn has_looks_at(&self, queries: &[HasQuery<'_>]) -> bool;
++
++    /// (kweb) The number the document's tree has now, which goes up with every change
++    /// to it: told before a style is asked for, so that the styles kept of elements that
++    /// are not displayed (worked out when asked for, and kept until something changes)
++    /// are dropped when the tree has changed.
++    fn note_dom_version(&self, version: u64);
++
+     /// Set the theme on this [`Layout`]'s [`Device`]. The caller should also trigger a
+     /// new layout when this happens, though it can happen later. Returns `true` if the
+     /// [`Theme`] actually changed or `false` otherwise.
+@@ -369,6 +500,63 @@
      /// Marks that this layout needs to produce a new display list for rendering updates.
      fn set_needs_new_display_list(&self);
  
@@ -171,7 +243,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Returns the [`NodeRenderingType`] for this node and pseudo. This is used to determine
      /// if a node is being rendered, delegating its rendering, or not being rendered at all.
      fn node_rendering_type(
-@@ -391,6 +512,22 @@
+@@ -391,6 +579,22 @@
          exclude_transform_and_inline: bool,
      ) -> Option<Rect<Au, CSSPixel>>;
      fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec;
@@ -194,7 +266,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel>;
      fn query_current_css_zoom(&self, node: TrustedNodeAddress) -> f32;
      fn query_element_inner_outer_text(&self, node: TrustedNodeAddress) -> String;
-@@ -411,6 +548,35 @@
+@@ -411,6 +615,35 @@
          animation_timeline_value: f64,
      ) -> String;
  
@@ -230,7 +302,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_accesskit_node(&self, node: TrustedNodeAddress) -> Option<accesskit::Node>;
  
      fn query_resolved_font_style(
-@@ -507,6 +673,21 @@
+@@ -507,6 +740,21 @@
  
  pub type CSSPixelRectVec = Vec<Rect<Au, CSSPixel>>;
  
@@ -252,7 +324,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  /// Whether or not this node is being rendered or delegates rendering according
  /// to the HTML standard.
  #[derive(Copy, Clone)]
-@@ -584,7 +765,8 @@
+@@ -584,7 +832,8 @@
      Element(UntrustedNodeAddress, AxesOverflow),
  }
  
@@ -262,7 +334,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum QueryMsg {
      BoxArea,
      BoxAreas,
-@@ -614,7 +796,8 @@
+@@ -614,7 +863,8 @@
  /// Please do not add any other types of reflows. In general, all reflow should
  /// go through the *update the rendering* step of the HTML specification. Exceptions
  /// should have careful review.
@@ -272,7 +344,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum ReflowGoal {
      /// A reflow has been requesting by the *update the rendering* step of the HTML
      /// event loop. This nominally driven by the display's VSync.
-@@ -662,9 +845,166 @@
+@@ -662,9 +912,166 @@
      }
  }
  
@@ -439,3 +511,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// The phases that were run during this reflow.
      pub reflow_phases_run: ReflowPhasesRun,
      pub reflow_statistics: ReflowStatistics,
+@@ -803,7 +1210,12 @@
+     /// <https://www.w3.org/TR/paint-timing/#paint-timing-info>
+     pub paint_timing_info: PaintTimingInfo,
+     /// The current font context.
+-    pub document_context: WebFontDocumentContext,
++    /// (kweb) Only with a restyle, which alone loads fonts (new `@font-face` rules of a
++    /// sheet that changed): putting it together (the request's client with its network
++    /// partition key, the policy container, the preloads) was a good part of what a
++    /// reflow that had nothing to do cost, and script asks for hundreds of those a
++    /// second where it reads styles.
++    pub document_context: Option<WebFontDocumentContext>,
+     /// If an accessibility tree update is necessary, all the information needed to do the update.
+     pub accessibility: Option<ReflowRequestAccessibility>,
+ }
