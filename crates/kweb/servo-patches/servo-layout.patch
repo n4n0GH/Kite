@@ -13066,15 +13066,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  fn get_ua_stylesheets(shared_lock: &SharedRwLock) -> Rc<UserAgentStylesheets> {
      // There is an assumption here that there is only a single ScriptThread per thread, which
      // is currently the case in Servo. If this were to change, these user agent stylesheets
-@@ -1854,6 +3243,7 @@
-                 let user_agent_stylesheets = vec![
+@@ -1851,15 +3240,25 @@
+             .get_or_init(|| {
+                 // FIXME: presentational-hints.css should be at author origin with zero specificity.
+                 //        (Does it make a difference?)
+-                let user_agent_stylesheets = vec![
++                let mut user_agent_stylesheets = vec![
                      parse_ua_stylesheet(shared_lock, "user-agent.css", USER_AGENT_CSS),
                      parse_ua_stylesheet(shared_lock, "servo.css", SERVO_CSS),
+-                    parse_ua_stylesheet(
+-                        shared_lock,
+-                        "presentational-hints.css",
+-                        PRESENTATIONAL_HINTS_CSS,
+-                    ),
 +                    parse_ua_stylesheet(shared_lock, "mathml.css", MATHML_CSS),
-                     parse_ua_stylesheet(
-                         shared_lock,
-                         "presentational-hints.css",
-@@ -1951,7 +3341,7 @@
+                 ];
++                // (kweb) The embedder's, after the engine's own and before what
++                // stands for a page's presentational attributes.
++                if let Some(css) = layout_api::embedder_stylesheet() {
++                    user_agent_stylesheets.push(parse_ua_stylesheet(
++                        shared_lock,
++                        "embedder.css",
++                        css.as_bytes(),
++                    ));
++                }
++                user_agent_stylesheets.push(parse_ua_stylesheet(
++                    shared_lock,
++                    "presentational-hints.css",
++                    PRESENTATIONAL_HINTS_CSS,
++                ));
+ 
+                 let html_mode_stylesheet =
+                     parse_ua_stylesheet(shared_lock, "html-mode.css", HTML_MODE_CSS);
+@@ -1951,7 +3350,7 @@
          _vertical: bool,
          font: &Font,
          base_size: CSSPixelLength,
@@ -13083,7 +13107,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> FontMetrics {
          let font_context = &self.0;
          let font_group = self
-@@ -1991,17 +3381,46 @@
+@@ -1991,17 +3390,46 @@
              })
              .map(CSSPixelLength::from);
  
@@ -13132,7 +13156,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length {
          Length::new(match generic {
              GenericFontFamily::Monospace => pref!(fonts_default_monospace_size),
-@@ -2117,12 +3536,14 @@
+@@ -2117,12 +3545,14 @@
                  QueryMsg::NodesFromPointQuery => {
                      Self::StackingContextTreeConstruction | Self::DisplayListConstruction
                  },

@@ -141,6 +141,10 @@ public:
     // What was chosen in a drop-down list (selectRequested): the options' numbers.
     // Not a list: the list stays as it was.
     Q_INVOKABLE void answerSelect(const QString &id, const QVariant &options);
+    // What was picked for a colour, date or time input (pickRequested): the value as
+    // the request's is written ("#rrggbb", "2026-12-09", "14:30", …; empty clears a
+    // date or time). With `picked` false the picker was closed without.
+    Q_INVOKABLE void answerPick(const QString &id, const QString &value, bool picked);
     // The files picked for a file input (fileDialogRequested): a list of paths. Not a
     // list: none were.
     Q_INVOKABLE void answerFiles(const QString &id, const QVariant &paths);
@@ -183,6 +187,11 @@ Q_SIGNALS:
     // multiple, rows: [{label, option (-1: a group's heading), disabled, selected,
     // grouped}]}. To be answered with answerSelect.
     void selectRequested(const QVariantMap &request);
+    // A colour, date or time input wants its picker: {id, kind ("color", "date",
+    // "time", "datetime-local", "month", "week"), value, min, max (as the HTML standard
+    // writes them, empty for none), step (seconds, 0: any), x, y, width, height (the
+    // input, in the item)}. To be answered with answerPick.
+    void pickRequested(const QVariantMap &request);
     // A file input wants files: {id, multiple, accept: [".png", …] (empty: any)}. To be
     // answered with answerFiles.
     void fileDialogRequested(const QVariantMap &request);

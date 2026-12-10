@@ -213,6 +213,9 @@ pub enum Event {
     /// The page took back a menu or list it asked for (it went elsewhere, say): what is
     /// shown for it should close. No answer is wanted any more.
     ControlClosed(u64),
+    /// A colour, date or time input wants its picker: to be answered with
+    /// [`View::answer_pick`].
+    Pick(PickRequest),
     /// A page opened another one (`window.open`, a link with a target), or the user
     /// opened a link in a new view (a middle click or a Ctrl+click on it: `user_link`,
     /// which browsers put in a tab behind the current one, or in front with Shift:
@@ -285,6 +288,53 @@ pub struct SelectRequest {
     pub rows: Vec<SelectRow>,
     /// Several options can be chosen at once.
     pub multiple: bool,
+}
+
+/// What an input's picker picks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PickKind {
+    Color,
+    Date,
+    Time,
+    DateTimeLocal,
+    Month,
+    Week,
+}
+
+/// An input wants its value picked ([`Event::Pick`]). Values are as the HTML standard
+/// writes them: "#rrggbb", "2026-12-09", "14:30", "2026-12-09T14:30", "2026-12",
+/// "2026-W50"; empty for none.
+#[derive(Clone, Debug)]
+pub struct PickRequest {
+    pub id: u64,
+    pub kind: PickKind,
+    pub value: String,
+    /// The least and the greatest value the input takes; empty for none.
+    pub min: String,
+    pub max: String,
+    /// The input's step in seconds (0: any): a time picker shows seconds if it is
+    /// not of whole minutes.
+    pub step: f64,
+    /// Where the input is, in the engine's device pixels from the view's corner.
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// A style sheet for how form controls look by default, as one of the engine's own (any
+/// style sheet of a page's wins over it). To be called before the engine starts; later
+/// calls change nothing. `KWEB_CONTROLS_CSS` names a file to take instead.
+pub fn set_control_styles(css: String) {
+    script::set_embedder_stylesheet(css)
+}
+
+pub use script::pickers::DateFormats;
+
+/// How the user writes dates and times: what date and time inputs show their values
+/// in. To be called once the locale is known (and again when it changes).
+pub fn set_date_formats(formats: DateFormats) {
+    script::pickers::set_date_formats(formats)
 }
 
 /// A file input wants files: to be answered with [`View::answer_files`].
@@ -441,6 +491,7 @@ pub(crate) enum ViewCmd {
     AnswerMenu(u64, Option<MenuAction>),
     AnswerSelect(u64, Option<Vec<usize>>),
     AnswerFiles(u64, Option<Vec<std::path::PathBuf>>),
+    AnswerPick(u64, Option<String>),
     AnswerClipboardRead(u64, bool),
     WatchNetwork(bool),
     Close,
@@ -891,6 +942,12 @@ impl View {
     /// closed without any.
     pub fn answer_files(&self, id: u64, paths: Option<Vec<std::path::PathBuf>>) {
         self.send(ViewCmd::AnswerFiles(id, paths))
+    }
+    /// What was picked for an input ([`Event::Pick`]): a value as the request's are
+    /// written (an empty one clears a date or time input), or None when the picker was
+    /// closed without.
+    pub fn answer_pick(&self, id: u64, value: Option<String>) {
+        self.send(ViewCmd::AnswerPick(id, value))
     }
     /// Whether the user lets the page read the clipboard ([`Event::ClipboardRead`]).
     pub fn answer_clipboard_read(&self, id: u64, allowed: bool) {

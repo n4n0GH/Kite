@@ -1,0 +1,231 @@
+/* How form controls look by default in the pages that kweb shows: as Breeze draws the
+   desktop's (rounded frames, the accent colour on hover, focus and what is checked),
+   in place of the engine's own plain boxes. One of the engine's style sheets
+   (kweb::set_control_styles): whatever a page's style sheet says of a control wins, a
+   reset's included, and a control with `appearance: none` gets none of it (the rules
+   are in `@-servo-native-appearance`, which counts only where `appearance` is not
+   `none`). Sizes are left as they were, which are Chromium's: a page laid out around
+   its controls keeps its layout.
+
+   __KITE_ACCENT__ is the accent colour (the desktop's, or Breeze's blue). The other
+   colours are the frame, the fields' and the buttons' of Breeze Light and Breeze Dark,
+   by the page's own colour scheme. */
+
+@-servo-native-appearance {
+  /* ---- text fields, text areas, lists ---- */
+  input:not([type="file"], [type="image"], [type="checkbox"], [type="radio"], [type="range"],
+            [type="color"], [type="button"], [type="submit"], [type="reset"], [type="hidden"]),
+  textarea,
+  select {
+    background-color: light-dark(#ffffff, #1b1e20);
+    color: light-dark(#232629, #fcfcfc);
+    border: 1px solid light-dark(#bcc0bf, #5f6265);
+    border-radius: 3px;
+  }
+  input:not([type="file"], [type="image"], [type="checkbox"], [type="radio"], [type="range"],
+            [type="color"], [type="button"], [type="submit"], [type="reset"], [type="hidden"]):hover,
+  textarea:hover,
+  select:hover {
+    border-color: color-mix(in srgb, __KITE_ACCENT__ 70%, light-dark(#bcc0bf, #5f6265));
+  }
+  input:not([type="file"], [type="image"], [type="checkbox"], [type="radio"], [type="range"],
+            [type="color"], [type="button"], [type="submit"], [type="reset"], [type="hidden"]):focus,
+  textarea:focus,
+  select:focus {
+    border-color: __KITE_ACCENT__;
+    outline: 1px solid color-mix(in srgb, __KITE_ACCENT__ 45%, transparent);
+    outline-offset: 0;
+  }
+  input:disabled:not([type="file"], [type="image"], [type="checkbox"], [type="radio"], [type="range"],
+                     [type="color"], [type="button"], [type="submit"], [type="reset"], [type="hidden"]),
+  textarea:disabled,
+  select:disabled {
+    background-color: light-dark(#f7f7f7, #232629);
+    color: light-dark(#a0a1a3, #6e7173);
+    border-color: light-dark(#d5d7d8, #3f4245);
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: light-dark(#8b8d8f, #7f8183);
+  }
+  input::selection,
+  textarea::selection {
+    background-color: __KITE_ACCENT__;
+    color: #ffffff;
+  }
+
+  /* ---- buttons ---- */
+  button,
+  select,
+  input[type="button"],
+  input[type="submit"],
+  input[type="reset"],
+  input[type="color"],
+  input[type="file"]::file-selector-button {
+    background: light-dark(#fcfcfc, #31363b);
+    color: light-dark(#232629, #fcfcfc);
+    border: 1px solid light-dark(#bcc0bf, #5f6265);
+    border-radius: 3px;
+  }
+  button:hover,
+  select:hover,
+  input[type="button"]:hover,
+  input[type="submit"]:hover,
+  input[type="reset"]:hover,
+  input[type="color"]:hover,
+  input[type="file"]:hover::file-selector-button {
+    background: light-dark(#fcfcfc, #31363b);
+    border-color: __KITE_ACCENT__;
+  }
+  button:active,
+  select:active,
+  input[type="button"]:active,
+  input[type="submit"]:active,
+  input[type="reset"]:active,
+  input[type="color"]:active,
+  input[type="file"]:active::file-selector-button {
+    background: color-mix(in srgb, __KITE_ACCENT__ 35%, light-dark(#fcfcfc, #31363b));
+    border-color: __KITE_ACCENT__;
+  }
+  button:focus-visible,
+  input[type="button"]:focus-visible,
+  input[type="submit"]:focus-visible,
+  input[type="reset"]:focus-visible,
+  input[type="color"]:focus-visible,
+  input[type="file"]:focus-visible::file-selector-button {
+    border-color: __KITE_ACCENT__;
+    outline: 1px solid color-mix(in srgb, __KITE_ACCENT__ 45%, transparent);
+    outline-offset: 0;
+  }
+  button:disabled,
+  select:disabled,
+  input[type="button"]:disabled,
+  input[type="submit"]:disabled,
+  input[type="reset"]:disabled,
+  input[type="color"]:disabled,
+  input[type="file"]:disabled::file-selector-button {
+    background: light-dark(#f4f4f4, #2a2e32);
+    color: light-dark(#a0a1a3, #6e7173);
+    border-color: light-dark(#d5d7d8, #3f4245);
+  }
+  input::color-swatch {
+    border: 1px solid light-dark(#bcc0bf, #5f6265);
+    border-radius: 2px;
+  }
+
+  /* ---- check boxes and radio buttons ---- */
+  input[type="checkbox"] {
+    background-color: light-dark(#ffffff, #1b1e20);
+    border: 1px solid light-dark(#9a9c9e, #6e7173);
+    border-radius: 3px;
+  }
+  input[type="checkbox"]:hover:not(:disabled) {
+    border-color: __KITE_ACCENT__;
+  }
+  input[type="checkbox"]:checked:not(:disabled),
+  input[type="checkbox"]:indeterminate:not(:disabled) {
+    background-color: __KITE_ACCENT__;
+    border-color: __KITE_ACCENT__;
+  }
+  input[type="checkbox"]:checked:not(:disabled)::before,
+  input[type="checkbox"]:indeterminate:not(:disabled)::before {
+    color: #ffffff;
+  }
+  input[type="checkbox"]::before {
+    font-size: 11px;
+    font-weight: bold;
+  }
+  input[type="checkbox"]:disabled {
+    background-color: light-dark(#f7f7f7, #232629);
+    border-color: light-dark(#d5d7d8, #3f4245);
+  }
+  input[type="checkbox"]:focus-visible,
+  input[type="radio"]:focus-visible {
+    outline: 1px solid color-mix(in srgb, __KITE_ACCENT__ 60%, transparent);
+    outline-offset: 1px;
+  }
+  input[type="radio"] {
+    background-color: transparent;
+  }
+  input[type="radio"]::before {
+    width: 11px;
+    height: 11px;
+    border: 1px solid light-dark(#9a9c9e, #6e7173);
+    background: light-dark(#ffffff, #1b1e20);
+  }
+  input[type="radio"]:hover:not(:disabled)::before {
+    border-color: __KITE_ACCENT__;
+  }
+  input[type="radio"]:checked:not(:disabled)::before {
+    border-color: __KITE_ACCENT__;
+  }
+  input[type="radio"]::after {
+    width: 7px;
+    height: 7px;
+  }
+  input[type="radio"]:checked:not(:disabled)::after {
+    background: __KITE_ACCENT__;
+  }
+  input[type="radio"]:disabled::before {
+    border-color: light-dark(#d5d7d8, #3f4245);
+    background: light-dark(#f7f7f7, #232629);
+  }
+
+  /* ---- sliders ---- */
+  input[type="range"]::slider-track {
+    height: 4px;
+    border: none;
+    border-radius: 3px;
+    background-color: light-dark(#c9cbcc, #56595c);
+  }
+  input[type="range"]:hover::slider-track,
+  input[type="range"]:active::slider-track {
+    background: light-dark(#c9cbcc, #56595c);
+  }
+  input[type="range"]::slider-fill {
+    height: 4px;
+    border: none;
+    border-radius: 3px;
+    background-color: __KITE_ACCENT__;
+  }
+  input[type="range"]::slider-thumb {
+    box-sizing: border-box;
+    width: 16px;
+    height: 16px;
+    background: light-dark(#fcfcfc, #31363b);
+    border: 1px solid light-dark(#9a9c9e, #7f8183);
+  }
+  input[type="range"]:hover:not(:disabled)::slider-thumb,
+  input[type="range"]:focus:not(:disabled)::slider-thumb {
+    border-color: __KITE_ACCENT__;
+  }
+  input[type="range"]:active:not(:disabled)::slider-thumb {
+    background: color-mix(in srgb, __KITE_ACCENT__ 35%, light-dark(#fcfcfc, #31363b));
+    border-color: __KITE_ACCENT__;
+  }
+  input[type="range"]:disabled::slider-fill {
+    background-color: light-dark(#b0b2b4, #6e7173);
+  }
+  input[type="range"]:disabled::slider-thumb {
+    background: light-dark(#f4f4f4, #2a2e32);
+    border-color: light-dark(#d5d7d8, #3f4245);
+  }
+}
+
+/* ---- progress bars and meters ---- */
+progress {
+  border: none;
+  border-radius: 3px;
+  background: light-dark(#d5d7d8, #4a4d50);
+  overflow: hidden;
+}
+progress::-moz-progress-bar {
+  background: __KITE_ACCENT__;
+  border-radius: 3px;
+}
+meter {
+  border: none;
+  border-radius: 3px;
+  background: light-dark(#d5d7d8, #4a4d50);
+  overflow: hidden;
+}

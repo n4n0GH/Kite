@@ -208,6 +208,38 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             shared.push(Event::LoadFailed { url, certificate });
         }
     }));
+    // (For trying out a style sheet of form controls: see `set_control_styles`.)
+    if let Some(css) = std::env::var_os("KWEB_CONTROLS_CSS").and_then(|path| std::fs::read_to_string(path).ok()) {
+        script::set_embedder_stylesheet(css);
+    }
+    // The pickers of date and time inputs (a colour input's comes as one of Servo's
+    // own controls, `show_embedder_control`).
+    script::pickers::set_picker_sink(Box::new(|request| {
+        let Some(shared) = crate::downloads::view(request.webview_id) else {
+            script::pickers::answer_picker(request.id, None);
+            return;
+        };
+        let id = crate::next_id();
+        date_picks().lock().unwrap().insert(id, request.id);
+        shared.push(Event::Pick(crate::PickRequest {
+            id,
+            kind: match request.kind {
+                script::pickers::PickerKind::Date => crate::PickKind::Date,
+                script::pickers::PickerKind::Time => crate::PickKind::Time,
+                script::pickers::PickerKind::DateTimeLocal => crate::PickKind::DateTimeLocal,
+                script::pickers::PickerKind::Month => crate::PickKind::Month,
+                script::pickers::PickerKind::Week => crate::PickKind::Week,
+            },
+            value: request.value,
+            min: request.min,
+            max: request.max,
+            step: request.step,
+            x: request.x,
+            y: request.y,
+            width: request.width,
+            height: request.height,
+        }));
+    }));
     script::tooltips::set_tooltip_sink(Box::new(|id, text| {
         static LAST: std::sync::Mutex<Vec<(servo::WebViewId, Option<String>)>> = std::sync::Mutex::new(Vec::new());
         let Some(shared) = crate::downloads::view(id) else { return };
@@ -678,6 +710,23 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                 select.submit();
             }
         },
+        ViewCmd::AnswerPick(id, value) => {
+            // A date or time input's (the script side waits for it) or a colour's.
+            let date_pick = date_picks().lock().unwrap().remove(&id);
+            if let Some(date_pick) = date_pick {
+                script::pickers::answer_picker(date_pick, value);
+            } else if let Some(EmbedderControl::ColorPicker(mut picker)) = controls.borrow_mut().remove(&id) {
+                let color = value.as_deref().and_then(|value| {
+                    let hex = value.strip_prefix('#').filter(|hex| hex.len() == 6)?;
+                    let part = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
+                    Some(servo::RgbColor { red: part(0)?, green: part(2)?, blue: part(4)? })
+                });
+                if color.is_some() {
+                    picker.select(color);
+                    picker.submit();
+                }
+            }
+        },
         ViewCmd::AnswerClipboardRead(id, allowed) => answer_page_read(id, allowed),
         ViewCmd::AnswerFiles(id, paths) => {
             let control = controls.borrow_mut().remove(&id);
@@ -694,6 +743,13 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
         ViewCmd::WatchNetwork(watch) => watch_network(webview.id(), watch.then(|| shared.clone())),
         ViewCmd::Close => {},
     }
+}
+
+/// The pickers of date and time inputs that are waited for: kweb's number of each
+/// (`PickRequest::id`) and the script side's (`script::pickers`).
+fn date_picks() -> &'static std::sync::Mutex<HashMap<u64, u64>> {
+    static PICKS: std::sync::OnceLock<std::sync::Mutex<HashMap<u64, u64>>> = std::sync::OnceLock::new();
+    PICKS.get_or_init(Default::default)
 }
 
 /// The views whose requests are told to them (`View::watch_network`), and the network
@@ -1050,7 +1106,23 @@ impl WebViewDelegate for Delegate {
                 multiple: picker.allow_select_multiple(),
                 extensions: picker.filter_patterns().iter().map(|pattern| pattern.0.clone()).collect(),
             }),
-            // Pickers for colours, dialogs and input methods are not shown yet.
+            EmbedderControl::ColorPicker(picker) => {
+                let color = picker.current_color().unwrap_or(servo::RgbColor { red: 0, green: 0, blue: 0 });
+                let rect = picker.position();
+                Event::Pick(crate::PickRequest {
+                    id,
+                    kind: crate::PickKind::Color,
+                    value: format!("#{:02x}{:02x}{:02x}", color.red, color.green, color.blue),
+                    min: String::new(),
+                    max: String::new(),
+                    step: 0.0,
+                    x: rect.min.x,
+                    y: rect.min.y,
+                    width: rect.width(),
+                    height: rect.height(),
+                })
+            },
+            // Dialogs and input methods are not shown yet.
             // Dropping one answers it with its default (a dismissed dialog, no file), so a
             // page is never left waiting.
             other => {

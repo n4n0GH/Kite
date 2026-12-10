@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
+import QtQuick.Dialogs as Dialogs
 import QtWebEngine
 import org.kde.kirigami as Kirigami
 import org.kde.kite
@@ -304,6 +305,52 @@ KwebView {
         }
     }
 
+    // ---- colour, date and time inputs ----
+    // An input that is clicked (or whose showPicker() a page called) asks for its picker:
+    // the desktop's colour dialog for a colour, a calendar or clock at the input for the
+    // others (KwebPicker.qml).
+    property var _pick: null
+    onPickRequested: request => {
+        if (_pick) { _pick.close(); _pick = null }
+        if (request.kind === "color") {
+            const dialog = colourDialog.createObject(page, {requestId: request.id, selectedColor: request.value})
+            _pick = dialog
+            dialog.open()
+            return
+        }
+        const picker = pickerComponent.createObject(page, {request: request})
+        _pick = picker
+        picker.open()
+    }
+    Component {
+        id: pickerComponent
+        KwebPicker {
+            onPicked: value => { page.answerPick(request.id, value, true); if (page._pick === this) page._pick = null }
+            onDismissed: { page.answerPick(request.id, "", false); if (page._pick === this) page._pick = null }
+        }
+    }
+    Component {
+        id: colourDialog
+        Dialogs.ColorDialog {
+            id: colours
+            required property string requestId
+            property bool answered: false
+            // (The page hears of each colour looked at, and of the one chosen: "input"
+            // and "change", as from other browsers' pickers. kweb tells both at the end.)
+            function finish(picked) {
+                if (answered) return
+                answered = true
+                const c = selectedColor
+                const hex = n => Math.round(n * 255).toString(16).padStart(2, "0")
+                page.answerPick(requestId, picked ? "#" + hex(c.r) + hex(c.g) + hex(c.b) : "", picked)
+                if (page._pick === colours) page._pick = null
+                destroy()
+            }
+            onAccepted: finish(true)
+            onRejected: finish(false)
+        }
+    }
+
     // ---- file inputs ----
     // Kite's dialog for a page's file input (PageFileDialog.qml, as for QtWebEngine's
     // pages), given a request of the shape QtWebEngine's has.
@@ -324,6 +371,7 @@ KwebView {
     onControlClosed: id => {
         if (_menu && _menu.id === id) { _menu = null; wt.pageContextMenu().close() }
         if (_select && _select.request.id === id) { _select.answered = true; _select.close() }
+        if (_pick && (_pick.requestId === id || (_pick.request && _pick.request.id === id))) { _pick.answered = true; _pick.close(); _pick = null }
     }
     Component {
         id: selectComponent

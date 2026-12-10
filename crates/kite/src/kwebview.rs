@@ -204,6 +204,23 @@ pub(crate) fn add_visited_link(url: &str) {
     kweb::add_visited(url)
 }
 
+/// The desktop's accent colour ("#rrggbb"), told by the user interface before the engine
+/// starts (`kweb_set_accent`); empty if it was not.
+static DESKTOP_ACCENT: Mutex<String> = Mutex::new(String::new());
+
+/// The desktop's accent colour, as "#rrggbb": for the form controls of kweb's pages.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_set_accent(color: *const c_char) {
+    if color.is_null() {
+        return;
+    }
+    let color = std::ffi::CStr::from_ptr(color).to_string_lossy().into_owned();
+    // (Only a colour written so: it goes into a style sheet.)
+    if color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+        *DESKTOP_ACCENT.lock().unwrap() = color;
+    }
+}
+
 fn engine() -> &'static kweb::Engine {
     static ENGINE: OnceLock<kweb::Engine> = OnceLock::new();
     ENGINE.get_or_init(|| {
@@ -243,6 +260,14 @@ fn engine() -> &'static kweb::Engine {
         // (Each read on its own: the settings are behind a mutex, and a guard taken in
         // the call below would be held to its end.)
         let acid3_rules = a.shared.settings().get_bool("engine.kwebAcid3Rules");
+        // Form controls as the desktop draws them (css/kweb-controls.css), in its accent
+        // colour or in Breeze's blue. Read once, here: a change counts from the next start.
+        if a.shared.settings().get_bool("engine.kwebDesktopControls") {
+            let accent = Some(DESKTOP_ACCENT.lock().unwrap().clone())
+                .filter(|accent| !accent.is_empty() && a.shared.settings().get_bool("engine.kwebDesktopAccent"))
+                .unwrap_or_else(|| "#3daee9".to_owned());
+            kweb::set_control_styles(include_str!("css/kweb-controls.css").replace("__KITE_ACCENT__", &accent));
+        }
         let back_forward_pages = a.shared.settings().get_i64("engine.kwebBackForwardPages").clamp(0, 20) as usize;
         let painting = if a.shared.settings().get_bool("engine.kwebGpu") {
             match *GPU_SHARE.lock().unwrap() {
@@ -656,6 +681,10 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
             kweb::Event::Files(f) => json!({"t": "files", "id": f.id.to_string(), "multiple": f.multiple,
                 // (An extension, or a MIME type kept as one: see servo-script's file_input_type.rs.)
                 "accept": f.extensions.iter().map(|e| if e.contains('/') { e.clone() } else { format!(".{e}") }).collect::<Vec<_>>()}),
+            kweb::Event::Pick(p) => json!({"t": "pick", "id": p.id.to_string(), "x": p.x, "y": p.y, "width": p.width, "height": p.height,
+                "kind": match p.kind { kweb::PickKind::Color => "color", kweb::PickKind::Date => "date", kweb::PickKind::Time => "time",
+                    kweb::PickKind::DateTimeLocal => "datetime-local", kweb::PickKind::Month => "month", kweb::PickKind::Week => "week" },
+                "value": p.value, "min": p.min, "max": p.max, "step": p.step}),
             kweb::Event::ClipboardRead(id) => json!({"t": "clipboardRead", "id": id.to_string()}),
             kweb::Event::ControlClosed(id) => json!({"t": "controlClosed", "id": id.to_string()}),
             kweb::Event::Evaluated { id, result } => match result {
@@ -882,6 +911,31 @@ pub unsafe extern "C" fn kweb_view_answer_files(h: *mut KwebHandle, id: u64, pat
         .ok()
         .map(|paths| paths.into_iter().map(std::path::PathBuf::from).collect());
     (*h).view.answer_files(id, paths)
+}
+
+/// What was picked for a colour, date or time input: the value, or null when the picker
+/// was closed without one.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_answer_pick(h: *mut KwebHandle, id: u64, value: *const c_char) {
+    let value = (!value.is_null()).then(|| std::ffi::CStr::from_ptr(value).to_string_lossy().into_owned());
+    (*h).view.answer_pick(id, value)
+}
+
+/// How dates and times are written here, for what date and time inputs show: Qt's
+/// formats (`QLocale::dateFormat(ShortFormat)`, `timeFormat(ShortFormat)`), the months'
+/// names separated by line feeds, and the words for before and after noon.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_set_date_formats(date: *const c_char, time: *const c_char, months: *const c_char, am: *const c_char, pm: *const c_char, week: *const c_char) {
+    let text = |p: *const c_char| if p.is_null() { String::new() } else { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() };
+    let mut formats = kweb::DateFormats::default();
+    if !text(date).is_empty() { formats.date = text(date); }
+    if !text(time).is_empty() { formats.time = text(time); }
+    let names: Vec<String> = text(months).split('\n').map(str::to_owned).filter(|name| !name.is_empty()).collect();
+    if names.len() == 12 { formats.months = names; }
+    if !text(am).is_empty() { formats.am = text(am); }
+    if !text(pm).is_empty() { formats.pm = text(pm); }
+    if !text(week).is_empty() { formats.week = text(week); }
+    kweb::set_date_formats(formats);
 }
 
 /// What was chosen in a drop-down list: `count` option numbers, or `keep` to leave it as it was.

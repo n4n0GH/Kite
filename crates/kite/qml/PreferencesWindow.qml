@@ -1024,6 +1024,8 @@ ManagerWindow {
             Hint { visible: Browser.kwebAvailable(); text: "Going back to one of these is instant; going further back loads the page again. Each kept page holds all of its memory, often a hundred MB or more. Applies when Kite is next started." }
             Check { text: "In kweb, paint pages with the graphics card"; key: "engine.kwebGpu"; visible: Browser.kwebAvailable() }
             Check { text: "In kweb, identify as Firefox"; key: "engine.kwebFirefoxIdentity"; visible: Browser.kwebAvailable() }
+            Check { text: "In kweb, draw buttons, fields and check boxes as the desktop does"; key: "engine.kwebDesktopControls"; visible: Browser.kwebAvailable() }
+            Check { text: "In kweb, use the desktop's accent colour for them"; key: "engine.kwebDesktopAccent"; visible: Browser.kwebAvailable() }
             Hint { visible: Browser.kwebAvailable(); text: "kweb runs Firefox's JavaScript engine and tells sites it is a current Firefox; shops and their bot checks turn away browsers they don't know. Off: it names itself Servo. Applies when Kite is next started." }
             Hint { visible: Browser.kwebAvailable(); text: "Off: kweb paints on the processor, which is slower on pages that move, and the same on every computer. Applies when Kite is next started." }
             Hint { visible: Browser.kwebAvailable(); text: "Four things Acid3 tests have since been changed in the standards: which names a script may give an element or a doctype, which error a malformed name gives, and whether a page's root element counts as a first child. On: kweb scores 100 on Acid3. Off: kweb follows today's standards, as Chrome and Firefox do, and scores 96. Applies when Kite is next started." }

@@ -10898,7 +10898,68 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document_embedder_controls.rs b/servo-script/dom/document/document_embedder_controls.rs
 --- a/servo-script/dom/document/document_embedder_controls.rs
 +++ b/servo-script/dom/document/document_embedder_controls.rs
-@@ -107,23 +107,54 @@
+@@ -99,6 +99,60 @@
+     }
+ 
+     #[cfg_attr(crown, expect(crown::unrooted_must_root))]
++    /// (kweb) How far the corner of this document's viewport is from the corner of the
++    /// view, in CSS pixels. The frames between the two are passed through one by one
++    /// as far as they are this script thread's. A frame of another site's is laid out
++    /// elsewhere: from there on it is what the frame's mouse events said of its place
++    /// (`Window::corner_in_view`), the newest of this window's and its parents' here.
++    /// That is as old as the last mouse event over the frame, so a control opened by
++    /// the keyboard after the page around the frame was scrolled is off by the scroll;
++    /// a frame no mouse was over is placed from its own corner, as all were.
++    fn frames_offset(&self, cx: &mut JSContext) -> (f32, f32) {
++        let scale = self.window.device_pixel_ratio().get();
++        let (mut frame_x, mut frame_y) = (0.0f32, 0.0f32);
++        let mut learnt: Option<(std::time::Instant, f32, f32)> = None;
++        let mut window = DomRoot::from_ref(&*self.window);
++        for _ in 0..32 {
++            if let Some((corner, when)) = window.corner_in_view() &&
++                learnt.is_none_or(|(newest, ..)| when > newest)
++            {
++                learnt = Some((when, frame_x + corner.x / scale, frame_y + corner.y / scale));
++            }
++            let Some(frame) = window
++                .undiscarded_window_proxy()
++                .and_then(|proxy| proxy.frame_element().map(DomRoot::from_ref))
++            else {
++                break;
++            };
++            let Some(content) = frame.upcast::<Node>().content_box(cx) else {
++                break;
++            };
++            frame_x += content.origin.x.to_f32_px();
++            frame_y += content.origin.y.to_f32_px();
++            window = frame.owner_window();
++        }
++        match learnt {
++            Some((_, x, y)) if !window.is_top_level() => (x, y),
++            _ => (frame_x, frame_y),
++        }
++    }
++
++    /// (kweb) Where `node`'s box is: pixels of the device from the corner of the view
++    /// (x, y, width, height), as `show_embedder_control` places its controls.
++    pub(crate) fn place_in_view(&self, cx: &mut JSContext, node: &Node) -> (i32, i32, i32, i32) {
++        let scale = self.window.device_pixel_ratio().get();
++        let (frame_x, frame_y) = self.frames_offset(cx);
++        let Some(area) = node.border_box(cx) else {
++            return (0, 0, 0, 0);
++        };
++        (
++            ((area.origin.x.to_f32_px() + frame_x) * scale).round() as i32,
++            ((area.origin.y.to_f32_px() + frame_y) * scale).round() as i32,
++            (area.size.width.to_f32_px() * scale).round() as i32,
++            (area.size.height.to_f32_px() * scale).round() as i32,
++        )
++    }
++
+     pub(crate) fn show_embedder_control(
+         &self,
+         cx: &mut JSContext,
+@@ -107,23 +161,36 @@
          point: Option<DevicePoint>,
      ) -> EmbedderControlId {
          let id = self.next_control_id();
@@ -10908,27 +10969,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // that is scaled, or with the page zoomed, a menu's place was not where the
 +        // click was (Kite's "Inspect Element" looked up another element), and the
 +        // list of a `<select>` was not under it. The frames between this document and
-+        // the view are passed through as far as they are this script thread's (a frame
-+        // of another site's is not: what is in one is still placed from its corner).
++        // the view are passed through: see `frames_offset`.
 +        let scale = self.window.device_pixel_ratio().get();
-+        let (mut frame_x, mut frame_y) = (0.0f32, 0.0f32);
-+        {
-+            let mut window = DomRoot::from_ref(&*self.window);
-+            for _ in 0..32 {
-+                let Some(frame) = window
-+                    .undiscarded_window_proxy()
-+                    .and_then(|proxy| proxy.frame_element().map(DomRoot::from_ref))
-+                else {
-+                    break;
-+                };
-+                let Some(content) = frame.upcast::<Node>().content_box(cx) else {
-+                    break;
-+                };
-+                frame_x += content.origin.x.to_f32_px();
-+                frame_y += content.origin.y.to_f32_px();
-+                window = frame.owner_window();
-+            }
-+        }
++        let (frame_x, frame_y) = self.frames_offset(cx);
 +        let in_view = |x: f32, y: f32| {
 +            Point2D::new(
 +                ((x + frame_x) * scale).round() as i32,
@@ -10963,7 +11006,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              });
  
          self.visible_elements
-@@ -455,7 +486,11 @@
+@@ -455,7 +522,11 @@
                      return;
                  };
                  if let Some(url) = anchor_element.full_href_url_for_user_interface() {
@@ -10976,7 +11019,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  };
              },
              ContextMenuAction::CopyImageLink => {
-@@ -474,7 +509,11 @@
+@@ -474,7 +545,11 @@
                      return;
                  };
                  if let Some(url) = image_element.full_image_url_for_user_interface() {
@@ -11065,7 +11108,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::drag::drag_gesture::DragGesture;
  use crate::navigation::navigate;
  use crate::realms::enter_auto_realm;
-@@ -512,10 +559,7 @@
+@@ -388,6 +435,16 @@
+         for event in pending_input_events {
+             self.active_keyboard_modifiers
+                 .set(event.active_keyboard_modifiers);
++            // (kweb) A frame learns where it is in the view: see `Window::corner_in_view`.
++            if !self.window.is_top_level() &&
++                let Some(point) = event.event.event.point() &&
++                let Some(hit) = event.hit_test_result.as_ref()
++            {
++                self.window.note_corner_in_view(
++                    point.as_device_point(self.window.device_pixel_ratio()),
++                    hit.point_in_viewport,
++                );
++            }
+             let result = match event.event.event {
+                 InputEvent::MouseButton(mouse_button_event) => {
+                     self.handle_native_mouse_button_event(cx, mouse_button_event, &event);
+@@ -512,10 +569,7 @@
      ) {
          if let Some(current_hover_target) = self.current_hover_target.get() {
              let current_hover_target = current_hover_target.upcast::<Node>();
@@ -11077,7 +11137,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  element.set_hover_state(cx.no_gc(), false);
              }
  
-@@ -564,6 +608,7 @@
+@@ -564,6 +618,7 @@
              // then clear it.
              self.window
                  .send_to_embedder(EmbedderMsg::Status(self.window.webview_id(), None));
@@ -11085,7 +11145,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.set_cursor(None);
          } else {
              self.current_cursor.set(None);
-@@ -589,19 +634,25 @@
+@@ -589,19 +644,25 @@
  
          let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
  
@@ -11118,7 +11178,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .collect();
  
          // The order for dispatching mouseenter/pointerenter events starts from the topmost
-@@ -686,6 +737,20 @@
+@@ -686,6 +747,20 @@
              }
          }
  
@@ -11139,7 +11199,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let old_mouse_move_point = self
              .most_recent_mousemove_point
              .replace(Some(hit_test_result.point_in_frame));
-@@ -698,12 +763,13 @@
+@@ -698,12 +773,13 @@
          }
  
          // Update the cursor when the mouse moves, if it has changed.
@@ -11158,7 +11218,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              return;
          };
-@@ -727,11 +793,7 @@
+@@ -727,11 +803,7 @@
                  // If the old target is an ancestor of the new target, this can be skipped
                  // completely, since the node's hover state will be reset below.
                  if !old_target_is_ancestor_of_new_target {
@@ -11171,7 +11231,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          element.set_hover_state(cx.no_gc(), false);
                      }
                  }
-@@ -776,11 +838,7 @@
+@@ -776,11 +848,7 @@
              }
  
              // Dispatch pointerover/mouseover and pointerenter/mouseenter to new target.
@@ -11184,7 +11244,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  element.set_hover_state(cx.no_gc(), true);
              }
  
-@@ -874,6 +932,13 @@
+@@ -874,6 +942,13 @@
          let previous_hover_target = self.current_hover_target.get();
          self.current_hover_target.set(new_hover_target.as_deref());
  
@@ -11198,7 +11258,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // If the new hover target is an anchor with a status value, inform the embedder
          // of the new value.
          if let Some(target) = self.current_hover_target.get() &&
-@@ -1012,10 +1077,7 @@
+@@ -1012,10 +1087,7 @@
                  .set_sequential_focus_navigation_starting_point(&hit_test_result.node);
          }
  
@@ -11210,7 +11270,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              return;
          };
-@@ -1023,6 +1085,20 @@
+@@ -1023,6 +1095,20 @@
          let node = element.upcast::<Node>();
          debug!("{:?} on {:?}", mouse_button_event.action, node.debug_str());
  
@@ -11231,7 +11291,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // <https://html.spec.whatwg.org/multipage/#selector-active>
          // > If the element is being actively pointed at the element is being activated.
          // Disabled elements can also be activated, so this must happen before the
-@@ -1222,7 +1298,7 @@
+@@ -1222,7 +1308,7 @@
                  }
  
                  // Step 7. dispatch event at target.
@@ -11240,7 +11300,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      .upcast::<Event>()
                      .dispatch(cx, node.upcast(), false);
  
-@@ -1240,6 +1316,18 @@
+@@ -1240,6 +1326,18 @@
                      &hit_test_result,
                      &element,
                  );
@@ -11259,7 +11319,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
          }
      }
-@@ -1327,7 +1415,13 @@
+@@ -1327,7 +1425,13 @@
                  if !event_flags.intersects(EventFlags::Canceled | EventFlags::Handled) &&
                      event.button == MouseButton::Auxiliary
                  {
@@ -11274,7 +11334,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
              },
              _ => {},
-@@ -1406,10 +1500,7 @@
+@@ -1406,10 +1510,7 @@
  
          let TouchId(identifier) = event.touch_id;
  
@@ -11286,7 +11346,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              self.update_active_touch_points_when_early_return(event);
              return Default::default();
-@@ -1890,10 +1981,7 @@
+@@ -1890,10 +1991,7 @@
              return Default::default();
          };
  
@@ -11298,7 +11358,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              return Default::default();
          };
-@@ -2186,10 +2274,7 @@
+@@ -2186,10 +2284,7 @@
              let node = unsafe {
                  node::from_untrusted_node_address(UntrustedNodeAddress::from_id(node_id))
              };
@@ -11310,7 +11370,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return;
              };
  
-@@ -2321,6 +2406,20 @@
+@@ -2321,6 +2416,20 @@
              if scrolling_box.is_viewport() {
                  break;
              }
@@ -11331,7 +11391,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parent = scrolling_box.parent().unwrap_or_else(|| {
                  document.viewport_scrolling_box(ScrollContainerQueryFlags::Inclusive)
              });
-@@ -2357,11 +2456,20 @@
+@@ -2357,11 +2466,20 @@
              )
          };
  
@@ -11353,7 +11413,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let (_, delta) = calculate_current_scroll_offset_and_delta();
              self.window
                  .paint_api()
-@@ -2396,7 +2504,23 @@
+@@ -2396,7 +2514,23 @@
          }
  
          let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta();
@@ -11378,7 +11438,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Get or create a pointer ID for the given touch identifier.
-@@ -3043,7 +3167,12 @@
+@@ -3043,7 +3177,12 @@
  
      /// Maybe activate a link in this node or one of its ancestors when it is the target
      /// of an auxiliary click.
@@ -11392,7 +11452,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let no_gc = cx.no_gc();
          let Some(url) = node
              .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::Yes)
-@@ -3059,17 +3188,21 @@
+@@ -3059,17 +3198,21 @@
          else {
              return;
          };
@@ -17521,6 +17581,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmlformelement.rs b/servo-script/dom/html/form_controls/htmlformelement.rs
 --- a/servo-script/dom/html/form_controls/htmlformelement.rs
 +++ b/servo-script/dom/html/form_controls/htmlformelement.rs
+@@ -1258,7 +1258,7 @@
+                     HTMLElementTypeId::HTMLInputElement => {
+                         let input = child.downcast::<HTMLInputElement>().unwrap();
+                         let (ref mut form_datums, should_continue) =
+-                            input.form_datums(submitter, encoding);
++                            input.form_datums(cx, submitter, encoding);
+                         data_set.append(form_datums);
+                         if should_continue {
+                             continue;
 @@ -1735,9 +1735,11 @@
          let node = elem.upcast::<Node>();
          let old_owner = self.form_owner();
@@ -17559,7 +17628,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmlinputelement.rs b/servo-script/dom/html/form_controls/htmlinputelement.rs
 --- a/servo-script/dom/html/form_controls/htmlinputelement.rs
 +++ b/servo-script/dom/html/form_controls/htmlinputelement.rs
-@@ -67,7 +67,7 @@
+@@ -41,7 +41,11 @@
+ use crate::dom::bindings::codegen::Bindings::NodeBinding::{GetRootNodeOptions, NodeMethods};
+ use crate::dom::bindings::error::{Error, ErrorResult};
+ use crate::dom::bindings::inheritance::Castable;
++use app_units::Au;
++use embedder_traits::EditingAction;
++
+ use crate::dom::bindings::refcounted::Trusted;
++use crate::dom::event::mouseevent::MouseEvent;
+ use crate::dom::bindings::root::{Dom, DomRoot, LayoutDom, MutNullableDom};
+ use crate::dom::bindings::str::{DOMString, USVString};
+ use crate::dom::document::Document;
+@@ -51,6 +55,7 @@
+ use crate::dom::event::Event;
+ use crate::dom::event::event::{EventBubbles, EventCancelable, EventComposed};
+ use crate::dom::eventtarget::EventTarget;
++use crate::dom::file::File;
+ use crate::dom::filelist::FileList;
+ use crate::dom::html::form_controls::input_type::radio_input_type::perform_radio_group_validation;
+ use crate::dom::html::form_controls::input_type::{
+@@ -67,7 +72,7 @@
  use crate::dom::iterators::ShadowIncluding;
  use crate::dom::node::virtualmethods::VirtualMethods;
  use crate::dom::node::{
@@ -17568,7 +17657,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use crate::dom::nodelist::NodeList;
  use crate::dom::text_input::EmbedderClipboardProvider;
-@@ -127,6 +127,11 @@
+@@ -127,6 +132,11 @@
      form_owner: MutNullableDom<HTMLFormElement>,
      labels_node_list: MutNullableDom<NodeList>,
      validity_state: MutNullableDom<ValidityState>,
@@ -17580,7 +17669,68 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[no_trace]
      pending_webdriver_response: RefCell<Option<Box<PendingWebDriverResponse>>>,
      /// <https://html.spec.whatwg.org/multipage/#concept-input-value-dirty-flag>
-@@ -190,6 +195,7 @@
+@@ -146,6 +156,60 @@
+     // was_mutable is implied: pre-activation would return None if it wasn't
+ }
+ 
++/// (kweb) What the `autocomplete` attribute says, as script reads it:
++/// <https://html.spec.whatwg.org/multipage/#autofill-processing-model> ("off" and "on"
++/// alone; else, from the end: "webauthn", a field's name, for the fields of a contact
++/// one of "home", "work", "mobile", "fax", "pager", then "shipping" or "billing", then
++/// a "section-" word). Empty for what is none of that.
++fn autofill_value(written: &str) -> String {
++    const FIELDS: &[&str] = &[
++        "name", "honorific-prefix", "given-name", "additional-name", "family-name",
++        "honorific-suffix", "nickname", "organization-title", "username", "new-password",
++        "current-password", "one-time-code", "organization", "street-address", "address-line1",
++        "address-line2", "address-line3", "address-level4", "address-level3", "address-level2",
++        "address-level1", "country", "country-name", "postal-code", "cc-name", "cc-given-name",
++        "cc-additional-name", "cc-family-name", "cc-number", "cc-exp", "cc-exp-month",
++        "cc-exp-year", "cc-csc", "cc-type", "transaction-currency", "transaction-amount",
++        "language", "bday", "bday-day", "bday-month", "bday-year", "sex", "url", "photo",
++    ];
++    const CONTACT_FIELDS: &[&str] = &[
++        "tel", "tel-country-code", "tel-national", "tel-area-code", "tel-local",
++        "tel-local-prefix", "tel-local-suffix", "tel-extension", "email", "impp",
++    ];
++    let lower = written.to_ascii_lowercase();
++    let mut words: Vec<&str> = lower.split_ascii_whitespace().collect();
++    if words.is_empty() {
++        return String::new();
++    }
++    if words.len() == 1 && matches!(words[0], "off" | "on") {
++        return words[0].to_owned();
++    }
++    let all = words.clone();
++    if words.last() == Some(&"webauthn") {
++        words.pop();
++    }
++    let Some(field) = words.pop() else {
++        return String::new();
++    };
++    let contact = CONTACT_FIELDS.contains(&field);
++    if !contact && !FIELDS.contains(&field) {
++        return String::new();
++    }
++    if contact && matches!(words.last(), Some(&("home" | "work" | "mobile" | "fax" | "pager"))) {
++        words.pop();
++    }
++    if matches!(words.last(), Some(&("shipping" | "billing"))) {
++        words.pop();
++    }
++    if words.last().is_some_and(|word| word.starts_with("section-")) {
++        words.pop();
++    }
++    if !words.is_empty() {
++        return String::new();
++    }
++    all.join(" ")
++}
++
+ static DEFAULT_INPUT_SIZE: u32 = 20;
+ static DEFAULT_MAX_LENGTH: i32 = -1;
+ static DEFAULT_MIN_LENGTH: i32 = -1;
+@@ -190,6 +254,7 @@
              form_owner: Default::default(),
              labels_node_list: MutNullableDom::new(None),
              validity_state: Default::default(),
@@ -17588,7 +17738,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              pending_webdriver_response: Default::default(),
              has_scheduled_selectionchange_event: Default::default(),
          }
-@@ -1083,21 +1089,52 @@
+@@ -1026,7 +1091,10 @@
+             let enabled = self.is_textual_or_password() && self.upcast::<Element>().focus_state();
+ 
+             let range_remained_equal = selection_range == text_input.previous_selection_range;
+-            if range_remained_equal && enabled == text_input.selection_for_layout.is_some() {
++            if range_remained_equal &&
++                enabled == text_input.selection_for_layout.is_some() &&
++                self.input_type().as_specific().datetime_editor().is_none()
++            {
+                 return;
+             }
+ 
+@@ -1039,6 +1107,14 @@
+             }
+ 
+             let selection = enabled.then(|| text_input.sorted_selection_character_offsets_range());
++            // (kweb) In a date or time field what is shown as selected is the part
++            // that is typed into (`datetime_editor`), of the text it shows.
++            let selection = match self.input_type().as_specific().datetime_editor() {
++                Some((editor, _)) => editor.active_range().filter(|_| enabled).map(|(start, end)| {
++                    RangeAny::new(Some(Utf32CodeUnits(start as u32)), Some(Utf32CodeUnits(end as u32)))
++                }),
++                None => selection,
++            };
+             text_input.previous_selection_range = selection_range;
+             text_input.selection_for_layout = selection;
+             selection
+@@ -1064,9 +1140,30 @@
+     }
+ 
+     fn value_text(&self) -> DOMString {
++        // (kweb) A date or time field shows its value as the user writes dates.
++        if let Some(shown) = self.datetime_shown() {
++            return DOMString::from(shown);
++        }
+         self.Value()
+     }
+ 
++    /// (kweb) Keys in a date or time field go to its parts, not to its text.
++    fn perform_editing_action(&self, cx: &mut JSContext, action: EditingAction) -> bool {
++        if self.input_type().as_specific().datetime_editor().is_some() {
++            return self.perform_datetime_editing_action(cx, &action);
++        }
++        let canceled = self.maybe_fire_beforeinput_event_for_editing_action(cx, &action);
++        if canceled {
++            return false;
++        }
++        let key_reaction = self.text_input_mut().perform_editing_action(action);
++        if key_reaction == KeyReaction::Nothing {
++            return false;
++        }
++        self.handle_key_reaction(cx, key_reaction);
++        true
++    }
++
+     fn read_only_or_disabled(&self) -> bool {
+         self.ReadOnly() || self.Disabled()
+     }
+@@ -1083,21 +1180,279 @@
                  self.implicit_submission(cx);
              },
              KeyReaction::DispatchInput(text, input_type) => {
@@ -17610,6 +17818,202 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
 +impl HTMLInputElement {
++    /// (kweb) For a date or time field: what it shows (`datetime_editor`), brought
++    /// in line with its value first.
++    fn datetime_shown(&self) -> Option<String> {
++        let input_type = self.input_type();
++        let (editor, kind) = input_type.as_specific().datetime_editor()?;
++        let value = self.text_input.borrow().get_content();
++        // (The step in seconds: whether there are seconds to show.)
++        let step = match kind {
++            crate::pickers::PickerKind::Time | crate::pickers::PickerKind::DateTimeLocal => {
++                self.allowed_value_step().map_or(0.0, |step| step / 1000.0)
++            },
++            _ => 60.0,
++        };
++        editor.sync(kind, &value.str(), step);
++        Some(editor.display())
++    }
++
++    /// (kweb) A key in a date or time field: see `datetime_editor`.
++    fn perform_datetime_editing_action(&self, cx: &mut JSContext, action: &EditingAction) -> bool {
++        if !self.is_mutable() {
++            return false;
++        }
++        self.datetime_shown();
++        let outcome = {
++            let input_type = self.input_type();
++            let Some((editor, kind)) = input_type.as_specific().datetime_editor() else {
++                return false;
++            };
++            editor.perform(kind, action)
++        };
++        if !outcome.handled {
++            // (Enter: the form is sent, as from a text field.)
++            if matches!(action, EditingAction::InsertParagraph | EditingAction::InsertNewline) {
++                self.implicit_submission(cx);
++                return true;
++            }
++            return false;
++        }
++        if let Some(value) = outcome.value {
++            self.value_dirty.set(true);
++            self.text_input
++                .safe_borrow_mut(cx.no_gc())
++                .set_content(DOMString::from(value));
++            self.value_changed(cx);
++            self.fire_value_change_events(cx, ValueChangeEvents::Input);
++        }
++        self.datetime_redraw(cx);
++        if outcome.open_picker {
++            self.show_the_picker_if_applicable(cx);
++        }
++        true
++    }
++
++    /// (kweb) What a date or time field shows has changed: its text, or the part
++    /// that is typed into.
++    fn datetime_redraw(&self, cx: &mut JSContext) {
++        self.input_type().as_specific().update_shadow_tree(cx, self);
++        self.maybe_update_shared_selection();
++        self.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
++    }
++
++    /// (kweb) Focus, blur and presses of the mouse in a date or time field: the part
++    /// under the pointer becomes the one typed into, the button opens the picker, and
++    /// a value changed while the field had the focus is told when it loses it.
++    fn handle_datetime_event(&self, cx: &mut JSContext, event: &Event) -> ValueChangeEvents {
++        if self.input_type().as_specific().datetime_editor().is_none() {
++            return ValueChangeEvents::empty();
++        }
++        let mut events = ValueChangeEvents::empty();
++        match &*event.type_() {
++            "focus" | "blur" => {
++                let focused = &*event.type_() == "focus";
++                self.datetime_shown();
++                let changed = self
++                    .input_type()
++                    .as_specific()
++                    .datetime_editor()
++                    .is_some_and(|(editor, _)| editor.focused(focused));
++                if changed {
++                    events = ValueChangeEvents::Change;
++                }
++                self.datetime_redraw(cx);
++            },
++            "mousedown" => {
++                let Some(mouse_event) = event.downcast::<MouseEvent>() else {
++                    return events;
++                };
++                if !self.is_mutable() {
++                    return events;
++                }
++                let point = mouse_event.client_point().map(Au::from_px);
++                let (button, text) = {
++                    let input_type = self.input_type();
++                    let widget = input_type.as_specific().text_input_widget();
++                    (
++                        widget.and_then(|widget| widget.borrow().picker_button()),
++                        widget.and_then(|widget| widget.borrow().value_text_node()),
++                    )
++                };
++                let on_button = button.is_some_and(|button| {
++                    button
++                        .upcast::<Node>()
++                        .border_box(cx)
++                        .is_some_and(|area| area.contains(point))
++                });
++                if on_button {
++                    self.show_the_picker_if_applicable(cx);
++                    return events;
++                }
++                let at = text.and_then(|text| {
++                    self.owner_window()
++                        .text_index_query_on_node_for_event(cx, &text, point)
++                });
++                if let Some((_, at)) = at {
++                    self.datetime_shown();
++                    if let Some((editor, _)) = self.input_type().as_specific().datetime_editor() {
++                        editor.click(at.0 as usize);
++                    }
++                    self.datetime_redraw(cx);
++                }
++            },
++            _ => {},
++        }
++        events
++    }
++
++    /// (kweb) The picker of a date or time field is asked of the embedder
++    /// (`pickers::ask`); what is picked comes back to `datetime_picked`.
++    fn ask_for_datetime_picker(&self, cx: &mut JSContext, kind: crate::pickers::PickerKind) {
++        let Some(webview_id) = self.owner_global().webview_id() else {
++            return;
++        };
++        let (x, y, width, height) = self
++            .owner_document()
++            .embedder_controls()
++            .place_in_view(cx, self.upcast());
++        let attribute = |name: &html5ever::LocalName| {
++            let mut value = self.upcast::<Element>().get_string_attribute(name);
++            self.sanitize_value(&mut value);
++            String::from(value)
++        };
++        let request = crate::pickers::PickerRequest {
++            id: 0,
++            webview_id,
++            kind,
++            value: String::from(self.Value()),
++            min: attribute(&local_name!("min")),
++            max: attribute(&local_name!("max")),
++            step: self.allowed_value_step().map_or(0.0, |step| step / 1000.0),
++            x,
++            y,
++            width,
++            height,
++        };
++        let input = Trusted::new(self);
++        let task_source = self
++            .owner_global()
++            .task_manager()
++            .user_interaction_task_source()
++            .to_sendable();
++        crate::pickers::ask(
++            request,
++            Box::new(move |value| {
++                let Some(value) = value else {
++                    return;
++                };
++                task_source.queue(task!(datetime_picked: move |cx| {
++                    input.root().datetime_picked(cx, value);
++                }));
++            }),
++        );
++    }
++
++    /// (kweb) The picker's answer: the field's value, as from the user.
++    fn datetime_picked(&self, cx: &mut JSContext, value: String) {
++        if !self.is_mutable() {
++            return;
++        }
++        let before = self.Value();
++        let mut value = DOMString::from(value);
++        self.sanitize_value(&mut value);
++        if value == before {
++            return;
++        }
++        self.value_dirty.set(true);
++        self.text_input
++            .safe_borrow_mut(cx.no_gc())
++            .set_content(value);
++        if let Some((editor, _)) = self.input_type().as_specific().datetime_editor() {
++            editor.forget_typing();
++        }
++        self.value_changed(cx);
++        self.datetime_redraw(cx);
++        self.fire_value_change_events(cx, ValueChangeEvents::Input | ValueChangeEvents::Change);
++    }
++
 +    /// (kweb) The caret kept in view while one types in a one-line field (see
 +    /// `text_input_widget::scroll_caret_into_view`).
 +    fn kweb_scroll_caret_into_view(&self, cx: &mut JSContext) {
@@ -17634,7 +18038,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
  impl HTMLInputElementMethods<crate::DomTypeHolder> for HTMLInputElement {
 +    // (kweb) Attributes the standard has this element reflect.
-+    make_getter!(Autocomplete, "autocomplete");
++    /// <https://html.spec.whatwg.org/multipage/#dom-fe-autocomplete>
++    /// (kweb) The attribute as the standard reads it (its "IDL-exposed autofill
++    /// value"), not as it is written: in small letters, the words it may hold in the
++    /// order they may stand in, and the empty string for anything else. Pages ask it
++    /// what a field is for.
++    fn Autocomplete(&self) -> DOMString {
++        let written = self
++            .upcast::<Element>()
++            .get_string_attribute(&local_name!("autocomplete"));
++        DOMString::from(autofill_value(&written.str()))
++    }
++
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#dom-input-showpicker>
++    fn ShowPicker(&self, cx: &mut JSContext) -> ErrorResult {
++        // Step 1. If this is not mutable, then throw an "InvalidStateError".
++        if !self.is_mutable() {
++            return Err(Error::InvalidState(Some(
++                "The input is disabled or cannot be changed".into(),
++            )));
++        }
++        // (Step 2, a frame of another origin: not told apart here.)
++        // Step 3. If this's relevant global object does not have transient
++        // activation, then throw a "NotAllowedError".
++        if !self.owner_window().has_transient_activation() {
++            return Err(Error::NotAllowed(Some(
++                "showPicker() needs something the user did just now".into(),
++            )));
++        }
++        // Step 4. Show the picker, if applicable, for this.
++        self.show_the_picker_if_applicable(cx);
++        Ok(())
++    }
 +    make_setter!(SetAutocomplete, "autocomplete");
 +    make_getter!(Align, "align");
 +    make_setter!(SetAlign, "align");
@@ -17642,7 +18077,70 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#dom-input-accept
      make_getter!(Accept, "accept");
  
-@@ -2078,6 +2115,12 @@
+@@ -1332,6 +1687,11 @@
+     /// <https://html.spec.whatwg.org/multipage/#dom-input-valueasdate>
+     #[expect(unsafe_code)]
+     fn GetValueAsDate(&self, cx: &mut JSContext, mut return_value: MutableHandleObject) {
++        // (kweb) Null where it does not apply: a local date and time has no date
++        // object (it is of no time zone), though it has a number.
++        if !self.does_value_as_date_apply() {
++            return;
++        }
+         if let Some(date_time) = self
+             .input_type()
+             .as_specific()
+@@ -1677,6 +2037,7 @@
+     /// Steps range from 5.1 to 5.10 (specific to HTMLInputElement)
+     pub(crate) fn form_datums(
+         &self,
++        cx: &mut JSContext,
+         submitter: Option<FormSubmitterElement>,
+         encoding: Option<&'static Encoding>,
+     ) -> (Vec<FormDatum>, bool) {
+@@ -1772,15 +2133,26 @@
+                 // Step 5.2-5.7
+                 let name = self.Name();
+ 
+-                match self.GetFiles() {
++                match self.GetFiles().filter(|files| files.iter_files().next().is_some()) {
+                     // Step 5.8.1: If there are no selected files, then create an entry with name and a new File object with an empty name, application/octet-stream as type, and an empty body, and append it to entry list.
++                    // (kweb: so it is done. With no file chosen there was no entry at
++                    // all (the list of files is there, and empty), where a server
++                    // expects the part of the form with an empty file name.)
+                     None => {
++                        let nothing = File::new(
++                            cx,
++                            &self.owner_global(),
++                            servo_constellation_traits::BlobImpl::new_from_bytes(
++                                vec![],
++                                "application/octet-stream".to_owned(),
++                            ),
++                            DOMString::new(),
++                            None,
++                        );
+                         datums.push(FormDatum {
+-                            // XXX(izgzhen): Spec says 'application/octet-stream' as the type,
+-                            // but this is _type_ of element rather than content right?
+                             ty,
+                             name,
+-                            value: FormDatumValue::String(DOMString::new()),
++                            value: FormDatumValue::File(nothing),
+                         })
+                     },
+                     // Step 5.8.2: Otherwise, for each file in selected files, create an entry with name and a File object representing the file, and append it to entry list.
+@@ -1963,7 +2335,10 @@
+             self.upcast::<Element>()
+                 .set_placeholder_shown_state(no_gc, false);
+         } else {
+-            let has_placeholder = !self.placeholder.borrow().is_empty();
++            // (kweb: `placeholder` is not for a date or time field, which shows its
++            // parts.)
++            let has_placeholder = !self.placeholder.borrow().is_empty() &&
++                self.input_type().as_specific().datetime_editor().is_none();
+             let has_value = !self.text_input.borrow().is_empty();
+             self.upcast::<Element>()
+                 .set_placeholder_shown_state(no_gc, has_placeholder && !has_value);
+@@ -2078,6 +2453,12 @@
      }
  
      fn update_related_validity_states(&self, cx: &mut JSContext) {
@@ -17655,7 +18153,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *self.input_type() {
              InputType::Radio(_) => {
                  perform_radio_group_validation(cx, self, self.radio_group_name().as_ref())
-@@ -2092,11 +2135,60 @@
+@@ -2092,11 +2473,60 @@
      fn value_changed(&self, cx: &mut JSContext) {
          self.maybe_update_shared_selection();
          self.update_related_validity_states(cx);
@@ -17718,7 +18216,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Fire the events a value change asks for, in spec order.
      ///
      /// Shared function for the "fire `input`, then fire `change`" pair that several input
-@@ -2345,9 +2437,7 @@
+@@ -2132,6 +2562,17 @@
+             return;
+         }
+ 
++        // (kweb) A date or time field's picker is the embedder's.
++        let kind = self
++            .input_type()
++            .as_specific()
++            .datetime_editor()
++            .map(|(_, kind)| kind);
++        if let Some(kind) = kind {
++            self.ask_for_datetime_picker(cx, kind);
++            return;
++        }
++
+         // Step 6. Otherwise, the user agent should show the relevant user interface for selecting a value for element,
+         // in the way it normally would when the user interacts with the control.
+         self.input_type()
+@@ -2166,7 +2607,11 @@
+         // This hides the control if the input element has lost focus, but doesn't do this for
+         // file selection dialogs, which are often modal dialogs that may be represented as
+         // separate windows.
+-        if *event_type == *"blur" && !matches!(&*self.input_type(), InputType::File(..)) {
++        // (kweb: nor for a colour's, which a desktop shows as a dialog of its own: the
++        // input loses the focus to it, and the dialog was taken away as it came.)
++        if *event_type == *"blur" &&
++            !matches!(&*self.input_type(), InputType::File(..) | InputType::Color(..))
++        {
+             document
+                 .embedder_controls()
+                 .hide_embedder_control(self.upcast());
+@@ -2345,9 +2790,7 @@
                  }
  
                  self.update_placeholder_shown_state(cx.no_gc());
@@ -17729,7 +18258,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  self.update_checked_state(cx.no_gc());
                  self.update_indeterminate_state(cx.no_gc());
-@@ -2402,9 +2492,7 @@
+@@ -2368,6 +2811,25 @@
+                     .set_content(value);
+                 self.update_placeholder_shown_state(cx.no_gc());
+             },
++            // (kweb) A range's value is within its minimum and maximum and on its steps:
++            // when one of them changes the value is cleaned anew, and a value that was
++            // never set is the default again, the middle of the new range (it stayed
++            // at 50, the middle of 0 to 100, whatever `min` and `max` became after
++            // `type`). <https://html.spec.whatwg.org/multipage/#range-state-(type=range)>
++            local_name!("min") | local_name!("max") | local_name!("step")
++                if matches!(*self.input_type(), InputType::Range(_)) =>
++            {
++                let mut value = if self.value_dirty.get() {
++                    self.Value()
++                } else {
++                    self.DefaultValue()
++                };
++                self.sanitize_value(&mut value);
++                self.text_input
++                    .safe_borrow_mut(cx.no_gc())
++                    .set_content(value);
++                self.value_changed(cx);
++            },
+             local_name!("maxlength") if self.does_minmaxlength_apply() => match *attr.value() {
+                 AttrValue::Int(_, value) => {
+                     let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
+@@ -2402,9 +2864,7 @@
                      }
                  }
                  self.update_placeholder_shown_state(cx.no_gc());
@@ -17740,7 +18295,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
              local_name!("readonly") => {
                  if self.input_type().is_textual() {
-@@ -2492,6 +2580,13 @@
+@@ -2492,6 +2952,13 @@
              .as_specific()
              .unbind_from_tree(cx, self, form_owner, context);
  
@@ -17754,7 +18309,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.validity_state(cx)
              .perform_validation_and_update(cx, ValidationFlags::all());
      }
-@@ -2581,8 +2676,13 @@
+@@ -2510,6 +2977,8 @@
+             .input_type()
+             .as_specific()
+             .handle_event(cx, self, event);
++        // (kweb) And what a date or time field does with it.
++        let value_change_events = value_change_events | self.handle_datetime_event(cx, event);
+ 
+         self.value_changed(cx);
+ 
+@@ -2581,8 +3050,13 @@
      }
  
      fn validity_state(&self, cx: &mut JSContext) -> DomRoot<ValidityState> {
@@ -18025,6 +18589,719 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/color_input_type.rs b/servo-script/dom/html/form_controls/input_type/color_input_type.rs
+--- a/servo-script/dom/html/form_controls/input_type/color_input_type.rs
++++ b/servo-script/dom/html/form_controls/input_type/color_input_type.rs
+@@ -57,7 +57,19 @@
+             "#{:0>2x}{:0>2x}{:0>2x}",
+             selected_color.red, selected_color.green, selected_color.blue
+         );
++        let before = input.Value();
+         let _ = input.SetValue(cx, formatted_color.into());
++        // (kweb) The user chose it: the page is told, as of any value a user changes
++        // (`input`, and `change` since the picker is closed). Servo set the value and
++        // said nothing, so a page that waits for the colour never saw one.
++        // <https://html.spec.whatwg.org/multipage/#color-state-(type=color)>
++        if input.Value() != before {
++            input.fire_value_change_events(
++                cx,
++                crate::dom::html::form_controls::input_type::ValueChangeEvents::Input |
++                    crate::dom::html::form_controls::input_type::ValueChangeEvents::Change,
++            );
++        }
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#update-a-color-well-control-color>
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/date_input_type.rs b/servo-script/dom/html/form_controls/input_type/date_input_type.rs
+--- a/servo-script/dom/html/form_controls/input_type/date_input_type.rs
++++ b/servo-script/dom/html/form_controls/input_type/date_input_type.rs
+@@ -15,6 +15,10 @@
+ #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+ pub(crate) struct DateInputType {
+     text_input_widget: DomRefCell<TextInputWidget>,
++    /// (kweb) What the field shows, in parts: `datetime_editor`.
++    #[no_trace]
++    #[ignore_malloc_size_of = "a few numbers"]
++    editor: crate::dom::html::form_controls::input_type::datetime_editor::DateTimeEditor,
+ }
+ 
+ impl SpecificInputType for DateInputType {
+@@ -22,6 +26,15 @@
+         Some(&self.text_input_widget)
+     }
+ 
++    fn datetime_editor(
++        &self,
++    ) -> Option<(
++        &crate::dom::html::form_controls::input_type::datetime_editor::DateTimeEditor,
++        crate::pickers::PickerKind,
++    )> {
++        Some((&self.editor, crate::pickers::PickerKind::Date))
++    }
++
+     fn sanitize_value(&self, _input: &HTMLInputElement, value: &mut DOMString) {
+         if !value.str().is_valid_date_string() {
+             value.clear();
+@@ -68,9 +81,10 @@
+     }
+ 
+     fn update_shadow_tree(&self, cx: &mut JSContext, input: &HTMLInputElement) {
+-        self.text_input_widget
+-            .borrow()
+-            .update_shadow_tree(cx, input)
++        let widget = self.text_input_widget.borrow();
++        widget.update_shadow_tree(cx, input);
++        // (kweb) Its button for the picker, where there are pickers.
++        widget.ensure_picker_button(cx, false);
+     }
+ 
+     fn update_placeholder_contents(&self, cx: &mut JSContext, input: &HTMLInputElement) {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/datetime_editor.rs b/servo-script/dom/html/form_controls/input_type/datetime_editor.rs
+--- a/servo-script/dom/html/form_controls/input_type/datetime_editor.rs
++++ b/servo-script/dom/html/form_controls/input_type/datetime_editor.rs
+@@ -0,0 +1,598 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) What a date or time field shows and how it is typed into: the value in the
++//! user's own format ("12/09/2026", "2:30 PM", "December 2026", "Week 50, 2026"), in
++//! parts that are each typed, stepped with the arrow keys and cleared on their own, as
++//! in other browsers. Servo showed the value as the standard writes it ("2026-12-09")
++//! in a plain text field, and that was what had to be typed.
++//!
++//! The field's value stays the standard's, in the element's text input; this holds
++//! what is shown instead: the parts, some of which may be empty while a value is being
++//! typed (the value is then empty, as an unfinished date is in other browsers). The
++//! text field's inner tree shows `display()`; the part that is being typed is shown
++//! as its selection (`active_range`). Keys come as the editing actions of a text
++//! control (`perform`), a click as a place in the text (`click`).
++
++use std::cell::RefCell;
++
++use embedder_traits::{EditingAction, EditingDirection, EditingMotion};
++
++use crate::pickers::{self, DateFormats, PickerKind};
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Part {
++    Year,
++    Month,
++    Day,
++    Week,
++    /// Of 24 or of 12, by the format.
++    Hour,
++    Minute,
++    Second,
++    Millisecond,
++    AmPm,
++}
++
++#[derive(Clone, Debug)]
++enum Item {
++    Part { part: Part, value: Option<u32>, width: usize },
++    Text(String),
++}
++
++#[derive(Default)]
++struct State {
++    items: Vec<Item>,
++    /// Which item is being typed into.
++    active: Option<usize>,
++    /// How many digits were typed into it since it became the active one.
++    typed: usize,
++    /// The value the parts stand for (what they were read from, or made).
++    value: Option<String>,
++    /// What the parts were laid out for: the formats' number and which parts there are.
++    laid_out: Option<(u64, PickerKind, bool, bool)>,
++    twelve_hours: bool,
++    months: Vec<String>,
++    am_pm: (String, String),
++    /// Whether the value was changed by the user since the field got the focus.
++    pub(crate) changed: bool,
++}
++
++/// What a key or a click did.
++#[derive(Default)]
++pub(crate) struct Outcome {
++    /// The key was this field's.
++    pub(crate) handled: bool,
++    /// The field's value is to be this now.
++    pub(crate) value: Option<String>,
++    /// The picker is asked for.
++    pub(crate) open_picker: bool,
++}
++
++#[derive(Default)]
++pub(crate) struct DateTimeEditor {
++    state: RefCell<State>,
++}
++
++impl PartialEq for DateTimeEditor {
++    fn eq(&self, _: &Self) -> bool {
++        true
++    }
++}
++
++fn days_in_month(year: u32, month: u32) -> u32 {
++    match month {
++        4 | 6 | 9 | 11 => 30,
++        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
++        2 => 28,
++        _ => 31,
++    }
++}
++
++/// <https://html.spec.whatwg.org/multipage/#week-number-of-the-last-day>
++fn weeks_in_year(year: u32) -> u32 {
++    // 1 January's day of the week (0 a Monday), by the days since 0001-01-01.
++    let before = year - 1;
++    let first = (before * 365 + before / 4 - before / 100 + before / 400) % 7;
++    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
++    if first == 3 || (first == 2 && leap) { 53 } else { 52 }
++}
++
++impl Part {
++    fn range(self, twelve_hours: bool) -> (u32, u32) {
++        match self {
++            Part::Year => (1, 275760),
++            Part::Month => (1, 12),
++            Part::Day => (1, 31),
++            Part::Week => (1, 53),
++            Part::Hour if twelve_hours => (1, 12),
++            Part::Hour => (0, 23),
++            Part::Minute | Part::Second => (0, 59),
++            Part::Millisecond => (0, 999),
++            Part::AmPm => (0, 1),
++        }
++    }
++
++    /// What stands for the part while it is empty.
++    fn placeholder(self, width: usize) -> String {
++        let letter = match self {
++            Part::Year => 'y',
++            Part::Month => 'm',
++            Part::Day => 'd',
++            Part::Week | Part::Hour | Part::Minute | Part::Second | Part::Millisecond | Part::AmPm => '-',
++        };
++        std::iter::repeat_n(letter, width.max(2)).collect()
++    }
++}
++
++/// The parts of `format` (the letters of `pickers::DateFormats`).
++fn lay_out(format: &str, items: &mut Vec<Item>, twelve_hours: &mut bool) {
++    *twelve_hours |= format.to_ascii_lowercase().contains("ap") || format.contains('a') && !format.contains("ap");
++    let characters: Vec<char> = format.chars().collect();
++    let mut text = String::new();
++    let mut at = 0;
++    while at < characters.len() {
++        let letter = characters[at];
++        let mut run = 1;
++        while at + run < characters.len() && characters[at + run] == letter {
++            run += 1;
++        }
++        let part = match letter {
++            'y' => Some((Part::Year, 4)),
++            'M' => Some((Part::Month, 2)),
++            'd' => Some((Part::Day, 2)),
++            'h' | 'H' => Some((Part::Hour, 2)),
++            'm' => Some((Part::Minute, 2)),
++            's' => Some((Part::Second, 2)),
++            'z' => Some((Part::Millisecond, 3)),
++            'A' | 'a' => {
++                // ("AP", "ap", "A", "a": before or after noon.)
++                if characters.get(at + 1).is_some_and(|next| matches!(next, 'P' | 'p')) {
++                    run = 2;
++                }
++                Some((Part::AmPm, 2))
++            },
++            't' => {
++                // (The time zone: a field has none.)
++                at += run;
++                continue;
++            },
++            '\'' => {
++                // (Text in quotes stands as it is.)
++                let mut end = at + 1;
++                while end < characters.len() && characters[end] != '\'' {
++                    text.push(characters[end]);
++                    end += 1;
++                }
++                at = end + 1;
++                continue;
++            },
++            _ => None,
++        };
++        match part {
++            Some((part, width)) => {
++                if !text.is_empty() {
++                    items.push(Item::Text(std::mem::take(&mut text)));
++                }
++                // (A part once: "dddd, d MMMM" has the day in it twice.)
++                let there = items.iter().any(|item| matches!(item, Item::Part { part: other, .. } if *other == part));
++                if !there {
++                    items.push(Item::Part { part, value: None, width });
++                }
++            },
++            None => text.extend(std::iter::repeat_n(letter, run)),
++        }
++        at += run;
++    }
++    let text = text.trim_end();
++    if !text.is_empty() {
++        items.push(Item::Text(text.to_owned()));
++    }
++}
++
++impl State {
++    fn part(&self, part: Part) -> Option<u32> {
++        self.items.iter().find_map(|item| match item {
++            Item::Part { part: other, value, .. } if *other == part => *value,
++            _ => None,
++        })
++    }
++
++    fn has(&self, part: Part) -> bool {
++        self.items.iter().any(|item| matches!(item, Item::Part { part: other, .. } if *other == part))
++    }
++
++    fn set(&mut self, part: Part, new: Option<u32>) {
++        for item in &mut self.items {
++            if let Item::Part { part: other, value, .. } = item {
++                if *other == part {
++                    *value = new;
++                }
++            }
++        }
++    }
++
++    /// The parts for `kind`, with or without seconds and their thousandths.
++    fn lay_out(&mut self, kind: PickerKind, formats: &DateFormats, seconds: bool, thousandths: bool) {
++        let mut items = vec![];
++        let mut twelve_hours = false;
++        let time = |items: &mut Vec<Item>, twelve_hours: &mut bool| {
++            let before = items.len();
++            lay_out(&formats.time, items, twelve_hours);
++            // Seconds where the field counts them, whatever the format says of them.
++            let minute = items[before..].iter().position(|item| matches!(item, Item::Part { part: Part::Minute, .. }));
++            let has_seconds = items[before..].iter().any(|item| matches!(item, Item::Part { part: Part::Second, .. }));
++            match (seconds, has_seconds, minute) {
++                (true, false, Some(minute)) => {
++                    let mut more = vec![Item::Text(":".to_owned()), Item::Part { part: Part::Second, value: None, width: 2 }];
++                    if thousandths {
++                        more.push(Item::Text(".".to_owned()));
++                        more.push(Item::Part { part: Part::Millisecond, value: None, width: 3 });
++                    }
++                    items.splice(before + minute + 1..before + minute + 1, more);
++                },
++                (false, true, _) => {
++                    // (Without them: the part, and what stands before it.)
++                    if let Some(second) = items[before..].iter().position(|item| matches!(item, Item::Part { part: Part::Second, .. })) {
++                        let second = before + second;
++                        items.remove(second);
++                        if second > before && matches!(items[second - 1], Item::Text(_)) {
++                            items.remove(second - 1);
++                        }
++                    }
++                },
++                _ => {},
++            }
++        };
++        match kind {
++            PickerKind::Date => lay_out(&formats.date, &mut items, &mut twelve_hours),
++            PickerKind::Time => time(&mut items, &mut twelve_hours),
++            PickerKind::DateTimeLocal => {
++                lay_out(&formats.date, &mut items, &mut twelve_hours);
++                items.push(Item::Text(", ".to_owned()));
++                time(&mut items, &mut twelve_hours);
++            },
++            PickerKind::Month => {
++                items.push(Item::Part { part: Part::Month, value: None, width: 0 });
++                items.push(Item::Text(" ".to_owned()));
++                items.push(Item::Part { part: Part::Year, value: None, width: 4 });
++            },
++            PickerKind::Week => {
++                items.push(Item::Text(format!("{} ", formats.week)));
++                items.push(Item::Part { part: Part::Week, value: None, width: 2 });
++                items.push(Item::Text(", ".to_owned()));
++                items.push(Item::Part { part: Part::Year, value: None, width: 4 });
++            },
++        }
++        self.items = items;
++        self.twelve_hours = twelve_hours;
++        self.months = formats.months.clone();
++        self.am_pm = (formats.am.clone(), formats.pm.clone());
++        if self.active.is_some_and(|active| !matches!(self.items.get(active), Some(Item::Part { .. }))) {
++            self.active = self.first_part();
++        }
++        self.typed = 0;
++    }
++
++    fn first_part(&self) -> Option<usize> {
++        self.items.iter().position(|item| matches!(item, Item::Part { .. }))
++    }
++
++    /// The parts as `value` has them (a value as the standard writes it, valid or empty).
++    fn read(&mut self, value: &str) {
++        for item in &mut self.items {
++            if let Item::Part { value, .. } = item {
++                *value = None;
++            }
++        }
++        let numbers: Vec<u32> = value
++            .split(|c: char| !c.is_ascii_digit())
++            .filter(|digits| !digits.is_empty())
++            .filter_map(|digits| digits.parse().ok())
++            .collect();
++        let (date, time): (&[u32], &[u32]) = match numbers.len() {
++            0 => return,
++            _ if value.contains('T') || value.contains(' ') => numbers.split_at(3.min(numbers.len())),
++            _ if value.contains(':') => (&[], &numbers[..]),
++            _ => (&numbers[..], &[]),
++        };
++        if let Some(year) = date.first() {
++            self.set(Part::Year, Some(*year));
++        }
++        if let Some(second) = date.get(1) {
++            self.set(if value.contains('W') { Part::Week } else { Part::Month }, Some(*second));
++        }
++        if let Some(day) = date.get(2) {
++            self.set(Part::Day, Some(*day));
++        }
++        if let (Some(hour), Some(minute)) = (time.first(), time.get(1)) {
++            if self.twelve_hours {
++                self.set(Part::AmPm, Some((*hour >= 12) as u32));
++                self.set(Part::Hour, Some(match *hour % 12 { 0 => 12, hour => hour }));
++            } else {
++                self.set(Part::Hour, Some(*hour));
++            }
++            self.set(Part::Minute, Some(*minute));
++            self.set(Part::Second, Some(time.get(2).copied().unwrap_or(0)));
++            // (The fraction as thousandths: ".5" is 500.)
++            let thousandths = value.rsplit_once('.').map_or(0, |(_, fraction)| {
++                let digits: String = fraction.chars().take(3).collect();
++                digits.parse::<u32>().unwrap_or(0) * 10u32.pow(3 - digits.len() as u32)
++            });
++            self.set(Part::Millisecond, Some(thousandths));
++        }
++    }
++
++    /// The value the parts make, as the standard writes it: empty unless all are there.
++    fn compose(&mut self, kind: PickerKind) -> String {
++        let complete = self.items.iter().all(|item| !matches!(item, Item::Part { value: None, .. }));
++        if !complete {
++            return String::new();
++        }
++        let year = self.part(Part::Year).unwrap_or(1).max(1);
++        let date = |state: &mut State| {
++            let month = state.part(Part::Month).unwrap_or(1);
++            // (The 31st of a month of 30 days is its 30th, as in other browsers.)
++            let day = state.part(Part::Day).unwrap_or(1).min(days_in_month(year, month));
++            state.set(Part::Day, Some(day));
++            format!("{year:04}-{month:02}-{day:02}")
++        };
++        let time = |state: &State| {
++            let mut hour = state.part(Part::Hour).unwrap_or(0);
++            if state.twelve_hours {
++                hour = hour % 12 + if state.part(Part::AmPm) == Some(1) { 12 } else { 0 };
++            }
++            let mut time = format!("{hour:02}:{:02}", state.part(Part::Minute).unwrap_or(0));
++            if state.has(Part::Second) {
++                time.push_str(&format!(":{:02}", state.part(Part::Second).unwrap_or(0)));
++            }
++            if state.has(Part::Millisecond) {
++                time.push_str(&format!(".{:03}", state.part(Part::Millisecond).unwrap_or(0)));
++            }
++            time
++        };
++        match kind {
++            PickerKind::Date => date(self),
++            PickerKind::Time => time(self),
++            PickerKind::DateTimeLocal => format!("{}T{}", date(self), time(self)),
++            PickerKind::Month => format!("{year:04}-{:02}", self.part(Part::Month).unwrap_or(1)),
++            PickerKind::Week => {
++                let week = self.part(Part::Week).unwrap_or(1).min(weeks_in_year(year));
++                self.set(Part::Week, Some(week));
++                format!("{year:04}-W{week:02}")
++            },
++        }
++    }
++
++    fn text_of(&self, item: &Item) -> String {
++        match item {
++            Item::Text(text) => text.clone(),
++            Item::Part { part: Part::AmPm, value: Some(value), .. } => {
++                if *value == 1 { self.am_pm.1.clone() } else { self.am_pm.0.clone() }
++            },
++            // (A month field's month by its name.)
++            Item::Part { part: Part::Month, value: Some(value), width: 0 } => self
++                .months
++                .get(*value as usize - 1)
++                .cloned()
++                .unwrap_or_else(|| format!("{value:02}")),
++            Item::Part { part: Part::Month, value: None, width: 0 } => "---------".to_owned(),
++            Item::Part { value: Some(value), width, .. } => format!("{value:0width$}"),
++            Item::Part { part, value: None, width } => part.placeholder(*width),
++        }
++    }
++
++    fn step_to(&mut self, forward: bool) {
++        let Some(active) = self.active else {
++            self.active = self.first_part();
++            return;
++        };
++        let parts: Vec<usize> = (0..self.items.len()).filter(|index| matches!(self.items[*index], Item::Part { .. })).collect();
++        let Some(at) = parts.iter().position(|index| *index == active) else {
++            return;
++        };
++        let next = if forward { (at + 1).min(parts.len() - 1) } else { at.saturating_sub(1) };
++        self.active = Some(parts[next]);
++        self.typed = 0;
++    }
++}
++
++impl DateTimeEditor {
++    /// The parts brought in line with the field: its value, whether it counts seconds
++    /// (`step` in seconds, 0 for any), and the user's formats.
++    pub(crate) fn sync(&self, kind: PickerKind, value: &str, step: f64) {
++        let mut state = self.state.borrow_mut();
++        let has_time = matches!(kind, PickerKind::Time | PickerKind::DateTimeLocal);
++        // (A time's fraction is after the seconds' colon: "12:30:01.5".)
++        let time = value.rsplit_once('T').map_or(value, |(_, time)| time);
++        let seconds = has_time && (step == 0.0 || step % 60.0 != 0.0 || time.matches(':').count() > 1);
++        let thousandths = has_time && (step == 0.0 || step.fract() != 0.0 || time.contains('.'));
++        let laid_out = Some((pickers::date_formats_set(), kind, seconds, thousandths));
++        let anew = state.laid_out != laid_out;
++        if anew {
++            state.lay_out(kind, &pickers::date_formats(), seconds, thousandths);
++            state.laid_out = laid_out;
++        }
++        if anew || state.value.as_deref() != Some(value) {
++            state.read(value);
++            state.value = Some(value.to_owned());
++            state.typed = 0;
++        }
++    }
++
++    /// What the field shows.
++    pub(crate) fn display(&self) -> String {
++        let state = self.state.borrow();
++        state.items.iter().map(|item| state.text_of(item)).collect()
++    }
++
++    /// Whether nothing of a value is there: every part is empty.
++    pub(crate) fn is_empty(&self) -> bool {
++        self.state.borrow().items.iter().all(|item| !matches!(item, Item::Part { value: Some(_), .. }))
++    }
++
++    /// The part that is typed into, as characters of `display()`: from where to where.
++    pub(crate) fn active_range(&self) -> Option<(usize, usize)> {
++        let state = self.state.borrow();
++        let active = state.active?;
++        let before: usize = state.items[..active].iter().map(|item| state.text_of(item).chars().count()).sum();
++        Some((before, before + state.text_of(&state.items[active]).chars().count()))
++    }
++
++    /// The field has the focus (its first part is typed into) or lost it.
++    pub(crate) fn focused(&self, focused: bool) -> bool {
++        let mut state = self.state.borrow_mut();
++        state.typed = 0;
++        if focused {
++            if state.active.is_none() {
++                state.active = state.first_part();
++            }
++            state.changed = false;
++            false
++        } else {
++            state.active = None;
++            std::mem::take(&mut state.changed)
++        }
++    }
++
++    /// A click at the character `at` of `display()`: the part there, or the nearest.
++    pub(crate) fn click(&self, at: usize) {
++        let mut state = self.state.borrow_mut();
++        let mut from = 0;
++        let mut nearest: Option<(usize, usize)> = None;
++        for (index, item) in state.items.iter().enumerate() {
++            let length = state.text_of(item).chars().count();
++            if matches!(item, Item::Part { .. }) {
++                let away = if at < from { from - at } else { at.saturating_sub(from + length) };
++                if nearest.is_none_or(|(_, nearest)| away < nearest) {
++                    nearest = Some((index, away));
++                }
++            }
++            from += length;
++        }
++        state.active = nearest.map(|(index, _)| index);
++        state.typed = 0;
++    }
++
++    /// What was picked in the picker (or set otherwise) is the value: nothing typed
++    /// is pending.
++    pub(crate) fn forget_typing(&self) {
++        let mut state = self.state.borrow_mut();
++        state.typed = 0;
++        state.value = None;
++    }
++
++    pub(crate) fn mark_changed(&self) {
++        self.state.borrow_mut().changed = true;
++    }
++
++    /// A key, as the editing action of a text control.
++    pub(crate) fn perform(&self, kind: PickerKind, action: &EditingAction) -> Outcome {
++        let mut state = self.state.borrow_mut();
++        let state = &mut *state;
++        let mut outcome = Outcome { handled: true, ..Default::default() };
++        if state.active.is_none() {
++            state.active = state.first_part();
++        }
++        let Some(active) = state.active else {
++            return Outcome::default();
++        };
++        let twelve_hours = state.twelve_hours;
++        let Item::Part { part, value, width } = state.items[active].clone() else {
++            return Outcome::default();
++        };
++        let (min, max) = part.range(twelve_hours);
++        let mut new = value;
++        let mut advance = false;
++        match action {
++            EditingAction::MoveCursor(direction, motion, _) => {
++                let forward = matches!(direction, EditingDirection::Forward);
++                match motion {
++                    EditingMotion::Line | EditingMotion::Page => {
++                        // (Up is more: backward by a line is a step up.)
++                        new = Some(match value {
++                            Some(value) if !forward => if value >= max { min } else { value + 1 },
++                            Some(value) => if value <= min { max } else { value - 1 },
++                            None if part == Part::Year => 2026,
++                            None if !forward => min,
++                            None => max,
++                        });
++                        state.typed = 0;
++                    },
++                    EditingMotion::LineStartOrEnd | EditingMotion::DocumentStartOrEnd => {
++                        for _ in 0..state.items.len() {
++                            state.step_to(forward);
++                        }
++                        return outcome;
++                    },
++                    _ => {
++                        state.step_to(forward);
++                        return outcome;
++                    },
++                }
++            },
++            EditingAction::Backspace(_) | EditingAction::Delete => {
++                if value.is_none() && matches!(action, EditingAction::Backspace(_)) {
++                    state.step_to(false);
++                    return outcome;
++                }
++                new = None;
++                state.typed = 0;
++            },
++            EditingAction::InsertText(text) | EditingAction::InsertCompositionText(text) => {
++                for character in text.chars() {
++                    match (character, part) {
++                        (' ', _) => {
++                            outcome.open_picker = true;
++                            return outcome;
++                        },
++                        ('a' | 'A', Part::AmPm) => new = Some(0),
++                        ('p' | 'P', Part::AmPm) => new = Some(1),
++                        (digit @ '0'..='9', _) if part != Part::AmPm => {
++                            let digit = digit as u32 - '0' as u32;
++                            let digits = if width == 0 { 2 } else { width };
++                            let typed = match new {
++                                Some(before) if state.typed > 0 && before * 10 + digit <= max => before * 10 + digit,
++                                _ => {
++                                    state.typed = 0;
++                                    digit
++                                },
++                            };
++                            state.typed += 1;
++                            new = Some(typed);
++                            // The part is done when it has all its digits, or no further
++                            // digit would fit: then on to the next.
++                            if state.typed >= digits || typed * 10 > max {
++                                new = Some(typed.clamp(min, max));
++                                advance = true;
++                            }
++                        },
++                        // (What separates the parts, typed: on to the next, as in
++                        // other browsers. "12/9/2026" can be typed as it is written.)
++                        ('/' | '.' | '-' | ':' | ',', _) if state.typed > 0 => {
++                            new = new.map(|value| value.clamp(min, max));
++                            advance = true;
++                        },
++                        _ => {},
++                    }
++                }
++            },
++            // (Enter sends the form, as from any field.)
++            _ => return Outcome::default(),
++        }
++        if new != value {
++            state.set(part, new);
++        }
++        if advance {
++            state.step_to(true);
++        }
++        let composed = state.compose(kind);
++        if state.value.as_deref() != Some(&composed) {
++            state.value = Some(composed.clone());
++            state.changed = true;
++            outcome.value = Some(composed);
++        }
++        outcome
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/datetime_local_input_type.rs b/servo-script/dom/html/form_controls/input_type/datetime_local_input_type.rs
+--- a/servo-script/dom/html/form_controls/input_type/datetime_local_input_type.rs
++++ b/servo-script/dom/html/form_controls/input_type/datetime_local_input_type.rs
+@@ -14,6 +14,10 @@
+ #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+ pub(crate) struct DatetimeLocalInputType {
+     text_input_widget: DomRefCell<TextInputWidget>,
++    /// (kweb) What the field shows, in parts: `datetime_editor`.
++    #[no_trace]
++    #[ignore_malloc_size_of = "a few numbers"]
++    editor: crate::dom::html::form_controls::input_type::datetime_editor::DateTimeEditor,
+ }
+ 
+ impl SpecificInputType for DatetimeLocalInputType {
+@@ -21,6 +25,15 @@
+         Some(&self.text_input_widget)
+     }
+ 
++    fn datetime_editor(
++        &self,
++    ) -> Option<(
++        &crate::dom::html::form_controls::input_type::datetime_editor::DateTimeEditor,
++        crate::pickers::PickerKind,
++    )> {
++        Some((&self.editor, crate::pickers::PickerKind::DateTimeLocal))
++    }
++
+     fn sanitize_value(&self, _input: &HTMLInputElement, value: &mut DOMString) {
+         let time = value
+             .str()
+@@ -72,9 +85,10 @@
+     }
+ 
+     fn update_shadow_tree(&self, cx: &mut JSContext, input: &HTMLInputElement) {
+-        self.text_input_widget
+-            .borrow()
+-            .update_shadow_tree(cx, input)
++        let widget = self.text_input_widget.borrow();
++        widget.update_shadow_tree(cx, input);
++        // (kweb) Its button for the picker, where there are pickers.
++        widget.ensure_picker_button(cx, false);
+     }
+ 
+     fn update_placeholder_contents(&self, cx: &mut JSContext, input: &HTMLInputElement) {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/file_input_type.rs b/servo-script/dom/html/form_controls/input_type/file_input_type.rs
 --- a/servo-script/dom/html/form_controls/input_type/file_input_type.rs
 +++ b/servo-script/dom/html/form_controls/input_type/file_input_type.rs
@@ -18039,6 +19316,76 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          } else if let Some(exts) = mime_guess::get_mime_extensions_str(p) {
              for ext in exts {
                  filter.push(FilterPattern(ext.to_string()));
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/mod.rs b/servo-script/dom/html/form_controls/input_type/mod.rs
+--- a/servo-script/dom/html/form_controls/input_type/mod.rs
++++ b/servo-script/dom/html/form_controls/input_type/mod.rs
+@@ -65,6 +65,7 @@
+ pub(crate) mod checkbox_input_type;
+ pub(crate) mod color_input_type;
+ pub(crate) mod date_input_type;
++pub(crate) mod datetime_editor;
+ pub(crate) mod datetime_local_input_type;
+ pub(crate) mod email_input_type;
+ pub(crate) mod file_input_type;
+@@ -500,6 +501,14 @@
+ 
+     fn form_owner_changed(&self, _cx: &mut JSContext, _input: &HTMLInputElement) {}
+ 
++    /// (kweb) For a date or time field: what it shows and how it is typed into, and
++    /// which kind of value it has (`datetime_editor`).
++    fn datetime_editor(
++        &self,
++    ) -> Option<(&datetime_editor::DateTimeEditor, crate::pickers::PickerKind)> {
++        None
++    }
++
+     fn update_checkedness(
+         &self,
+         _cx: &mut JSContext,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/month_input_type.rs b/servo-script/dom/html/form_controls/input_type/month_input_type.rs
+--- a/servo-script/dom/html/form_controls/input_type/month_input_type.rs
++++ b/servo-script/dom/html/form_controls/input_type/month_input_type.rs
+@@ -16,6 +16,10 @@
+ #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+ pub(crate) struct MonthInputType {
+     text_input_widget: DomRefCell<TextInputWidget>,
++    /// (kweb) What the field shows, in parts: `datetime_editor`.
++    #[no_trace]
++    #[ignore_malloc_size_of = "a few numbers"]
++    editor: crate::dom::html::form_controls::input_type::datetime_editor::DateTimeEditor,
+ }
+ 
+ impl SpecificInputType for MonthInputType {
+@@ -23,6 +27,15 @@
+         Some(&self.text_input_widget)
+     }
+ 
++    fn datetime_editor(
++        &self,
++    ) -> Option<(
++        &crate::dom::html::form_controls::input_type::datetime_editor::DateTimeEditor,
++        crate::pickers::PickerKind,
++    )> {
++        Some((&self.editor, crate::pickers::PickerKind::Month))
++    }
++
+     fn sanitize_value(&self, _input: &HTMLInputElement, value: &mut DOMString) {
+         if !value.str().is_valid_month_string() {
+             value.clear();
+@@ -87,9 +100,10 @@
+     }
+ 
+     fn update_shadow_tree(&self, cx: &mut JSContext, input: &HTMLInputElement) {
+-        self.text_input_widget
+-            .borrow()
+-            .update_shadow_tree(cx, input)
++        let widget = self.text_input_widget.borrow();
++        widget.update_shadow_tree(cx, input);
++        // (kweb) Its button for the picker, where there are pickers.
++        widget.ensure_picker_button(cx, false);
+     }
+ 
+     fn update_placeholder_contents(&self, cx: &mut JSContext, input: &HTMLInputElement) {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/number_input_type.rs b/servo-script/dom/html/form_controls/input_type/number_input_type.rs
 --- a/servo-script/dom/html/form_controls/input_type/number_input_type.rs
 +++ b/servo-script/dom/html/form_controls/input_type/number_input_type.rs
@@ -18178,6 +19525,59 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn attribute_mutated(
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/range_input_type.rs b/servo-script/dom/html/form_controls/input_type/range_input_type.rs
+--- a/servo-script/dom/html/form_controls/input_type/range_input_type.rs
++++ b/servo-script/dom/html/form_controls/input_type/range_input_type.rs
+@@ -19,6 +19,7 @@
+ use style_traits::CSSPixel;
+ 
+ use crate::dom::bindings::codegen::Bindings::ElementBinding::ElementMethods;
++use crate::dom::bindings::codegen::Bindings::KeyboardEventBinding::KeyboardEventMethods;
+ use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
+ use crate::dom::bindings::codegen::Bindings::PointerEventBinding::PointerEventMethods;
+ use crate::dom::bindings::inheritance::Castable;
+@@ -274,6 +275,41 @@
+             return ValueChangeEvents::empty();
+         }
+ 
++        // (kweb) The keys: an arrow steps the value (left and down less, right and up
++        // more), Page Up and Page Down by a tenth of the range, Home and End go to its
++        // ends, as in other browsers. Servo's slider took the mouse only.
++        if &*event_type == "keydown" {
++            use keyboard_types::{Key, NamedKey};
++            let Some(keyboard_event) = event.downcast::<crate::dom::types::KeyboardEvent>() else {
++                return ValueChangeEvents::empty();
++            };
++            if !input.is_mutable() ||
++                keyboard_event.CtrlKey() ||
++                keyboard_event.AltKey() ||
++                keyboard_event.MetaKey()
++            {
++                return ValueChangeEvents::empty();
++            }
++            let (min, max) = (input.minimum().unwrap_or(0.0), input.maximum().unwrap_or(100.0));
++            let step = input.allowed_value_step().unwrap_or(1.0);
++            let tenth = (((max - min) / 10.0 / step).round().max(1.0)) as i32;
++            let before = input.Value();
++            let stepped = match keyboard_event.key() {
++                Key::Named(NamedKey::ArrowRight | NamedKey::ArrowUp) => input.StepUp(cx, 1),
++                Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowDown) => input.StepDown(cx, 1),
++                Key::Named(NamedKey::PageUp) => input.StepUp(cx, tenth),
++                Key::Named(NamedKey::PageDown) => input.StepDown(cx, tenth),
++                Key::Named(NamedKey::Home) => input.SetValue(cx, DOMString::from(min.to_string())),
++                Key::Named(NamedKey::End) => input.SetValue(cx, DOMString::from(max.to_string())),
++                _ => return ValueChangeEvents::empty(),
++            };
++            event.mark_as_handled();
++            if stepped.is_err() || input.Value() == before {
++                return ValueChangeEvents::empty();
++            }
++            return ValueChangeEvents::Input | ValueChangeEvents::Change;
++        }
++
+         let Some(pointer_event) = event.downcast::<PointerEvent>() else {
+             return ValueChangeEvents::empty();
+         };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/text_input_widget.rs b/servo-script/dom/html/form_controls/input_type/text_input_widget.rs
 --- a/servo-script/dom/html/form_controls/input_type/text_input_widget.rs
 +++ b/servo-script/dom/html/form_controls/input_type/text_input_widget.rs
@@ -18202,7 +19602,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn update_placeholder_contents(
          &self,
          cx: &mut JSContext,
-@@ -71,8 +85,70 @@
+@@ -71,8 +85,125 @@
          }
          updated
      }
@@ -18253,6 +19653,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        Some((up, down))
 +    }
 +
++    /// (kweb) The button of a date or time field that opens its picker: a calendar,
++    /// or a clock, at the inline end of the field. Not where the embedder shows no
++    /// pickers.
++    pub(crate) fn ensure_picker_button(&self, cx: &mut JSContext, clock: bool) {
++        if !crate::pickers::has_pickers() {
++            return;
++        }
++        let shadow_tree = self.shadow_tree.borrow();
++        let Some(shadow_tree) = shadow_tree.as_ref() else {
++            return;
++        };
++        if shadow_tree.picker.get().is_some() {
++            return;
++        }
++        let document = shadow_tree.inner_container.owner_document();
++        let button = Element::create(
++            cx,
++            QualName::new(None, ns!(html), local_name!("div")),
++            None,
++            &document,
++            ElementCreator::ScriptCreated,
++            CustomElementCreationMode::Asynchronous,
++            None,
++        );
++        let icon = if clock { PICKER_CLOCK } else { PICKER_CALENDAR };
++        button.set_string_attribute(
++            cx,
++            &local_name!("style"),
++            DOMString::from(format!("{PICKER_BUTTON_STYLE} background-image: url('{icon}');")),
++        );
++        shadow_tree.text_container.set_string_attribute(
++            cx,
++            &local_name!("style"),
++            DOMString::from("min-width: 0; flex: 1 1 auto;"),
++        );
++        let _ = shadow_tree
++            .inner_container
++            .upcast::<Node>()
++            .AppendChild(cx, button.upcast());
++        shadow_tree.picker.set(Some(&button));
++    }
++
++    /// (kweb) The picker's button of a date or time field, if it has one.
++    pub(crate) fn picker_button(&self) -> Option<DomRoot<Element>> {
++        self.shadow_tree.borrow().as_ref()?.picker.get()
++    }
++
 +    /// (kweb) The spin buttons of a number field, if it has them.
 +    pub(crate) fn spin_buttons(&self) -> Option<(DomRoot<Element>, DomRoot<Element>)> {
 +        let shadow_tree = self.shadow_tree.borrow();
@@ -18261,6 +19708,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
  }
  
++/// (kweb) The picker's button of a date or time field: 16px at the inline end, the
++/// icon in the middle (Breeze's calendar and clock, drawn small).
++const PICKER_BUTTON_STYLE: &str = "flex: none; width: 16px; align-self: stretch; margin-inline-start: 4px; \
++                                   cursor: default; background-repeat: no-repeat; background-position: center; \
++                                   background-size: 14px 14px; opacity: 0.7;";
++const PICKER_CALENDAR: &str = "data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><path d=\"M4 1v2H2v12h12V3h-2V1h-1v2H5V1zM3 6h10v8H3zm2 2v1h2V8zm4 0v1h2V8zm-4 3v1h2v-1zm4 0v1h2v-1z\" fill=\"%23505050\"/></svg>";
++const PICKER_CLOCK: &str = "data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><path d=\"M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm0 1a6 6 0 1 1 0 12A6 6 0 0 1 8 2zm-.5 2v4.2l3.1 3.1.7-.7L8.5 7.8V4z\" fill=\"%23505050\"/></svg>";
++
 +/// (kweb) The spin buttons of a number field: as Chromium's, 15px wide at the inline end
 +/// of the field, as high as its content, an arrow up above an arrow down.
 +const SPIN_BUTTONS_STYLE: &str = "display: flex; flex-direction: column; flex: none; width: 15px; \
@@ -18273,26 +19728,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[derive(JSTraceable, MallocSizeOf, PartialEq)]
  #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
  /// Contains reference to text control inner editor and placeholder container element in the UA
-@@ -98,6 +174,9 @@
+@@ -98,6 +229,11 @@
      inner_container: Dom<Element>,
      text_container: Dom<Element>,
      placeholder_container: MutNullableDom<Element>,
 +    /// (kweb) A number field's spin buttons: `TextInputWidget::ensure_spin_buttons`.
 +    spin_up: MutNullableDom<Element>,
 +    spin_down: MutNullableDom<Element>,
++    /// (kweb) The button for the picker of a date or time field.
++    picker: MutNullableDom<Element>,
  }
  
  impl TextInputWidgetShadowTree {
-@@ -130,6 +209,8 @@
+@@ -130,6 +266,9 @@
              inner_container: inner_container.as_traced(),
              text_container: text_container.as_traced(),
              placeholder_container: MutNullableDom::new(None),
 +            spin_up: MutNullableDom::new(None),
 +            spin_down: MutNullableDom::new(None),
++            picker: MutNullableDom::new(None),
          }
      }
  
-@@ -281,3 +362,51 @@
+@@ -281,3 +420,51 @@
          self.shadow_tree.borrow()
      }
  }
@@ -18344,6 +19802,94 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/time_input_type.rs b/servo-script/dom/html/form_controls/input_type/time_input_type.rs
+--- a/servo-script/dom/html/form_controls/input_type/time_input_type.rs
++++ b/servo-script/dom/html/form_controls/input_type/time_input_type.rs
+@@ -14,6 +14,10 @@
+ #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+ pub(crate) struct TimeInputType {
+     text_input_widget: DomRefCell<TextInputWidget>,
++    /// (kweb) What the field shows, in parts: `datetime_editor`.
++    #[no_trace]
++    #[ignore_malloc_size_of = "a few numbers"]
++    editor: crate::dom::html::form_controls::input_type::datetime_editor::DateTimeEditor,
+ }
+ 
+ impl SpecificInputType for TimeInputType {
+@@ -21,6 +25,15 @@
+         Some(&self.text_input_widget)
+     }
+ 
++    fn datetime_editor(
++        &self,
++    ) -> Option<(
++        &crate::dom::html::form_controls::input_type::datetime_editor::DateTimeEditor,
++        crate::pickers::PickerKind,
++    )> {
++        Some((&self.editor, crate::pickers::PickerKind::Time))
++    }
++
+     fn sanitize_value(&self, _input: &HTMLInputElement, value: &mut DOMString) {
+         if !value.str().is_valid_time_string() {
+             value.clear();
+@@ -65,9 +78,10 @@
+     }
+ 
+     fn update_shadow_tree(&self, cx: &mut JSContext, input: &HTMLInputElement) {
+-        self.text_input_widget
+-            .borrow()
+-            .update_shadow_tree(cx, input)
++        let widget = self.text_input_widget.borrow();
++        widget.update_shadow_tree(cx, input);
++        // (kweb) Its button for the picker, where there are pickers.
++        widget.ensure_picker_button(cx, true);
+     }
+ 
+     fn update_placeholder_contents(&self, cx: &mut JSContext, input: &HTMLInputElement) {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/week_input_type.rs b/servo-script/dom/html/form_controls/input_type/week_input_type.rs
+--- a/servo-script/dom/html/form_controls/input_type/week_input_type.rs
++++ b/servo-script/dom/html/form_controls/input_type/week_input_type.rs
+@@ -14,6 +14,10 @@
+ #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+ pub(crate) struct WeekInputType {
+     text_input_widget: DomRefCell<TextInputWidget>,
++    /// (kweb) What the field shows, in parts: `datetime_editor`.
++    #[no_trace]
++    #[ignore_malloc_size_of = "a few numbers"]
++    editor: crate::dom::html::form_controls::input_type::datetime_editor::DateTimeEditor,
+ }
+ 
+ impl SpecificInputType for WeekInputType {
+@@ -21,6 +25,15 @@
+         Some(&self.text_input_widget)
+     }
+ 
++    fn datetime_editor(
++        &self,
++    ) -> Option<(
++        &crate::dom::html::form_controls::input_type::datetime_editor::DateTimeEditor,
++        crate::pickers::PickerKind,
++    )> {
++        Some((&self.editor, crate::pickers::PickerKind::Week))
++    }
++
+     fn sanitize_value(&self, _input: &HTMLInputElement, value: &mut DOMString) {
+         if !value.str().is_valid_week_string() {
+             value.clear();
+@@ -67,9 +80,10 @@
+     }
+ 
+     fn update_shadow_tree(&self, cx: &mut JSContext, input: &HTMLInputElement) {
+-        self.text_input_widget
+-            .borrow()
+-            .update_shadow_tree(cx, input)
++        let widget = self.text_input_widget.borrow();
++        widget.update_shadow_tree(cx, input);
++        // (kweb) Its button for the picker, where there are pickers.
++        widget.ensure_picker_button(cx, false);
+     }
+ 
+     fn update_placeholder_contents(&self, cx: &mut JSContext, input: &HTMLInputElement) {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/text_control.rs b/servo-script/dom/html/form_controls/text_control.rs
 --- a/servo-script/dom/html/form_controls/text_control.rs
 +++ b/servo-script/dom/html/form_controls/text_control.rs
@@ -40079,7 +41625,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      script_chan: Sender<MainThreadScriptMsg>,
      #[no_trace]
      #[ignore_malloc_size_of = "TODO: Add MallocSizeOf support to layout"]
-@@ -412,6 +448,74 @@
+@@ -357,6 +393,16 @@
+     #[no_trace]
+     parent_info: Option<PipelineId>,
+ 
++    /// (kweb) Where the corner of this window's viewport is in the view (pixels of the
++    /// device), and when that was learnt: a mouse event comes with its point in the
++    /// view and its point in this viewport, and the difference is the corner. It is
++    /// what a frame of another site's has to go by when it places a control (a list,
++    /// a menu, a date picker): the frames between it and the view are laid out on
++    /// another script thread. See `DocumentEmbedderControls::frames_offset`.
++    #[no_trace]
++    #[ignore_malloc_size_of = "a point and a time"]
++    corner_in_view: Cell<Option<(Point2D<f32, DevicePixel>, Instant)>>,
++
+     /// Global static data related to the DOM.
+     dom_static: GlobalStaticData,
+ 
+@@ -412,6 +458,74 @@
      /// layout, they also add an etry to [`Self::pending_layout_images`].
      #[no_trace]
      pending_image_callbacks: DomRefCell<FxHashMap<PendingImageId, Vec<PendingImageCallback>>>,
@@ -40154,7 +41717,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      /// All of the elements that have an outstanding image request that was
      /// initiated by layout during a reflow. They are stored in the [`ScriptThread`]
-@@ -428,6 +532,19 @@
+@@ -428,6 +542,19 @@
          HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
      >,
  
@@ -40174,7 +41737,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -440,6 +557,14 @@
+@@ -440,6 +567,14 @@
      /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
      paint_worklet: MutNullableDom<Worklet>,
  
@@ -40189,7 +41752,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Flag to identify whether mutation observers are present(true)/absent(false)
      exists_mut_observer: Cell<bool>,
  
-@@ -453,6 +578,16 @@
+@@ -453,6 +588,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -40206,7 +41769,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -462,6 +597,11 @@
+@@ -462,6 +607,11 @@
      /// no longer active or when the `WebView` that contains them is hidden.
      throttled: Cell<bool>,
  
@@ -40218,7 +41781,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A shared marker for the validity of any cached layout values. A value of true
      /// indicates that any such values remain valid; any new layout that invalidates
      /// those values will cause the marker to be set to false.
-@@ -492,6 +632,9 @@
+@@ -492,6 +642,9 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -40228,7 +41791,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -524,6 +667,11 @@
+@@ -524,6 +677,11 @@
  }
  
  impl Window {
@@ -40240,7 +41803,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
          Weak::upgrade(&self.weak_script_thread)
              .expect("Weak reference should always be upgradable when a ScriptThread is running")
-@@ -533,6 +681,11 @@
+@@ -533,6 +691,11 @@
          self.webview_state.id
      }
  
@@ -40252,7 +41815,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn webview_state(&self) -> Rc<WebViewState> {
          self.webview_state.clone()
      }
-@@ -571,6 +724,10 @@
+@@ -571,6 +734,10 @@
          self.stop_geolocation_watches();
          self.as_global_scope()
              .remove_web_messaging_and_dedicated_workers_infra();
@@ -40263,7 +41826,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.current_state.set(WindowState::Zombie);
          self.as_global_scope()
              .task_manager()
-@@ -818,6 +975,14 @@
+@@ -818,6 +985,14 @@
          no_gc: &NoGC,
          response: RasterizationCompleteResponse,
      ) {
@@ -40278,7 +41841,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut images = self.pending_images_for_rasterization.borrow_mut();
          let nodes = images.entry((response.image_id, response.requested_size));
          let nodes = match nodes {
-@@ -830,6 +995,30 @@
+@@ -830,6 +1005,30 @@
          nodes.remove();
      }
  
@@ -40309,7 +41872,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn pending_image_notification(
          &self,
          response: PendingImageResponse,
-@@ -863,6 +1052,23 @@
+@@ -863,6 +1062,23 @@
          &self.paint_api
      }
  
@@ -40333,7 +41896,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -1579,6 +1785,11 @@
+@@ -1579,6 +1795,11 @@
          self.Document().history(cx)
      }
  
@@ -40345,7 +41908,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1692,7 +1903,15 @@
+@@ -1692,7 +1913,15 @@
              return None;
          }
          // Step 7.
@@ -40362,7 +41925,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1897,6 +2116,12 @@
+@@ -1897,6 +2126,12 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -40375,7 +41938,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2258,61 @@
+@@ -2033,10 +2268,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -40437,7 +42000,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2320,14 @@
+@@ -2044,6 +2330,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -40452,7 +42015,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2465,10 @@
+@@ -2181,7 +2475,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -40464,7 +42027,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2534,6 +2821,21 @@
+@@ -2534,6 +2831,21 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -40486,7 +42049,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +2933,395 @@
+@@ -2631,11 +2943,395 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -40884,7 +42447,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3347,8 @@
+@@ -2661,6 +3357,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -40893,7 +42456,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2827,6 +3515,7 @@
+@@ -2827,6 +3525,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -40901,7 +42464,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2848,7 +3537,27 @@
+@@ -2848,7 +3547,27 @@
              accessibility,
          };
  
@@ -40930,7 +42493,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +3572,35 @@
+@@ -2863,11 +3582,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -40968,7 +42531,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +3621,51 @@
+@@ -2888,6 +3631,51 @@
  
          document.update_animations_post_reflow();
  
@@ -41020,7 +42583,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3845,25 @@
+@@ -3067,6 +3855,25 @@
          );
      }
  
@@ -41046,7 +42609,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +3921,26 @@
+@@ -3124,14 +3931,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -41074,7 +42637,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +3971,41 @@
+@@ -3162,6 +3981,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -41116,7 +42679,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3778,6 +4622,28 @@
+@@ -3663,6 +4517,25 @@
+         self.parent_info.is_none()
+     }
+ 
++    /// (kweb) Notes where this window's viewport is in the view, from a mouse event:
++    /// see the field.
++    pub(crate) fn note_corner_in_view(
++        &self,
++        point_in_view: Point2D<f32, DevicePixel>,
++        point_in_viewport: Point2D<f32, CSSPixel>,
++    ) {
++        let in_viewport = point_in_viewport * self.device_pixel_ratio();
++        self.corner_in_view.set(Some((
++            Point2D::new(point_in_view.x - in_viewport.x, point_in_view.y - in_viewport.y),
++            Instant::now(),
++        )));
++    }
++
++    /// (kweb) See [`Window::note_corner_in_view`].
++    pub(crate) fn corner_in_view(&self) -> Option<(Point2D<f32, DevicePixel>, Instant)> {
++        self.corner_in_view.get()
++    }
++
+     /// Layout viewport part of:
+     /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
+     ///
+@@ -3778,6 +4651,28 @@
          self.throttled.get()
      }
  
@@ -41145,7 +42734,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3924,10 +4790,8 @@
+@@ -3924,10 +4819,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -41156,7 +42745,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,14 +4853,91 @@
+@@ -3989,14 +4882,91 @@
              }
          }
  
@@ -41253,7 +42842,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[expect(unsafe_code)]
      fn handle_accessibility_actions(
          &self,
-@@ -4150,8 +5091,10 @@
+@@ -4150,8 +5120,10 @@
              script_chan: control_chan,
          };
  
@@ -41264,7 +42853,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4211,8 +5154,30 @@
+@@ -4186,6 +5158,7 @@
+             cookie_store: Default::default(),
+             status: DomRefCell::new(DOMString::new().traced()),
+             parent_info,
++            corner_in_view: Cell::new(None),
+             dom_static: GlobalStaticData::new(),
+             js_runtime: DomRefCell::new(Some(runtime)),
+             #[cfg(feature = "bluetooth")]
+@@ -4211,8 +5184,30 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -41295,7 +42892,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5186,18 @@
+@@ -4221,11 +5216,18 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -41314,7 +42911,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5207,7 @@
+@@ -4235,6 +5237,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -41322,7 +42919,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +5480,24 @@
+@@ -4507,6 +5510,24 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -43986,22 +45583,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/lib.rs b/servo-script/lib.rs
 --- a/servo-script/lib.rs
 +++ b/servo-script/lib.rs
-@@ -28,6 +28,10 @@
+@@ -28,6 +28,11 @@
  
  pub(crate) mod conversions;
  mod css;
 +// (kweb) Downloads, handed to the embedder.
 +pub mod downloads;
++pub mod pickers;
 +pub mod tooltips;
 +pub mod load_errors;
  mod fetch;
  #[macro_use]
  mod dom;
-@@ -49,6 +53,14 @@
+@@ -49,6 +54,15 @@
  mod window_named_properties;
  mod xpath;
  
 +pub use dom::bindings::domname::set_acid3_rules;
++pub use layout_api::set_embedder_stylesheet;
 +pub use dom::servoparser::set_pdf_viewer;
 +pub use dom::window::window::set_smooth_scrolling;
 +pub use dom::navigator::navigator::set_privacy_signals;
@@ -44012,7 +45611,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub use event_loop::script_thread::ScriptThread;
  pub(crate) use script_bindings::DomTypes;
  pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
-@@ -62,3 +74,15 @@
+@@ -62,3 +76,15 @@
  pub use crate::dom::serviceworker::serviceworker_manager::ServiceWorkerManager;
  pub use crate::engine::handle::JSEngineSetup;
  pub use crate::engine::init::init;
@@ -44167,6 +45766,162 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // Step 15. If navigable's parent is non-null, then set navigable's is delaying load events to true.
      let window_proxy = window.window_proxy();
      if window_proxy.parent().is_some() {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/pickers.rs b/servo-script/pickers.rs
+--- a/servo-script/pickers.rs
++++ b/servo-script/pickers.rs
+@@ -0,0 +1,152 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Date and time inputs and the embedder: how the user's dates and times are
++//! written (`set_date_formats`, for what a field shows), and the picker a field asks
++//! for (`set_picker_sink`: a calendar, a clock), answered with `answer_picker`. Servo
++//! showed these inputs as text fields that took the standard's own form
++//! ("2026-12-09") typed by hand, and had no pickers for them. A colour input's picker
++//! is Servo's own (`EmbedderControlRequest::ColorPicker`).
++
++use std::collections::HashMap;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::{Mutex, OnceLock, RwLock};
++
++use servo_base::id::WebViewId;
++
++/// Which kind of value is picked.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum PickerKind {
++    Date,
++    Time,
++    DateTimeLocal,
++    Month,
++    Week,
++}
++
++/// A field asks for its picker. Values are as the HTML standard writes them
++/// ("2026-12-09", "14:30", "2026-12-09T14:30", "2026-12", "2026-W50"), empty for none.
++#[derive(Clone, Debug)]
++pub struct PickerRequest {
++    /// For `answer_picker`.
++    pub id: u64,
++    pub webview_id: WebViewId,
++    pub kind: PickerKind,
++    pub value: String,
++    pub min: String,
++    pub max: String,
++    /// The field's `step` in seconds (days, weeks and months as such for the kinds
++    /// that count in them); 0 for any.
++    pub step: f64,
++    /// Where the field is: pixels of the device from the corner of the view.
++    pub x: i32,
++    pub y: i32,
++    pub width: i32,
++    pub height: i32,
++}
++
++/// What hears of a picker asked for.
++pub type PickerSink = Box<dyn Fn(PickerRequest) + Send + Sync>;
++
++static SINK: OnceLock<PickerSink> = OnceLock::new();
++static NEXT: AtomicU64 = AtomicU64::new(1);
++type Answer = Box<dyn FnOnce(Option<String>) + Send>;
++static WAITING: Mutex<Option<HashMap<u64, Answer>>> = Mutex::new(None);
++
++/// Who shows pickers (once). Without one, a field has none.
++pub fn set_picker_sink(sink: PickerSink) {
++    let _ = SINK.set(sink);
++}
++
++/// What was picked for the request `id`: a value as the standard writes it (an empty
++/// one clears the field), or `None` if the picker was closed without.
++pub fn answer_picker(id: u64, value: Option<String>) {
++    let answer = WAITING
++        .lock()
++        .ok()
++        .and_then(|mut waiting| waiting.as_mut()?.remove(&id));
++    if let Some(answer) = answer {
++        answer(value);
++    }
++}
++
++pub(crate) fn has_pickers() -> bool {
++    SINK.get().is_some()
++}
++
++/// Asks for a picker; `answer` is called, on whatever thread, with what was picked.
++pub(crate) fn ask(mut request: PickerRequest, answer: Answer) {
++    let Some(sink) = SINK.get() else {
++        return;
++    };
++    request.id = NEXT.fetch_add(1, Ordering::Relaxed);
++    if let Ok(mut waiting) = WAITING.lock() {
++        let waiting = waiting.get_or_insert_with(HashMap::new);
++        // (A picker asked for and never answered: not kept for ever.)
++        if waiting.len() > 64 {
++            waiting.clear();
++        }
++        waiting.insert(request.id, answer);
++    }
++    sink(request);
++}
++
++/// How the user writes dates and times, in the letters of Qt's formats: `d` `dd` (day),
++/// `M` `MM` (month), `yy` `yyyy` (year), `h` `hh` `H` `HH` (hour; with `AP` or `ap`
++/// in the format the hours are of twelve), `m` `mm`, `s` `ss`; anything else is
++/// written as it stands.
++#[derive(Clone, Debug)]
++pub struct DateFormats {
++    pub date: String,
++    pub time: String,
++    /// The twelve months' names, for a month field.
++    pub months: Vec<String>,
++    pub am: String,
++    pub pm: String,
++    /// "Week", for a week field ("Week 50, 2026").
++    pub week: String,
++}
++
++impl Default for DateFormats {
++    fn default() -> Self {
++        DateFormats {
++            date: "yyyy-MM-dd".to_owned(),
++            time: "HH:mm".to_owned(),
++            months: [
++                "January", "February", "March", "April", "May", "June", "July", "August",
++                "September", "October", "November", "December",
++            ]
++            .map(str::to_owned)
++            .to_vec(),
++            am: "AM".to_owned(),
++            pm: "PM".to_owned(),
++            week: "Week".to_owned(),
++        }
++    }
++}
++
++static FORMATS: RwLock<Option<DateFormats>> = RwLock::new(None);
++static FORMATS_SET: AtomicU64 = AtomicU64::new(0);
++
++/// The formats date and time fields show their values in. Fields that are there
++/// already follow at their next change.
++pub fn set_date_formats(formats: DateFormats) {
++    if let Ok(mut current) = FORMATS.write() {
++        *current = Some(formats);
++        FORMATS_SET.fetch_add(1, Ordering::Relaxed);
++    }
++}
++
++pub(crate) fn date_formats() -> DateFormats {
++    FORMATS
++        .read()
++        .ok()
++        .and_then(|formats| formats.clone())
++        .unwrap_or_default()
++}
++
++/// A number that changes when the formats do.
++pub(crate) fn date_formats_set() -> u64 {
++    FORMATS_SET.load(Ordering::Relaxed)
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/resources/image-document.html b/servo-script/resources/image-document.html
 --- a/servo-script/resources/image-document.html
 +++ b/servo-script/resources/image-document.html

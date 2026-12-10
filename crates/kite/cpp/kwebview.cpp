@@ -4,6 +4,7 @@
 #include <QScreen>
 #include <QBuffer>
 #include <QClipboard>
+#include <QLocale>
 #include <QCoreApplication>
 #include <QCursor>
 #include <QDir>
@@ -16,6 +17,8 @@
 #include <QtEndian>
 #include <optional>
 #include <QGuiApplication>
+#include <QPalette>
+#include <QColor>
 #include <QJSEngine>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -66,6 +69,9 @@ quint64 kweb_view_evaluate_formatted(KwebHandle *view, const char *script, quint
 void kweb_view_answer_menu(KwebHandle *view, quint64 id, int action);
 void kweb_view_answer_select(KwebHandle *view, quint64 id, const quint32 *options, size_t count, int keep);
 void kweb_view_answer_files(KwebHandle *view, quint64 id, const char *paths);
+void kweb_view_answer_pick(KwebHandle *view, quint64 id, const char *value);
+void kweb_set_accent(const char *color);
+void kweb_set_date_formats(const char *date, const char *time, const char *months, const char *am, const char *pm, const char *week);
 void kweb_view_answer_clipboard_read(KwebHandle *view, quint64 id, int allowed);
 void kweb_view_mouse_move(KwebHandle *view, float x, float y);
 void kweb_view_mouse_left(KwebHandle *view);
@@ -102,6 +108,24 @@ void watchClipboard()
     QObject::connect(clipboard, &QClipboard::dataChanged, qApp, keep);
     keep();
     QObject::connect(qApp, &QCoreApplication::aboutToQuit, qApp, [] { kweb_shutdown(); });
+    // The desktop's accent colour, for the form controls of kweb's pages.
+    {
+        const QPalette palette = QGuiApplication::palette();
+        const QColor accent = palette.color(QPalette::Active, QPalette::Accent);
+        kweb_set_accent((accent.isValid() ? accent : palette.color(QPalette::Active, QPalette::Highlight)).name(QColor::HexRgb).toUtf8().constData());
+    }
+    // How dates and times are written here (Plasma's regional settings, through
+    // QLocale): what date and time inputs show their values in.
+    {
+        const QLocale locale;
+        QStringList months;
+        for (int m = 1; m <= 12; ++m) months << locale.standaloneMonthName(m, QLocale::LongFormat);
+        kweb_set_date_formats(locale.dateFormat(QLocale::ShortFormat).toUtf8().constData(),
+                              locale.timeFormat(QLocale::ShortFormat).toUtf8().constData(),
+                              months.join(QLatin1Char('\n')).toUtf8().constData(),
+                              locale.amText().toUtf8().constData(), locale.pmText().toUtf8().constData(),
+                              QCoreApplication::translate("KwebView", "Week").toUtf8().constData());
+    }
 }
 
 void notifyView(void *ctx)
@@ -500,6 +524,13 @@ void KwebView::answerSelect(const QString &id, const QVariant &options)
     kweb_view_answer_select(m_view, id.toULongLong(), chosen.constData(), size_t(chosen.size()), 0);
 }
 
+void KwebView::answerPick(const QString &id, const QString &value, bool picked)
+{
+    if (!m_view) return;
+    const QByteArray text = value.toUtf8();
+    kweb_view_answer_pick(m_view, id.toULongLong(), picked ? text.constData() : nullptr);
+}
+
 void KwebView::answerClipboardRead(const QString &id, bool allowed)
 {
     if (!m_view) return;
@@ -686,6 +717,15 @@ void KwebView::pump()
             // (Nobody to ask where it goes: it is called off.)
             if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::downloadRequested))) Q_EMIT downloadRequested(e.toVariantMap());
             else kweb_download_cancel(e.value(QLatin1String("id")).toString().toULongLong());
+        } else if (t == QLatin1String("pick")) {
+            // (As for a list: the place in the item's own pixels.)
+            QVariantMap request = e.toVariantMap();
+            const qreal s = scale();
+            for (const char *k : {"x", "y", "width", "height"})
+                request[QLatin1String(k)] = request.value(QLatin1String(k)).toDouble() / s;
+            const QString id = request.value(QStringLiteral("id")).toString();
+            if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::pickRequested))) Q_EMIT pickRequested(request);
+            else answerPick(id, QString(), false);
         } else if (t == QLatin1String("menu") || t == QLatin1String("select")) {
             // (Places are the engine's device pixels: the item's own from here on.)
             QVariantMap request = e.toVariantMap();

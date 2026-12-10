@@ -8,6 +8,7 @@
 | [parental-controls.md](parental-controls.md) | Child profiles: the parent password, the lists of blocked sites, safe search, what a child's profile may do, and what none of it holds against |
 | [plugins.md](plugins.md) | The native plugin system: writing, handing out and installing plugins, with a complete example |
 | [kweb.md](kweb.md) | kweb, Kite's own web engine on Servo (experimental, off by default): how it is put together, what works, what is missing against QtWebEngine, and what extensions and plugins need from it |
+| [kweb-status.md](kweb-status.md) | What kweb supports: the kinds of `<input>` and every CSS property, each as supported, partial or not (written by `kweb-status/make.py`) |
 | [performance.md](performance.md) | Kite measured against Falkon and Firefox (November 2026): startup, memory, idle CPU, Speedometer, and what the measuring changed in Kite |
 
 What Kite can do, and how to build and package it, is in the [main README](../README.md).

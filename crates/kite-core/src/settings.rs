@@ -182,6 +182,11 @@ pub fn defaults() -> Map<String, Value> {
         // EGL, hands it the pictures without a copy); off: on the CPU, as at first. Read
         // when the engine starts.
         "engine.kwebGpu": true,
+        // Form controls in kweb's pages drawn as the desktop's are (Breeze), where a
+        // page does not style them itself; and in the desktop's accent colour (off:
+        // Breeze's blue, whatever the desktop's is; pages can read the colour).
+        "engine.kwebDesktopControls": true,
+        "engine.kwebDesktopAccent": true,
         // kweb names itself as a current Firefox (kite_core::util::firefox_user_agent_now),
         // whose JavaScript engine it runs, and its `navigator` says what Firefox's does; off:
         // Servo's own user agent. Sites and their bot checks turn away browsers they do not
