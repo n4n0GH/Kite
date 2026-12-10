@@ -11570,7 +11570,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parent = scrolling_box.parent().unwrap_or_else(|| {
                  document.viewport_scrolling_box(ScrollContainerQueryFlags::Inclusive)
              });
-@@ -2357,11 +2466,20 @@
+@@ -2357,11 +2466,27 @@
              )
          };
  
@@ -11579,7 +11579,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // most of its height, and the eye lost its place. It is the script side's smooth
 +        // scroll (`Window::perform_a_scroll`); another press while it is under way goes
 +        // on from where that one is going.
-+        let glides = matches!(scroll, KeyboardScroll::PageUp | KeyboardScroll::PageDown) &&
++        // (kweb) And with "Smooth scrolling" every key that scrolls has the renderer
++        // make the scroll by itself, a part with every frame (`paint_api::ScrollGlide`):
++        // a key held runs evenly however busy the page's script is, where each step
++        // waited for the script thread and the page stuttered (coingecko.com, whose
++        // script places 87 menus at every scroll).
++        let by_the_renderer = crate::dom::window::smooth_scrolling();
++        let glides = !by_the_renderer &&
++            matches!(scroll, KeyboardScroll::PageUp | KeyboardScroll::PageDown) &&
 +            crate::dom::window::smooth_scrolling();
 +
          // If trying to scroll the viewport of this `Window` and this is the root `Document`
@@ -11588,15 +11595,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // (kweb: not for a scroll that glides, which is made below.)
          let parent_pipeline = self.window.parent_info();
 -        if scrolling_box.is_viewport() && parent_pipeline.is_none() {
-+        if scrolling_box.is_viewport() && parent_pipeline.is_none() && !glides {
++        if scrolling_box.is_viewport() && parent_pipeline.is_none() && !glides && !by_the_renderer {
              let (_, delta) = calculate_current_scroll_offset_and_delta();
              self.window
                  .paint_api()
-@@ -2396,7 +2514,23 @@
+@@ -2396,7 +2521,39 @@
          }
  
          let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta();
 -        scrolling_box.scroll_to(cx, delta + current_scroll_offset, ScrollBehavior::Auto);
++        if by_the_renderer {
++            let scroll_id = match scrolling_box.target() {
++                ScrollingBoxSource::Element(element) => self.window.scroll_id_of(element),
++                ScrollingBoxSource::Viewport(_) => self.window.pipeline_id().root_scroll_id(),
++            };
++            // (To the start and the end from wherever it is; the others add to where
++            // it is heading, so that a key held, which repeats, runs on.)
++            let glide = match scroll {
++                KeyboardScroll::Home | KeyboardScroll::End => {
++                    paint_api::ScrollGlide::To((current_scroll_offset + delta).cast_unit())
++                },
++                _ => paint_api::ScrollGlide::By(delta.cast_unit()),
++            };
++            self.window.glide_scroll(scroll_id, glide);
++            return;
++        }
 +        // (kweb: a scroll with a direction, for where it snaps.)
 +        self.window.set_scroll_has_direction(true);
 +        if glides {
@@ -11617,7 +11640,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Get or create a pointer ID for the given touch identifier.
-@@ -3043,7 +3177,12 @@
+@@ -3043,7 +3200,12 @@
  
      /// Maybe activate a link in this node or one of its ancestors when it is the target
      /// of an auxiliary click.
@@ -11631,7 +11654,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let no_gc = cx.no_gc();
          let Some(url) = node
              .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::Yes)
-@@ -3059,17 +3198,21 @@
+@@ -3059,17 +3221,21 @@
          else {
              return;
          };
@@ -43380,7 +43403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +2943,395 @@
+@@ -2631,11 +2943,408 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -43612,6 +43635,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// (kweb) The name the renderer knows the box by that an element scrolls what is
 +    /// in it with.
++    /// (kweb) Has the renderer scroll a box of this window by itself: see
++    /// `paint_api::ScrollGlide`.
++    pub(crate) fn glide_scroll(&self, scroll_id: ExternalScrollId, glide: paint_api::ScrollGlide) {
++        // (A scroll of the script side's own of that box is over.)
++        self.abort_smooth_scroll(scroll_id);
++        self.paint_api().glide_scroll(
++            self.webview_id(),
++            self.pipeline_id().into(),
++            scroll_id,
++            glide,
++        );
++    }
++
 +    pub(crate) fn scroll_id_of(&self, element: &Element) -> ExternalScrollId {
 +        ExternalScrollId(
 +            combine_id_with_fragment_type(
@@ -43778,7 +43814,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3357,8 @@
+@@ -2661,6 +3370,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -43787,7 +43823,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2800,7 +3498,7 @@
+@@ -2800,7 +3511,7 @@
          // layout runs, so that the map can gather their elements in DOM order.
          document.id_map().resolve_all(cx.no_gc(), document.upcast());
  
@@ -43796,7 +43832,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let should_update_accessibility_tree = matches!(
              reflow_goal,
              ReflowGoal::UpdateTheRendering | ReflowGoal::LayoutQuery(QueryMsg::AccessKitNodeQuery)
-@@ -2827,6 +3525,7 @@
+@@ -2827,6 +3538,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -43804,7 +43840,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2848,7 +3547,27 @@
+@@ -2848,7 +3560,27 @@
              accessibility,
          };
  
@@ -43833,7 +43869,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +3582,35 @@
+@@ -2863,11 +3595,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -43871,7 +43907,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +3631,51 @@
+@@ -2888,6 +3644,51 @@
  
          document.update_animations_post_reflow();
  
@@ -43923,7 +43959,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3855,28 @@
+@@ -3067,6 +3868,28 @@
          );
      }
  
@@ -43952,7 +43988,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +3934,26 @@
+@@ -3124,14 +3947,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -43980,7 +44016,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +3984,41 @@
+@@ -3162,6 +3997,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -44022,7 +44058,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3252,6 +4109,9 @@
+@@ -3252,6 +4122,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -44032,7 +44068,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3663,6 +4523,25 @@
+@@ -3663,6 +4536,25 @@
          self.parent_info.is_none()
      }
  
@@ -44058,7 +44094,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +4657,28 @@
+@@ -3778,6 +4670,28 @@
          self.throttled.get()
      }
  
@@ -44087,7 +44123,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3924,10 +4825,8 @@
+@@ -3924,10 +4838,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -44098,7 +44134,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,14 +4888,91 @@
+@@ -3989,12 +4901,89 @@
              }
          }
  
@@ -44176,9 +44212,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            self.Document().add_rendering_update_reason(
 +                crate::dom::document::RenderingUpdateReason::SvgSerializationPending,
 +            );
-         }
-     }
- 
++        }
++    }
++
 +    /// (kweb) See `svgs_missing_references`.
 +    pub(crate) fn watch_svg_missing_references(&self, svg: &SVGSVGElement) {
 +        let mut watched = self.svgs_missing_references.borrow_mut();
@@ -44188,14 +44224,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // (A page that refers to ids it never has does not grow this without end.)
 +        if watched.len() >= 1024 {
 +            watched.remove(0);
-+        }
+         }
 +        watched.push(Dom::from_ref(svg));
-+    }
-+
+     }
+ 
      #[expect(unsafe_code)]
-     fn handle_accessibility_actions(
-         &self,
-@@ -4150,8 +5126,10 @@
+@@ -4150,8 +5139,10 @@
              script_chan: control_chan,
          };
  
@@ -44206,7 +44240,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5164,7 @@
+@@ -4186,6 +5177,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -44214,7 +44248,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4211,8 +5190,30 @@
+@@ -4211,8 +5203,30 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -44245,7 +44279,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5222,18 @@
+@@ -4221,11 +5235,18 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -44264,7 +44298,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5243,7 @@
+@@ -4235,6 +5256,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -44272,7 +44306,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +5516,24 @@
+@@ -4507,6 +5529,24 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -44609,7 +44643,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worlds.rs b/servo-script/dom/worlds.rs
 --- a/servo-script/dom/worlds.rs
 +++ b/servo-script/dom/worlds.rs
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,491 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -44845,6 +44879,74 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    true
 +}
 +
++/// `__kwebGlide(element, kind, x, y)` in a world: the renderer scrolls `element`'s box by
++/// itself (`paint_api::ScrollGlide`), or the window's for no element or the document's
++/// scrolling element. `kind`: `"by"` (`x`, `y` more than where it is heading), `"to"`
++/// (to that place), `"hold"` (at `x`, `y` pixels a second until released), `"release"`
++/// (the hold is over, and is to have gone at least `x`, `y`: the rest of that is made
++/// up) and `"stop"`. True if the renderer was asked. For the
++/// embedder's own scrolling keys (Kite's Vim keys), which stepped the page from a script
++/// in it, at the pace of the page's script thread.
++#[expect(unsafe_code)]
++unsafe extern "C" fn glide(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) -> bool {
++    use js::jsval::BooleanValue;
++    use js::rust::HandleValue;
++    use script_bindings::conversions::root_from_handlevalue;
++
++    use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
++    use crate::dom::element::Element;
++    use crate::dom::node::NodeTraits;
++
++    let args = unsafe { CallArgs::from_vp(vp, argc) };
++    let callee = args.callee();
++    args.rval().set(BooleanValue(false));
++    let Some(cx) = NonNull::new(cx) else {
++        return true;
++    };
++    let mut cx = unsafe { JSContext::from_ptr(cx) };
++    if argc < 2 || !args.get(1).is_string() {
++        return true;
++    }
++    let Some(kind) = NonNull::new(args.get(1).to_string()) else {
++        return true;
++    };
++    let kind = unsafe { jsstr_to_string(&cx, kind) };
++    let number = |index: u32| {
++        let value = args.get(index);
++        (argc > index && value.is_number())
++            .then(|| value.to_number() as f32)
++            .filter(|number| number.is_finite())
++            .unwrap_or(0.)
++    };
++    let amount = webrender_api::units::LayoutVector2D::new(number(2), number(3));
++    let glide = match kind.as_str() {
++        "by" => paint_api::ScrollGlide::By(amount),
++        "to" => paint_api::ScrollGlide::To(amount),
++        "hold" => paint_api::ScrollGlide::Hold(amount),
++        "release" => paint_api::ScrollGlide::Release(amount),
++        "stop" => paint_api::ScrollGlide::Stop,
++        _ => return true,
++    };
++    let Some(window) = window_of_world_function(callee) else {
++        return true;
++    };
++    let element = root_from_handlevalue::<Element>(&mut cx, unsafe { HandleValue::from_raw(args.get(0)) }).ok();
++    let scroll_id = match element {
++        Some(element)
++            if window.Document().GetScrollingElement().as_deref() != Some(&*element) =>
++        {
++            if !std::ptr::eq(&*element.owner_window(), &*window) {
++                return true;
++            }
++            window.scroll_id_of(&element)
++        },
++        _ => window.pipeline_id().root_scroll_id(),
++    };
++    window.glide_scroll(scroll_id, glide);
++    args.rval().set(BooleanValue(true));
++    true
++}
++
 +/// `__kwebAskToSave(url, name)` in a world: the next response to the window's going to
 +/// `url` is saved, not shown (as for a link with `download`, crate::downloads), under
 +/// `name` if one is given. For the embedder's "Save Link/Picture As": the world then
@@ -44895,6 +44997,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebMediaActions".as_ptr(), Some(media_actions), 0, 0);
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebMediaAction".as_ptr(), Some(media_action), 1, 0);
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebAskToSave".as_ptr(), Some(ask_to_save), 2, 0);
++        JS_DefineFunction(&mut realm, object.handle(), c"__kwebGlide".as_ptr(), Some(glide), 4, 0);
 +        JS_DefineProperty(&mut realm, object.handle(), c"__kwebWindow".as_ptr(), window_value.handle(), 0);
 +    }
 +    let _ = window.as_global_scope().evaluate_js_on_global(

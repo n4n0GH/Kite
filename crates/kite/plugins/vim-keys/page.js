@@ -102,6 +102,16 @@ function run() {
     const TAP_MS = 90           // up to here it may still be a tap: not past one step
     const HOLDS = {scrollDown: [0, 1], scrollUp: [0, -1], scrollLeft: [-1, 0], scrollRight: [1, 0]}
     let held = null             // {code, target, way, since, last, travelled}
+    // In kweb the renderer does the scrolling (__kwebGlide, of kweb's page worlds): told
+    // how far, or how fast while a key is held, it moves the page with every frame however
+    // busy the page's script is. The steps below are taken on the page's own thread and
+    // wait their turn there: on a page whose script works at every scroll, j and k
+    // stuttered where the wheel, which the renderer answers, ran evenly. They stay for
+    // QtWebEngine. (`gliding`: what the renderer was last asked to move, to stop it.)
+    const glide = typeof __kwebGlide === "function" ? __kwebGlide : null
+    const TAP_SPEED = Math.min(HOLD_SPEED, STEP / TAP_MS * 1000)
+    const gliding = new Set()
+    let quicken = 0
     function headTo(target, dx, dy, y) {
         let m = moving.get(target)
         if (!m) moving.set(target, m = {x: target.scrollLeft, y: target.scrollTop, toX: target.scrollLeft, toY: target.scrollTop})
@@ -114,11 +124,20 @@ function run() {
         if (!held) return
         const h = held
         held = null
+        if (h.glides) {
+            // (The renderer knows how far the hold went, and makes a tap up to a step.)
+            clearTimeout(quicken)
+            glide(h.target, "release", h.way[0] * STEP, h.way[1] * STEP)
+            return
+        }
         const rest = STEP - h.travelled
         if (rest > 0 && h.target.isConnected) headTo(h.target, h.way[0] * rest, h.way[1] * rest)
     }
     // Where it is now is where it stays, as what's left of a release would run on.
     function stopMoving() {
+        clearTimeout(quicken)
+        for (const target of gliding) if (target.isConnected) glide(target, "stop", 0, 0)
+        gliding.clear()
         held = null
         moving.clear()
         cancelAnimationFrame(frame)
@@ -160,6 +179,23 @@ function run() {
             if (by.y !== undefined) target.scrollTo({top: by.y, behavior: "instant"})
             else target.scrollBy({left: by.dx || 0, top: by.dy || 0, behavior: "instant"})
             return
+        }
+        if (glide) {
+            gliding.add(target)
+            if (code && HOLDS[command]) {
+                if (held) releaseHeld()
+                const way = HOLDS[command], since = performance.now()
+                // As for a tap first, so that one goes no farther than a step; a key
+                // still held after that runs at its speed.
+                if (glide(target, "hold", way[0] * TAP_SPEED, way[1] * TAP_SPEED)) {
+                    held = {code, target, way, since, glides: true}
+                    clearTimeout(quicken)
+                    quicken = setTimeout(() => {
+                        if (held && held.glides && held.since === since) glide(target, "hold", way[0] * HOLD_SPEED, way[1] * HOLD_SPEED)
+                    }, TAP_MS)
+                    return
+                }
+            } else if (by.y !== undefined ? glide(target, "to", target.scrollLeft, by.y) : glide(target, "by", by.dx || 0, by.dy || 0)) return
         }
         // (A key repeating without being held here, after focus came back: a plain step.)
         if (code && HOLDS[command]) {

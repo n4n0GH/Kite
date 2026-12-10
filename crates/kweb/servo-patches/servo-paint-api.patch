@@ -87,7 +87,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint-api/lib.rs b/servo-paint-api/lib.rs
 --- a/servo-paint-api/lib.rs
 +++ b/servo-paint-api/lib.rs
-@@ -82,6 +82,12 @@
+@@ -82,6 +82,31 @@
      }
  }
  
@@ -97,10 +97,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +/// sets that option. The bit is one WebRender does not use on any platform.
 +pub const SYNTHETIC_OBLIQUE: FontInstanceFlags = FontInstanceFlags::from_bits_retain(1 << 30);
 +
++/// (kweb) A scroll the renderer makes by itself, a part with every frame, however busy the
++/// page's script is ([`PaintMessage::GlideScroll`]): for the keys that scroll and for the
++/// browser's own (Vim keys' j and k), which went a step with every turn of the script
++/// thread and stuttered on a page whose script works at every scroll. In layout pixels.
++#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
++pub enum ScrollGlide {
++    /// This much farther than where the box is heading (or is), slowing to its end.
++    By(LayoutVector2D),
++    /// To this place, slowing to its end.
++    To(LayoutVector2D),
++    /// At this many pixels a second, until [`ScrollGlide::Release`]: a key held.
++    Hold(LayoutVector2D),
++    /// The hold is over. It is to have gone at least this far since it began: what is
++    /// missing of that is gone now, slowing to its end (a tap goes a whole step).
++    Release(LayoutVector2D),
++    /// It stays where it is.
++    Stop,
++}
++
  /// Messages from (or via) the constellation thread to `Paint`.
  #[derive(Deserialize, IntoStaticStr, Serialize)]
  pub enum PaintMessage {
-@@ -91,6 +97,11 @@
+@@ -91,6 +116,11 @@
      SetFrameTreeForWebView(WebViewId, SendableFrameTree),
      /// Set whether to use less resources by stopping animations.
      SetThrottled(WebViewId, PipelineId, bool),
@@ -112,7 +131,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// WebRender has produced a new frame. This message informs `Paint` that
      /// the frame is ready. It contains a bool to indicate if it needs to composite, the
      /// `DocumentId` of the new frame and the `PainterId` of the associated painter.
-@@ -499,6 +510,13 @@
+@@ -115,6 +145,8 @@
+     /// in the pinch zoom viewport if possible and the remaining delta will be used
+     /// to scroll the root layer.
+     ScrollViewportByDelta(WebViewId, LayoutVector2D),
++    /// (kweb) See [`ScrollGlide`].
++    GlideScroll(WebViewId, WebRenderPipelineId, ExternalScrollId, ScrollGlide),
+     /// Update the rendering epoch of the given `Pipeline`.
+     UpdateEpoch {
+         /// The [`WebViewId`] that this display list belongs to.
+@@ -279,6 +311,24 @@
+         }
+     }
+ 
++    /// (kweb) See [`ScrollGlide`].
++    pub fn glide_scroll(
++        &self,
++        webview_id: WebViewId,
++        pipeline_id: WebRenderPipelineId,
++        scroll_id: ExternalScrollId,
++        glide: ScrollGlide,
++    ) {
++        if let Err(error) = self.0.send(PaintMessage::GlideScroll(
++            webview_id,
++            pipeline_id,
++            scroll_id,
++            glide,
++        )) {
++            warn!("Error gliding a scroll: {error}");
++        }
++    }
++
+     /// Scroll the WebView's viewport by the given delta. This will also do panning
+     /// in the pinch zoom viewport if possible and the remaining delta will be used
+     /// to scroll the root layer.
+@@ -499,6 +549,13 @@
          receiver.recv().unwrap()
      }
  
@@ -126,7 +179,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      pub fn viewport(&self, webview_id: WebViewId, description: ViewportDescription) {
          let _ = self.0.send(PaintMessage::Viewport(webview_id, description));
      }
-@@ -713,6 +731,12 @@
+@@ -713,6 +770,12 @@
      ),
      /// Delete a previously registered image registration.
      DeleteImage(ImageKey),
@@ -139,7 +192,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Update an existing image registration.
      UpdateImage(
          ImageKey,
-@@ -723,6 +747,13 @@
+@@ -723,6 +786,13 @@
      /// Update an [`ImageDescriptor`] for an existing image. This is used primarily
      /// to modify the data offset for image animations.
      UpdateImageForAnimation(ImageKey, ImageDescriptor),
@@ -153,7 +206,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  }
  
  impl Debug for ImageUpdate {
-@@ -735,6 +766,13 @@
+@@ -735,6 +805,13 @@
                  .field(is_animated_image)
                  .finish(),
              Self::DeleteImage(image_key) => f.debug_tuple("DeleteImage").field(image_key).finish(),
@@ -167,7 +220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              Self::UpdateImage(image_key, image_desc, _, epoch) => f
                  .debug_tuple("UpdateImage")
                  .field(image_key)
-@@ -746,6 +784,16 @@
+@@ -746,6 +823,16 @@
                  .field(image_key)
                  .field(image_desc)
                  .finish(),

@@ -9,10 +9,201 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +[dependencies.pixels]
 +version = "=0.8.0"
 +package = "servo-pixels"
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/glide.rs b/servo-paint/glide.rs
+--- a/servo-paint/glide.rs
++++ b/servo-paint/glide.rs
+@@ -0,0 +1,166 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Scrolls the renderer makes by itself: see `paint_api::ScrollGlide`. Script says
++//! how far a box is to go, or how fast while a key is held; the renderer moves it a part
++//! of the way with every frame and tells script where it is, as it does for the wheel.
++//! Servo's keys jumped, and a scroll that glided was stepped by the script thread.
++
++use std::time::Instant;
++
++use paint_api::ScrollGlide;
++use servo_base::id::{PipelineId, WebViewId};
++use webrender_api::ExternalScrollId;
++use webrender_api::units::LayoutVector2D;
++
++
++/// How fast what is left of a glide goes: after this many seconds 1/e of it is left.
++/// (A fifth of the rest with every frame at sixty a second, as the Vim keys' own
++/// scrolling had it.)
++const EASE_SECONDS: f32 = 0.067;
++
++struct Glide {
++    webview_id: WebViewId,
++    pipeline_id: PipelineId,
++    external_scroll_id: ExternalScrollId,
++    /// Where it is to come to rest, if it is on its way somewhere: a place, not what is
++    /// left to go, so that it ends there to the pixel whatever the steps came to.
++    to: Option<LayoutVector2D>,
++    /// Pixels a second, for as long as a key is held.
++    velocity: LayoutVector2D,
++    /// Where the box was when the hold began.
++    held_from: LayoutVector2D,
++    last_frame: Instant,
++}
++
++/// What a glide moves its box by in one frame.
++pub(crate) struct GlideStep {
++    pub webview_id: WebViewId,
++    pub pipeline_id: PipelineId,
++    pub external_scroll_id: ExternalScrollId,
++    pub delta: LayoutVector2D,
++}
++
++#[derive(Default)]
++pub(crate) struct ScrollGlides {
++    glides: Vec<Glide>,
++}
++
++impl ScrollGlides {
++    /// Script asks for a glide of this box, or changes or stops the one it has. `now`:
++    /// where the box is.
++    pub(crate) fn ask(
++        &mut self,
++        webview_id: WebViewId,
++        pipeline_id: PipelineId,
++        external_scroll_id: ExternalScrollId,
++        glide: ScrollGlide,
++        now: LayoutVector2D,
++    ) {
++        if let ScrollGlide::Stop = glide {
++            self.stop(webview_id, external_scroll_id);
++            return;
++        }
++        let index = self
++            .glides
++            .iter()
++            .position(|g| g.webview_id == webview_id && g.external_scroll_id == external_scroll_id)
++            .unwrap_or_else(|| {
++                self.glides.push(Glide {
++                    webview_id,
++                    pipeline_id,
++                    external_scroll_id,
++                    to: None,
++                    velocity: LayoutVector2D::zero(),
++                    held_from: now,
++                    last_frame: Instant::now(),
++                });
++                self.glides.len() - 1
++            });
++        let entry = &mut self.glides[index];
++        match glide {
++            // (On from where it is heading: taps in quick succession each count.)
++            ScrollGlide::By(delta) => entry.to = Some(entry.to.unwrap_or(now) + delta),
++            ScrollGlide::To(place) => entry.to = Some(place),
++            ScrollGlide::Hold(velocity) => {
++                if entry.velocity == LayoutVector2D::zero() {
++                    entry.held_from = entry.to.unwrap_or(now);
++                }
++                entry.velocity = velocity;
++            },
++            ScrollGlide::Release(at_least) => {
++                // Where the hold did not get as far as `at_least` from where it began,
++                // the box goes on to there.
++                let heading = entry.to.unwrap_or(now);
++                let end = |at_least: f32, from: f32, heading: f32| {
++                    if at_least.abs() > (heading - from).abs() { from + at_least } else { heading }
++                };
++                let to = LayoutVector2D::new(
++                    end(at_least.x, entry.held_from.x, heading.x),
++                    end(at_least.y, entry.held_from.y, heading.y),
++                );
++                entry.velocity = LayoutVector2D::zero();
++                entry.to = (to != now).then_some(to);
++            },
++            ScrollGlide::Stop => {},
++        }
++    }
++
++    pub(crate) fn stop(&mut self, webview_id: WebViewId, external_scroll_id: ExternalScrollId) {
++        self.glides
++            .retain(|g| !(g.webview_id == webview_id && g.external_scroll_id == external_scroll_id));
++    }
++
++    pub(crate) fn stop_in(&mut self, webview_id: WebViewId) {
++        self.glides.retain(|g| g.webview_id != webview_id);
++    }
++
++    /// A frame begins: what each glide moves its box by, given where the box is now.
++    /// Those that have arrived are dropped (after their last step), and those whose box
++    /// is gone.
++    pub(crate) fn steps(
++        &mut self,
++        offset_of: impl Fn(WebViewId, PipelineId, ExternalScrollId) -> Option<LayoutVector2D>,
++    ) -> Vec<GlideStep> {
++        let now = Instant::now();
++        let mut steps = Vec::with_capacity(self.glides.len());
++        self.glides.retain_mut(|glide| {
++            let Some(offset) = offset_of(glide.webview_id, glide.pipeline_id, glide.external_scroll_id)
++            else {
++                return false;
++            };
++            let seconds = (now - glide.last_frame).as_secs_f32().min(0.1);
++            glide.last_frame = now;
++            let held = glide.velocity * seconds;
++            let mut delta = held;
++            if let Some(to) = glide.to {
++                let left = to - offset;
++                let mut eased = left * (1. - (-seconds / EASE_SECONDS).exp());
++                if (left - eased).square_length() < 0.25 {
++                    // There: exactly, and (unless a key is held) it is over.
++                    eased = left;
++                    glide.to = None;
++                } else {
++                    glide.to = Some(to + held);
++                }
++                delta += eased;
++            }
++            if delta != LayoutVector2D::zero() {
++                steps.push(GlideStep {
++                    webview_id: glide.webview_id,
++                    pipeline_id: glide.pipeline_id,
++                    external_scroll_id: glide.external_scroll_id,
++                    delta,
++                });
++            }
++            glide.to.is_some() || glide.velocity != LayoutVector2D::zero()
++        });
++        steps
++    }
++
++    /// Whether any glide is under way.
++    pub(crate) fn any(&self) -> bool {
++        !self.glides.is_empty()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/lib.rs b/servo-paint/lib.rs
+--- a/servo-paint/lib.rs
++++ b/servo-paint/lib.rs
+@@ -21,6 +21,7 @@
+ #[macro_use]
+ mod tracing;
+ 
++mod glide;
+ mod paint;
+ mod painter;
+ mod pinch_zoom;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/painter.rs b/servo-paint/painter.rs
 --- a/servo-paint/painter.rs
 +++ b/servo-paint/painter.rs
-@@ -135,6 +135,11 @@
+@@ -98,6 +98,9 @@
+     /// A [`RefreshDriverObserver`] for WebView content animations.
+     animation_refresh_driver_observer: Rc<AnimationRefreshDriverObserver>,
+ 
++    /// (kweb) The scrolls the renderer is making by itself (`glide.rs`).
++    pub(crate) scroll_glides: crate::glide::ScrollGlides,
++
+     /// The WebRender [`RenderApi`] interface used to communicate with WebRender.
+     pub(crate) webrender_api: RenderApi,
+ 
+@@ -135,6 +138,11 @@
  
      /// A counter used to generate new property binding keys for [`WebView`]s.
      property_binding_key_counter: Cell<u64>,
@@ -24,7 +215,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  }
  
  impl Drop for Painter {
-@@ -298,6 +303,7 @@
+@@ -286,6 +294,7 @@
+             screenshot_taker: Default::default(),
+             refresh_driver,
+             animation_refresh_driver_observer,
++            scroll_glides: Default::default(),
+             webrender_renderer: Some(webrender_renderer),
+             webrender_api,
+             webrender_document,
+@@ -298,6 +307,7 @@
                  (*timer_refresh_driver).clone(),
              ),
              property_binding_key_counter: Default::default(),
@@ -32,7 +231,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          };
          painter.assert_gl_framebuffer_complete();
          painter.clear_background();
-@@ -311,6 +317,26 @@
+@@ -311,8 +321,29 @@
          PropertyBindingKey::<T>::new(value)
      }
  
@@ -58,8 +257,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +
      pub(crate) fn perform_updates(&mut self) {
          let mut need_zoom = false;
++        let scroll_glides = &mut self.scroll_glides;
          let scroll_offset_updates: Vec<_> = self
-@@ -687,6 +713,8 @@
+             .webview_renderers
+             .values_mut()
+@@ -320,9 +351,16 @@
+                 let (zoom, scroll_result) = webview_renderer
+                     .process_pending_scroll_and_pinch_zoom_events(&self.webrender_api);
+                 need_zoom = need_zoom || (zoom == PinchZoomResult::DidPinchZoom);
++                // (kweb) The wheel or a finger moved something: that wins over a scroll
++                // of the renderer's own in that webview.
++                if scroll_result.is_some() {
++                    scroll_glides.stop_in(webview_renderer.id);
++                }
+                 scroll_result
+             })
+             .collect();
++        let mut scroll_offset_updates = scroll_offset_updates;
++        scroll_offset_updates.extend(self.advance_scroll_glides());
+ 
+         let dynamic_properties_updated =
+             self.web_content_animator.update(&self.webview_renderers) || need_zoom;
+@@ -687,6 +725,8 @@
  
          let root_clip_id = builder.define_clip_rect(root_reference_frame, viewport_rect);
          let clip_chain_id = builder.define_clip_chain(None, [root_clip_id]);
@@ -68,7 +287,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          for webview_renderer in self.webview_renderers.values() {
              if webview_renderer.hidden() {
                  continue;
-@@ -696,10 +724,15 @@
+@@ -696,10 +736,15 @@
              };
  
              let transform = webview_renderer.root_transform();
@@ -88,7 +307,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  
              let webview_reference_frame = builder.push_reference_frame(
                  LayoutPoint::zero(),
-@@ -790,7 +823,13 @@
+@@ -790,7 +835,13 @@
  
          let mut transaction = Transaction::new();
          if dynamic_properties_updated {
@@ -103,7 +322,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          }
  
          for update in scroll_offset_updates {
-@@ -880,6 +919,17 @@
+@@ -880,6 +931,17 @@
          self.send_root_pipeline_display_list();
      }
  
@@ -121,7 +340,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      pub(crate) fn set_throttled(
          &mut self,
          webview_id: WebViewId,
-@@ -924,6 +974,8 @@
+@@ -924,6 +986,8 @@
              let mut transaction = Transaction::new();
              transaction.remove_pipeline(pipeline_id.into());
              self.send_transaction(transaction);
@@ -130,7 +349,104 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          }
      }
  
-@@ -1050,6 +1102,17 @@
+@@ -963,6 +1027,10 @@
+             return;
+         };
+ 
++        // (kweb) The page puts the box somewhere: a scroll of the renderer's own of that
++        // box is over.
++        self.scroll_glides.stop(webview_id, external_scroll_id);
++
+         let Some(offset) = pipeline_details
+             .scroll_tree
+             .set_scroll_offset_for_node_with_external_scroll_id(
+@@ -990,6 +1058,85 @@
+         self.send_transaction(transaction);
+     }
+ 
++    /// (kweb) A scroll the renderer makes by itself is asked for, changed or stopped:
++    /// see `glide.rs`.
++    pub(crate) fn glide_scroll(
++        &mut self,
++        webview_id: WebViewId,
++        pipeline_id: PipelineId,
++        external_scroll_id: webrender_api::ExternalScrollId,
++        glide: paint_api::ScrollGlide,
++    ) {
++        let now = self
++            .webview_renderers
++            .get(&webview_id)
++            .and_then(|renderer| renderer.pipelines.get(&pipeline_id))
++            .and_then(|pipeline| pipeline.scroll_tree.scroll_offset(external_scroll_id));
++        let Some(now) = now else {
++            return;
++        };
++        self.scroll_glides.ask(webview_id, pipeline_id, external_scroll_id, glide, now);
++        if self.scroll_glides.any() {
++            self.refresh_driver.wake_at_next_frame();
++        }
++    }
++
++    /// (kweb) The event loop turns: if a frame has begun since the last step, every
++    /// scroll of the renderer's own goes its part, and the next frame's start wakes the
++    /// loop again for as long as one is under way. (Not from a frame observer: those
++    /// are only told when the embedder paints, and a step too small to show brought no
++    /// painting, and so no further step.) What was scrolled.
++    fn advance_scroll_glides(&mut self) -> Vec<ScrollResult> {
++        if !self.scroll_glides.any() || self.refresh_driver.waiting_to_wake() {
++            return Vec::new();
++        }
++        let renderers = &self.webview_renderers;
++        let steps = self.scroll_glides.steps(|webview_id, pipeline_id, external_scroll_id| {
++            renderers
++                .get(&webview_id)?
++                .pipelines
++                .get(&pipeline_id)?
++                .scroll_tree
++                .scroll_offset(external_scroll_id)
++        });
++        let mut results = Vec::new();
++        for step in steps {
++            let scrolled = self
++                .webview_renderers
++                .get_mut(&step.webview_id)
++                .and_then(|renderer| {
++                    let pipeline = renderer.pipelines.get_mut(&step.pipeline_id)?;
++                    let (external_scroll_id, offset) = pipeline.scroll_tree.scroll_node_or_ancestor(
++                        step.external_scroll_id,
++                        webrender_api::ScrollLocation::Delta(step.delta),
++                        ScrollType::InputEvents,
++                    )?;
++                    renderer.send_scroll_positions_to_layout_for_pipeline(
++                        step.pipeline_id,
++                        external_scroll_id,
++                    );
++                    Some(ScrollResult {
++                        hit_test_result: PaintHitTestResult {
++                            pipeline_id: step.pipeline_id,
++                            point_in_viewport: Default::default(),
++                            external_scroll_id,
++                        },
++                        external_scroll_id,
++                        offset,
++                    })
++                });
++            match scrolled {
++                Some(result) => results.push(result),
++                // (At its end, or gone: nothing more to do for this one.)
++                None => self.scroll_glides.stop(step.webview_id, step.external_scroll_id),
++            }
++        }
++        if self.scroll_glides.any() {
++            self.refresh_driver.wake_at_next_frame();
++        }
++        results
++    }
++
+     pub(crate) fn scroll_viewport_by_delta(
+         &mut self,
+         webview_id: WebViewId,
+@@ -1050,6 +1197,17 @@
              return warn!("Could not find WebView for incoming display list");
          };
  
@@ -148,7 +464,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          let old_scale = webview_renderer.device_pixels_per_page_pixel();
          let pipeline_id = display_list_info.pipeline_id;
          let details = webview_renderer.ensure_pipeline_details(pipeline_id.into());
-@@ -1153,8 +1216,30 @@
+@@ -1153,8 +1311,30 @@
  
      pub(crate) fn update_images(&mut self, updates: SmallVec<[ImageUpdate; 1]>) {
          let mut txn = Transaction::new();
@@ -179,7 +495,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
                  ImageUpdate::AddImage(key, description, data, is_animated_image) => {
                      txn.add_image(
                          key,
-@@ -1172,6 +1257,13 @@
+@@ -1172,6 +1352,13 @@
                      self.frame_delayer.delete_image(key);
                      self.animation_image_cache.remove(&key);
                  },
@@ -193,7 +509,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
                  ImageUpdate::UpdateImage(key, desc, data, epoch) => {
                      if let Some(epoch) = epoch {
                          self.frame_delayer.update_image(key, epoch);
-@@ -1206,9 +1298,17 @@
+@@ -1206,9 +1393,17 @@
  
              self.screenshot_taker
                  .prepare_screenshot_requests_for_render(&*self);
@@ -211,7 +527,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      }
  
      pub(crate) fn delay_new_frames_for_canvas(
-@@ -1255,8 +1355,17 @@
+@@ -1255,8 +1450,17 @@
  
          let mut transaction = Transaction::new();
  
@@ -229,7 +545,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              ..Default::default()
          };
          transaction.add_font_instance(
-@@ -1352,6 +1461,13 @@
+@@ -1352,6 +1556,13 @@
          if !webview_renderer.set_hidden(hidden) {
              return Ok(());
          }
@@ -243,7 +559,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          self.send_root_pipeline_display_list();
          Ok(())
      }
-@@ -1712,3 +1828,38 @@
+@@ -1712,3 +1923,38 @@
  
      fn deregister(&self) {}
  }
@@ -297,6 +613,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              PaintMessage::PipelineExited(webview_id, pipeline_id, pipeline_exit_source) => {
                  if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
                      painter.notify_pipeline_exited(webview_id, pipeline_id, pipeline_exit_source);
+@@ -478,6 +483,11 @@
+                     painter.scroll_viewport_by_delta(webview_id, delta);
+                 }
+             },
++            PaintMessage::GlideScroll(webview_id, pipeline_id, external_scroll_id, glide) => {
++                if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
++                    painter.glide_scroll(webview_id, pipeline_id.into(), external_scroll_id, glide);
++                }
++            },
+             PaintMessage::UpdateEpoch {
+                 webview_id,
+                 pipeline_id,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/pipeline_details.rs b/servo-paint/pipeline_details.rs
 --- a/servo-paint/pipeline_details.rs
 +++ b/servo-paint/pipeline_details.rs
@@ -319,6 +647,54 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              scroll_tree: ScrollTree::default(),
              first_paint_metric: PaintMetricState::Waiting,
              first_contentful_paint_metric: PaintMetricState::Waiting,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/refresh_driver.rs b/servo-paint/refresh_driver.rs
+--- a/servo-paint/refresh_driver.rs
++++ b/servo-paint/refresh_driver.rs
+@@ -27,6 +27,8 @@
+     /// Whether or not the [`BaseRefreshDriver`] is waiting for a frame. Once the [`RefreshDriver`]
+     /// informs the base that a frame start happened, this becomes false.
+     waiting_for_frame: Arc<AtomicBool>,
++    /// (kweb) See [`Self::wake_at_next_frame`].
++    waiting_to_wake: Arc<AtomicBool>,
+     /// An [`EventLooperWaker`] which alerts the main UI event loop when a frame start occurs.
+     event_loop_waker: Box<dyn EventLoopWaker>,
+     /// A list of internal observers that watch for frame starts.
+@@ -45,6 +47,7 @@
+         let refresh_driver = refresh_driver.unwrap_or_else(|| (**timer_refresh_driver).clone());
+         Self {
+             waiting_for_frame: Arc::new(AtomicBool::new(false)),
++            waiting_to_wake: Arc::new(AtomicBool::new(false)),
+             event_loop_waker,
+             observers: Default::default(),
+             refresh_driver,
+@@ -85,6 +88,27 @@
+         }));
+     }
+ 
++    /// (kweb) Has the next frame's start wake the event loop, for what is not an observer
++    /// (observers are only told when the embedder paints): the renderer's own scrolls
++    /// (`glide.rs`), which are stepped as the event loop turns. With a mark of its own
++    /// ([`Self::waiting_to_wake`]), not the observers': that one holds painting back
++    /// until the frame starts, and set again at every step it held it back for good.
++    pub(crate) fn wake_at_next_frame(&self) {
++        if self.waiting_to_wake.swap(true, Ordering::Relaxed) {
++            return;
++        }
++        let waiting_to_wake = self.waiting_to_wake.clone();
++        let event_loop_waker = self.event_loop_waker.clone_box();
++        self.refresh_driver.observe_next_frame(Box::new(move || {
++            waiting_to_wake.store(false, Ordering::Relaxed);
++            event_loop_waker.wake();
++        }));
++    }
++
++    pub(crate) fn waiting_to_wake(&self) -> bool {
++        self.waiting_to_wake.load(Ordering::Relaxed)
++    }
++
+     /// Whether or not the renderer should trigger a message to the embedder to request a
+     /// repaint. This might be true if we are animating and we are still waiting for a new
+     /// frame from the `RefreshDriver`.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/touch.rs b/servo-paint/touch.rs
 --- a/servo-paint/touch.rs
 +++ b/servo-paint/touch.rs
@@ -416,7 +792,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/tracing.rs b/servo-paint/tracing.rs
 --- a/servo-paint/tracing.rs
 +++ b/servo-paint/tracing.rs
-@@ -33,6 +33,7 @@
+@@ -33,11 +33,13 @@
                  Self::ChangeRunningAnimationsState(..) => target!("ChangeRunningAnimationsState"),
                  Self::SetFrameTreeForWebView(..) => target!("SetFrameTreeForWebView"),
                  Self::SetThrottled(..) => target!("SetThrottled"),
@@ -424,6 +800,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
                  Self::NewWebRenderFrameReady(..) => target!("NewWebRenderFrameReady"),
                  Self::PipelineExited(..) => target!("PipelineExited"),
                  Self::SendInitialTransaction(..) => target!("SendInitialTransaction"),
+                 Self::ScrollNodeByDelta(..) => target!("ScrollNodeByDelta"),
+                 Self::ScrollViewportByDelta(..) => target!("ScrollViewportByDelta"),
++                Self::GlideScroll(..) => target!("GlideScroll"),
+                 Self::UpdateEpoch { .. } => target!("UpdateEpoch"),
+                 Self::SendDisplayList { .. } => target!("SendDisplayList"),
+                 Self::GenerateFrame { .. } => target!("GenerateFrame"),
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/webview_renderer.rs b/servo-paint/webview_renderer.rs
 --- a/servo-paint/webview_renderer.rs
 +++ b/servo-paint/webview_renderer.rs

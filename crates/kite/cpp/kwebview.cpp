@@ -1,6 +1,7 @@
 // A page shown by kweb as a Qt Quick item: see kwebview.h.
 #include "kwebview.h"
 
+#include <QElapsedTimer>
 #include <QScreen>
 #include <QBuffer>
 #include <QClipboard>
@@ -686,6 +687,15 @@ void KwebView::pump()
         }
         if (t == QLatin1String("frame")) {
             frame = true;
+            // (KWEB_TRACE_FRAMES: the time of each picture the engine has ready, for
+            // counting how evenly a page is drawn while it scrolls.)
+            static const bool traceFrames = qEnvironmentVariableIsSet("KWEB_TRACE_FRAMES");
+            if (traceFrames) {
+                static QElapsedTimer since;
+                if (!since.isValid()) since.start();
+                fprintf(stderr, "KWEBFRAME %lld\n", static_cast<long long>(since.elapsed()));
+                fflush(stderr);
+            }
         } else if (t == QLatin1String("url")) {
             const QUrl url(e.value(QLatin1String("url")).toString());
             m_shownAPage = true;
