@@ -178,6 +178,10 @@ pub fn defaults() -> Map<String, Value> {
         // the others load again. Each keeps all of its memory (Servo's own default, 20,
         // let one tab hold gigabytes). Read when the engine starts.
         "engine.kwebBackForwardPages": 3,
+        // A tab that has gone to another site lets go of the pages it kept of the site
+        // it left, this many seconds after (kweb::set_left_site_release).
+        "engine.kwebReleaseLeftSites": true,
+        "engine.kwebLeftSiteSeconds": 30,
         // kweb paints on the graphics card (and, where Kite's window draws with OpenGL on
         // EGL, hands it the pictures without a copy); off: on the CPU, as at first. Read
         // when the engine starts.

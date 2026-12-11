@@ -2033,7 +2033,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      NonNegativeLengthOrNumber, NumberOrPercentage, OutlineStyle,
  };
  use style::values::generics::NonNegative;
-@@ -70,9 +71,29 @@
+@@ -59,6 +60,7 @@
+ use crate::display_list::conversions::FilterToWebRender;
+ pub(crate) use crate::display_list::conversions::ToWebRender;
+ use crate::display_list::paint_traversal::{PaintTraversal, PaintTraversalHandler, TraversalState};
++use crate::fragment_tree::BaseFragmentInfo;
+ use crate::fragment_tree::{
+     BackgroundMode, BaseFragment, BoxFragment, BoxFragmentWithStyle,
+     CumulativeContentRectCalculation, Fragment, FragmentFlags, FragmentStatus, FragmentTree,
+@@ -70,9 +72,29 @@
  use crate::replaced::NaturalSizes;
  use crate::style_ext::{BorderStyleColor, ComputedValuesExt};
  
@@ -2063,7 +2071,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  mod gradient;
  mod hit_test;
  mod paint_timing_handler;
-@@ -96,6 +117,20 @@
+@@ -96,6 +118,20 @@
      LazyLock::new(|| AbsoluteColor::srgb_legacy(200, 200, 200, 1.0));
  
  pub(crate) struct DisplayListBuilder<'a> {
@@ -2084,7 +2092,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// The [`FragmentTree`] that we are building a display list for.
      fragment_tree: &'a FragmentTree,
  
-@@ -154,6 +189,10 @@
+@@ -122,6 +158,11 @@
+     /// See <https://drafts.csswg.org/css-backgrounds/#body-background>.
+     paint_body_background: bool,
+ 
++    /// (kweb) The reference frame of text that is being painted turned on its side (a
++    /// vertical writing mode): what is painted meanwhile is in that frame's space. See
++    /// `Fragment::build_display_list_for_text_fragment`.
++    sideways_text_frame: Option<SpatialId>,
++
+     /// A mapping from [`ClipId`] To WebRender [`ClipChainId`] used when building this WebRender
+     /// display list.
+     clip_map: Vec<ClipChainId>,
+@@ -154,6 +195,10 @@
      /// Glyphs of the text fragment being built, reused across fragments to avoid
      /// an allocation per fragment.
      glyph_buffer: Vec<GlyphInstance>,
@@ -2095,7 +2115,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  struct InspectorHighlight {
-@@ -206,7 +245,20 @@
+@@ -206,7 +251,20 @@
          paint_timing_handler: &mut PaintTimingHandler,
          reflow_statistics: &mut ReflowStatistics,
          frame_focused: bool,
@@ -2116,7 +2136,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Build the rest of the display list which inclues all of the WebRender primitives.
          let paint_info = &mut stacking_context_tree.paint_info;
          let pipeline_id = paint_info.pipeline_id;
-@@ -236,6 +288,10 @@
+@@ -236,12 +294,17 @@
  
          let _span = profile_traits::trace_span!("DisplayListBuilder::build").entered();
          let mut builder = DisplayListBuilder {
@@ -2127,7 +2147,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              fragment_tree,
              current_reference_frame_scroll_node_id: paint_info.root_reference_frame_id,
              webrender_display_list_builder: &mut webrender_display_list_builder,
-@@ -252,6 +308,7 @@
+             paint_info,
+             inspector_highlight: highlighted_dom_node.map(InspectorHighlight::for_node),
+             paint_body_background: true,
++            sideways_text_frame: None,
+             clip_map: Default::default(),
+             image_resolver,
+             device_pixel_ratio,
+@@ -252,6 +315,7 @@
              shell_background_color,
              frame_focused,
              glyph_buffer: Vec::new(),
@@ -2135,7 +2162,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          // Clear any caret color from previous display list constructions.
-@@ -263,6 +320,12 @@
+@@ -263,6 +327,12 @@
              builder.add_clip_to_display_list(clip);
          }
  
@@ -2148,7 +2175,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Add a single hit test that covers the entire viewport, so that WebRender knows
          // which pipeline it hits when doing hit testing.
          let pipeline_id = builder.paint_info.pipeline_id;
-@@ -276,7 +339,56 @@
+@@ -276,7 +346,56 @@
              (0, 0), /* tag */
          );
  
@@ -2205,7 +2232,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          builder.paint_dom_inspector_highlight();
  
          webrender_display_list_builder.end().1
-@@ -286,6 +398,152 @@
+@@ -286,6 +405,152 @@
          self.webrender_display_list_builder
      }
  
@@ -2358,7 +2385,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn pipeline_id(&self) -> wr::PipelineId {
          self.paint_info.pipeline_id
      }
-@@ -499,10 +757,13 @@
+@@ -499,10 +764,13 @@
          let mix_blend_mode;
          let mut filters: Vec<_>;
          let mut stacking_context_flags = StackingContextFlags::empty();
@@ -2372,7 +2399,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
                  mix_blend_mode = effects.mix_blend_mode.to_webrender();
  
-@@ -516,7 +777,8 @@
+@@ -516,7 +784,8 @@
  
                  // WebRender only uses the stacking context to apply certain effects. If we don't
                  // actually need to create a stacking context, just avoid creating one.
@@ -2382,7 +2409,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      effects.filter.0.is_empty() &&
                      effects.backdrop_filter.0.is_empty() &&
                      effects.opacity == 1.0 &&
-@@ -540,6 +802,23 @@
+@@ -540,6 +809,23 @@
                          effects.opacity,
                      ));
                  }
@@ -2406,7 +2433,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              // WebRender only needs a stacking context at the root when the root stacking
              // context itself is a blend container.
-@@ -574,7 +853,7 @@
+@@ -574,7 +860,7 @@
              &[], // filter_datas
              wr::RasterSpace::Screen,
              stacking_context_flags,
@@ -2415,7 +2442,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          true
-@@ -828,6 +1107,54 @@
+@@ -591,7 +877,9 @@
+         // for fragments that paint their entire border rectangle.
+         wr::CommonItemProperties {
+             clip_rect,
+-            spatial_id: self.spatial_id(state.spatial_id),
++            spatial_id: self
++                .sideways_text_frame
++                .unwrap_or_else(|| self.spatial_id(state.spatial_id)),
+             clip_chain_id: self.clip_chain_id(state.clip_id),
+             flags: style.webrender_primitive_flags(),
+         }
+@@ -828,6 +1116,54 @@
  }
  
  impl PaintTraversalHandler for DisplayListBuilder<'_> {
@@ -2470,7 +2508,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// A tuple composed of the number of real WebRender stacking contexts pushed
      /// and the previous `Self::current_reference_frame_scroll_node_id` value of
      /// the `DisplayListBuilder` when a stacking context was visited (or `None` if
-@@ -924,14 +1251,19 @@
+@@ -924,14 +1260,19 @@
          }
  
          let image_rendering = style.get_inherited_box().image_rendering.to_webrender();
@@ -2490,7 +2528,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              .to_webrender();
          let common = self.common_properties(state, clip, &style);
  
-@@ -1024,8 +1356,25 @@
+@@ -1024,8 +1365,25 @@
          Fragment::build_display_list_for_text_fragment(fragment, self, state, &line_box_rect);
      }
  
@@ -2517,7 +2555,83 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// This is an implementation of step 3 from:
-@@ -1187,7 +1536,7 @@
+@@ -1169,6 +1527,75 @@
+         state: &TraversalState,
+         line_box_rect: &PhysicalRect<Au>,
+     ) {
++        // (kweb) Text of a vertical writing mode: its glyphs lie on their side (letters
++        // turned a quarter clockwise, the line running down). The layout gives such
++        // text its place as a box that is tall and narrow; here its glyphs were set
++        // upright from the box's corner, running across (MDN's tables of browser
++        // support, whose column heads are `vertical-rl` turned half round, showed
++        // their names upside down). The text is painted as it would be in a line
++        // running across, in a frame turned a quarter about the box's top right
++        // corner. What is upright in such text (CJK) is turned with it.
++        if fragment.style().writing_mode.is_vertical() && builder.sideways_text_frame.is_none() {
++            let rect = fragment.base.rect().translate(state.origin.to_vector());
++            let corner = PhysicalPoint::new(rect.max_x(), rect.min_y());
++            let turned = |physical: &PhysicalRect<Au>| {
++                PhysicalRect::new(
++                    PhysicalPoint::new(physical.min_y() - corner.y, corner.x - physical.max_x()),
++                    PhysicalSize::new(physical.height(), physical.width()),
++                )
++            };
++            let parent = builder.spatial_id(state.spatial_id);
++            let frame = builder.wr().push_reference_frame(
++                corner.to_webrender(),
++                parent,
++                wr::TransformStyle::Flat,
++                wr::PropertyBinding::Value(units::LayoutTransform::rotation(
++                    0.,
++                    0.,
++                    1.,
++                    euclid::Angle::degrees(90.),
++                )),
++                wr::ReferenceFrameKind::Transform {
++                    is_2d_scale_translation: false,
++                    should_snap: false,
++                    paired_with_perspective: false,
++                },
++            );
++            let lying = TextFragment {
++                base: BaseFragment::new(
++                    BaseFragmentInfo {
++                        tag: fragment.base.tag,
++                        flags: fragment.base.flags,
++                    },
++                    turned(&rect),
++                ),
++                run_data: fragment.run_data.clone(),
++                font_metrics: fragment.font_metrics.clone(),
++                font_key: fragment.font_key,
++                glyphs: fragment.glyphs.clone(),
++                justification_adjustment: fragment.justification_adjustment,
++                character_range_in_dom_node: fragment.character_range_in_dom_node.clone(),
++                is_empty_for_text_cursor: fragment.is_empty_for_text_cursor,
++                on_first_line: fragment.on_first_line,
++                color_glyphs: fragment.color_glyphs.clone(),
++                emphasis_mark: fragment.emphasis_mark,
++            };
++            let lying_state = TraversalState {
++                origin: PhysicalPoint::zero(),
++                ..state.clone()
++            };
++            builder.sideways_text_frame = Some(frame);
++            Self::build_display_list_for_text_fragment(
++                &lying,
++                builder,
++                &lying_state,
++                &turned(line_box_rect),
++            );
++            builder.sideways_text_frame = None;
++            builder.wr().pop_reference_frame();
++            return;
++        }
++
+         // NB: The order of painting text components (CSS Text Decoration Module Level 3) is:
+         // shadows, underline, overline, text, text-emphasis, and then line-through.
+         let rect = fragment.base.rect().translate(state.origin.to_vector());
+@@ -1187,7 +1614,7 @@
          }
  
          let parent_style = fragment.style();
@@ -2526,7 +2640,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Gecko gets the text bounding box based on the ink overflow bounds. Since
          // we don't need to calculate this yet (as we do not implement `contain:
          // paint`), we just need to make sure these boundaries are big enough to
-@@ -1199,6 +1548,21 @@
+@@ -1199,6 +1626,21 @@
              .to_webrender();
          let common = builder.common_properties(state, glyph_bounds, &parent_style);
  
@@ -2548,7 +2662,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
          // back).
          let shadows = &parent_style.get_inherited_text().text_shadow;
-@@ -1235,14 +1599,126 @@
+@@ -1235,14 +1677,126 @@
              );
          }
  
@@ -2683,7 +2797,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if builder
              .paint_timing_handler
-@@ -1338,10 +1814,17 @@
+@@ -1338,10 +1892,17 @@
  
              let (color, style, y_offset, height) = match text_decoration_line {
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
@@ -2702,7 +2816,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1468,6 +1951,86 @@
+@@ -1468,6 +2029,86 @@
          );
      }
  
@@ -2789,7 +2903,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      // TODO: This caret/text selection implementation currently does not account for vertical text
      // and RTL text properly.
      fn build_display_list_for_text_selection(
-@@ -1603,7 +2166,11 @@
+@@ -1603,7 +2244,11 @@
              builder.common_properties(state, insertion_point_rect, &parent_style);
  
          let caret_color = rgba(caret_color);
@@ -2802,7 +2916,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              // It's okay to always use the same property binding key for this pipeline, as
              // there is currently only a single thing that animates in this way (the caret).
              // This code should be updated if we ever add more paint-side animations.
-@@ -1764,6 +2331,7 @@
+@@ -1764,6 +2409,7 @@
          if !self.fragment.is_table_grid_with_collapsed_borders() {
              self.build_border(builder, state);
          }
@@ -2810,7 +2924,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let overflow = self
              .fragment
-@@ -1823,7 +2391,8 @@
+@@ -1823,7 +2469,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -2820,7 +2934,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1866,12 +2435,21 @@
+@@ -1866,12 +2513,21 @@
          }
  
          let current_color = style.get_color();
@@ -2843,7 +2957,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut common = builder.common_properties(state, self.border_rect, style);
          if let Some(clip_chain_id) = self.border_edge_clip(builder, state, false) {
-@@ -1880,6 +2458,42 @@
+@@ -1880,6 +2536,42 @@
          builder.wr().push_backdrop_filter(&common, &filters, &[]);
      }
  
@@ -2886,7 +3000,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1924,9 +2538,184 @@
+@@ -1924,9 +2616,184 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -3071,7 +3185,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2255,8 +3044,17 @@
+@@ -2255,8 +3122,17 @@
              return;
          }
  
@@ -3091,7 +3205,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2388,7 +3186,58 @@
+@@ -2388,7 +3264,58 @@
          true
      }
  
@@ -3150,7 +3264,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.fragment.style();
          let outline = style.get_outline();
          if outline.outline_style.none_or_hidden() {
-@@ -2421,7 +3270,10 @@
+@@ -2421,7 +3348,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -3162,7 +3276,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
-@@ -2742,7 +3594,7 @@
+@@ -2742,7 +3672,7 @@
  }
  
  impl BoxFragment {
@@ -5214,7 +5328,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          // https://drafts.csswg.org/css-flexbox/#algo-cross-item
-@@ -1572,9 +1591,12 @@
+@@ -1561,10 +1580,12 @@
+         let mut item_used_cross_sizes = Vec::with_capacity(item_count);
+         let mut item_margins = Vec::with_capacity(item_count);
+         for item in self.items.iter_mut() {
+-            let cross_axis = match flex_context.config.flex_axis {
+-                FlexAxis::Row => LogicalAxis::Block,
+-                FlexAxis::Column => LogicalAxis::Inline,
+-            };
++            // (kweb) In the item's own terms: an item whose writing mode is across the
++            // container's has its block axis along a column's cross axis, and its inline
++            // axis along a row's. Servo took the container's for the item's, which gave
++            // such an item its length as its cross size (the upright labels over the
++            // columns of MDN's compatibility tables: as wide as long).
++            let cross_axis = item.item.cross_axis(flex_context);
+             let layout = &mut item.layout_result;
+             let get_content_size = || match cross_axis {
+                 LogicalAxis::Block => layout.content_block_size.into(),
+@@ -1572,9 +1593,12 @@
                      .item
                      .inline_content_sizes(flex_context, item.used_main_size),
              };
@@ -5230,7 +5361,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              item_used_cross_sizes.push(used_cross_size);
  
              // “If the flex item has `align-self: stretch`, redo layout for its contents,
-@@ -1799,6 +1821,34 @@
+@@ -1799,6 +1823,34 @@
              flex_axis,
          );
  
@@ -5265,7 +5396,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let (inline_size, block_size) = if cross_axis_is_item_block_axis {
              let cross_size = match used_cross_size_override {
                  Some(s) => SizeConstraint::Definite(s),
-@@ -1813,7 +1863,7 @@
+@@ -1813,7 +1865,7 @@
                              inline_stretch_size,
                          );
                      if let Some(block_content_size) = tentative_block_content_size {
@@ -5274,7 +5405,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                              LogicalAxis::Block,
                              Size::FitContent,
                              Au::zero,
-@@ -1822,7 +1872,7 @@
+@@ -1822,7 +1874,7 @@
                              is_table,
                          ))
                      } else {
@@ -5283,7 +5414,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                              Size::FitContent,
                              Au::zero(),
                              block_stretch_size,
-@@ -1835,7 +1885,7 @@
+@@ -1835,7 +1887,7 @@
              let cross_size = used_cross_size_override.unwrap_or_else(|| {
                  let stretch_size =
                      containing_block.inline_stretch_size(self.pbm_auto_is_zero.cross);
@@ -5292,7 +5423,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      LogicalAxis::Inline,
                      Size::FitContent,
                      Au::zero,
-@@ -1883,7 +1933,7 @@
+@@ -1883,7 +1935,7 @@
          } else {
              let stretch_size = containing_block.block_stretch_size(self.pbm_auto_is_zero.cross);
              LazySize::new(
@@ -5301,7 +5432,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  LogicalAxis::Block,
                  Size::FitContent,
                  Au::zero,
-@@ -2177,9 +2227,32 @@
+@@ -2171,15 +2223,55 @@
+         )
+     }
+ 
++    /// (kweb) Which of the item's own axes lies along the container's cross axis.
++    fn cross_axis(&self, flex_context: &FlexContext) -> LogicalAxis {
++        if cross_axis_is_item_block_axis(
++            flex_context
++                .containing_block
++                .style
++                .writing_mode
++                .is_horizontal(),
++            self.box_.style().writing_mode.is_horizontal(),
++            flex_context.config.flex_axis,
++        ) {
++            LogicalAxis::Block
++        } else {
++            LogicalAxis::Inline
++        }
++    }
++
+     /// The used cross size of this item in a flex line with the given cross size.
+     /// <https://drafts.csswg.org/css-flexbox/#algo-stretch>
+     fn used_cross_size(
          &self,
          cross_axis: LogicalAxis,
          line_cross_size: Au,
@@ -5335,16 +5489,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              cross_axis,
              self.automatic_cross_size,
              Au::zero,
-@@ -2206,6 +2279,7 @@
-             FlexAxis::Column => Some(self.used_cross_size(
+@@ -2202,19 +2294,21 @@
+         used_main_size: Au,
+         line_cross_size: Au,
+     ) -> Option<Au> {
+-        match flex_context.config.flex_axis {
+-            FlexAxis::Column => Some(self.used_cross_size(
++        // (kweb) By the item's own axis, see `cross_axis`.
++        match self.cross_axis(flex_context) {
++            LogicalAxis::Inline => Some(self.used_cross_size(
                  LogicalAxis::Inline,
                  line_cross_size,
 +                used_main_size,
                  || self.inline_content_sizes(flex_context, used_main_size),
              )),
              // The content size in the block axis is only known after laying out the item.
-@@ -2214,7 +2288,7 @@
-             FlexAxis::Row => {
+             // This is the same resolution as after the layout, so unlike an extrinsic
+             // resolution, it's exact when intrinsic minimum or maximum sizes are involved.
+-            FlexAxis::Row => {
++            LogicalAxis::Block => {
                  let mut needs_content_size = false;
                  let used_cross_size =
 -                    self.used_cross_size(LogicalAxis::Block, line_cross_size, || {
@@ -5352,7 +5515,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          needs_content_size = true;
                          ContentSizes::default()
                      });
-@@ -2574,6 +2648,16 @@
+@@ -2574,6 +2668,16 @@
          min_content_main_size_for_multiline_container =
              min_content_main_size_for_multiline_container
                  .clamp_between_extremums(outer_min_main_size, outer_max_main_size);
@@ -5369,7 +5532,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          FlexItemBoxInlineContentSizesInfo {
              outer_flex_base_size,
-@@ -2582,6 +2666,7 @@
+@@ -2582,6 +2686,7 @@
              min_flex_factors,
              max_flex_factors,
              min_content_main_size_for_multiline_container,

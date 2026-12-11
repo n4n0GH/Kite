@@ -486,7 +486,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/discard.rs b/servo-pixels/discard.rs
 --- a/servo-pixels/discard.rs
 +++ b/servo-pixels/discard.rs
-@@ -0,0 +1,336 @@
+@@ -0,0 +1,447 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -507,6 +507,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +//! A picture let go of comes back when a display list draws it again (decoded on the
 +//! image cache's threads, so it shows a moment later) or when its pixels are asked for
 +//! (decoded at once: a canvas drawing it, say).
++//!
++//! And whatever the budget, a picture that nothing has drawn for [`IDLE_AFTER`] is let go
++//! of: what was scrolled past a while ago on a long page (an endless feed keeps a
++//! budget's worth of it decoded otherwise, for as long as the page is open).
 +
 +use std::collections::{HashMap, HashSet};
 +use std::sync::{Arc, LazyLock, Mutex, Weak};
@@ -517,6 +521,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +
 +/// How much the decoded pixels of pictures that nothing shows may come to, in all.
 +pub const IDLE_BUDGET: usize = 96 * 1024 * 1024;
++
++/// How long a picture that nothing draws keeps its pixels, the budget allowing.
++pub const IDLE_AFTER: std::time::Duration = std::time::Duration::from_secs(45);
 +
 +/// Pictures smaller than this, decoded, are kept: letting go saves little.
 +pub const SMALLEST: usize = 256 * 1024;
@@ -529,6 +536,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    drawn_by: usize,
 +    /// When this picture was last drawn or made (a count), for the oldest to go first.
 +    last_drawn: u64,
++    /// Since when nothing draws it ([`IDLE_AFTER`]); `None` while something does.
++    idle_since: Option<std::time::Instant>,
 +    /// Whether WebRender has the picture now.
 +    in_webrender: bool,
 +    /// Takes the picture out of WebRender.
@@ -574,6 +583,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +                pixels: Arc::downgrade(pixels.inner()),
 +                drawn_by,
 +                last_drawn: clock,
++                idle_since: (drawn_by == 0).then(std::time::Instant::now),
 +                in_webrender: true,
 +                take_out,
 +                put_back,
@@ -586,10 +596,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    if let_go {
 +        give_back_soon();
 +    }
++    look_at_idle_later();
 +}
 +
 +/// The keys that a display list owner (a pipeline) draws now; none when it is gone.
 +pub fn set_drawn(owner: u64, keys: HashSet<ImageKey>) {
++    let mut went_idle = false;
 +    let hooks = {
 +        let mut registry = registry();
 +        let registry = &mut *registry;
@@ -606,12 +618,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +            if let Some(entry) = registry.entries.get_mut(key) {
 +                entry.drawn_by = entry.drawn_by.saturating_sub(1);
 +                entry.last_drawn = clock;
++                if entry.drawn_by == 0 {
++                    entry.idle_since = Some(std::time::Instant::now());
++                    went_idle = true;
++                }
 +            }
 +        }
 +        for key in keys.difference(&old) {
 +            if let Some(entry) = registry.entries.get_mut(key) {
 +                entry.drawn_by += 1;
 +                entry.last_drawn = clock;
++                entry.idle_since = None;
 +                if !entry.in_webrender {
 +                    // Marked now, so that it is put back once.
 +                    entry.in_webrender = true;
@@ -627,6 +644,75 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    if let_go {
 +        give_back_soon();
 +    }
++    if went_idle {
++        look_at_idle_later();
++    }
++}
++
++/// Looks, [`IDLE_AFTER`] from now, for pictures that nothing has drawn since
++/// ([`let_go_long_idle`]). One look is under way at a time; it asks for the next one
++/// while idle pictures are left.
++fn look_at_idle_later() {
++    use std::sync::atomic::{AtomicBool, Ordering};
++    static PENDING: AtomicBool = AtomicBool::new(false);
++    if PENDING.swap(true, Ordering::AcqRel) {
++        return;
++    }
++    let _ = std::thread::Builder::new()
++        .name("ImageIdle".into())
++        .spawn(|| {
++            std::thread::sleep(IDLE_AFTER + std::time::Duration::from_secs(1));
++            PENDING.store(false, Ordering::Release);
++            if let_go_long_idle() {
++                look_at_idle_later();
++            }
++        });
++}
++
++/// Lets go of the pictures that nothing has drawn for [`IDLE_AFTER`]. Whether pictures
++/// that are idle for less than that are left.
++fn let_go_long_idle() -> bool {
++    let mut younger_left = false;
++    let hooks = {
++        let mut registry = registry();
++        let now = std::time::Instant::now();
++        let mut hooks = Vec::new();
++        for entry in registry.entries.values_mut() {
++            let Some(since) = entry.idle_since else {
++                continue;
++            };
++            if entry.drawn_by > 0 {
++                continue;
++            }
++            let Some(pixels) = entry.pixels.upgrade() else {
++                continue;
++            };
++            if !pixels.is_present() {
++                continue;
++            }
++            // (Asked for since, by script: as good as drawn then.)
++            let since = pixels.last_asked().map_or(since, |asked| asked.max(since));
++            if now.duration_since(since) < IDLE_AFTER {
++                younger_left = true;
++                continue;
++            }
++            if pixels.let_go() && entry.in_webrender {
++                entry.in_webrender = false;
++                hooks.push(entry.take_out.clone());
++            }
++        }
++        log::debug!("pictures: {} let go of, idle for {}s", hooks.len(), IDLE_AFTER.as_secs());
++        if std::env::var_os("KWEB_PICTURE_LOG").is_some() {
++            eprintln!("kweb: pictures: {} let go of after {} s that nothing drew them", hooks.len(), IDLE_AFTER.as_secs());
++        }
++        hooks
++    };
++    let let_go = !hooks.is_empty();
++    hooks.into_iter().for_each(|hook| hook());
++    if let_go {
++        give_back_soon();
++    }
++    younger_left
 +}
 +
 +/// Gives the freed memory back to the system a moment from now, once WebRender has let
@@ -800,6 +886,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +            })
 +            .collect();
 +        let mut total: usize = idle.iter().map(|(_, _, len)| len).sum();
++        // (`KWEB_PICTURE_LOG=1`: how the registered pictures stand, each time this is
++        // looked at. Numbers only.)
++        static LOG: LazyLock<bool> = LazyLock::new(|| std::env::var_os("KWEB_PICTURE_LOG").is_some());
++        if *LOG {
++            let (mut drawn, mut drawn_bytes, mut gone) = (0, 0, 0);
++            for entry in self.entries.values() {
++                let Some(pixels) = entry.pixels.upgrade() else { continue };
++                if !pixels.is_present() {
++                    gone += 1;
++                } else if entry.drawn_by > 0 {
++                    drawn += 1;
++                    drawn_bytes += pixels.len();
++                }
++            }
++            eprintln!(
++                "kweb: pictures: {} registered; drawn {} ({} MB), idle and decoded {} ({} MB), let go of {}; {} display lists",
++                self.entries.len(),
++                drawn,
++                drawn_bytes >> 20,
++                idle.len(),
++                total >> 20,
++                gone,
++                self.drawn.len()
++            );
++        }
 +        if total <= IDLE_BUDGET {
 +            return Vec::new();
 +        }
@@ -836,7 +947,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  mod snapshot;
  
  use std::borrow::Cow;
-@@ -297,6 +299,121 @@
+@@ -297,6 +299,130 @@
      pub is_opaque: bool,
  }
  
@@ -853,6 +964,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    encoded: std::sync::Mutex<Option<Arc<Vec<u8>>>>,
 +    /// The size of the pixels, decoded.
 +    len: usize,
++    /// When the pixels were last asked for: a picture that script draws (onto a canvas,
++    /// say) is in no display list, and is not idle for that ([`discard::IDLE_AFTER`]).
++    asked: std::sync::Mutex<Option<std::time::Instant>>,
 +}
 +
 +impl ImagePixels {
@@ -862,6 +976,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +            pixels: std::sync::Mutex::new(Some(pixels)),
 +            encoded: Default::default(),
 +            len,
++            asked: Default::default(),
 +        }))
 +    }
 +
@@ -895,6 +1010,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +
 +impl PixelsInner {
 +    pub(crate) fn get(&self) -> Arc<Vec<u8>> {
++        *self.asked.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
 +        let mut pixels = self.pixels.lock().unwrap_or_else(|e| e.into_inner());
 +        if let Some(pixels) = &*pixels {
 +            return pixels.clone();
@@ -914,6 +1030,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +
 +    pub(crate) fn is_present(&self) -> bool {
 +        self.pixels.lock().unwrap_or_else(|e| e.into_inner()).is_some()
++    }
++
++    pub(crate) fn last_asked(&self) -> Option<std::time::Instant> {
++        *self.asked.lock().unwrap_or_else(|e| e.into_inner())
 +    }
 +
 +    /// Lets the pixels go, if they can be decoded again.
@@ -958,7 +1078,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  #[derive(Clone, MallocSizeOf)]
  pub struct RasterImage {
      pub metadata: ImageMetadata,
-@@ -304,8 +421,8 @@
+@@ -304,8 +430,8 @@
      pub id: Option<ImageKey>,
      pub cors_status: CorsStatus,
      pub load_time: Option<CrossProcessInstant>,
@@ -969,7 +1089,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
      pub frames: Vec<ImageFrame>,
      /// Whether or not all of the frames of this image are opaque.
      pub is_opaque: bool,
-@@ -344,12 +461,14 @@
+@@ -344,12 +470,14 @@
      }
  }
  
@@ -986,7 +1106,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  }
  
  impl ImageFrameView<'_> {
-@@ -366,9 +485,13 @@
+@@ -366,9 +494,13 @@
      fn frame_view<'image>(&'image self, frame: &ImageFrame) -> ImageFrameView<'image> {
          ImageFrameView {
              delay: frame.delay,
@@ -1001,7 +1121,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          }
      }
  
-@@ -399,7 +522,7 @@
+@@ -399,7 +531,7 @@
              size.cast(),
              format,
              alpha_mode,
@@ -1010,7 +1130,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              self.frames[0].byte_range.clone(),
          )
      }
-@@ -424,16 +547,17 @@
+@@ -424,16 +556,17 @@
          let (format, data, should_animate) = match self.format {
              PixelFormat::BGRA8 => (
                  WebRenderImageFormat::BGRA8,
@@ -1031,7 +1151,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
                  let mut bytes = Vec::with_capacity(frame_bytes.len() / 3 * 4);
                  for rgb in frame_bytes.chunks(3) {
                      bytes.extend_from_slice(&[rgb[2], rgb[1], rgb[0], 0xff]);
-@@ -503,7 +627,7 @@
+@@ -503,7 +636,7 @@
              format: self.format,
              id: self.id,
              cors_status: self.cors_status,
@@ -1040,7 +1160,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              frames: self.frames.clone(),
              is_opaque: self.is_opaque,
          })
-@@ -569,6 +693,9 @@
+@@ -569,6 +702,9 @@
          Ok(ImageFormat::Bmp)
      } else if is_ico(buffer) {
          Ok(ImageFormat::Ico)

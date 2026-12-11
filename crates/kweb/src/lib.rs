@@ -622,6 +622,16 @@ pub fn set_idle_video_release(after_secs: Option<u64>) {
     let _ = after_secs;
 }
 
+/// After how many seconds a view lets go of the pages it keeps for Back and Forward that
+/// belong to another site than the one it shows (`Config::back_forward_pages` keeps them
+/// whatever their site, each with all its memory): their places in the history stay and
+/// going to one loads it again. Counted from the view's last change of page, so that
+/// going back at once is still instant. None (as at the start): they stay. Can be called
+/// at any time, from any thread; holds from the next change of page.
+pub fn set_left_site_release(after_secs: Option<u64>) {
+    servo::set_left_site_grace(after_secs.map(std::time::Duration::from_secs));
+}
+
 /// Whether a scroll that a page asks to be smooth is smooth (`scroll-behavior: smooth`,
 /// `scrollTo({behavior: "smooth"})`, a link to a place in such a page), or a jump like
 /// every other. On unless said otherwise. Can be called at any time, from any thread.

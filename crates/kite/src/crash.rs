@@ -190,14 +190,21 @@ fn install_panic_hook() {
         let message = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
         if let Some(dir) = DIR.get() {
             let thread = std::thread::current();
+            // (The `backtrace` crate's, not std's: naming the frames reads the program's
+            // debug information and keeps it for the next time, a quarter of a gigabyte
+            // and more in a build that has any, and std's cannot be told to let go of it.
+            // Kite goes on after a panic of a page's thread, so it is let go of below.)
             let text = format!(
-                "Kite {} panicked\nthread: {}\nat: {}\npid: {}\nmessage: {message}\n\nBacktrace:\n{}\n",
+                "Kite {} panicked\nthread: {}\nat: {}\npid: {}\nmessage: {message}\n\nBacktrace:\n{:?}\n",
                 env!("CARGO_PKG_VERSION"),
                 thread.name().unwrap_or("unnamed"),
                 info.location().map(|l| l.to_string()).unwrap_or_default(),
                 std::process::id(),
-                std::backtrace::Backtrace::force_capture()
+                backtrace::Backtrace::new()
             );
+            backtrace::clear_symbol_cache();
+            // SAFETY: only hands free memory back to the system.
+            unsafe { libc::malloc_trim(0) };
             // (Appended: a panic across the C++ boundary aborts, and the signal adds to it.)
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(crashlog::CRASH)) {
                 let _ = f.write_all(text.as_bytes());

@@ -109,6 +109,16 @@ pub(crate) fn languages_changed() {
     kweb::set_languages((!languages.is_empty()).then_some((languages, header)));
 }
 
+/// Whether, and how long after, a tab that has gone to another site lets go of the pages
+/// it kept of the site it left (Settings → Browsing; `kweb::set_left_site_release`).
+pub(crate) fn left_site_release_changed() {
+    let after = {
+        let settings = app().shared.settings();
+        settings.get_bool("engine.kwebReleaseLeftSites").then(|| settings.get_i64("engine.kwebLeftSiteSeconds").clamp(0, 3600) as u64)
+    };
+    kweb::set_left_site_release(after);
+}
+
 /// Clearing cookies (with site storage) and/or the cache (Settings → Privacy, on quitting)
 /// reaches kweb's own store: through the engine while it runs, else in its files.
 pub(crate) fn clear(cookies_and_storage: bool, cache: bool) {
@@ -330,6 +340,7 @@ fn engine() -> &'static kweb::Engine {
         languages_changed();
         kweb::set_scripts_enabled(a.shared.settings().get_bool("web.javascript"));
         kweb::set_idle_video_release(a.shared.settings().get_bool("tabs.releaseIdleVideos").then_some(15));
+        left_site_release_changed();
         // Sites whose cookies were deleted before it ran, and those kept "until Kite
         // closes" (left over from a session that didn't end normally, as for QtWebEngine).
         let mut sites = std::mem::take(&mut *PENDING_SITES.lock().unwrap());

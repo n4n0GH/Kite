@@ -4460,6 +4460,7 @@ name = "kite"
 version = "1.0.5"
 dependencies = [
  "anyhow",
+ "backtrace",
  "base64 0.22.1",
  "cxx",
  "cxx-qt",

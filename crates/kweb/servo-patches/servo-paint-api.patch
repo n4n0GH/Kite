@@ -87,7 +87,73 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint-api/lib.rs b/servo-paint-api/lib.rs
 --- a/servo-paint-api/lib.rs
 +++ b/servo-paint-api/lib.rs
-@@ -82,6 +82,31 @@
+@@ -23,6 +23,65 @@
+ use webrender_api::{DocumentId, FontInstancePlatformOptions, FontVariation};
+ 
+ pub mod display_list;
++
++/// (kweb) Where the pages that were let go of had been scrolled to, for when one of
++/// them is loaded again by Back or Forward: Servo keeps a few pages alive for that and
++/// loads the others anew, at their top. A document's script thread notes the place when
++/// the document goes (`left`), the constellation says which new document is the old one
++/// loaded again (`loads_again`), and that one's script thread takes the place when it
++/// has loaded (`take`). One record for the process: Kite runs Servo's threads in one.
++pub mod scroll_places {
++    use std::sync::Mutex;
++
++    use servo_base::id::PipelineId;
++
++    /// The documents remembered at most; the oldest are forgotten first.
++    const KEPT: usize = 256;
++
++    struct Place {
++        pipeline_id: PipelineId,
++        x: f32,
++        y: f32,
++        /// This is a document being loaded again, and the place is where it is to go.
++        to_restore: bool,
++    }
++
++    static PLACES: Mutex<Vec<Place>> = Mutex::new(Vec::new());
++
++    /// A page's document goes, scrolled to this place.
++    pub fn left(pipeline_id: PipelineId, x: f32, y: f32) {
++        let mut places = PLACES.lock().unwrap();
++        places.retain(|place| place.pipeline_id != pipeline_id);
++        if places.len() >= KEPT {
++            places.remove(0);
++        }
++        places.push(Place {
++            pipeline_id,
++            x,
++            y,
++            to_restore: false,
++        });
++    }
++
++    /// The document `old`, which is no more, is loaded again as `new`.
++    pub fn loads_again(old: PipelineId, new: PipelineId) {
++        let mut places = PLACES.lock().unwrap();
++        if let Some(place) = places.iter_mut().find(|place| place.pipeline_id == old) {
++            place.pipeline_id = new;
++            place.to_restore = true;
++        }
++    }
++
++    /// Where the document is to be scrolled to, if it is one loaded again. Once.
++    pub fn take(pipeline_id: PipelineId) -> Option<(f32, f32)> {
++        let mut places = PLACES.lock().unwrap();
++        let index = places
++            .iter()
++            .position(|place| place.pipeline_id == pipeline_id && place.to_restore)?;
++        let place = places.remove(index);
++        Some((place.x, place.y))
++    }
++}
+ pub mod rendering_context;
+ pub mod viewport_description;
+ 
+@@ -82,6 +141,31 @@
      }
  }
  
@@ -119,7 +185,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  /// Messages from (or via) the constellation thread to `Paint`.
  #[derive(Deserialize, IntoStaticStr, Serialize)]
  pub enum PaintMessage {
-@@ -91,6 +116,11 @@
+@@ -91,6 +175,11 @@
      SetFrameTreeForWebView(WebViewId, SendableFrameTree),
      /// Set whether to use less resources by stopping animations.
      SetThrottled(WebViewId, PipelineId, bool),
@@ -131,7 +197,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// WebRender has produced a new frame. This message informs `Paint` that
      /// the frame is ready. It contains a bool to indicate if it needs to composite, the
      /// `DocumentId` of the new frame and the `PainterId` of the associated painter.
-@@ -115,6 +145,8 @@
+@@ -115,6 +204,8 @@
      /// in the pinch zoom viewport if possible and the remaining delta will be used
      /// to scroll the root layer.
      ScrollViewportByDelta(WebViewId, LayoutVector2D),
@@ -140,7 +206,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Update the rendering epoch of the given `Pipeline`.
      UpdateEpoch {
          /// The [`WebViewId`] that this display list belongs to.
-@@ -279,6 +311,24 @@
+@@ -279,6 +370,24 @@
          }
      }
  
@@ -165,7 +231,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Scroll the WebView's viewport by the given delta. This will also do panning
      /// in the pinch zoom viewport if possible and the remaining delta will be used
      /// to scroll the root layer.
-@@ -499,6 +549,13 @@
+@@ -499,6 +608,13 @@
          receiver.recv().unwrap()
      }
  
@@ -179,7 +245,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      pub fn viewport(&self, webview_id: WebViewId, description: ViewportDescription) {
          let _ = self.0.send(PaintMessage::Viewport(webview_id, description));
      }
-@@ -713,6 +770,12 @@
+@@ -713,6 +829,12 @@
      ),
      /// Delete a previously registered image registration.
      DeleteImage(ImageKey),
@@ -192,7 +258,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Update an existing image registration.
      UpdateImage(
          ImageKey,
-@@ -723,6 +786,13 @@
+@@ -723,6 +845,13 @@
      /// Update an [`ImageDescriptor`] for an existing image. This is used primarily
      /// to modify the data offset for image animations.
      UpdateImageForAnimation(ImageKey, ImageDescriptor),
@@ -206,7 +272,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  }
  
  impl Debug for ImageUpdate {
-@@ -735,6 +805,13 @@
+@@ -735,6 +864,13 @@
                  .field(is_animated_image)
                  .finish(),
              Self::DeleteImage(image_key) => f.debug_tuple("DeleteImage").field(image_key).finish(),
@@ -220,7 +286,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              Self::UpdateImage(image_key, image_desc, _, epoch) => f
                  .debug_tuple("UpdateImage")
                  .field(image_key)
-@@ -746,6 +823,16 @@
+@@ -746,6 +882,16 @@
                  .field(image_key)
                  .field(image_desc)
                  .finish(),

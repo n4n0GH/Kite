@@ -1,7 +1,31 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/constellation.rs b/servo-constellation/constellation.rs
 --- a/servo-constellation/constellation.rs
 +++ b/servo-constellation/constellation.rs
-@@ -391,6 +391,12 @@
+@@ -92,6 +92,8 @@
+ use std::mem::replace;
+ use std::rc::{Rc, Weak};
+ use std::sync::Arc;
++use std::sync::atomic::{AtomicI64, Ordering};
++use std::time::{Duration, Instant};
+ use std::thread::JoinHandle;
+ use std::{process, thread};
+ 
+@@ -354,6 +356,14 @@
+     /// A channel for the embedder (renderer and libservo) to send messages to the [`Constellation`].
+     embedder_to_constellation_receiver: Receiver<EmbedderToConstellationMessage>,
+ 
++    /// (kweb) Told a while after a web view went to another page: the time to let go of
++    /// the pages of sites it has left (`release_left_sites`).
++    left_site_sender: Sender<WebViewId>,
++    left_site_receiver: Receiver<WebViewId>,
++    /// (kweb) From when on each web view's left sites may be let go of. A later change
++    /// of page puts it off.
++    left_site_due: FxHashMap<WebViewId, Instant>,
++
+     /// A channel through which messages can be sent to the embedder. This is not used by the `Constellation`
+     /// itself but only needed to create an `EventLoop`.
+     /// Messages from the `Constellation` to the embedder are sent using the `constellation_to_embedder_proxy`
+@@ -391,6 +401,12 @@
      /// browsing.
      pub(crate) private_storage_threads: StorageThreads,
  
@@ -14,17 +38,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// A channel for the constellation to send messages to the font
      /// cache thread.
      pub(crate) system_font_service: Arc<SystemFontServiceProxy>,
-@@ -536,6 +542,9 @@
+@@ -536,6 +552,21 @@
  }
  
  /// State needed to construct a constellation.
++/// (kweb) How long a web view keeps the pages of a site it has left alive for Back and
++/// Forward, in milliseconds; negative for as long as the session history keeps any page
++/// (`session_history_max_length`), which is Servo's way.
++static LEFT_SITE_GRACE_MS: AtomicI64 = AtomicI64::new(-1);
++
++/// (kweb) See `LEFT_SITE_GRACE_MS`; `None` keeps them. Takes effect at the next change
++/// of page.
++pub fn set_left_site_grace(grace: Option<Duration>) {
++    let ms = grace.map_or(-1, |grace| grace.as_millis().min(i64::MAX as u128) as i64);
++    LEFT_SITE_GRACE_MS.store(ms, Ordering::Relaxed);
++}
++
 +/// (kweb) Makes the network and storage threads of a container, by its name.
 +pub type ContainerThreadsFactory = Box<dyn Fn(&str) -> (ResourceThreads, StorageThreads) + Send>;
 +
  pub struct InitialConstellationState {
      /// A channel through which messages can be sent to the embedder. This is not used by the `Constellation`
      /// itself but only needed to create an `EventLoop`.
-@@ -571,6 +580,10 @@
+@@ -571,6 +602,10 @@
      /// A channel to the storage thread.
      pub private_storage_threads: StorageThreads,
  
@@ -35,7 +71,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// A channel to the time profiler thread.
      pub time_profiler_chan: time::ProfilerChan,
  
-@@ -715,6 +728,8 @@
+@@ -686,7 +721,11 @@
+ 
+                 let broken_image_icon_data = resources::read_bytes(Resource::BrokenImageIcon);
+ 
++                let (left_site_sender, left_site_receiver) = unbounded();
+                 let mut constellation: Constellation<STF, SWF> = Constellation {
++                    left_site_sender,
++                    left_site_receiver,
++                    left_site_due: Default::default(),
+                     event_loops: Default::default(),
+                     sw_manager_sender,
+                     sw_manager_receiver,
+@@ -715,6 +754,8 @@
                      private_resource_threads: state.private_resource_threads,
                      public_storage_threads: state.public_storage_threads,
                      private_storage_threads: state.private_storage_threads,
@@ -44,7 +92,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                      system_font_service: state.system_font_service,
                      sw_managers: Default::default(),
                      message_ports: Default::default(),
-@@ -967,7 +982,7 @@
+@@ -967,7 +1008,7 @@
              return Ok(event_loop);
          }
  
@@ -53,7 +101,56 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          if let Some(registered_domain_name) = registered_domain_name {
              self.set_event_loop(&event_loop, registered_domain_name, &webview_id);
          }
-@@ -2875,6 +2890,37 @@
+@@ -1167,6 +1208,8 @@
+             Embedder(EmbedderToConstellationMessage),
+             #[cfg_attr(not(feature = "multiprocess"), expect(unused))]
+             RemoveProcess(usize),
++            /// (kweb) See `left_site_sender`.
++            LeftSites(WebViewId),
+         }
+         // Get one incoming request.
+         // This is one of the few places where `Paint` is
+@@ -1185,6 +1228,7 @@
+         sel.recv(&self.script_receiver);
+         sel.recv(&self.background_hang_monitor_receiver);
+         sel.recv(&self.embedder_to_constellation_receiver);
++        sel.recv(&self.left_site_receiver);
+ 
+         #[cfg(feature = "multiprocess")]
+         self.process_manager.register(&mut sel);
+@@ -1217,9 +1261,13 @@
+                     oper.recv(&self.embedder_to_constellation_receiver)
+                         .expect("Unexpected embedder channel panic in constellation"),
+                 )),
++                5 => Ok(Request::LeftSites(
++                    oper.recv(&self.left_site_receiver)
++                        .expect("The constellation holds a sender of its own"),
++                )),
+                 _ => {
+                     // This can only be a error reading on a closed lifeline receiver.
+-                    let process_index = index - 5;
++                    let process_index = index - 6;
+                     #[cfg(feature = "multiprocess")]
+                     let _ = oper.recv(self.process_manager.receiver_at(process_index));
+                     Ok(Request::RemoveProcess(process_index))
+@@ -1250,6 +1298,16 @@
+             Request::RemoveProcess(index) => self.process_manager.remove(index),
+             #[cfg(not(feature = "multiprocess"))]
+             Request::RemoveProcess(_) => {},
++            Request::LeftSites(webview_id) => {
++                if self
++                    .left_site_due
++                    .get(&webview_id)
++                    .is_some_and(|due| Instant::now() >= *due)
++                {
++                    self.left_site_due.remove(&webview_id);
++                    self.release_left_sites(webview_id);
++                }
++            },
+         }
+     }
+ 
+@@ -2875,6 +2933,37 @@
              warn!("Exit private web storage thread failed ({})", e);
          }
  
@@ -91,7 +188,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          #[cfg(feature = "bluetooth")]
          {
              debug!("Exiting bluetooth thread.");
-@@ -3085,6 +3131,8 @@
+@@ -3085,6 +3174,8 @@
          };
          let viewport_details = browsing_context.viewport_details;
          let pipeline_id = browsing_context.pipeline_id;
@@ -100,7 +197,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
              return warn!("failed pipeline is missing");
-@@ -3121,7 +3169,7 @@
+@@ -3121,7 +3212,7 @@
              ..old_load_data.clone()
          };
  
@@ -109,7 +206,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          self.new_pipeline(
              new_pipeline_id,
              browsing_context_id,
-@@ -3366,7 +3414,8 @@
+@@ -3366,7 +3457,8 @@
          let pipeline_id = PipelineId::new();
          let browsing_context_id = BrowsingContextId::from(webview_id);
          let load_data = LoadData::new_for_new_unrelated_webview(url);
@@ -119,7 +216,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          // Register this new top-level browsing context id as a webview and set
          // its focused browsing context to be itself.
-@@ -3411,6 +3460,8 @@
+@@ -3411,6 +3503,8 @@
      #[servo_tracing::instrument(skip_all)]
      /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
      fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
@@ -128,7 +225,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          debug!("{webview_id}: Closing");
  
          // Step 1. Let browsingContext be traversable's active browsing context.
-@@ -4137,11 +4188,17 @@
+@@ -4137,11 +4231,17 @@
              self.handle_allow_navigation_response(source_id, true);
          } else {
              // Allow the embedder to handle the url itself
@@ -146,7 +243,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  ),
              );
          }
-@@ -4354,13 +4411,17 @@
+@@ -4354,13 +4454,17 @@
  
      #[servo_tracing::instrument(skip_all)]
      fn handle_abort_load_url_msg(&mut self, webview_id: WebViewId, new_pipeline_id: PipelineId) {
@@ -167,6 +264,131 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          }
  
          self.close_pipeline(
+@@ -4740,6 +4844,8 @@
+                     None => None,
+                 };
+                 let new_pipeline_id = PipelineId::new();
++                // (kweb) It goes back to where the old one was scrolled to.
++                paint_api::scroll_places::loads_again(pipeline_id, new_pipeline_id);
+                 self.new_pipeline(
+                     new_pipeline_id,
+                     browsing_context_id,
+@@ -5714,6 +5820,115 @@
+                     .replace_reloader(NeedsToReload::No(alive_id), dead);
+             }
+         };
++
++        self.note_left_sites(webview_id);
++    }
++
++    /// (kweb) The documents a web view keeps alive for Back and Forward that belong to
++    /// another site than the one it shows now. Only those of the web view's own browsing
++    /// context: a frame's go with the document it is in.
++    fn left_site_pipelines(&self, webview_id: WebViewId) -> Vec<PipelineId> {
++        let top = BrowsingContextId::from(webview_id);
++        let site_of = |pipeline_id: PipelineId| {
++            self.pipelines
++                .get(&pipeline_id)
++                .map(|pipeline| match registered_domain_name(&pipeline.url) {
++                    Some(host) => host.to_string(),
++                    None => format!("{}:", pipeline.url.scheme()),
++                })
++        };
++        // Not a page that answered a form sent with POST: loading it again would send
++        // the form again (an order, a payment). It stays as long as Servo keeps it.
++        let posted = |pipeline_id: PipelineId| {
++            self.pipelines.get(&pipeline_id).is_some_and(|pipeline| {
++                pipeline.load_data.method.as_str() != "GET" || pipeline.load_data.data.is_some()
++            })
++        };
++        let Some(current) = self.browsing_contexts.get(&top).map(|context| context.pipeline_id)
++        else {
++            return vec![];
++        };
++        let Some(current_site) = site_of(current) else {
++            return vec![];
++        };
++        let Some(webview) = self.webviews.get(&webview_id) else {
++            return vec![];
++        };
++        let history = &webview.session_history;
++        let mut found = vec![];
++        for diff in history.past.iter().chain(history.future.iter()) {
++            let SessionHistoryDiff::BrowsingContext {
++                browsing_context_id,
++                ..
++            } = diff
++            else {
++                continue;
++            };
++            if *browsing_context_id != top {
++                continue;
++            }
++            for pipeline_id in [diff.alive_old_pipeline(), diff.alive_new_pipeline()]
++                .into_iter()
++                .flatten()
++            {
++                if pipeline_id != current &&
++                    !found.contains(&pipeline_id) &&
++                    site_of(pipeline_id).is_some_and(|site| site != current_site) &&
++                    !posted(pipeline_id)
++                {
++                    found.push(pipeline_id);
++                }
++            }
++        }
++        found
++    }
++
++    /// (kweb) After a web view's page has changed: when it keeps pages of other sites
++    /// alive, they are let go of once the time set by `set_left_site_grace` has passed
++    /// without another change.
++    fn note_left_sites(&mut self, webview_id: WebViewId) {
++        let grace = LEFT_SITE_GRACE_MS.load(Ordering::Relaxed);
++        if grace < 0 || self.left_site_pipelines(webview_id).is_empty() {
++            self.left_site_due.remove(&webview_id);
++            return;
++        }
++        if grace == 0 {
++            return self.release_left_sites(webview_id);
++        }
++        let grace = Duration::from_millis(grace as u64);
++        self.left_site_due.insert(webview_id, Instant::now() + grace);
++        let sender = self.left_site_sender.clone();
++        let _ = thread::Builder::new()
++            .name("kweb-left-site".to_owned())
++            .spawn(move || {
++                thread::sleep(grace);
++                let _ = sender.send(webview_id);
++            });
++    }
++
++    /// (kweb) Closes the documents of other sites that a web view kept for Back and
++    /// Forward, as `trim_history` does those beyond its number: their places in the
++    /// history stay, and going to one loads it again.
++    fn release_left_sites(&mut self, webview_id: WebViewId) {
++        let mut dead_pipelines = vec![];
++        for evicted_id in self.left_site_pipelines(webview_id) {
++            let Some(load_data) = self.refresh_load_data(evicted_id) else {
++                continue;
++            };
++            dead_pipelines.push((evicted_id, NeedsToReload::Yes(evicted_id, load_data)));
++            self.close_pipeline(
++                evicted_id,
++                DiscardBrowsingContext::No,
++                ExitPipelineMode::Normal,
++            );
++        }
++        if let Some(webview) = self.webviews.get_mut(&webview_id) {
++            for (alive_id, dead) in dead_pipelines {
++                webview
++                    .session_history
++                    .replace_reloader(NeedsToReload::No(alive_id), dead);
++            }
++        }
+     }
+ 
+     #[servo_tracing::instrument(skip_all)]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/embedder.rs b/servo-constellation/embedder.rs
 --- a/servo-constellation/embedder.rs
 +++ b/servo-constellation/embedder.rs
@@ -235,12 +457,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/lib.rs b/servo-constellation/lib.rs
 --- a/servo-constellation/lib.rs
 +++ b/servo-constellation/lib.rs
-@@ -25,7 +25,7 @@
+@@ -25,7 +25,9 @@
  mod serviceworker;
  mod session_history;
  
 -pub use crate::constellation::{Constellation, InitialConstellationState};
-+pub use crate::constellation::{Constellation, ContainerThreadsFactory, InitialConstellationState};
++pub use crate::constellation::{
++    Constellation, ContainerThreadsFactory, InitialConstellationState, set_left_site_grace,
++};
  pub use crate::embedder::ConstellationToEmbedderMsg;
  pub use crate::event_loop::EventLoop;
  #[cfg(feature = "multiprocess")]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/logging.rs b/servo-constellation/logging.rs
+--- a/servo-constellation/logging.rs
++++ b/servo-constellation/logging.rs
+@@ -10,7 +10,6 @@
+ use std::sync::Arc;
+ use std::thread;
+ 
+-use backtrace::Backtrace;
+ use crossbeam_channel::Sender;
+ use log::{Level, LevelFilter, Log, Metadata, Record};
+ use parking_lot::ReentrantMutex;
+@@ -118,9 +117,14 @@
+ /// so cannot be used over an IPC channel.
+ fn log_entry(record: &Record) -> Option<LogEntry> {
+     match record.level() {
++        // (kweb) Without a backtrace. Servo made one here for every panic and named its
++        // frames, for which the whole of the program's debug information is read and
++        // kept: none in a release, a quarter of a gigabyte in a build with line tables,
++        // more with all of it. The embedder's own panic hook writes one where it is
++        // wanted (Kite's crash report), and lets go of what naming it took.
+         Level::Error if thread::panicking() => Some(LogEntry::Panic(
+             format!("{}", record.args()),
+-            format!("{:?}", Backtrace::new()),
++            String::new(),
+         )),
+         Level::Error => Some(LogEntry::Error(format!("{}", record.args()))),
+         Level::Warn => Some(LogEntry::Warn(format!("{}", record.args()))),

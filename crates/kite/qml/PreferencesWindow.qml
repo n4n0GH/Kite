@@ -1022,6 +1022,9 @@ ManagerWindow {
                 QQC2.Label { text: "pages per tab ready for Back" }
             }
             Hint { visible: Browser.kwebAvailable(); text: "Going back to one of these is instant; going further back loads the page again. Each kept page holds all of its memory, often a hundred MB or more. Applies when Kite is next started." }
+            // ("engine.kwebReleaseLeftSites", kweb::set_left_site_release)
+            Check { visible: Browser.kwebAvailable(); text: "In kweb, let go of a site's pages when the tab has gone to another site"; key: "engine.kwebReleaseLeftSites" }
+            Hint { visible: Browser.kwebAvailable(); text: "Half a minute after a tab has left a site, the pages it kept of that site give up their memory; going back to one of them loads it again. Off: they are kept like the others." }
             Check { text: "In kweb, paint pages with the graphics card"; key: "engine.kwebGpu"; visible: Browser.kwebAvailable() }
             Check { text: "In kweb, identify as Firefox"; key: "engine.kwebFirefoxIdentity"; visible: Browser.kwebAvailable() }
             Check { text: "In kweb, draw buttons, fields and check boxes as the desktop does"; key: "engine.kwebDesktopControls"; visible: Browser.kwebAvailable() }
