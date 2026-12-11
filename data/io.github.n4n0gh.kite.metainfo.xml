@@ -35,6 +35,13 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.6" date="2026-12-11">
+      <description>
+        <p>A crashed tab and a page that could not be loaded show a start-up screen like a PC's of the 1990s, with what is known of the failure and a prompt that takes words like RETRY and BACK. Settings, Appearance, turns it off.</p>
+        <p>A download that breaks off is tried again by itself and has "Try again" when it still fails, and Kite asks before it closes with downloads under way.</p>
+        <p>In kweb: icons from SVG files are no longer huge, pictures stay after a gallery was in full screen, what is in full screen covers the page, text beside tall fields and buttons is level with theirs, Reload asks the server again, a tab says when its page has crashed, and scrolling by keys is as even as by the wheel.</p>
+      </description>
+    </release>
     <release version="1.0.5" date="2026-12-10">
       <description>
         <p>Fixes a crash of kweb sessions: Kite could end some seconds after a tab with a streamed video, such as YouTube's, was closed or left. In 1.0.3 and 1.0.4.</p>
