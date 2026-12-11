@@ -3119,7 +3119,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                area,
 +                positioning_area,
 +                common,
-+                NaturalSizes::from_width_and_height(size.width, size.height),
++                NaturalSizes::of_picture(size.width, size.height, image.metadata().sizeless),
 +                background::LayerPlacement {
 +                    size: background::get_cyclic(&svg.mask_size.0, index),
 +                    repeat: background::get_cyclic(&svg.mask_repeat.0, index),
@@ -3185,7 +3185,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2255,8 +3122,17 @@
+@@ -2040,8 +2907,13 @@
+                 ResolvedImage::Image { image, size, url } => {
+                     // FIXME: https://drafts.csswg.org/css-images-4/#the-image-resolution
+                     let dppx = 1.0;
+-                    let intrinsic =
+-                        NaturalSizes::from_width_and_height(size.width / dppx, size.height / dppx);
++                    // (kweb) A picture with a shape and no size is fitted into the
++                    // background's area, as `background-size: auto` has it for such.
++                    let intrinsic = NaturalSizes::of_picture(
++                        size.width / dppx,
++                        size.height / dppx,
++                        image.metadata().sizeless,
++                    );
+                     let layer =
+                         background::layout_layer(self, painter, builder, state, index, intrinsic);
+ 
+@@ -2255,8 +3127,17 @@
              return;
          }
  
@@ -3205,7 +3221,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2388,7 +3264,58 @@
+@@ -2388,7 +3269,58 @@
          true
      }
  
@@ -3264,7 +3280,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.fragment.style();
          let outline = style.get_outline();
          if outline.outline_style.none_or_hidden() {
-@@ -2421,7 +3348,10 @@
+@@ -2421,7 +3353,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -3276,7 +3292,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
-@@ -2742,7 +3672,7 @@
+@@ -2742,7 +3677,7 @@
  }
  
  impl BoxFragment {
@@ -5010,7 +5026,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn repair_style(&self, node: &ServoLayoutNode, context: &SharedStyleContext) {
-@@ -541,6 +561,10 @@
+@@ -499,7 +519,8 @@
+     /// Return true if the element is an HTML `<wbr>` element.
+     fn is_html_wbr_element(&self) -> bool;
+     /// Returns the relevant data wrapping into respective struct and its size in pixels.
+-    fn as_image(&self) -> Option<(ImageInfo, PhysicalSize<f64>)>;
++    /// (kweb: and whether the picture has a shape and no size, `ImageMetadata::sizeless`.)
++    fn as_image(&self) -> Option<(ImageInfo, PhysicalSize<f64>, bool)>;
+     fn as_canvas(&self) -> Option<(CanvasInfo, PhysicalSize<f64>)>;
+     fn as_iframe(&self) -> Option<IFrameInfo>;
+     fn as_video(&self) -> Option<(VideoInfo, Option<PhysicalSize<f64>>)>;
+@@ -541,6 +562,10 @@
      fn with_layout_box_base<T>(&self, callback: impl FnOnce(&LayoutBoxBase) -> T) -> Option<T>;
      fn with_layout_box_base_including_pseudos(&self, callback: impl FnMut(&LayoutBoxBase));
  
@@ -5021,7 +5047,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn repair_style(&self, context: &SharedStyleContext);
  
      /// Whether or not this node isolates downward flowing box tree rebuild damage and
-@@ -687,6 +711,19 @@
+@@ -582,7 +607,7 @@
+             .is_some_and(|element| element.local_name() == &local_name!("wbr"))
+     }
+ 
+-    fn as_image(&self) -> Option<(ImageInfo, PhysicalSize<f64>)> {
++    fn as_image(&self) -> Option<(ImageInfo, PhysicalSize<f64>, bool)> {
+         let (resource, metadata) = self.image_data()?;
+         let width = metadata.map(|metadata| metadata.width).unwrap_or_default();
+         let height = metadata.map(|metadata| metadata.height).unwrap_or_default();
+@@ -600,6 +625,7 @@
+                 url: self.image_url(),
+             },
+             PhysicalSize::new(width, height),
++            metadata.is_some_and(|metadata| metadata.sizeless),
+         ))
+     }
+ 
+@@ -687,6 +713,19 @@
          })
      }
  
@@ -5041,7 +5084,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn inner_layout_data_mut(&self) -> Option<AtomicRefMut<'dom, InnerDOMLayoutData>> {
          self.layout_data().map(|data| {
              data.as_any()
-@@ -822,6 +859,11 @@
+@@ -822,6 +861,11 @@
          }) {
              return false;
          }
@@ -5053,7 +5096,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let Some(inner_layout_data) = self.inner_layout_data() else {
              return false;
-@@ -866,6 +908,11 @@
+@@ -866,6 +910,11 @@
          }) {
              return false;
          }
@@ -13594,6 +13637,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
  use crate::context::LayoutContext;
  use crate::dom_traversal::{
+@@ -26,14 +29,14 @@
+ 
+     // https://drafts.csswg.org/css-lists/#marker-image
+     let marker_image = || match &list_style.list_style_image {
+-        Image::Url(url) => Some(vec![
+-            PseudoElementContentItem::Replaced(ReplacedContents::from_image_url(
+-                marker_info.node,
+-                context,
+-                url,
+-            )?),
+-            PseudoElementContentItem::Text(" ".into()),
+-        ]),
++        Image::Url(url) => {
++            let mut picture = ReplacedContents::from_image_url(marker_info.node, context, url)?;
++            picture.fit_shape_into_square(style.get_font().font_size.computed_size().into());
++            Some(vec![
++                PseudoElementContentItem::Replaced(picture),
++                PseudoElementContentItem::Text(" ".into()),
++            ])
++        },
+         // XXX: Non-None image types unimplemented.
+         Image::ImageSet(..) |
+         Image::Gradient(..) |
 @@ -49,7 +52,9 @@
          Content::None => return None,
          Content::Normal => marker_image().or_else(|| {
@@ -18478,7 +18544,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  /// The natural dimensions of a replaced element, including a height, width, and
-@@ -161,6 +167,11 @@
+@@ -108,6 +114,26 @@
+         }
+     }
+ 
++    /// (kweb) A picture that has a shape and no size of its own (an SVG document with a
++    /// `viewBox` and no width or height, `ImageMetadata::sizeless`): its ratio, and
++    /// nothing else. Its box is then as wide as there is room, or as its style says.
++    pub(crate) fn shape_only(width: f32, height: f32) -> Self {
++        Self {
++            width: None,
++            height: None,
++            ratio: (width.is_normal() && height.is_normal()).then(|| width / height),
++        }
++    }
++
++    /// (kweb) Of a picture whose metadata says `width` by `height`.
++    pub(crate) fn of_picture(width: f32, height: f32, sizeless: bool) -> Self {
++        if sizeless {
++            Self::shape_only(width, height)
++        } else {
++            Self::from_width_and_height(width, height)
++        }
++    }
++
+     pub(crate) fn from_natural_size_in_dots(natural_size_in_dots: PhysicalSize<f64>) -> Self {
+         // FIXME: should 'image-resolution' (when implemented) be used *instead* of
+         // `script::dom::htmlimageelement::ImageRequest::current_pixel_density`?
+@@ -161,6 +187,11 @@
      SVGElement {
          vector_image: Option<VectorImage>,
          has_viewbox: bool,
@@ -18490,7 +18583,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      },
      Audio,
  }
-@@ -198,6 +209,16 @@
+@@ -174,13 +205,20 @@
+         }
+ 
+         let (kind, natural_size) = {
+-            if let Some((image_info, natural_size_in_dots)) = node.as_image() {
++            if let Some((image_info, natural_size_in_dots, sizeless)) = node.as_image() {
+                 if let Some(content_image) = Self::from_content_property(node, context) {
+                     return Some(content_image);
+                 }
+                 (
+                     ReplacedContentKind::Image(image_info),
+-                    NaturalSizes::from_natural_size_in_dots(natural_size_in_dots),
++                    if sizeless {
++                        NaturalSizes::shape_only(
++                            natural_size_in_dots.width as f32,
++                            natural_size_in_dots.height as f32,
++                        )
++                    } else {
++                        NaturalSizes::from_natural_size_in_dots(natural_size_in_dots)
++                    },
+                 )
+             } else if let Some((canvas_info, natural_size_in_dots)) = node.as_canvas() {
+                 (
+@@ -198,6 +236,16 @@
                      natural_size_in_dots
                          .map_or_else(NaturalSizes::empty, NaturalSizes::from_natural_size_in_dots),
                  )
@@ -18507,7 +18623,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              } else if let Some(svg_data) = node.as_svg() {
                  Self::svg_kind_size(svg_data, context, node)
              } else if node
-@@ -227,6 +248,26 @@
+@@ -227,6 +275,26 @@
                  .handle_animated_image(node.opaque(), image.clone());
          }
  
@@ -18534,7 +18650,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          Some(Self {
              base_fragment_info: node.into(),
              kind,
-@@ -234,9 +275,41 @@
+@@ -234,9 +302,41 @@
              selected: Arc::new(AtomicBool::new(node.replaced_is_selected())),
              selected_style: SharedStyle::new(node.selected_style(&context.style_context)),
              natural_size,
@@ -18576,7 +18692,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn svg_kind_size(
          svg_data: SVGElementData,
          context: &LayoutContext,
-@@ -295,6 +368,7 @@
+@@ -295,6 +395,7 @@
              ratio,
          };
  
@@ -18584,7 +18700,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let svg_source = match svg_data.source {
              None => {
                  // The SVGSVGElement is not yet serialized, so we add it to a list
-@@ -333,6 +407,8 @@
+@@ -333,6 +434,8 @@
              ReplacedContentKind::SVGElement {
                  vector_image,
                  has_viewbox: svg_data.view_box.is_some(),
@@ -18593,15 +18709,56 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              natural_size,
          )
-@@ -398,6 +474,7 @@
+@@ -364,7 +467,7 @@
+         let ComputedUrl::Valid(image_url) = image_url else {
+             return None;
+         };
+-        let (image, width, height) = match context.image_resolver.get_or_request_image_or_meta(
++        let (image, width, height, sizeless) = match context.image_resolver.get_or_request_image_or_meta(
+             node.opaque(),
+             image_url.clone().into(),
+             LayoutImageDestination::BoxTreeConstruction,
+@@ -378,10 +481,10 @@
+                             .handle_animated_image(node.opaque(), image.clone());
+                     }
+                     let metadata = image.metadata();
+-                    (Some(image), metadata.width as f32, metadata.height as f32)
++                    (Some(image), metadata.width as f32, metadata.height as f32, metadata.sizeless)
+                 },
+                 ImageOrMetadataAvailable::MetadataAvailable(metadata, _id) => {
+-                    (None, metadata.width as f32, metadata.height as f32)
++                    (None, metadata.width as f32, metadata.height as f32, metadata.sizeless)
+                 },
+             },
+             LayoutImageCacheResult::Pending | LayoutImageCacheResult::LoadError => return None,
+@@ -397,10 +500,25 @@
+             is_content_replacement: false,
              selected: Arc::new(AtomicBool::new(node.replaced_is_selected())),
              selected_style: SharedStyle::new(node.selected_style(&context.style_context)),
-             natural_size: NaturalSizes::from_width_and_height(width, height),
+-            natural_size: NaturalSizes::from_width_and_height(width, height),
++            natural_size: NaturalSizes::of_picture(width, height, sizeless),
 +            view_box: None,
          })
      }
  
-@@ -428,6 +505,7 @@
++    /// (kweb) For a list item's marker: a picture with a shape and no size is as large as
++    /// fits into a square of the marker's font size
++    /// (<https://drafts.csswg.org/css-lists/#marker-image>: "the default object size is
++    /// a 1em square").
++    pub(crate) fn fit_shape_into_square(&mut self, side: Au) {
++        if let (None, None, Some(ratio)) =
++            (self.natural_size.width, self.natural_size.height, self.natural_size.ratio)
++        {
++            let side = side.to_f32_px();
++            let (width, height) = if ratio >= 1. { (side, side / ratio) } else { (side * ratio, side) };
++            self.natural_size = NaturalSizes::from_width_and_height(width, height);
++        }
++    }
++
+     pub fn from_image(
+         element: ServoLayoutNode<'_>,
+         context: &LayoutContext,
+@@ -428,6 +546,7 @@
              selected: Default::default(),
              selected_style: SharedStyle::new(node.selected_style(&context.style_context)),
              natural_size: NaturalSizes::from_width_and_height(0., 0.),
@@ -18609,7 +18766,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  
-@@ -526,6 +604,24 @@
+@@ -526,6 +645,24 @@
      ) -> Vec<Fragment> {
          let (object_fit_size, rect) = self.calculate_fragment_rect(style, size);
          let clip = PhysicalRect::new(PhysicalPoint::origin(), size);
@@ -18634,7 +18791,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let base = BaseFragment::new(self.base_fragment_info, rect);
          match &self.kind {
-@@ -550,6 +646,7 @@
+@@ -550,6 +687,7 @@
                          style: style.clone().into(),
                          selected_style: self.selected_style.clone(),
                          clip,
@@ -18642,7 +18799,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          image_key: Some(image_key),
                          showing_broken_image_icon: image_info.showing_broken_image_icon,
                          url: image_info.url.clone(),
-@@ -567,6 +664,7 @@
+@@ -567,6 +705,7 @@
                      style: style.clone().into(),
                      selected_style: self.selected_style.clone(),
                      clip,
@@ -18650,7 +18807,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      image_key: video_info.image_key,
                      showing_broken_image_icon: false,
                      url: video_info.poster_or_src_url.clone(),
-@@ -614,6 +712,7 @@
+@@ -614,6 +753,7 @@
                      style: style.clone().into(),
                      selected_style: self.selected_style.clone(),
                      clip,
@@ -18658,7 +18815,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      image_key: Some(image_key),
                      showing_broken_image_icon: false,
                      url: None,
-@@ -626,9 +725,39 @@
+@@ -626,9 +766,39 @@
              ReplacedContentKind::SVGElement {
                  vector_image,
                  has_viewbox,
@@ -18699,7 +18856,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  };
  
                  if !has_viewbox {
-@@ -665,13 +794,47 @@
+@@ -665,13 +835,47 @@
                          tag.node,
                          vector_image.svg_id,
                      )

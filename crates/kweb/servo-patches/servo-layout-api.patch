@@ -525,3 +525,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// If an accessibility tree update is necessary, all the information needed to do the update.
      pub accessibility: Option<ReflowRequestAccessibility>,
  }
+@@ -1111,6 +1523,7 @@
+             metadata: ImageMetadata {
+                 width: 100,
+                 height: 100,
++                sizeless: false,
+             },
+             format: PixelFormat::BGRA8,
+             id: None,
+@@ -1153,6 +1566,7 @@
+             metadata: ImageMetadata {
+                 width: 100,
+                 height: 100,
++                sizeless: false,
+             },
+             format: PixelFormat::BGRA8,
+             id: None,

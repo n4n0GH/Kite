@@ -17495,7 +17495,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      selected_source,
                      generation,
                      selected_pixel_density,
-@@ -1613,6 +1646,10 @@
+@@ -1488,6 +1521,17 @@
+         // Step 6. If intrinsicHeight is not absent, then set intrinsicHeight to intrinsicHeight divided by density.
+         // Step 7. Return the result of applying the default sizing algorithm with intrinsicWidth,
+         // intrinsicHeight, and intrinsicRatio, using a default object size of 300 by 150.
++        // (kweb) A picture with a shape and no size (`ImageMetadata::sizeless`): the
++        // largest of its shape that fits into 300 by 150, which is the default sizing
++        // algorithm's answer and what Chromium says (131 by 150 for an icon of 448 by
++        // 512 units). It said the units as pixels.
++        if let Some(metadata) = current_request.metadata.filter(|metadata| {
++            metadata.sizeless && metadata.width > 0 && metadata.height > 0
++        }) {
++            let ratio = metadata.width as f64 / metadata.height as f64;
++            let (width, height) = if ratio >= 2. { (300., 300. / ratio) } else { (150. * ratio, 150.) };
++            return ((width / density) as u32, (height / density) as u32);
++        }
+         let intrinsic_width = current_request
+             .metadata
+             .map(|metadata| (metadata.width as f64 / density) as u32)
+@@ -1613,6 +1657,10 @@
  }
  
  impl HTMLImageElementMethods<crate::DomTypeHolder> for HTMLImageElement {
@@ -17506,7 +17524,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-image>
      fn Image(
          cx: &mut JSContext,
-@@ -1704,6 +1741,19 @@
+@@ -1704,6 +1752,19 @@
      // <https://html.spec.whatwg.org/multipage/#dom-img-width>
      make_dimension_uint_setter!(SetWidth, "width");
  
@@ -20579,6 +20597,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          } else if let Some(exts) = mime_guess::get_mime_extensions_str(p) {
              for ext in exts {
                  filter.push(FilterPattern(ext.to_string()));
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/image_input_type.rs b/servo-script/dom/html/form_controls/input_type/image_input_type.rs
+--- a/servo-script/dom/html/form_controls/input_type/image_input_type.rs
++++ b/servo-script/dom/html/form_controls/input_type/image_input_type.rs
+@@ -151,6 +151,15 @@
+     pub(crate) fn new(cx: &mut JSContext, shadow_root: &Node) -> Self {
+         let document = shadow_root.owner_document();
+         let img = Self::create_element_in_ua_shadowroot(cx, &document, local_name!("img"));
++        // (kweb) The picture is as large as the button, where the button says a size: a
++        // `height` on the `<input>` was the button's and not the picture's, which stayed
++        // as large as its file (and a picture with a shape and no size, as an icon's SVG
++        // file, had no width at all). A size the button does not say is the picture's own.
++        img.set_string_attribute(
++            cx,
++            &local_name!("style"),
++            script_bindings::str::DOMString::from_static("display: block; width: 100%; height: 100%"),
++        );
+         Node::replace_all(cx, Some(img.upcast()), shadow_root);
+         let img = img
+             .downcast::<HTMLImageElement>()
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/mod.rs b/servo-script/dom/html/form_controls/input_type/mod.rs
 --- a/servo-script/dom/html/form_controls/input_type/mod.rs
 +++ b/servo-script/dom/html/form_controls/input_type/mod.rs

@@ -551,7 +551,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +        height,
 +    };
 +    Some(RasterImage {
-+        metadata: ImageMetadata { width, height },
++        metadata: ImageMetadata { width, height, sizeless: false },
 +        format: PixelFormat::RGBA8,
 +        frames: vec![frame],
 +        bytes: crate::ImagePixels::new(Arc::new(rgba)),
@@ -578,7 +578,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
      };
  
      if let Ok(orientation) = orientation {
-@@ -288,7 +389,7 @@
+@@ -285,10 +386,11 @@
+         metadata: ImageMetadata {
+             width: rgba.width(),
+             height: rgba.height(),
++            sizeless: false,
          },
          format: PixelFormat::RGBA8,
          frames: vec![frame],
@@ -587,7 +591,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          id: None,
          cors_status,
          load_time: None,
-@@ -373,7 +474,7 @@
+@@ -367,13 +469,13 @@
+     }
+ 
+     Some(RasterImage {
+-        metadata: ImageMetadata { width, height },
++        metadata: ImageMetadata { width, height, sizeless: false },
+         cors_status,
+         load_time: None,
          frames,
          id: None,
          format: PixelFormat::RGBA8,
@@ -1282,7 +1293,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              frames: self.frames.clone(),
              is_opaque: self.is_opaque,
          })
-@@ -549,7 +684,11 @@
+@@ -524,6 +659,14 @@
+ pub struct ImageMetadata {
+     pub width: u32,
+     pub height: u32,
++    /// (kweb) The picture has a shape and no size of its own: an SVG document with a
++    /// `viewBox` and neither a width nor a height (as the files of icon sets are).
++    /// `width` and `height` then say its shape, in the units of its `viewBox`, and are
++    /// no number of pixels: such a picture is as large as what shows it makes it (the
++    /// box it is the background of, the width there is for an `<img>`), and was taken
++    /// for one of 448 by 512 pixels where its `viewBox` said `0 0 448 512`.
++    #[serde(default)]
++    pub sizeless: bool,
+ }
+ 
+ // FIXME: Images must not be copied every frame. Instead we should atomically
+@@ -549,7 +692,11 @@
              if image_decoder.is_animated() {
                  decoding::decode_animated_image(cors_status, image_decoder.animated_decoder())
              } else {
@@ -1295,7 +1321,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              }
          },
      }
-@@ -569,6 +708,9 @@
+@@ -569,6 +716,9 @@
          Ok(ImageFormat::Bmp)
      } else if is_ico(buffer) {
          Ok(ImageFormat::Ico)
