@@ -346,7 +346,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/Cargo.toml b/servo-pixels/Cargo.toml
 --- a/servo-pixels/Cargo.toml
 +++ b/servo-pixels/Cargo.toml
-@@ -57,6 +57,14 @@
+@@ -44,6 +44,9 @@
+ [dependencies.euclid]
+ version = "0.22"
+ 
++[dependencies.png]
++version = "0.18"
++
+ [dependencies.image]
+ version = "0.25"
+ features = [
+@@ -57,6 +60,14 @@
  ]
  default-features = false
  
@@ -465,7 +475,110 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          }
      }
  
-@@ -288,7 +303,7 @@
+@@ -253,15 +268,101 @@
+     }
+ }
+ 
++/// (kweb) What takes the place of the rows of a damaged picture that could not be read:
++/// white as in Firefox (`true`), or nothing, see-through, as in Chromium.
++static UNREAD_ROWS_WHITE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
++
++/// (kweb) See [`damaged_png`]. For the embedder, by the browser its user agent names.
++pub fn set_unread_rows_white(white: bool) {
++    UNREAD_ROWS_WHITE.store(white, std::sync::atomic::Ordering::Relaxed);
++}
++
++/// (kweb) A PNG whose data breaks off or is not what it should be, as far as it can be
++/// read: the picture has the size its head gives, the rows that were read, and for the
++/// others what the browser kweb goes by shows there: white in Firefox for a picture
++/// that has no see-through parts, nothing at all in Chromium. Browsers read a picture
++/// as it comes and show what they have of it, and a page finds it loaded, with its
++/// size; Servo's reader took all or nothing, and such a picture was a broken one. A
++/// picture cut short by a lost connection is the common case. The telling one is
++/// Cloudflare's: its "Verify you are human" check sends a PNG whose data lacks the
++/// wrapping every PNG has, draws it and reads the pixels, and a visitor whose browser
++/// calls the picture broken does not pass (the check came back again and again).
++fn damaged_png(cors_status: CorsStatus, buffer: &[u8]) -> Option<RasterImage> {
++    let mut decoder = ::png::Decoder::new(std::io::Cursor::new(buffer));
++    decoder.set_transformations(::png::Transformations::EXPAND | ::png::Transformations::STRIP_16);
++    // The head has to be whole: without a size there is no picture.
++    let mut reader = decoder.read_info().ok()?;
++    let (width, height) = {
++        let info = reader.info();
++        (info.width, info.height)
++    };
++    if width == 0 || height == 0 || width as u64 * height as u64 > 1 << 28 {
++        return None;
++    }
++    // (An interlaced picture's rows come in passes of other sizes: none of it is kept.)
++    let interlaced = reader.info().interlaced;
++    let (color_type, _) = reader.output_color_type();
++    let samples = color_type.samples();
++    let has_alpha = matches!(color_type, ::png::ColorType::GrayscaleAlpha | ::png::ColorType::Rgba);
++    let white = UNREAD_ROWS_WHITE.load(std::sync::atomic::Ordering::Relaxed) && !has_alpha;
++    let unread: [u8; 4] = if white { [255; 4] } else { [0; 4] };
++    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
++    let mut is_opaque = true;
++    while !interlaced && rgba.len() < width as usize * height as usize * 4 {
++        let Ok(Some(row)) = reader.next_row() else {
++            break;
++        };
++        let data = row.data();
++        if data.len() < width as usize * samples {
++            break;
++        }
++        for pixel in data.chunks_exact(samples).take(width as usize) {
++            let (r, g, b, a) = match samples {
++                1 => (pixel[0], pixel[0], pixel[0], 255),
++                2 => (pixel[0], pixel[0], pixel[0], pixel[1]),
++                3 => (pixel[0], pixel[1], pixel[2], 255),
++                _ => (pixel[0], pixel[1], pixel[2], pixel[3]),
++            };
++            // Premultiplied, as every picture is kept.
++            let scale = |channel: u8| ((channel as u32 * a as u32 + 127) / 255) as u8;
++            is_opaque &= a == 255;
++            rgba.extend_from_slice(&[scale(r), scale(g), scale(b), a]);
++        }
++    }
++    is_opaque &= unread[3] == 255 || rgba.len() == width as usize * height as usize * 4;
++    while rgba.len() < width as usize * height as usize * 4 {
++        rgba.extend_from_slice(&unread);
++    }
++    let frame = ImageFrame {
++        delay: None,
++        byte_range: 0..rgba.len(),
++        width,
++        height,
++    };
++    Some(RasterImage {
++        metadata: ImageMetadata { width, height },
++        format: PixelFormat::RGBA8,
++        frames: vec![frame],
++        bytes: crate::ImagePixels::new(Arc::new(rgba)),
++        id: None,
++        cors_status,
++        load_time: None,
++        is_opaque,
++        loop_count: None,
++    })
++}
++
+ pub(crate) fn decode_static_image(
+     cors_status: CorsStatus,
+     mut image_decoder: impl ImageDecoder,
++    damaged: Option<&[u8]>,
+ ) -> Option<RasterImage> {
+     let orientation = image_decoder.orientation();
+ 
+     let Ok(mut dynamic_image) = DynamicImage::from_decoder(image_decoder) else {
+         debug!("Image decoding error");
+-        return None;
++        // (kweb) A PNG whose head is sound and whose data is not: see `damaged_png`.
++        return damaged.and_then(|buffer| damaged_png(cors_status, buffer));
+     };
+ 
+     if let Ok(orientation) = orientation {
+@@ -288,7 +389,7 @@
          },
          format: PixelFormat::RGBA8,
          frames: vec![frame],
@@ -474,7 +587,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          id: None,
          cors_status,
          load_time: None,
-@@ -373,7 +388,7 @@
+@@ -373,7 +474,7 @@
          frames,
          id: None,
          format: PixelFormat::RGBA8,
@@ -947,7 +1060,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  mod snapshot;
  
  use std::borrow::Cow;
-@@ -297,6 +299,130 @@
+@@ -21,6 +23,8 @@
+ use servo_base::cross_process_instant::CrossProcessInstant;
+ use servo_base::generic_channel::GenericSharedMemory;
+ pub use snapshot::*;
++
++pub use crate::decoding::set_unread_rows_white;
+ use webrender_api::units::DeviceIntSize;
+ use webrender_api::{
+     ImageDescriptor, ImageDescriptorFlags, ImageFormat as WebRenderImageFormat, ImageKey,
+@@ -297,6 +301,130 @@
      pub is_opaque: bool,
  }
  
@@ -1078,7 +1200,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  #[derive(Clone, MallocSizeOf)]
  pub struct RasterImage {
      pub metadata: ImageMetadata,
-@@ -304,8 +430,8 @@
+@@ -304,8 +432,8 @@
      pub id: Option<ImageKey>,
      pub cors_status: CorsStatus,
      pub load_time: Option<CrossProcessInstant>,
@@ -1089,7 +1211,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
      pub frames: Vec<ImageFrame>,
      /// Whether or not all of the frames of this image are opaque.
      pub is_opaque: bool,
-@@ -344,12 +470,14 @@
+@@ -344,12 +472,14 @@
      }
  }
  
@@ -1106,7 +1228,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  }
  
  impl ImageFrameView<'_> {
-@@ -366,9 +494,13 @@
+@@ -366,9 +496,13 @@
      fn frame_view<'image>(&'image self, frame: &ImageFrame) -> ImageFrameView<'image> {
          ImageFrameView {
              delay: frame.delay,
@@ -1121,7 +1243,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          }
      }
  
-@@ -399,7 +531,7 @@
+@@ -399,7 +533,7 @@
              size.cast(),
              format,
              alpha_mode,
@@ -1130,7 +1252,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              self.frames[0].byte_range.clone(),
          )
      }
-@@ -424,16 +556,17 @@
+@@ -424,16 +558,17 @@
          let (format, data, should_animate) = match self.format {
              PixelFormat::BGRA8 => (
                  WebRenderImageFormat::BGRA8,
@@ -1151,7 +1273,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
                  let mut bytes = Vec::with_capacity(frame_bytes.len() / 3 * 4);
                  for rgb in frame_bytes.chunks(3) {
                      bytes.extend_from_slice(&[rgb[2], rgb[1], rgb[0], 0xff]);
-@@ -503,7 +636,7 @@
+@@ -503,7 +638,7 @@
              format: self.format,
              id: self.id,
              cors_status: self.cors_status,
@@ -1160,7 +1282,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              frames: self.frames.clone(),
              is_opaque: self.is_opaque,
          })
-@@ -569,6 +702,9 @@
+@@ -549,7 +684,11 @@
+             if image_decoder.is_animated() {
+                 decoding::decode_animated_image(cors_status, image_decoder.animated_decoder())
+             } else {
+-                decoding::decode_static_image(cors_status, image_decoder.decoder())
++                decoding::decode_static_image(
++                    cors_status,
++                    image_decoder.decoder(),
++                    (format == ImageFormat::Png).then_some(buffer),
++                )
+             }
+         },
+     }
+@@ -569,6 +708,9 @@
          Ok(ImageFormat::Bmp)
      } else if is_ico(buffer) {
          Ok(ImageFormat::Ico)

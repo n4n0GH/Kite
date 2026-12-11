@@ -18,6 +18,7 @@ mod kwebview;
 mod native_hosts;
 mod pagesave;
 mod passwords;
+mod postscreen;
 mod ytdlp;
 mod translator;
 mod rpc;

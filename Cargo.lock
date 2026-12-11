@@ -8123,6 +8123,7 @@ dependencies = [
  "log",
  "malloc_size_of_derive",
  "mp4parse",
+ "png",
  "rav1d",
  "serde",
  "servo-base",

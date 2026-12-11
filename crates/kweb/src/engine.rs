@@ -179,6 +179,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     if let Some(user_agent) = &config.user_agent {
         preferences.user_agent = user_agent.clone();
     }
+    // What is seen of a damaged picture's unread rows is the named browser's: white in
+    // Firefox (and for Servo's own name), nothing in Chromium and Safari.
+    pixels::set_unread_rows_white(!preferences.user_agent.contains("AppleWebKit/"));
     net_traits::user_agents::set_site_user_agents(config.site_user_agent.clone());
     net_traits::site_rules::set_cookie_filter(config.cookie_filter.clone());
     // The proxy (Servo's connector, servo-net/connector.rs: HTTP CONNECT or SOCKS5).
@@ -206,9 +209,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     script::downloads::set_download_sink(Box::new(crate::downloads::sink));
     // Tooltips: told to the view only when its text changes (the script thread tells
     // each change of the element under the pointer).
-    script::load_errors::set_load_error_sink(Box::new(|id, url, certificate| {
+    script::load_errors::set_load_error_sink(Box::new(|id, url, certificate, reason| {
         if let Some(shared) = crate::downloads::view(id) {
-            shared.push(Event::LoadFailed { url, certificate });
+            shared.push(Event::LoadFailed { url, certificate, reason });
         }
     }));
     // (For trying out a style sheet of form controls: see `set_control_styles`.)
@@ -493,6 +496,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     let closed = core.pages.borrow_mut().remove(&id);
                     if let Some(page) = closed {
                         watch_network(page.webview.id(), None);
+                        servo::view_places::forget(page.webview.id());
                         // The last private view: what private browsing kept goes with it.
                         if page.private && !core.pages.borrow().values().any(|other| other.private) {
                             servo.site_data_manager().clear_private_data();
@@ -629,6 +633,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
             let _ = context.make_current();
             webview.resize(PhysicalSize::new(width, height));
         },
+        ViewCmd::Place(x, y) => servo::view_places::set(webview.id(), x, y),
         ViewCmd::MouseMove(x, y) => {
             webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(at(x, y))));
         },
@@ -876,6 +881,8 @@ impl WebViewDelegate for Delegate {
                 window_y: 0,
                 window_width: size.width,
                 window_height: size.height,
+                view_x: 0,
+                view_y: 0,
             }
         });
         Some(servo::ScreenGeometry {

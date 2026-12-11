@@ -189,6 +189,7 @@ files of their own:
 | The × on tabs | `CloseButton.qml` |
 | The items the toolbar can show | `ToolbarItems.qml` |
 | Tab tree and group logic (tested with node) | `tabtree.js` |
+| The start-up screen of a crashed tab or a page that could not be loaded, with its prompt and Zork I | `PostScreen.qml`; its words in `postscreen.js` (tested with node); the logo in letters in `postlogo.js`, written by `postlogo.py` |
 
 ## Actions and shortcuts
 

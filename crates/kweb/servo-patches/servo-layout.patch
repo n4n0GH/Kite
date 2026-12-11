@@ -3584,7 +3584,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  });
                  Rc::new(new_vector)
              },
-@@ -218,18 +232,72 @@
+@@ -218,18 +232,81 @@
      /// for things like `overflow`. More clips may be created later during WebRender
      /// display list construction, but they are never added here.
      pub clip_store: StackingContextTreeClipStore,
@@ -3602,6 +3602,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// (kweb) How far what any box of the page paints may reach out of it
 +    /// (`display_list/cull.rs`).
 +    pub ink_outset: Au,
++
++    /// (kweb) The stacking contexts of the boxes in the top layer
++    /// (<https://drafts.csswg.org/css-position-4/#top-layer>: an element in full screen,
++    /// a modal dialog), in the order of the tree, while the tree is made: they are
++    /// painted after everything else, whatever stacking contexts they are in, and so
++    /// become the root's last children. (They were painted where they stood, as boxes
++    /// of `position: fixed` with no `z-index`: every positioned box after them in the
++    /// page was painted over a picture or a video in full screen.)
++    top_layer: Vec<StackingContext>,
 +
 +    /// (kweb) See `tree_cull.rs`: what is in this tree, if not everything; the boxes
 +    /// that were left out with all in them; and a number that no other tree has, which
@@ -3657,7 +3666,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let scrollable_overflow = fragment_tree.scrollable_overflow();
          let scroll_area = scrollable_overflow.union(&fragment_tree.initial_containing_block);
          let scroll_area = LayoutSize::from_untyped(Size2D::new(
-@@ -248,6 +316,11 @@
+@@ -248,6 +325,11 @@
              first_reflow,
          );
  
@@ -3669,13 +3678,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let root_scroll_node_id = paint_info.root_scroll_node_id;
          let cb_for_non_fixed_descendants = ContainingBlock::new(
              fragment_tree.initial_containing_block,
-@@ -284,7 +357,18 @@
+@@ -284,7 +366,19 @@
              root_stacking_context: StackingContext::root(root_scroll_node_id),
              paint_info,
              clip_store: Default::default(),
 +            scroll_state_boxes: vec![],
 +            scroll_initial_targets: vec![],
 +            ink_outset: Au::zero(),
++            top_layer: vec![],
 +            cull: cull
 +                .map(|asked_about| super::tree_cull::TreeCull::new(viewport_size, asked_about)),
 +            scroll_offsets_known: scroll_offsets.clone(),
@@ -3688,7 +3698,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut root_stacking_context = StackingContext::root(root_scroll_node_id);
          if let Some(root_box_fragment) = fragment_tree.root_box_fragment() {
-@@ -308,6 +392,147 @@
+@@ -297,6 +391,10 @@
+         }
+ 
+         root_stacking_context.sort();
++        // (kweb) The top layer, over all of it.
++        root_stacking_context
++            .children
++            .append(&mut stacking_context_tree.top_layer);
+         stacking_context_tree.root_stacking_context = root_stacking_context;
+ 
+         if debug.is_enabled(DiagnosticsLoggingOption::StackingContextTree) {
+@@ -308,6 +406,147 @@
          stacking_context_tree
      }
  
@@ -3836,7 +3857,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn push_reference_frame(
          &mut self,
          origin: LayoutPoint,
-@@ -317,7 +542,7 @@
+@@ -317,7 +556,7 @@
          transform: LayoutTransform,
          kind: wr::ReferenceFrameKind,
      ) -> ScrollTreeNodeId {
@@ -3845,7 +3866,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              Some(parent_scroll_node_id),
              SpatialTreeNodeInfo::ReferenceFrame(ReferenceFrameNodeInfo {
                  origin,
-@@ -326,7 +551,94 @@
+@@ -326,7 +565,94 @@
                  transform: transform.into(),
                  kind,
              }),
@@ -3941,7 +3962,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn define_scroll_frame(
-@@ -337,8 +649,9 @@
+@@ -337,8 +663,9 @@
          clip_rect: LayoutRect,
          scroll_sensitivity: AxesScrollSensitivity,
          touch_action: TouchAction,
@@ -3952,7 +3973,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              Some(parent_scroll_node_id),
              SpatialTreeNodeInfo::Scroll(ScrollableNodeInfo {
                  external_id,
-@@ -348,8 +661,22 @@
+@@ -348,8 +675,22 @@
                  touch_action,
                  offset: LayoutVector2D::zero(),
                  offset_changed: Cell::new(false),
@@ -3976,7 +3997,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn define_sticky_frame(
-@@ -360,7 +687,7 @@
+@@ -360,7 +701,7 @@
          vertical_offset_bounds: StickyOffsetBounds,
          horizontal_offset_bounds: StickyOffsetBounds,
      ) -> ScrollTreeNodeId {
@@ -3985,7 +4006,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              Some(parent_scroll_node_id),
              SpatialTreeNodeInfo::Sticky(StickyNodeInfo {
                  frame_rect,
-@@ -368,7 +695,9 @@
+@@ -368,7 +709,9 @@
                  vertical_offset_bounds,
                  horizontal_offset_bounds,
              }),
@@ -3996,7 +4017,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Given a [`Fragment`] and a point in the viewport of the page, return the point in
-@@ -419,6 +748,8 @@
+@@ -419,6 +762,8 @@
      pub color: AbsoluteColor,
      pub style: TextDecorationStyle,
      pub thickness: TextDecorationThickness,
@@ -4005,7 +4026,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(Clone, Copy, Debug, Eq, MallocSizeOf, PartialEq)]
-@@ -677,6 +1008,30 @@
+@@ -677,6 +1022,30 @@
          parent_info: &StackingContextParentInfo,
      ) {
          let containing_block = containing_block_info.containing_block_for_box(self);
@@ -4036,7 +4057,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let cumulative_containing_block = containing_block
              .rect
              .translate(containing_block.accumulated_reference_frame_offset);
-@@ -686,6 +1041,11 @@
+@@ -686,6 +1055,11 @@
              return;
          }
  
@@ -4048,7 +4069,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.clear_stacking_context_tree_traversal_data();
          self.build_stacking_context_tree_maybe_creating_reference_frames(
              stacking_context_tree,
-@@ -814,6 +1174,12 @@
+@@ -814,6 +1188,12 @@
              &new_scroll_frame_size,
              containing_block.established_scroll_frame,
          );
@@ -4061,7 +4082,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let clip_id = with_style.build_clip_frame_if_necessary(
              stacking_context_tree,
-@@ -822,16 +1188,36 @@
+@@ -822,16 +1202,36 @@
              &containing_block.rect,
          );
  
@@ -4106,7 +4127,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let containing_block = if clip_id.is_some() || spatial_id.is_some() {
              if let Some(clip_id) = clip_id {
-@@ -885,6 +1271,40 @@
+@@ -875,9 +1275,15 @@
+             child_stacking_context.sort();
+         }
+ 
+-        parent_stacking_context
+-            .children
+-            .push(child_stacking_context);
++        // (kweb) A box in the top layer is painted over everything
++        // (`StackingContextTree::top_layer`).
++        if matches!(style.get_box().slow_clone__servo_top_layer(), style::values::computed::TopLayer::Auto) {
++            stacking_context_tree.top_layer.push(child_stacking_context);
++        } else {
++            parent_stacking_context
++                .children
++                .push(child_stacking_context);
++        }
+         parent_stacking_context
+             .children
+             .append(&mut stolen_children);
+@@ -885,6 +1291,40 @@
  }
  
  impl BoxFragmentWithStyle<'_> {
@@ -4147,7 +4187,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_stacking_context_tree_for_children(
          &self,
          stacking_context_tree: &mut StackingContextTree,
-@@ -893,6 +1313,9 @@
+@@ -893,6 +1333,9 @@
          stacking_context: &mut StackingContext,
          parent_info: &StackingContextParentInfo,
      ) {
@@ -4157,7 +4197,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.style();
          let establishes_containing_block_for_all_descendants =
              style.establishes_containing_block_for_all_descendants(self.base.flags);
-@@ -933,6 +1356,28 @@
+@@ -933,6 +1376,28 @@
              }
          }
  
@@ -4186,7 +4226,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let new_perspective_node = self.build_perspective_frame_if_necessary(
              stacking_context_tree,
              containing_block,
-@@ -967,6 +1412,10 @@
+@@ -967,6 +1432,10 @@
          };
  
          let parent_info_for_children = parent_info.for_children(self, new_perspective_node);
@@ -4197,7 +4237,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for child in &self.children {
              child.build_stacking_context_tree(
                  stacking_context_tree,
-@@ -1167,6 +1616,16 @@
+@@ -1167,6 +1636,16 @@
                  x_sensitivity.remove(ScrollType::Touch);
                  y_sensitivity.remove(ScrollType::Touch);
              },
@@ -4214,7 +4254,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              TouchAction::Auto => {},
          }
          let sensitivity = AxesScrollSensitivity {
-@@ -1181,6 +1640,18 @@
+@@ -1181,6 +1660,18 @@
              scroll_frame_rect,
              sensitivity,
              touch_action,
@@ -4233,7 +4273,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          Some(OverflowFrameData {
-@@ -1388,6 +1859,23 @@
+@@ -1388,6 +1879,23 @@
      ) -> Option<LayoutTransform> {
          let style = self.style();
          let list = &style.get_box().transform;
@@ -4257,7 +4297,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let length_rect = au_rect_to_length_rect(border_rect);
          // https://drafts.csswg.org/css-transforms-2/#individual-transforms
          let rotate = match style.get_rotate() {
-@@ -1416,10 +1904,6 @@
+@@ -1416,10 +1924,6 @@
          let transform_base = list
              .to_transform_3d_matrix(Some(&length_rect.to_untyped()))
              .ok()?;
@@ -4268,7 +4308,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let transform_origin = &style.get_box().transform_origin;
          let transform_origin_x = transform_origin
-@@ -1432,7 +1916,53 @@
+@@ -1432,7 +1936,53 @@
              .to_f32_px();
          let transform_origin_z = transform_origin.depth.px();
  
@@ -5214,7 +5254,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  };
  use crate::style_ext::{AspectRatio, Clamp, ComputedValuesExt, ContentBoxSizesAndPBM, LayoutStyle};
  use crate::{ConstraintSpace, ContainingBlock, ContainingBlockSize, IndefiniteContainingBlock};
-@@ -390,6 +390,8 @@
+@@ -221,11 +221,18 @@
+             },
+         );
+ 
++        // (kweb) The item's baselines are from the start of its margin box with a margin
++        // of `auto` counted as none (`content_baselines_relative_to_margin_box`), so that
++        // is the margin to take off here, not the one `auto` has come to: with that one
++        // an item put in the middle by `margin: auto` gave the baseline it would have at
++        // the container's top. The text of an `<input>` is such an item, and what stood
++        // beside a field higher than its text (a letter, an icon placed by the box around
++        // the field) stood level with the field's top.
+         let adjust_baseline = |baseline: Au| {
+             baseline + item_content_cross_start_position -
+                 self.item.border.cross_start -
+                 self.item.padding.cross_start -
+-                item_margin.cross_start
++                self.item.margin.cross_start.auto_is(Au::zero)
+         };
+ 
+         let baselines = self
+@@ -390,6 +397,8 @@
      }
  }
  
@@ -5223,7 +5283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  #[derive(Debug, Default)]
  struct DesiredFlexFractionAndGrowOrShrinkFactor {
      desired_flex_fraction: f32,
-@@ -404,6 +406,8 @@
+@@ -404,6 +413,8 @@
      min_flex_factors: DesiredFlexFractionAndGrowOrShrinkFactor,
      max_flex_factors: DesiredFlexFractionAndGrowOrShrinkFactor,
      min_content_main_size_for_multiline_container: Au,
@@ -5232,7 +5292,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      depends_on_block_constraints: bool,
  }
  
-@@ -535,6 +539,16 @@
+@@ -535,6 +546,16 @@
  
          let chosen_min_flex_fraction = normalize_flex_fraction(chosen_min_flex_fraction);
          let chosen_max_flex_fraction = normalize_flex_fraction(chosen_max_flex_fraction);
@@ -5249,7 +5309,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let main_gap = match self.config.flex_axis {
              FlexAxis::Row => self.style.get_column_gap(),
-@@ -546,7 +560,10 @@
+@@ -546,7 +567,10 @@
              },
              LengthPercentageOrNormal::Normal => Au::zero(),
          };
@@ -5261,7 +5321,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut container_max_content_size = extra_space_from_main_gap;
          let mut container_min_content_size = if self.config.flex_wrap == FlexWrap::NOWRAP {
              extra_space_from_main_gap
-@@ -559,22 +576,24 @@
+@@ -559,22 +583,24 @@
              outer_flex_base_size,
              outer_min_main_size,
              outer_max_main_size,
@@ -5293,7 +5353,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
              // > The min-content main size of a single-line flex container is calculated
              // > identically to the max-content main size, except that the flex items’
-@@ -587,11 +606,11 @@
+@@ -587,11 +613,11 @@
              // > base size if the item is not shrinkable, and then further clamped by the item’s
              // > min and max main sizes.
              if self.config.flex_wrap == FlexWrap::NOWRAP {
@@ -5310,7 +5370,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              } else {
                  container_min_content_size
                      .max_assign(*min_content_main_size_for_multiline_container);
-@@ -722,7 +741,7 @@
+@@ -722,7 +748,7 @@
              .iter()
              .map(|layout| layout.line_size.cross)
              .sum::<Au>() +
@@ -5319,7 +5379,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let content_block_size = match self.config.flex_axis {
              FlexAxis::Row => content_cross_size,
              FlexAxis::Column => container_main_size,
-@@ -1212,7 +1231,7 @@
+@@ -1212,7 +1238,7 @@
          let item_count = items.len();
          let (item_used_main_sizes, free_space_in_main_axis) = Self::resolve_flexible_lengths(
              &items,
@@ -5328,7 +5388,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          // https://drafts.csswg.org/css-flexbox/#algo-cross-item
-@@ -1561,10 +1580,12 @@
+@@ -1561,10 +1587,12 @@
          let mut item_used_cross_sizes = Vec::with_capacity(item_count);
          let mut item_margins = Vec::with_capacity(item_count);
          for item in self.items.iter_mut() {
@@ -5345,7 +5405,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              let layout = &mut item.layout_result;
              let get_content_size = || match cross_axis {
                  LogicalAxis::Block => layout.content_block_size.into(),
-@@ -1572,9 +1593,12 @@
+@@ -1572,9 +1600,12 @@
                      .item
                      .inline_content_sizes(flex_context, item.used_main_size),
              };
@@ -5361,7 +5421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              item_used_cross_sizes.push(used_cross_size);
  
              // “If the flex item has `align-self: stretch`, redo layout for its contents,
-@@ -1799,6 +1823,34 @@
+@@ -1799,6 +1830,34 @@
              flex_axis,
          );
  
@@ -5396,7 +5456,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let (inline_size, block_size) = if cross_axis_is_item_block_axis {
              let cross_size = match used_cross_size_override {
                  Some(s) => SizeConstraint::Definite(s),
-@@ -1813,7 +1865,7 @@
+@@ -1813,7 +1872,7 @@
                              inline_stretch_size,
                          );
                      if let Some(block_content_size) = tentative_block_content_size {
@@ -5405,7 +5465,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                              LogicalAxis::Block,
                              Size::FitContent,
                              Au::zero,
-@@ -1822,7 +1874,7 @@
+@@ -1822,7 +1881,7 @@
                              is_table,
                          ))
                      } else {
@@ -5414,7 +5474,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                              Size::FitContent,
                              Au::zero(),
                              block_stretch_size,
-@@ -1835,7 +1887,7 @@
+@@ -1835,7 +1894,7 @@
              let cross_size = used_cross_size_override.unwrap_or_else(|| {
                  let stretch_size =
                      containing_block.inline_stretch_size(self.pbm_auto_is_zero.cross);
@@ -5423,7 +5483,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      LogicalAxis::Inline,
                      Size::FitContent,
                      Au::zero,
-@@ -1883,7 +1935,7 @@
+@@ -1883,7 +1942,7 @@
          } else {
              let stretch_size = containing_block.block_stretch_size(self.pbm_auto_is_zero.cross);
              LazySize::new(
@@ -5432,7 +5492,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  LogicalAxis::Block,
                  Size::FitContent,
                  Au::zero,
-@@ -2171,15 +2223,55 @@
+@@ -2171,15 +2230,55 @@
          )
      }
  
@@ -5489,7 +5549,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              cross_axis,
              self.automatic_cross_size,
              Au::zero,
-@@ -2202,19 +2294,21 @@
+@@ -2202,19 +2301,21 @@
          used_main_size: Au,
          line_cross_size: Au,
      ) -> Option<Au> {
@@ -5515,7 +5575,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          needs_content_size = true;
                          ContentSizes::default()
                      });
-@@ -2574,6 +2668,16 @@
+@@ -2574,6 +2675,16 @@
          min_content_main_size_for_multiline_container =
              min_content_main_size_for_multiline_container
                  .clamp_between_extremums(outer_min_main_size, outer_max_main_size);
@@ -5532,7 +5592,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          FlexItemBoxInlineContentSizesInfo {
              outer_flex_base_size,
-@@ -2582,6 +2686,7 @@
+@@ -2582,6 +2693,7 @@
              min_flex_factors,
              max_flex_factors,
              min_content_main_size_for_multiline_container,
@@ -9121,7 +9181,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut sequential_layout_state =
              if self.contains_floats || !layout_context.allow_parallel_layout {
                  Some(SequentialLayoutState::new(containing_block.size.inline))
-@@ -599,7 +611,13 @@
+@@ -493,6 +505,11 @@
+         {
+             flow_layout.depends_on_block_constraints = true;
+             let final_block_size = lazy_block_size.resolve(|| content_block_size);
++            // (kweb) The baselines move with the contents: a button made higher than its
++            // text stood on the line as if its text were at its top.
++            flow_layout.baselines = flow_layout
++                .baselines
++                .offset(Au::zero().max((final_block_size - content_block_size) / 2));
+             let align_fragment_rect = LogicalRect {
+                 start_corner: LogicalVec2 {
+                     inline: Au::zero(),
+@@ -599,7 +616,13 @@
                      false,               /* is_replaced */
                      !is_anonymous_block, /* establishes_containing_block */
                      skippable_for_block_percentage_quirk(layout_context, base, None),
@@ -9136,7 +9208,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      |constraint_space| {
                          base.inline_content_sizes(layout_context, constraint_space, contents)
                      },
-@@ -1245,6 +1263,37 @@
+@@ -1245,6 +1268,37 @@
          let skippable_for_block_percentage_quirk =
              skippable_for_block_percentage_quirk(layout_context, &context.base, Some(context));
  
@@ -9174,7 +9246,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          #[derive(Default)]
          struct Cache {
              min_block_size: Au,
-@@ -1306,26 +1355,19 @@
+@@ -1306,26 +1360,19 @@
              if cache.depends_on_stretch_size {
                  update_cache(cache, stretch_size);
              }
@@ -9212,7 +9284,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          // The final inline size can depend on the available space, which depends on where
          // we are placing the box, since floats reduce the available space.
-@@ -1342,7 +1384,15 @@
+@@ -1342,7 +1389,15 @@
              // compute it with an available inline space of zero. Then, after layout we can
              // compute the block size, and finally place among floats.
              let inline_size = inline_size_with_no_available_space;
@@ -9229,7 +9301,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              layout = self.layout(
                  layout_context,
                  positioning_context,
-@@ -1352,7 +1402,7 @@
+@@ -1352,7 +1407,7 @@
                          // `cache.tentative_block_size` can only depend on the inline stretch size
                          // for replaced elements, whose layout doesn't use the block size of the
                          // containing block for children.
@@ -9238,7 +9310,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      },
                      style,
                  },
-@@ -1422,14 +1472,25 @@
+@@ -1422,14 +1477,25 @@
                  // Later we'll check to see if the resulting block size is compatible with the
                  // placement.
                  let positioning_context_length = positioning_context.len();
@@ -9266,7 +9338,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          },
                          style,
                      },
-@@ -1624,11 +1685,26 @@
+@@ -1624,11 +1690,26 @@
      let block_stretch_size = containing_block.block_stretch_size(pbm_sums.block);
      let automatic_block_size = automatic_block_size(layout_context, base);
  
@@ -9297,7 +9369,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
      // https://drafts.csswg.org/css2/#the-height-property
      // https://drafts.csswg.org/css2/visudet.html#min-max-heights
-@@ -1665,14 +1741,32 @@
+@@ -1665,14 +1746,32 @@
          ))
      };
      let justify_self = resolve_justify_self(style, containing_block.style, has_inline_parent);
@@ -9338,7 +9410,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
      let containing_block_for_children = ContainingBlock {
          size: ContainingBlockSize {
-@@ -1685,7 +1779,7 @@
+@@ -1685,7 +1784,7 @@
      ContainingBlockPaddingAndBorder {
          containing_block: containing_block_for_children,
          pbm,
@@ -9347,7 +9419,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          depends_on_block_constraints,
          block_stretch_size,
          justify_self,
-@@ -1751,6 +1845,8 @@
+@@ -1751,6 +1850,8 @@
      };
      let is_ltr = |style: &ComputedValues| style.writing_mode.line_left_is_inline_start();
      let alignment_value = match alignment.value() {
@@ -9356,7 +9428,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          AlignFlags::LEFT if is_ltr(containing_block_style) => AlignFlags::START,
          AlignFlags::LEFT => AlignFlags::END,
          AlignFlags::RIGHT if is_ltr(containing_block_style) => AlignFlags::END,
-@@ -2240,14 +2336,46 @@
+@@ -2240,14 +2341,46 @@
                  .sizes
          };
  
@@ -9411,7 +9483,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let containing_block_for_children = ContainingBlock {
              size: ContainingBlockSize {
-@@ -2260,7 +2388,9 @@
+@@ -2260,7 +2393,9 @@
          // TODO: https://drafts.csswg.org/css-writing-modes/#orthogonal-flows
  
          let lazy_block_size = LazySize::new(
@@ -20562,7 +20634,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/stylesheets/user-agent.css b/servo-layout/stylesheets/user-agent.css
 --- a/servo-layout/stylesheets/user-agent.css
 +++ b/servo-layout/stylesheets/user-agent.css
-@@ -108,7 +108,11 @@
+@@ -73,6 +73,9 @@
+   inset-block: 0;
+   max-width: calc(100% - 6px - 2em);
+   max-height: calc(100% - 6px - 2em);
++  /* (kweb) A modal dialog is in the top layer: painted over the page, whatever is
++     positioned after it or above it by `z-index`. */
++  -servo-top-layer: auto;
+ }
+ /* FIXME: support ::backdrop */
+ dialog::backdrop {
+@@ -108,7 +111,11 @@
  sub, sup { line-height: normal; font-size: smaller; }
  
  ruby { display: ruby; }
@@ -20575,7 +20657,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
  /*
   * All tag names that can be links are listed here, because applying pseudo-class selectors
-@@ -127,7 +131,8 @@
+@@ -127,7 +134,8 @@
  /*
   * FIXME: use `outline: auto;`
   */
@@ -20585,6 +20667,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
    outline: thin dotted;
  }
  
+@@ -409,7 +417,9 @@
+ 
+   /* The internal-only -servo-top-layer property is used
+      to implement https://fullscreen.spec.whatwg.org/#top-layer */
+-  -servo-top-layer: top;
++  /* (kweb) Its values are `none` and `auto`: this said `top`, which is neither, and
++     the declaration was dropped. Nothing was ever in the top layer. */
++  -servo-top-layer: auto;
+ }
+ 
+ iframe:fullscreen {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/svg_filter.rs b/servo-layout/svg_filter.rs
 --- a/servo-layout/svg_filter.rs
 +++ b/servo-layout/svg_filter.rs

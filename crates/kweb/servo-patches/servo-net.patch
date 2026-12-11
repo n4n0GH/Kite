@@ -226,7 +226,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          self.main_verifier.supported_verify_schemes()
      }
  
-@@ -636,6 +780,20 @@
+@@ -585,7 +729,22 @@
+ 
+ impl std::fmt::Display for ConnectionError {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+-        write!(f, "{self:?}")
++        // (kweb) The words of the error it holds, with the address that was tried where
++        // it has one: this was the error's debug form, three types deep, and it is what
++        // a failed page load is told to the user with (`NetworkError::from_hyper_error`).
++        // hyper's connect error says "tcp connect error" and keeps the address to its
++        // debug form, `ConnectError("tcp connect error", 127.0.0.1:80, …)`.
++        let (ConnectionError::HttpError(error) | ConnectionError::ProxyError(error)) = self;
++        write!(f, "{error}")?;
++        let debug = format!("{error:?}");
++        let address = debug
++            .strip_prefix("ConnectError(")
++            .and_then(|rest| rest.split(", ").nth(1))
++            .and_then(|address| address.parse::<std::net::SocketAddr>().ok());
++        if let Some(address) = address {
++            write!(f, " to {address}")?;
++        }
++        Ok(())
+     }
+ }
+ 
+@@ -636,6 +795,20 @@
  
      fn call(&mut self, req: Destination) -> Self::Future {
          match self.matcher.intercept(&req) {
@@ -247,7 +271,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              Some(intercept) => {
                  let mut tunnel = Tunnel::new(intercept.uri().clone(), self.client.clone());
                  let final_tunnel = if let Some(auth) = intercept.basic_auth() {
-@@ -659,6 +817,10 @@
+@@ -659,6 +832,10 @@
  pub type ServoClient = Client<InstrumentedConnector<ProxyConnector>, BoxedBody>;
  
  pub fn create_http_client(tls_config: TlsConfig) -> ServoClient {
@@ -258,7 +282,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let connector = hyper_rustls::HttpsConnectorBuilder::new()
          .with_tls_config(tls_config)
          .https_or_http()
-@@ -666,8 +828,20 @@
+@@ -666,8 +843,20 @@
          .enable_http2()
          .wrap_connector(ProxyConnector::new());
  
@@ -524,6 +548,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          let memory_cache = Cache::with(
              size,
              size as u64,
+@@ -651,7 +656,11 @@
+     // TODO: take must-revalidate into account <https://tools.ietf.org/html/rfc7234#section-5.2.2.1>
+     // TODO: if this cache is to be considered shared, take proxy-revalidate into account
+     // <https://tools.ietf.org/html/rfc7234#section-5.2.2.7>
+-    let has_expired = adjusted_expires <= time_since_validated;
++    // (kweb) Or the request asks for the server's word whatever the age: a cache mode of
++    // "no-cache" did so only by the `Cache-Control: max-age=0` it adds to the request,
++    // which a page that is loaded again does not send under Firefox's name
++    // (`revalidate_a_reload` in http_loader.rs).
++    let has_expired = adjusted_expires <= time_since_validated || request_demands_revalidation(request);
+ 
+     // - fresh: return immediately, no validation.
+     // - stale:
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/http_loader.rs b/servo-net/http_loader.rs
 --- a/servo-net/http_loader.rs
 +++ b/servo-net/http_loader.rs
@@ -541,7 +578,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              Destination::Json => HeaderValue::from_static("application/json,*/*;q=0.5"),
              Destination::Style => HeaderValue::from_static("text/css,*/*;q=0.1"),
              Destination::Text => HeaderValue::from_static("text/plain,*/*;q=0.5"),
-@@ -369,6 +370,99 @@
+@@ -369,6 +370,175 @@
      }
  }
  
@@ -563,7 +600,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    GLOBAL_PRIVACY_CONTROL.store(global_privacy_control, std::sync::atomic::Ordering::Relaxed);
 +}
 +
-+fn headers_as_firefox_sends_them(headers: &HeaderMap) -> HeaderMap {
++fn headers_as_firefox_sends_them(
++    headers: &HeaderMap,
++    asker: net_traits::request::Asker,
++    third_party: bool,
++    with_credentials: bool,
++) -> HeaderMap {
++    use net_traits::request::Asker;
 +    let destination = headers
 +        .get("sec-fetch-dest")
 +        .and_then(|value| value.to_str().ok())
@@ -572,7 +615,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    let navigates = headers
 +        .get("sec-fetch-mode")
 +        .is_some_and(|value| value.as_bytes() == b"navigate");
++    let preflight = headers.contains_key("access-control-request-method");
 +    let mut headers = headers.clone();
++    // (Never sent, wherever it may still be: `net_traits::request::take_user_navigation`.)
++    headers.remove(net_traits::request::USER_NAVIGATION_HEADER);
 +    if DO_NOT_TRACK.load(std::sync::atomic::Ordering::Relaxed) {
 +        headers.entry("dnt").or_insert(HeaderValue::from_static("1"));
 +    }
@@ -584,10 +630,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            .entry("upgrade-insecure-requests")
 +            .or_insert(HeaderValue::from_static("1"));
 +    }
-+    let priority = match destination.as_str() {
-+        "document" => Some("u=0, i"),
-+        "style" => Some("u=2"),
-+        "image" => Some("u=5, i"),
++    // What Firefox says of a request's urgency; nothing where it is the usual one (a
++    // script, an `XMLHttpRequest`).
++    let priority = match (asker, destination.as_str()) {
++        (Asker::Xhr, _) => None,
++        (Asker::Fetch | Asker::WorkerFetch, _) => Some("u=4"),
++        (Asker::Beacon, _) => Some("u=6"),
++        _ if preflight => Some("u=4"),
++        (_, "document") => Some("u=0, i"),
++        (_, "iframe" | "frame" | "worker" | "sharedworker") => Some("u=4"),
++        (_, "style") => Some("u=2"),
++        (_, "image") => Some("u=5, i"),
 +        _ => None,
 +    };
 +    if let Some(priority) = priority {
@@ -595,24 +648,51 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            .entry("priority")
 +            .or_insert(HeaderValue::from_static(priority));
 +    }
-+    // With a body, the referrer comes before what describes it; else after the cookie's
-+    // neighbours.
++    // Firefox 161 says whether a request that carries cookies into another site's page
++    // could have the cookies it would have at home: it could not ("none"; kweb has no
++    // storage access to ask for).
++    if third_party && with_credentials && !preflight {
++        headers
++            .entry("sec-fetch-storage-access")
++            .or_insert(HeaderValue::from_static("none"));
++    }
++    // The order, from Firefox 161 (2026-12-06 and 2026-12-11, read off a local server):
++    // what every request has; then what the script set, in the order it set it, with the
++    // type of the body after it where the script named none; then what the browser adds.
++    // Where the `Referer` goes depends on who asks: before the script's headers for a
++    // page's `fetch()`, after them for a worker's `fetch()` and a preflight, and after
++    // `Connection` for everything else. (A form that is sent is a navigation like any
++    // other: read off anew 2026-12-11, `cfcheck/navff.py`; it had been taken for the
++    // first kind, and the page a bot check sends its answer with is such a form.)
++    const FIRST: &[&str] = &["host", "user-agent", "accept", "accept-language", "accept-encoding"];
++    const THEN: &[&str] = &[
++        "content-length", "sec-fetch-storage-access", "origin", "dnt", "sec-gpc", "connection",
++    ];
++    const AFTER: &[&str] = &[
++        "cookie", "upgrade-insecure-requests", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site",
++        "sec-fetch-user",
++    ];
++    const LAST: &[&str] = &["priority", "pragma", "cache-control", "te"];
++    // What the browser adds by itself and Firefox puts behind the rest.
++    const LATE: &[&str] = &[
++        "if-modified-since", "if-none-match", "if-unmodified-since", "if-match", "if-range", "range",
++        "authorization", "proxy-authorization",
++    ];
 +    let with_body = headers.contains_key("content-type") || headers.contains_key("content-length");
-+    let order: &[&str] = if with_body {
-+        &[
-+            "host", "user-agent", "accept", "accept-language", "accept-encoding", "referer",
-+            "content-type", "content-length", "origin", "dnt", "sec-gpc", "connection", "cookie",
-+            "upgrade-insecure-requests", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site",
-+            "sec-fetch-user",
-+        ]
-+    } else {
-+        &[
-+            "host", "user-agent", "accept", "accept-language", "accept-encoding", "origin", "dnt",
-+            "sec-gpc", "connection", "referer", "cookie", "upgrade-insecure-requests",
-+            "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "sec-fetch-user",
-+        ]
++    #[derive(PartialEq)]
++    enum Referer {
++        BeforeScripts,
++        AfterScripts,
++        AfterConnection,
++    }
++    let referer = match asker {
++        Asker::Fetch => Referer::BeforeScripts,
++        Asker::WorkerFetch => Referer::AfterScripts,
++        Asker::Xhr | Asker::Beacon => Referer::AfterConnection,
++        Asker::Other if preflight => Referer::AfterScripts,
++        Asker::Other if with_body && !navigates => Referer::BeforeScripts,
++        Asker::Other => Referer::AfterConnection,
 +    };
-+    let last: &[&str] = &["priority", "pragma", "cache-control", "te"];
 +    let mut ordered = HeaderMap::with_capacity(headers.len());
 +    let take = |name: &str, ordered: &mut HeaderMap| {
 +        if let Some(name) = headers.keys().find(|key| key.as_str() == name).cloned() {
@@ -621,18 +701,51 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            }
 +        }
 +    };
-+    for name in order {
++    let placed = |name: &str| {
++        name == "referer" ||
++            FIRST.contains(&name) ||
++            THEN.contains(&name) ||
++            AFTER.contains(&name) ||
++            LAST.contains(&name) ||
++            LATE.contains(&name)
++    };
++    for name in FIRST {
 +        take(name, &mut ordered);
 +    }
-+    let rest: Vec<String> = headers
++    if referer == Referer::BeforeScripts {
++        take("referer", &mut ordered);
++    }
++    // (A `HeaderMap` gives its names in the order they were first set.)
++    let scripts: Vec<String> = headers
 +        .keys()
 +        .map(|key| key.as_str().to_owned())
-+        .filter(|key| !order.contains(&key.as_str()) && !last.contains(&key.as_str()))
++        .filter(|key| !placed(key))
 +        .collect();
-+    for name in &rest {
++    for name in &scripts {
 +        take(name, &mut ordered);
 +    }
-+    for name in last {
++    if referer == Referer::AfterScripts {
++        take("referer", &mut ordered);
++    }
++    for name in THEN {
++        take(name, &mut ordered);
++    }
++    if referer == Referer::AfterConnection {
++        take("referer", &mut ordered);
++    }
++    for name in AFTER {
++        take(name, &mut ordered);
++    }
++    // (What a page that is loaded again asks its server with comes before `Priority` in
++    // Firefox 161; where it has the rest of these is not known.)
++    for name in &LATE[..2] {
++        take(name, &mut ordered);
++    }
++    take("priority", &mut ordered);
++    for name in &LATE[2..] {
++        take(name, &mut ordered);
++    }
++    for name in &LAST[1..] {
 +        take(name, &mut ordered);
 +    }
 +    ordered
@@ -641,7 +754,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  fn set_cookie_for_url(cookie_jar: &RwLock<CookieStorage>, request: &ServoUrl, cookie_val: &str) {
      let mut cookie_jar = cookie_jar.write();
      let source = CookieSource::HTTP;
-@@ -453,6 +547,8 @@
+@@ -453,6 +623,8 @@
      Chunk(GenericSharedMemory),
      /// Body is done.
      Done,
@@ -650,7 +763,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  /// The stream side of the body passed to hyper.
-@@ -501,6 +597,19 @@
+@@ -501,6 +673,19 @@
              },
          }
      }
@@ -670,7 +783,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  fn request_body_stream_closed_error(action: &str) -> NetworkError {
-@@ -606,7 +715,12 @@
+@@ -548,6 +733,11 @@
+         )
+     };
+ 
++    // (kweb) For the order of the headers: see `headers_as_firefox_sends_them`.
++    let asker = fetch_params.request.asker;
++    let with_credentials = fetch_params.request.credentials_mode == CredentialsMode::Include;
++    let third_party = fetch_params.request.destination != Destination::Document &&
++        net_traits::site_rules::is_third_party(fetch_params.request.target_webview_id, url);
+     let method = &fetch_params.request.method;
+     let source_is_null = fetch_params
+         .request
+@@ -606,7 +796,12 @@
                              body.extend_from_slice(&bytes);
                          },
                          Some(BodyChunk::Done) => break,
@@ -684,16 +809,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      }
                  }
                  Full::new(body.into()).map_err(|_| unreachable!()).boxed()
-@@ -648,7 +762,7 @@
+@@ -648,7 +843,7 @@
          Ok(request) => request,
          Err(error) => return Err(NetworkError::HttpError(error.to_string())),
      };
 -    *request.headers_mut() = headers.clone();
-+    *request.headers_mut() = headers_as_firefox_sends_them(headers);
++    *request.headers_mut() = headers_as_firefox_sends_them(headers, asker, third_party, with_credentials);
  
      let connect_end = CrossProcessInstant::now();
      fetch_params
-@@ -674,11 +788,15 @@
+@@ -674,11 +869,15 @@
      fetch_params
          .timing_info
          .set_attribute(ResourceAttribute::RequestStart);
@@ -710,7 +835,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              #[cfg(feature = "devtools")]
              let msg = if let Some(request_id) = request_id {
                  let send_end = CrossProcessInstant::now();
-@@ -819,7 +937,7 @@
+@@ -819,7 +1018,7 @@
                          );
                      }
                      if let Some(sink) = sink.take() {
@@ -719,7 +844,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      }
  
                      return;
-@@ -984,7 +1102,15 @@
+@@ -984,7 +1183,15 @@
  
          // Step 4.5. If the TAO check for request and response returns failure,
          // then set request’s timing allow failed flag.
@@ -736,7 +861,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              fetch_params.timing_info.inner().mark_timing_check_failed();
          }
          fetch_result.return_internal = false;
-@@ -1495,7 +1621,9 @@
+@@ -1495,7 +1702,9 @@
          Referrer::Client(ref http_request_referrer) => {
              // Step 8.11.1: Let referrerValue be httpRequest’s referrer, serialized and isomorphic
              // encoded.
@@ -747,7 +872,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  // Step 8.11.2: Append (`Referer`, referrerValue) to httpRequest’s header list.
                  http_request.headers.typed_insert(referer);
              } else {
-@@ -1525,9 +1653,34 @@
+@@ -1525,9 +1734,34 @@
      // Step 8.15: If httpRequest’s header list does not contain `User-Agent`, then user agents
      // should append (`User-Agent`, default `User-Agent` value) to httpRequest’s header list.
      if !http_request.headers.contains_key(header::USER_AGENT) {
@@ -785,7 +910,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      }
  
      // Steps 8.16 to 8.18
-@@ -1556,11 +1709,14 @@
+@@ -1556,11 +1790,14 @@
          // Substep 1
          // TODO http://mxr.mozilla.org/servo/source/components/net/http_loader.rs#504
          // XXXManishearth http_loader has block_cookies: support content blocking here too
@@ -805,7 +930,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          // Substep 2
          if !http_request.headers.contains_key(header::AUTHORIZATION) {
              // Substep 3
-@@ -1692,6 +1848,16 @@
+@@ -1692,6 +1929,16 @@
      let http_request = &mut http_fetch_params.request;
      let mut response = response.unwrap();
  
@@ -822,7 +947,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 11. Set response’s URL list to a clone of httpRequest’s URL list.
      response.url_list = http_request
          .url_list
-@@ -2170,6 +2336,8 @@
+@@ -2170,6 +2417,8 @@
  
      // Step 1: Let request be fetchParams’s request.
      let request = &mut fetch_params.request;
@@ -831,7 +956,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // TODO Step 2. If request’s client is offline, then return a network error.
  
-@@ -2270,7 +2438,16 @@
+@@ -2270,7 +2519,16 @@
              // This will only get the headers, the body is read later
              let (response_stream, msg) = match response_future.await {
                  Ok(wrapped_response) => wrapped_response,
@@ -849,7 +974,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              };
              (response_stream, msg)
          },
-@@ -2335,6 +2512,16 @@
+@@ -2335,6 +2593,16 @@
      response.referrer = request.referrer.to_url().cloned();
      response.referrer_policy = request.referrer_policy;
  
@@ -866,7 +991,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let response_body = response.body.clone();
  
      // We're about to spawn a future to be waited on here
-@@ -2391,6 +2578,19 @@
+@@ -2391,6 +2659,19 @@
      let _ = done_sender.send(Data::ContentLength(prealloc_size));
      *response_body.lock() = ResponseBody::Receiving(Vec::with_capacity(prealloc_size));
      let response_body2 = response_body.clone();
@@ -886,7 +1011,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      spawn_task(
          response_stream
-@@ -2424,6 +2624,8 @@
+@@ -2424,6 +2705,8 @@
                  #[cfg(feature = "devtools")]
                  let devtools_response_body =
                      devtools_chan.is_some().then(|| completed_body.clone());
@@ -895,7 +1020,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  *body = ResponseBody::Done(completed_body);
                  #[cfg(feature = "devtools")]
                  send_response_values_to_devtools(
-@@ -2435,6 +2637,9 @@
+@@ -2435,6 +2718,9 @@
                      devtools_chan,
                  );
                  timing_ptr2.set_attribute(ResourceAttribute::ResponseEnd);
@@ -905,7 +1030,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _ = done_sender2.send(Data::Done);
                  future::ready(Ok(()))
              })
-@@ -2445,6 +2650,15 @@
+@@ -2445,6 +2731,15 @@
                      let mut body = response_body2.lock();
  
                      *body = ResponseBody::Done(vec![]);
@@ -921,7 +1046,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  }
                  debug!("finished response for {:?}", url2);
                  let mut body = response_body2.lock();
-@@ -2454,6 +2668,9 @@
+@@ -2454,6 +2749,9 @@
                  };
                  *body = ResponseBody::Done(completed_body);
                  timing_ptr3.set_attribute(ResourceAttribute::ResponseEnd);
@@ -931,7 +1056,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _ = done_sender3.send(Data::Done);
              }),
      );
-@@ -2475,7 +2692,7 @@
+@@ -2475,7 +2773,7 @@
  
      // TODO this step isn't possible yet
      // Step 15
@@ -940,6 +1065,92 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          set_cookies_from_headers(&url, &response.headers, &context.state.cookie_jar);
      }
      context
+@@ -2538,6 +2836,9 @@
+     preflight
+         .headers
+         .insert(ACCEPT, HeaderValue::from_static("*/*"));
++    // (kweb) And the languages, as Firefox's preflights have them and as every other
++    // request of kweb's has: a preflight never came by where they are set.
++    net_traits::set_default_accept_language(&mut preflight.headers);
+ 
+     // Step 3. Append (`Access-Control-Request-Method`, request’s method) to preflight’s header list.
+     preflight
+@@ -2888,8 +3189,24 @@
+     set_the_sec_fetch_user_header(r);
+ }
+ 
++/// (kweb) A page that is loaded again (Reload, `location.reload()`) asks its server
++/// whether it has changed. Servo set the request's reload flag and did nothing with it:
++/// a page the cache still held for fresh was shown from there with no request at all, so
++/// that Reload brought nothing new, where every browser asks (Firefox with
++/// `If-Modified-Since` or `If-None-Match`; what the page loads is taken from the cache as
++/// ever).
++fn revalidate_a_reload(http_request: &mut Request) {
++    if http_request.reload_navigation &&
++        http_request.is_navigation_request() &&
++        http_request.cache_mode == CacheMode::Default
++    {
++        http_request.cache_mode = CacheMode::NoCache;
++    }
++}
++
+ /// Steps 8.16 to 8.18 in [HTTP network or cache fetch](https://fetch.spec.whatwg.org/#concept-http-network-or-cache-fetch)
+ fn append_cache_data_to_headers(http_request: &mut Request) {
++    revalidate_a_reload(http_request);
+     match http_request.cache_mode {
+         // Step 8.16: If httpRequest’s cache mode is "default" and httpRequest’s header list
+         // contains `If-Modified-Since`, `If-None-Match`, `If-Unmodified-Since`, `If-Match`, or
+@@ -2907,7 +3224,12 @@
+         // header list.
+         // TODO: Implement request's prevent no-cache cache-control header modification flag
+         // https://fetch.spec.whatwg.org/#no-cache-prevent-cache-control
+-        CacheMode::NoCache if !http_request.headers.contains_key(header::CACHE_CONTROL) => {
++        // (kweb: not for a page that is loaded again, see `revalidate_a_reload`: Firefox
++        // asks whether the page has changed and says nothing of the cache.)
++        CacheMode::NoCache
++            if !http_request.headers.contains_key(header::CACHE_CONTROL) &&
++                !(http_request.reload_navigation && http_request.is_navigation_request()) =>
++        {
+             http_request
+                 .headers
+                 .typed_insert(CacheControl::new().with_max_age(Duration::from_secs(0)));
+@@ -2976,8 +3298,17 @@
+     // Step 3. Set header’s value to same-origin.
+     let mut header = SecFetchSite::SameOrigin;
+ 
+-    // TODO: Step 3. If r is a navigation request that was explicitly caused by a
++    // Step 3. If r is a navigation request that was explicitly caused by a
+     // user’s interaction with the user agent, then set header’s value to none.
++    // (kweb: known now, `UserNavigation`. Only while the request is still for the
++    // address the user asked for: where a server sends it on, the header is what the
++    // addresses on the way make it, as below.)
++    if r.is_navigation_request() &&
++        r.user_navigation == net_traits::request::UserNavigation::Browser &&
++        r.url_list.len() <= 1
++    {
++        header = SecFetchSite::None;
++    }
+ 
+     // Step 5. If header’s value is not none, then for each url in r’s url list:
+     if header != SecFetchSite::None {
+@@ -3010,8 +3341,15 @@
+     debug_assert!(r.current_url().is_potentially_trustworthy());
+ 
+     // Step 2. If r is not a navigation request, or if r’s user-activation is false, return.
+-    // TODO user activation
+-    if !r.is_navigation_request() {
++    // (kweb: known now, `UserNavigation`. Servo said `?1` of every navigation, also of
++    // one a script made by itself, which is what a bot check's page does when it loads
++    // itself again and is what it then reads.)
++    if !r.is_navigation_request() || r.user_navigation == net_traits::request::UserNavigation::No {
++        return;
++    }
++    // (kweb) And not of what a page loads into a frame: Firefox, whose name kweb goes
++    // by, says it of none that a page put there.
++    if r.destination != Destination::Document {
+         return;
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/image_cache.rs b/servo-net/image_cache.rs
 --- a/servo-net/image_cache.rs
 +++ b/servo-net/image_cache.rs

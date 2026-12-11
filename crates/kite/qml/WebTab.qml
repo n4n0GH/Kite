@@ -123,6 +123,13 @@ Item {
     property var lastAccessed: Date.now()
     property string lastHost: ""
     property bool crashed: false
+    // What is known of the crash ({kweb, reason, how, at}), and of a page load that
+    // failed ({kweb, url, shown, reason, code, at, waitedMs}; null when none did): for
+    // the start-up screen that says so (PostScreen.qml, "appearance.retroErrorScreens").
+    property var crashInfo: null
+    property var loadError: null
+    // When the page shown, or on its way, began to load (ms).
+    property double loadStartedAt: 0
     property var pendingPermissions: []
     property var certError: null
     property string certFingerprint: ""
@@ -352,6 +359,7 @@ Item {
         if (!app.networkReady && /^(https?|wss?):/i.test(u)) { heldUrl = u; return }
         heldUrl = ""
         crashed = false
+        loadError = null
         certError = null
         // (Reader view's page too, and Kite's start page and an empty page outside private
         // windows: kweb serves them, kwebview.rs kite_page. A new tab then doesn't start
@@ -606,7 +614,9 @@ Item {
     // switches the input method off for the page (as a click or Tab would).
     function focusPage() {
         pageFocusAsked = true
-        view.forceActiveFocus()
+        // (The start-up screen of a crashed or failed page takes the keys in its place.)
+        if (postScreen.item) postScreen.item.takeFocus()
+        else view.forceActiveFocus()
         pageFocusAsked = false
         syncInputMethod()
     }
@@ -876,7 +886,12 @@ Item {
     }
     Component.onDestruction: leave()
 
-    onUrlChanged: window.setTabProperty(tabId, "url", url)
+    onUrlChanged: {
+        window.setTabProperty(tabId, "url", url)
+        // (A page shown that is not the one whose load failed, with no load to say so:
+        // a step back to a page the engine had kept. Its start-up screen goes.)
+        if (loadError !== null && String(url) !== loadError.shown) loadError = null
+    }
     onTitleChanged: window.setTabProperty(tabId, "title", title)
     onLoadingChanged: { window.setTabProperty(tabId, "loading", loading); if (!loading) app.trimSoon() }
 
@@ -1124,7 +1139,9 @@ Item {
                     switch (info.status) {
                     case WebEngineView.LoadStartedStatus:
                         wt.loadsStarted++
+                        wt.loadStartedAt = Date.now()
                         wt.crashed = false
+                        wt.loadError = null
                         wt.readerAvailable = false
                         // (A link it was asked about comes through here too.)
                         if (!Browser.isExternalUrl(u)) wt.externalPrompt = ""
@@ -1166,6 +1183,16 @@ Item {
                         // failed: offer the plain http page instead.
                         if (info.errorDomain !== WebEngineView.CertificateErrorDomain && Browser.httpsUpgradeFailed(u))
                             web.url = "kite:https-only?url=" + encodeURIComponent(u.replace(/^https:/, "http:"))
+                        // What the start-up screen says of it (PostScreen.qml). Only of
+                        // what the network failed at (Chromium's numbers for those are
+                        // below zero): an answer the server did give counts as failed
+                        // here too when its status says so (a 403 with a page of the
+                        // site's own, its number as the code), and that page is to be
+                        // seen. Not of a bad certificate (the page above this one asks
+                        // about it), or a load that Kite or the user called off or refused.
+                        else if (info.errorDomain !== WebEngineView.CertificateErrorDomain && info.errorCode < 0
+                                 && [-3, -20, -22, -27].indexOf(info.errorCode) < 0 && /^(https?|ftp):/i.test(u))
+                            wt.loadError = {kweb: false, url: u, shown: String(wt.url), reason: info.errorString, code: info.errorCode, at: Date.now(), waitedMs: wt.loadStartedAt > 0 ? Date.now() - wt.loadStartedAt : -1}
                         break
                     case WebEngineView.LoadStoppedStatus:
                         wt.sendUpdate({status: "complete"})
@@ -1363,8 +1390,9 @@ Item {
 
                 onRenderProcessTerminated: (status, code) => {
                     if (status !== WebEngineView.NormalTerminationStatus) {
-                        wt.crashed = true
                         const how = status === WebEngineView.CrashedTerminationStatus ? "crashed" : status === WebEngineView.KilledTerminationStatus ? "was killed" : "ended abnormally"
+                        wt.crashInfo = {kweb: false, reason: "exit code " + code, how: how, at: Date.now()}
+                        wt.crashed = true
                         console.warn(wt.window.privateMode ? wt.app.privateTabsLog : wt.app.tabsLog, "tab " + wt.tabId + ": its renderer process " + how + " (exit code " + code + ") on " + web.url)
                     }
                     wt.setWakeLock(false)
@@ -1464,10 +1492,30 @@ Item {
                 }
             }
 
+            // A crashed tab or a page that could not be loaded: a start-up screen of
+            // the 1990s that says what is known and takes a few words (PostScreen.qml).
+            // Opaque, as the message below: the engine's own page for either is under it.
+            Loader {
+                id: postScreen
+                anchors.fill: parent
+                active: !!wt.app.liveSettings["appearance.retroErrorScreens"] && (wt.crashed || wt.loadError !== null)
+                sourceComponent: PostScreen {
+                    tab: wt
+                    kind: wt.crashed ? "crash" : "load"
+                    what: wt.crashed ? (wt.crashInfo || {kweb: wt.view !== web, reason: "", how: "", at: Date.now()}) : wt.loadError
+                }
+                onLoaded: {
+                    // The keys are the screen's where they would be the page's (as in
+                    // focusPageAfterLoad): not while something is being typed elsewhere.
+                    const f = wt.window.activeFocusItem
+                    if (wt.window.currentTab === wt && wt.window.active && !(f && (f.cursorPosition !== undefined || f.editable === true))) item.takeFocus()
+                }
+            }
+
             // Crashed wt overlay
             Loader {
                 anchors.fill: parent
-                active: wt.crashed
+                active: wt.crashed && !postScreen.active
                 // (Opaque: kweb puts a page of its own in a crashed one's place, Servo's
                 // "Servo crashed!" with a backtrace, which is nothing to show.)
                 sourceComponent: Rectangle {

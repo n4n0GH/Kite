@@ -78,10 +78,33 @@ fn main() {
     // (KWEB_SCALE: the scale of the screen, 1.25 say; width and height are the
     // screen's own pixels.)
     let scale = std::env::var("KWEB_SCALE").ok().and_then(|scale| scale.parse().ok()).unwrap_or(1.0);
+    // (KWEB_LANGUAGES: the languages pages are asked for, "de-DE,de,en-US,en"; a browser
+    // sends them with every request, and some sites refuse one that does not.)
+    if let Ok(list) = std::env::var("KWEB_LANGUAGES") {
+        let languages: Vec<String> = list.split(',').map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect();
+        let header = languages
+            .iter()
+            .enumerate()
+            .map(|(i, l)| if i == 0 { l.clone() } else { format!("{l};q={:.1}", (1.0 - 0.1 * i as f32).max(0.1)) })
+            .collect::<Vec<_>>()
+            .join(",");
+        kweb::set_languages((!languages.is_empty()).then_some((languages, header)));
+    }
+    // (KWEB_DNT=1: Do Not Track and Global Privacy Control said, as Kite says them by
+    // default.)
+    if std::env::var_os("KWEB_DNT").is_some() {
+        kweb::set_privacy_signals(true, true);
+    }
     // (KWEB_PRIVATE=1: a private view.)
     // (KWEB_CONTAINER=name: a view of that container.)
     let container = std::env::var("KWEB_CONTAINER").ok();
     let view = engine.new_view(width, height, scale, &url, None, std::env::var_os("KWEB_PRIVATE").is_some(), container.as_deref());
+    // (KWEB_NET: each request as it is answered, with the headers sent and the cookies
+    // the answer sets; KWEB_NET=full for all the answer's headers too.)
+    let net = std::env::var("KWEB_NET").ok();
+    if net.is_some() {
+        view.watch_network(true);
+    }
     let (tx, rx) = channel();
     view.set_notify(Some(Box::new(move || {
         let _ = tx.send(());
@@ -134,6 +157,29 @@ fn main() {
         for event in view.take_events() {
             let at = started.elapsed().as_millis();
             match event {
+                kweb::Event::Network(kweb::NetworkEvent::Answered(exchange)) => {
+                    println!("{at:>6} ms  net      #{} {} {} -> {} {} ({}, {})", exchange.id, exchange.method, exchange.url, exchange.status, exchange.version, exchange.destination, exchange.mode);
+                    for (name, value) in &exchange.request_headers {
+                        println!("{at:>6} ms  net        > {name}: {value}");
+                    }
+                    for (name, value) in &exchange.response_headers {
+                        if net.as_deref() == Some("full") || name.eq_ignore_ascii_case("set-cookie") {
+                            println!("{at:>6} ms  net        < {name}: {value}");
+                        }
+                    }
+                },
+                kweb::Event::Network(kweb::NetworkEvent::Failed { request, error, .. }) => {
+                    println!("{at:>6} ms  net      FAILED {error}: {request:?}");
+                },
+                // (KWEB_NET_KEEP=<folder>: what each answer held goes into a file there,
+                // named by the request's number.)
+                kweb::Event::Network(kweb::NetworkEvent::Finished { id, content, length, .. }) => {
+                    if let Ok(folder) = std::env::var("KWEB_NET_KEEP") {
+                        let _ = std::fs::write(format!("{folder}/{id}.bin"), &content);
+                    }
+                    println!("{at:>6} ms  net      #{id} done, {length} bytes");
+                },
+                kweb::Event::Network(_) => {},
                 kweb::Event::Frame => {
                     if let Some(frame) = view.take_frame() {
                         frames += 1;

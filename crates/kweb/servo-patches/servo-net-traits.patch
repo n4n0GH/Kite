@@ -10,7 +10,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  pub use resource_fetch_timing::{
      RedirectEndValue, RedirectStartValue, ResourceAttribute, ResourceFetchTiming,
      ResourceFetchTimingContainer, ResourceTimeValue, ResourceTimingType,
-@@ -1445,6 +1447,11 @@
+@@ -1383,7 +1385,21 @@
+     }
+ 
+     pub fn from_hyper_error(error: &HyperError, certificate: Option<CertificateDer>) -> Self {
+-        let error_string = error.to_string();
++        // (kweb) With what it came from: the error's own words are "client error
++        // (Connect)" for a name that does not resolve, a server that refuses and one
++        // that never answers alike. What says which is in the errors under it ("dns
++        // error: …", "tcp connect error: deadline has elapsed"), and the browser's
++        // page for a failed load tells them apart.
++        let mut error_string = error.to_string();
++        let mut cause = std::error::Error::source(error);
++        while let Some(under) = cause {
++            let words = under.to_string();
++            if !words.is_empty() && !error_string.ends_with(&words) {
++                error_string.push_str(": ");
++                error_string.push_str(&words);
++            }
++            cause = under.source();
++        }
+         match certificate {
+             Some(certificate) => NetworkError::SslValidation(error_string, certificate.to_vec()),
+             _ => NetworkError::HttpError(error_string),
+@@ -1445,6 +1461,11 @@
          return;
      }
  
@@ -22,10 +45,134 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // To reduce fingerprinting we set only a single language.
      headers.insert(header::ACCEPT_LANGUAGE, get_current_locale().1.clone());
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/request.rs b/servo-net-traits/request.rs
+--- a/servo-net-traits/request.rs
++++ b/servo-net-traits/request.rs
+@@ -43,6 +43,58 @@
+     }
+ }
+ 
++/// (kweb) What made a request, where the order of its headers follows from that: Firefox
++/// puts the headers a script set, the `Referer` and `Priority` differently for
++/// `XMLHttpRequest`, `fetch()` in a page, `fetch()` in a worker and `sendBeacon()`, and
++/// a server that knows Firefox can tell (see `headers_as_firefox_sends_them`).
++#[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, PartialEq, Serialize)]
++pub enum Asker {
++    #[default]
++    Other,
++    Xhr,
++    Fetch,
++    WorkerFetch,
++    Beacon,
++}
++
++/// (kweb) What the user had to do with a navigation, which the request says in its
++/// `Sec-Fetch-Site` and `Sec-Fetch-User` headers
++/// (<https://w3c.github.io/webappsec-fetch-metadata/>). Servo did not know and said of
++/// every page loaded at the top that the user had asked for it (`Sec-Fetch-User: ?1`),
++/// also of one a script went to by itself, and of none that the user had asked the
++/// browser for it (`Sec-Fetch-Site: none`): an address typed in came as a navigation
++/// from another site with no referrer. A bot check sees both.
++#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, MallocSizeOf, PartialEq, Serialize)]
++pub enum UserNavigation {
++    /// The page went there by itself: a script, a form submitted by script, a redirect
++    /// written into the page.
++    #[default]
++    No,
++    /// The page went there while the user had just done something in it (a click on a
++    /// link, a form sent with a button: the window had transient activation).
++    Activated,
++    /// The user asked the browser itself: an address typed in or opened from outside, a
++    /// bookmark, a reload.
++    Browser,
++}
++
++/// (kweb) The name of the header a navigation's `LoadData` carries what
++/// [`UserNavigation`] it is by, from where the navigation starts to where its request is
++/// made (its values: `activated`, `browser`). `LoadData` is of a crate kweb does not
++/// change, and has headers. It is taken off there, and never sent: see
++/// [`take_user_navigation`].
++pub const USER_NAVIGATION_HEADER: &str = "x-kweb-user-navigation";
++
++/// (kweb) Takes [`USER_NAVIGATION_HEADER`] off these headers and says what it said.
++pub fn take_user_navigation(headers: &mut HeaderMap) -> Option<UserNavigation> {
++    let value = headers.remove(USER_NAVIGATION_HEADER)?;
++    Some(match value.as_bytes() {
++        b"browser" => UserNavigation::Browser,
++        b"activated" => UserNavigation::Activated,
++        _ => UserNavigation::No,
++    })
++}
++
+ /// An [initiator](https://fetch.spec.whatwg.org/#concept-request-initiator)
+ #[derive(Clone, Copy, Debug, Deserialize, MallocSizeOf, PartialEq, Serialize)]
+ pub enum Initiator {
+@@ -518,6 +570,10 @@
+ 
+     /// <https://fetch.spec.whatwg.org/#concept-request-initiator>
+     pub initiator: Initiator,
++    /// (kweb) See [`Asker`].
++    pub asker: Asker,
++    /// (kweb) See [`UserNavigation`].
++    pub user_navigation: UserNavigation,
+     pub response_tainting: ResponseTainting,
+     /// Servo internal: if crash details are present, trigger a crash error page with these details.
+     pub crash: Option<String>,
+@@ -563,6 +619,8 @@
+             url_list: vec![],
+             parser_metadata: ParserMetadata::Default,
+             initiator: Initiator::None,
++            asker: Asker::Other,
++            user_navigation: UserNavigation::No,
+             response_tainting: ResponseTainting::Basic,
+             is_internal_request: Default::default(),
+             crash: None,
+@@ -580,6 +638,12 @@
+         self
+     }
+ 
++    /// (kweb) See [`Asker`].
++    pub fn asker(mut self, asker: Asker) -> RequestBuilder {
++        self.asker = asker;
++        self
++    }
++
+     /// <https://fetch.spec.whatwg.org/#concept-request-method>
+     pub fn method(mut self, method: Method) -> RequestBuilder {
+         self.method = method;
+@@ -743,6 +807,8 @@
+         );
+         request.preload_id = self.preload_id;
+         request.initiator = self.initiator;
++        request.asker = self.asker;
++        request.user_navigation = self.user_navigation;
+         request.method = self.method;
+         request.headers = self.headers;
+         request.unsafe_request = self.unsafe_request;
+@@ -820,6 +886,10 @@
+     pub service_workers_mode: ServiceWorkersMode,
+     /// <https://fetch.spec.whatwg.org/#concept-request-initiator>
+     pub initiator: Initiator,
++    /// (kweb) See [`Asker`].
++    pub asker: Asker,
++    /// (kweb) See [`UserNavigation`].
++    pub user_navigation: UserNavigation,
+     /// <https://fetch.spec.whatwg.org/#concept-request-destination>
+     pub destination: Destination,
+     // TODO: priority object
+@@ -888,6 +958,8 @@
+             keep_alive: false,
+             service_workers_mode: ServiceWorkersMode::All,
+             initiator: Initiator::None,
++            asker: Asker::Other,
++            user_navigation: UserNavigation::No,
+             destination: Destination::None,
+             origin: origin.unwrap_or(Origin::Client),
+             referrer,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/site_rules.rs b/servo-net-traits/site_rules.rs
 --- a/servo-net-traits/site_rules.rs
 +++ b/servo-net-traits/site_rules.rs
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,145 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -61,6 +208,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +/// The host of the page a webview shows at the top (as it starts loading).
 +pub fn set_top_level_host(webview: WebViewId, host: &str) {
 +    TOP_HOSTS.write().unwrap().insert(webview, host.to_owned());
++}
++
++/// Whether `url` is of another site than the page `webview` shows at the top.
++pub fn is_third_party(webview: Option<WebViewId>, url: &ServoUrl) -> bool {
++    let host = url.host_str().unwrap_or("");
++    let top = webview.and_then(|webview| TOP_HOSTS.read().unwrap().get(&webview).cloned());
++    top.is_some_and(|top| crate::pub_domains::reg_suffix(&top) != crate::pub_domains::reg_suffix(host))
 +}
 +
 +/// Whether cookies may be kept from or sent with `url`, in a page of `webview`.
@@ -103,6 +257,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +/// The embedder's `Accept-Language`, if it set one.
 +pub fn accept_language() -> Option<http::HeaderValue> {
 +    LANGUAGES.read().unwrap().as_ref().map(|(_, header)| header.clone())
++}
++
++/// (kweb) Whether a page that asks for it is cross-origin isolated: see
++/// `GlobalScope::set_cross_origin_isolated` in script.
++static ISOLATION_OFF: AtomicBool = AtomicBool::new(false);
++
++pub fn set_cross_origin_isolation(on: bool) {
++    ISOLATION_OFF.store(!on, std::sync::atomic::Ordering::Relaxed);
++}
++
++pub fn cross_origin_isolation() -> bool {
++    !ISOLATION_OFF.load(std::sync::atomic::Ordering::Relaxed)
 +}
 +
 +static SCRIPTS_OFF: AtomicBool = AtomicBool::new(false);

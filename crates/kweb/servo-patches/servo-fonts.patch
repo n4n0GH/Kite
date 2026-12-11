@@ -133,7 +133,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  use style::values::computed::font::{FamilyName, FontFamilyNameSyntax, SingleFontFamily};
  use style::values::specified::font::VariantAlternates;
  use url::Url;
-@@ -245,25 +245,98 @@
+@@ -131,6 +131,10 @@
+ 
+     /// The number of fonts that are currently loading.
+     number_of_loading_web_fonts: AtomicUsize,
++
++    /// (kweb) The families that a failed font face of a page's script stands before, and
++    /// how many such faces each has: see [`FontContext::hide_system_family`].
++    hidden_families: RwLock<HashMap<LowercaseFontFamilyName, usize>>,
+ }
+ 
+ /// A callback that will be invoked on the Fetch thread if a web font download
+@@ -192,6 +196,7 @@
+             known_font_face_rules: Default::default(),
+             font_feature_value_map: Default::default(),
+             number_of_loading_web_fonts: Default::default(),
++            hidden_families: Default::default(),
+         }
+     }
+ 
+@@ -245,25 +250,98 @@
          font_template: FontTemplateRef,
          font_descriptor: &FontDescriptor,
      ) -> Option<FontRef> {
@@ -237,7 +256,54 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  small_caps_descriptor.pt_size =
                      font_descriptor.pt_size.scale_by(SMALL_CAPS_SCALE_FACTOR);
                  self.get_font_maybe_synthesizing_small_caps(
-@@ -1359,7 +1432,14 @@
+@@ -351,6 +429,14 @@
+     ) -> Vec<FontTemplateRef> {
+         self.matching_web_font_templates(descriptor_to_match, family_descriptor)
+             .unwrap_or_else(|| {
++                // (kweb) See `hide_system_family`.
++                if let SingleFontFamily::FamilyName(family_name) = &family_descriptor.family &&
++                    self.hidden_families
++                        .read()
++                        .contains_key(&LowercaseFontFamilyName::from(&*family_name.name))
++                {
++                    return Vec::new();
++                }
+                 self.system_font_service_proxy.find_matching_font_templates(
+                     Some(descriptor_to_match),
+                     &family_descriptor.family,
+@@ -944,6 +1030,31 @@
+         true
+     }
+ 
++    /// (kweb) A page's script has put a font face of this family into `document.fonts`
++    /// that could not be read. A family a page defines stands before the system's of
++    /// the same name, also when it has no font to show: the text goes to the next
++    /// family in its list, as in Firefox and Chromium. Servo found nothing of the page's
++    /// and took the system's font. A bot check asks for just that: Cloudflare makes a
++    /// face of garbage under the name of a font it has found installed and measures.
++    pub fn hide_system_family(&self, family_name: LowercaseFontFamilyName) {
++        *self.hidden_families.write().entry(family_name).or_insert(0) += 1;
++        self.invalidate_font_groups_after_web_font_load();
++    }
++
++    /// (kweb) The face that [`Self::hide_system_family`] was called for is gone.
++    pub fn show_system_family(&self, family_name: LowercaseFontFamilyName) {
++        {
++            let mut hidden = self.hidden_families.write();
++            if let Some(count) = hidden.get_mut(&family_name) {
++                *count -= 1;
++                if *count == 0 {
++                    hidden.remove(&family_name);
++                }
++            }
++        }
++        self.invalidate_font_groups_after_web_font_load();
++    }
++
+     pub fn add_template_to_font_context(
+         &self,
+         family_name: LowercaseFontFamilyName,
+@@ -1359,7 +1470,14 @@
          );
  
          let font_data = match fontsan::process(&font_data) {

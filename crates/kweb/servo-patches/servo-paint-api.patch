@@ -87,10 +87,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint-api/lib.rs b/servo-paint-api/lib.rs
 --- a/servo-paint-api/lib.rs
 +++ b/servo-paint-api/lib.rs
-@@ -23,6 +23,65 @@
+@@ -23,6 +23,102 @@
  use webrender_api::{DocumentId, FontInstancePlatformOptions, FontVariation};
  
  pub mod display_list;
++
++/// (kweb) Where each view's top left corner is on its screen, in device pixels, for the
++/// `screenX` and `screenY` of mouse events: Servo gave the point in the frame for them,
++/// so a click in a frame claimed to be at the screen's top left, which is what a click
++/// made by an automation tool looks like and what bot checks look for. The embedder
++/// says where a view is (`set`), a document's script thread reads it with every mouse
++/// event (`get`). One record for the process: Kite runs Servo's threads in one.
++pub mod view_places {
++    use std::sync::Mutex;
++
++    use servo_base::id::WebViewId;
++
++    static PLACES: Mutex<Vec<(WebViewId, f32, f32)>> = Mutex::new(Vec::new());
++
++    /// The view's top left corner is here on its screen.
++    pub fn set(webview_id: WebViewId, x: f32, y: f32) {
++        let mut places = PLACES.lock().unwrap();
++        match places.iter_mut().find(|place| place.0 == webview_id) {
++            Some(place) => *place = (webview_id, x, y),
++            None => places.push((webview_id, x, y)),
++        }
++    }
++
++    /// Where the view's top left corner is; the screen's own where nobody said.
++    pub fn get(webview_id: WebViewId) -> (f32, f32) {
++        let places = PLACES.lock().unwrap();
++        places
++            .iter()
++            .find(|place| place.0 == webview_id)
++            .map_or((0.0, 0.0), |place| (place.1, place.2))
++    }
++
++    /// The view is gone.
++    pub fn forget(webview_id: WebViewId) {
++        PLACES.lock().unwrap().retain(|place| place.0 != webview_id);
++    }
++}
 +
 +/// (kweb) Where the pages that were let go of had been scrolled to, for when one of
 +/// them is loaded again by Back or Forward: Servo keeps a few pages alive for that and
@@ -153,7 +190,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  pub mod rendering_context;
  pub mod viewport_description;
  
-@@ -82,6 +141,31 @@
+@@ -82,6 +178,31 @@
      }
  }
  
@@ -185,7 +222,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  /// Messages from (or via) the constellation thread to `Paint`.
  #[derive(Deserialize, IntoStaticStr, Serialize)]
  pub enum PaintMessage {
-@@ -91,6 +175,11 @@
+@@ -91,6 +212,11 @@
      SetFrameTreeForWebView(WebViewId, SendableFrameTree),
      /// Set whether to use less resources by stopping animations.
      SetThrottled(WebViewId, PipelineId, bool),
@@ -197,7 +234,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// WebRender has produced a new frame. This message informs `Paint` that
      /// the frame is ready. It contains a bool to indicate if it needs to composite, the
      /// `DocumentId` of the new frame and the `PainterId` of the associated painter.
-@@ -115,6 +204,8 @@
+@@ -115,6 +241,8 @@
      /// in the pinch zoom viewport if possible and the remaining delta will be used
      /// to scroll the root layer.
      ScrollViewportByDelta(WebViewId, LayoutVector2D),
@@ -206,7 +243,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Update the rendering epoch of the given `Pipeline`.
      UpdateEpoch {
          /// The [`WebViewId`] that this display list belongs to.
-@@ -279,6 +370,24 @@
+@@ -279,6 +407,24 @@
          }
      }
  
@@ -231,7 +268,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Scroll the WebView's viewport by the given delta. This will also do panning
      /// in the pinch zoom viewport if possible and the remaining delta will be used
      /// to scroll the root layer.
-@@ -499,6 +608,13 @@
+@@ -499,6 +645,13 @@
          receiver.recv().unwrap()
      }
  
@@ -245,7 +282,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      pub fn viewport(&self, webview_id: WebViewId, description: ViewportDescription) {
          let _ = self.0.send(PaintMessage::Viewport(webview_id, description));
      }
-@@ -713,6 +829,12 @@
+@@ -713,6 +866,12 @@
      ),
      /// Delete a previously registered image registration.
      DeleteImage(ImageKey),
@@ -258,7 +295,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Update an existing image registration.
      UpdateImage(
          ImageKey,
-@@ -723,6 +845,13 @@
+@@ -723,6 +882,13 @@
      /// Update an [`ImageDescriptor`] for an existing image. This is used primarily
      /// to modify the data offset for image animations.
      UpdateImageForAnimation(ImageKey, ImageDescriptor),
@@ -272,7 +309,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  }
  
  impl Debug for ImageUpdate {
-@@ -735,6 +864,13 @@
+@@ -735,6 +901,13 @@
                  .field(is_animated_image)
                  .finish(),
              Self::DeleteImage(image_key) => f.debug_tuple("DeleteImage").field(image_key).finish(),
@@ -286,7 +323,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              Self::UpdateImage(image_key, image_desc, _, epoch) => f
                  .debug_tuple("UpdateImage")
                  .field(image_key)
-@@ -746,6 +882,16 @@
+@@ -746,6 +919,16 @@
                  .field(image_key)
                  .field(image_desc)
                  .finish(),

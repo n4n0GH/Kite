@@ -244,8 +244,10 @@ pub enum Event {
     /// to show this address in the view's place.
     Diverted(String),
     /// The page at the top couldn't be loaded (the view shows an error page in its place):
-    /// its address, and whether the server's certificate was the reason.
-    LoadFailed { url: String, certificate: bool },
+    /// its address, whether the server's certificate was the reason, and the reason in the
+    /// network's words, with what it came from ("HTTP failure: client error (Connect):
+    /// tcp connect error: deadline has elapsed" for a server that never answered).
+    LoadFailed { url: String, certificate: bool, reason: String },
     /// A script in one of the page's worlds wrote to its console (a world's console is
     /// its own: the page neither sees these lines nor can write one). This is how a
     /// browser's scripts talk to it. `top`: from the page itself, not from a frame in
@@ -426,6 +428,11 @@ pub struct Screen {
     pub window_y: i32,
     pub window_width: i32,
     pub window_height: i32,
+    /// Where the view's top left corner is in that window. With the window's place it
+    /// is what mouse events have as `screenX` and `screenY`; a view that says nothing
+    /// is at the screen's top left, and a click in it looks like one a script made.
+    pub view_x: i32,
+    pub view_y: i32,
 }
 
 impl Shared {
@@ -483,6 +490,8 @@ pub(crate) enum ViewCmd {
     GoBack,
     GoForward,
     Resize(u32, u32, f32),
+    /// The view's top left corner is here on its screen, in device pixels.
+    Place(f32, f32),
     MouseMove(f32, f32),
     MouseButton(f32, f32, Button, bool),
     MouseLeft,
@@ -630,6 +639,21 @@ pub fn set_idle_video_release(after_secs: Option<u64>) {
 /// at any time, from any thread; holds from the next change of page.
 pub fn set_left_site_release(after_secs: Option<u64>) {
     servo::set_left_site_grace(after_secs.map(std::time::Duration::from_secs));
+}
+
+/// Whether a page that asks to be cross-origin isolated is (by sending
+/// `Cross-Origin-Opener-Policy: same-origin` with `Cross-Origin-Embedder-Policy:
+/// require-corp`): such a page reads `crossOriginIsolated` as true, has the
+/// `SharedArrayBuffer` constructor, and its clocks go in steps of 20 µs where they are
+/// whole milliseconds otherwise, as in Firefox. Every browser grants this, and bot checks
+/// ask for it to see whether they have met one. What kweb does not do is hold the page
+/// to what the headers promise in return (it embeds what it likes), and all of kweb's
+/// pages share one process: a finer clock and shared memory make timing attacks on
+/// other pages' data easier there than in a browser that gives each site a process.
+/// On unless said otherwise. Can be called at any time, from any thread; holds for
+/// pages loaded from then on.
+pub fn set_cross_origin_isolation(on: bool) {
+    net_traits::site_rules::set_cross_origin_isolation(on);
 }
 
 /// Whether a scroll that a page asks to be smooth is smooth (`scroll-behavior: smooth`,
@@ -878,6 +902,10 @@ impl View {
     /// The screen the view is shown on and the window it is in (see [`Screen`]).
     pub fn set_screen(&self, screen: Screen) {
         *self.shared.screen.lock().unwrap() = Some(screen);
+        self.send(ViewCmd::Place(
+            (screen.window_x + screen.view_x) as f32,
+            (screen.window_y + screen.view_y) as f32,
+        ))
     }
     /// Pointer positions are in device pixels from the view's top left corner.
     pub fn mouse_move(&self, x: f32, y: f32) {

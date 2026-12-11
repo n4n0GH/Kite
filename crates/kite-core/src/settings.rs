@@ -39,6 +39,10 @@ pub fn defaults() -> Map<String, Value> {
         "appearance.showMenuBar": false,
         // The sidebar and docked developer tools slide in and out; off, they are there or gone at once.
         "appearance.panelAnimations": true,
+        // A crashed tab and a page that could not be loaded show a start-up screen of the
+        // 1990s with what is known of it and a prompt (PostScreen.qml); off, the plain
+        // message and the engine's own error page.
+        "appearance.retroErrorScreens": true,
         // Navigation toolbar contents, in order (Customize Toolbar…).
         "toolbar.items": ["back", "forward", "reload", "home", "urlbar", "extensions", "downloads", "menu"],
         "appearance.defaultZoom": 100,
@@ -182,6 +186,7 @@ pub fn defaults() -> Map<String, Value> {
         // it left, this many seconds after (kweb::set_left_site_release).
         "engine.kwebReleaseLeftSites": true,
         "engine.kwebLeftSiteSeconds": 30,
+        "engine.kwebCrossOriginIsolation": true,
         // kweb paints on the graphics card (and, where Kite's window draws with OpenGL on
         // EGL, hands it the pictures without a copy); off: on the CPU, as at first. Read
         // when the engine starts.

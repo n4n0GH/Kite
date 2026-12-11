@@ -938,6 +938,18 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "copyText"]
         fn copy_text(self: &Browser, text: &QString);
+        /// For the start-up screen of a crashed tab or a failed page load (PostScreen.qml):
+        /// what Kite, the engine that showed the page and the machine are (postscreen.rs).
+        #[qinvokable]
+        #[cxx_name = "postScreenInfo"]
+        fn post_screen_info(self: &Browser, kweb: bool) -> QString;
+        /// The game behind that screen's prompt: started (`start`) or told a line.
+        #[qinvokable]
+        #[cxx_name = "postScreenGame"]
+        fn post_screen_game(self: &Browser, session: &QString, line: &QString, start: bool) -> QString;
+        #[qinvokable]
+        #[cxx_name = "postScreenGameEnd"]
+        fn post_screen_game_end(self: &Browser, session: &QString);
         /// Copy Image for a page kweb shows: the picture at `url` fetched (with the page
         /// as referrer) and decoded as kweb decodes pictures, onto the clipboard;
         /// `pictureCopied` says how it went.
@@ -1153,6 +1165,7 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         "tabs.releaseIdleVideos" => kweb::set_idle_video_release(v.as_bool().unwrap_or(true).then_some(15)),
         #[cfg(feature = "kweb")]
         "engine.kwebReleaseLeftSites" | "engine.kwebLeftSiteSeconds" => crate::kwebview::left_site_release_changed(),
+        "engine.kwebCrossOriginIsolation" => crate::kwebview::cross_origin_isolation_changed(),
         k if k.starts_with("privacy.") => a.privacy.apply(k, v),
         _ => {}
     }
@@ -2925,6 +2938,16 @@ impl qobject::Browser {
 
     fn copy_text(&self, text: &QString) {
         crate::ffi::copy_text(&text.to_string());
+    }
+
+    fn post_screen_info(&self, kweb: bool) -> QString {
+        q(&crate::postscreen::info(kweb).to_string())
+    }
+    fn post_screen_game(&self, session: &QString, line: &QString, start: bool) -> QString {
+        q(&crate::postscreen::game(&session.to_string(), &line.to_string(), start).to_string())
+    }
+    fn post_screen_game_end(&self, session: &QString) {
+        crate::postscreen::end_game(&session.to_string());
     }
 
     fn copy_image(&self, url: &QString, referrer: &QString, user_agent: &QString) {

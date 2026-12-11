@@ -119,6 +119,13 @@ pub(crate) fn left_site_release_changed() {
     kweb::set_left_site_release(after);
 }
 
+/// Whether pages that ask for it are cross-origin isolated (Settings → Browsing;
+/// `kweb::set_cross_origin_isolation`).
+pub(crate) fn cross_origin_isolation_changed() {
+    let on = app().shared.settings().get_bool("engine.kwebCrossOriginIsolation");
+    kweb::set_cross_origin_isolation(on);
+}
+
 /// Clearing cookies (with site storage) and/or the cache (Settings → Privacy, on quitting)
 /// reaches kweb's own store: through the engine while it runs, else in its files.
 pub(crate) fn clear(cookies_and_storage: bool, cache: bool) {
@@ -341,6 +348,7 @@ fn engine() -> &'static kweb::Engine {
         kweb::set_scripts_enabled(a.shared.settings().get_bool("web.javascript"));
         kweb::set_idle_video_release(a.shared.settings().get_bool("tabs.releaseIdleVideos").then_some(15));
         left_site_release_changed();
+        cross_origin_isolation_changed();
         // Sites whose cookies were deleted before it ran, and those kept "until Kite
         // closes" (left over from a session that didn't end normally, as for QtWebEngine).
         let mut sites = std::mem::take(&mut *PENDING_SITES.lock().unwrap());
@@ -632,7 +640,7 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
             kweb::Event::FullScreen(on) => json!({"t": "fullscreen", "on": on}),
             kweb::Event::Console { level, message } => json!({"t": "console", "level": level, "message": message}),
             kweb::Event::Diverted(url) => json!({"t": "divert", "url": url}),
-            kweb::Event::LoadFailed { url, certificate } => json!({"t": "loadfailed", "url": url, "certificate": certificate}),
+            kweb::Event::LoadFailed { url, certificate, reason } => json!({"t": "loadfailed", "url": url, "certificate": certificate, "reason": reason}),
             kweb::Event::Request { url, method, kind, main_frame, blocked } => {
                 json!({"t": "request", "url": url, "method": method, "kind": kind, "main": main_frame, "blocked": blocked})
             }
@@ -805,11 +813,12 @@ pub extern "C" fn kweb_download_forget(id: u64) {
 }
 
 /// The screen the view is on and its window with the frame, in device pixels: `screen`
-/// is width, height, available width, available height; `window` x, y, width, height.
+/// is width, height, available width, available height; `window` x, y, width, height,
+/// and where the view is in the window, x and y.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_set_screen(h: *mut KwebHandle, screen: *const i32, window: *const i32) {
     let s = std::slice::from_raw_parts(screen, 4);
-    let w = std::slice::from_raw_parts(window, 4);
+    let w = std::slice::from_raw_parts(window, 6);
     (*h).view.set_screen(kweb::Screen {
         width: s[0],
         height: s[1],
@@ -819,6 +828,8 @@ pub unsafe extern "C" fn kweb_view_set_screen(h: *mut KwebHandle, screen: *const
         window_y: w[1],
         window_width: w[2],
         window_height: w[3],
+        view_x: w[4],
+        view_y: w[5],
     })
 }
 

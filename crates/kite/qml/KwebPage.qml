@@ -551,7 +551,9 @@ KwebView {
         boxScrolled = null
         wt.navEvent("onBeforeNavigate", {url: u.toString(), parentFrameId: -1})
         wt.loadsStarted++
+        wt.loadStartedAt = Date.now()
         wt.crashed = false
+        wt.loadError = null
         wt.readerAvailable = false
         wt.window.setTabProperty(wt.tabId, "icon", Browser.cachedFavicon(u.toString()))
         wt.sendUpdate({status: "loading", url: u.toString()})
@@ -567,7 +569,7 @@ KwebView {
         wt.window.pageLoaded(wt)
     }
     onLinkHovered: hoveredUrl => wt.hoveredLink = hoveredUrl.toString()
-    onCrashedChanged: if (crashed) { wt.crashed = true; dropContexts() }
+    onCrashedChanged: if (crashed) { wt.crashInfo = {kweb: true, reason: crashReason, how: "", at: Date.now()}; wt.crashed = true; dropContexts() }
     // What a page opens is a tab shown by kweb too. One nobody looks at opens its
     // tab in the background, as with QtWebEngine; so does a link the user opened in a
     // new tab (a middle click or a Ctrl+click), unless Shift was held or the settings
@@ -590,10 +592,14 @@ KwebView {
     // offered instead, as for QtWebEngine's pages (WebTab.qml).
     // (kweb's error page has the address asked for, the http one: the upgrade was made
     // inside the request, kwebview.rs.)
-    onLoadFailed: (url, certificate) => {
+    // Any other load that failed for the network's reasons: the start-up screen says what
+    // is known of it (PostScreen.qml), over the engine's own page for it.
+    onLoadFailed: (url, certificate, reason, waitedMs) => {
         const secure = url.replace(/^http:/, "https:")
         if (!certificate && Browser.httpsUpgradeFailed(secure))
             Qt.callLater(() => wt.load("kite:https-only?url=" + encodeURIComponent(secure.replace(/^https:/, "http:"))))
+        else if (!certificate)
+            wt.loadError = {kweb: true, url: url, shown: String(wt.url), reason: reason, code: 0, at: Date.now(), waitedMs: waitedMs}
     }
     // A file the page saves: Kite decides where it goes as for any download
     // (Main.onDownloadRequested), with an object that answers as QtWebEngine's does.

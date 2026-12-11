@@ -179,6 +179,9 @@ Pages' caches are kept apart, under `~/.cache/kde/kite/profiles/<profile>/`.
 
 The log is `logs/<profile>/kite.log`, with `last-crash.txt` beside it after a crash.
 
+A game saved in Zork I (the one behind the prompt of a crashed tab's screen) is the
+profile's `games/zork1.sav`; a private window's is kept only while Kite runs.
+
 ## Building, testing, and getting out of trouble
 
 ```sh

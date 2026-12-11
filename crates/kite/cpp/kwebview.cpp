@@ -473,6 +473,8 @@ static bool asksServer(const QUrl &url, const QUrl &shown)
 
 void KwebView::setUrl(const QUrl &url)
 {
+    m_failedUrl.clear();
+    m_askedAt.start();
     if (!m_view) {
         if (m_url != url) {
             m_url = url;
@@ -525,8 +527,10 @@ QVariantMap KwebView::networkContent(const QString &id)
     return said;
 }
 
-void KwebView::goBack() { m_crashPage = false; if (m_view) kweb_view_do(m_view, 1); }
-void KwebView::goForward() { m_crashPage = false; if (m_view) kweb_view_do(m_view, 2); }
+// (What asks for another page: a failed load not yet told is no longer of interest,
+// and the wait for the new one starts.)
+void KwebView::goBack() { m_crashPage = false; m_failedUrl.clear(); m_askedAt.start(); if (m_view) kweb_view_do(m_view, 1); }
+void KwebView::goForward() { m_crashPage = false; m_failedUrl.clear(); m_askedAt.start(); if (m_view) kweb_view_do(m_view, 2); }
 void KwebView::reload()
 {
     // A crashed page is loaded anew by its address. The engine's reload starts from the
@@ -534,6 +538,8 @@ void KwebView::reload()
     // with its scripts blocked.
     const bool afresh = m_crashPage && m_view && !m_url.isEmpty();
     m_crashPage = false;
+    m_failedUrl.clear();
+    m_askedAt.start();
     if (afresh) kweb_view_load(m_view, m_url.toString(QUrl::FullyEncoded).toUtf8().constData());
     else if (m_view) kweb_view_do(m_view, 0);
 }
@@ -634,15 +640,33 @@ void KwebView::tellScreen()
         // A device's screen, which the page fills.
         const qint32 sw = qint32(m_emulatedScreen.width() * s), sh = qint32(m_emulatedScreen.height() * s);
         const qint32 sizes[4] = {sw, sh, sw, sh};
-        const qint32 place[4] = {0, 0, sw, sh};
+        const qint32 place[6] = {0, 0, sw, sh, 0, 0};
         kweb_view_set_screen(m_view, sizes, place);
         return;
     }
     const QRect all = screen->geometry(), free = screen->availableGeometry();
     const QRect frame = w->frameGeometry();
     const qint32 sizes[4] = {qint32(all.width() * s), qint32(all.height() * s), qint32(free.width() * s), qint32(free.height() * s)};
-    const qint32 place[4] = {qint32((frame.x() - all.x()) * s), qint32((frame.y() - all.y()) * s), qint32(frame.width() * s), qint32(frame.height() * s)};
+    // Where the view is in the window with its frame: mouse events have their place on
+    // the screen from it (screenX), and one that claims the screen's top left corner
+    // for a click in the middle of a page is taken for a script's by bot checks.
+    const QPointF inWindow = mapToScene(QPointF(0, 0)) + QPointF(w->geometry().topLeft() - frame.topLeft());
+    m_toldPlace = mapToScene(QPointF(0, 0)) + QPointF(w->geometry().topLeft());
+    const qint32 place[6] = {qint32((frame.x() - all.x()) * s), qint32((frame.y() - all.y()) * s), qint32(frame.width() * s), qint32(frame.height() * s),
+                             qint32(inWindow.x() * s), qint32(inWindow.y() * s)};
     kweb_view_set_screen(m_view, sizes, place);
+}
+
+// The view's place on the screen changes without its size when the window is moved (where
+// the system says so: X11) or something above the view goes: told again before the
+// pointer's next event, which is what reads it.
+void KwebView::tellPlaceIfMoved()
+{
+    QQuickWindow *w = window();
+    if (!m_view || !w) return;
+    const QPointF now = mapToScene(QPointF(0, 0)) + QPointF(w->geometry().topLeft());
+    if (now == m_toldPlace) return;
+    tellScreen();
 }
 
 void KwebView::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry)
@@ -707,6 +731,7 @@ void KwebView::pump()
         } else if (t == QLatin1String("navigating")) {
             // The page is on its way somewhere (a link, a script, a new view's first
             // page), or that was called off (an empty address).
+            if (!e.value(QLatin1String("url")).toString().isEmpty()) m_askedAt.start();
             setNavigating(QUrl(e.value(QLatin1String("url")).toString()));
         } else if (t == QLatin1String("load")) {
             const QString state = e.value(QLatin1String("state")).toString();
@@ -733,6 +758,15 @@ void KwebView::pump()
                 if (busy) m_icon = QUrl();
                 if (busy) Q_EMIT loadStarted(m_url);
                 else Q_EMIT loadFinished(m_url);
+                // (The load that failed is that of the engine's page for it, which has
+                // now ended: see "loadfailed" below.)
+                // Only if that page is the one shown: one left meanwhile for another
+                // address has nothing to say about what is there now.
+                if (!busy && !m_failedUrl.isEmpty()) {
+                    const QString url = m_failedUrl, reason = m_failedReason;
+                    m_failedUrl.clear();
+                    if (QUrl(url) == m_url) Q_EMIT loadFailed(url, m_failedCertificate, reason, m_failedWaited);
+                }
             } else if (loading() != wasLoading) {
                 Q_EMIT loadingChanged();
             }
@@ -769,7 +803,15 @@ void KwebView::pump()
                                   e.value(QLatin1String("kind")).toString(), e.value(QLatin1String("main")).toBool(),
                                   e.value(QLatin1String("blocked")).toBool());
         } else if (t == QLatin1String("loadfailed")) {
-            Q_EMIT loadFailed(e.value(QLatin1String("url")).toString(), e.value(QLatin1String("certificate")).toBool());
+            // The engine says so as it starts on the page it shows in the failed one's
+            // place, before that page's load is told as started: said on at once, the
+            // start that follows would read as a new load and take the word back. It
+            // is kept until that load has ended (above); with no load to wait for, now.
+            m_failedUrl = e.value(QLatin1String("url")).toString();
+            m_failedCertificate = e.value(QLatin1String("certificate")).toBool();
+            m_failedReason = e.value(QLatin1String("reason")).toString();
+            m_failedWaited = m_askedAt.isValid() ? int(qMin<qint64>(m_askedAt.elapsed(), INT_MAX)) : -1;
+            if (m_failedUrl.isEmpty()) m_failedUrl = m_url.toString();
         } else if (t == QLatin1String("divert")) {
             Q_EMIT diverted(e.value(QLatin1String("url")).toString());
         } else if (t == QLatin1String("net")) {
@@ -841,6 +883,7 @@ void KwebView::pump()
             callback.call({result});
         } else if (t == QLatin1String("crashed")) {
             qWarning("kweb: a page's content failed: %s", qPrintable(e.value(QLatin1String("reason")).toString()));
+            m_crashReason = e.value(QLatin1String("reason")).toString();
             if (!m_crashed) { m_crashed = true; Q_EMIT crashedChanged(); }
             m_crashPage = true;
             const bool wasLoading = loading();
@@ -962,6 +1005,7 @@ bool KwebView::finger(QMouseEvent *event, int phase)
 void KwebView::mousePressEvent(QMouseEvent *event)
 {
     forceActiveFocus(Qt::MouseFocusReason);
+    tellPlaceIfMoved();
     if (finger(event, 0)) return;
     button(event, true);
 }
@@ -993,6 +1037,7 @@ void KwebView::hoverMoveEvent(QHoverEvent *event)
     if (!m_view) return;
     // (A touch screen knows of no pointer that is only over it.)
     if (m_touchScreen) return;
+    tellPlaceIfMoved();
     const QPointF p = event->position() * scale();
     kweb_view_mouse_move(m_view, float(p.x()), float(p.y()));
 }

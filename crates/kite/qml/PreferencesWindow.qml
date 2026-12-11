@@ -881,6 +881,8 @@ ManagerWindow {
                 QQC2.Button { text: "Customize Toolbar…"; icon.name: "configure-toolbars"; enabled: !!w.app.activeWindow; onClicked: w.app.activeWindow.customizeToolbar() }
                 Check { Kirigami.FormData.label: "Status:"; text: "Show link targets when hovering links"; key: "appearance.showStatusBar" }
                 Check { Kirigami.FormData.label: "Animations:"; text: "Slide the sidebar and docked developer tools in and out"; key: "appearance.panelAnimations" }
+                // (PostScreen.qml)
+                Check { Kirigami.FormData.label: "Errors:"; text: "Show crashed tabs and failed page loads as a 1990s start-up screen"; key: "appearance.retroErrorScreens" }
             }
             SectionHeader { text: "Web Content" }
             Form {
@@ -1025,6 +1027,9 @@ ManagerWindow {
             // ("engine.kwebReleaseLeftSites", kweb::set_left_site_release)
             Check { visible: Browser.kwebAvailable(); text: "In kweb, let go of a site's pages when the tab has gone to another site"; key: "engine.kwebReleaseLeftSites" }
             Hint { visible: Browser.kwebAvailable(); text: "Half a minute after a tab has left a site, the pages it kept of that site give up their memory; going back to one of them loads it again. Off: they are kept like the others." }
+            // ("engine.kwebCrossOriginIsolation", kweb::set_cross_origin_isolation)
+            Check { visible: Browser.kwebAvailable(); text: "In kweb, give pages that ask for it precise clocks and shared memory"; key: "engine.kwebCrossOriginIsolation" }
+            Hint { visible: Browser.kwebAvailable(); text: "A page can ask to be \"cross-origin isolated\", and every browser then gives it clocks that count in microseconds and memory that its workers share. Checks that tell people from robots ask for it to see whether a real browser answers. kweb runs all pages in one process, so precise clocks make it easier for a page to spy on another by timing; off, such checks may not let you through. Holds for pages loaded from then on." }
             Check { text: "In kweb, paint pages with the graphics card"; key: "engine.kwebGpu"; visible: Browser.kwebAvailable() }
             Check { text: "In kweb, identify as Firefox"; key: "engine.kwebFirefoxIdentity"; visible: Browser.kwebAvailable() }
             Check { text: "In kweb, draw buttons, fields and check boxes as the desktop does"; key: "engine.kwebDesktopControls"; visible: Browser.kwebAvailable() }

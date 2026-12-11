@@ -407,6 +407,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/codegen.py b/servo-script-bindings/codegen/codegen.py
+--- a/servo-script-bindings/codegen/codegen.py
++++ b/servo-script-bindings/codegen/codegen.py
+@@ -521,7 +521,7 @@
+             if requiredArgs > 0:
+                 code = (
+                     f"if argc < {requiredArgs} {{\n"
+-                    f"    throw_type_error(cx, c\"Not enough arguments to {methodName}.\");\n"
++                    f"    {tooFewArguments(methodName, requiredArgs)}\n"
+                     "    return false;\n"
+                     "}")
+                 self.cgRoot.prepend(
+@@ -712,7 +712,7 @@
+         overloadCGThings.append(
+             CGSwitch("argcount",
+                      argCountCases,
+-                     CGGeneric(f"throw_type_error(cx, c\"Not enough arguments to {methodName}.\");\n"
++                     CGGeneric(f"{tooFewArguments(methodName, min(requiredArgCount(s) for s in signatures))}\n"
+                                "return false;")))
+         # XXXjdm Avoid unreachable statement warnings
+         # overloadCGThings.append(
+@@ -762,6 +762,20 @@
+ 
+ # Unfortunately, .capitalize() on a string will lowercase things inside the
+ # string, which we do not want.
++def tooFewArguments(methodName: str, required: int) -> str:
++    """(kweb) The statement that throws for a call with too few arguments, in Firefox's
++    words: "Document.createElement: At least 1 argument required, but only 0 passed",
++    "Event constructor: At least 1 argument required, but only 0 passed". Pages read
++    these, and bot checks tell the browser by them; Servo said 'Not enough arguments
++    to "Document.createElement".'"""
++    name = methodName.replace('\\"', "").replace('"', "")
++    if name.endswith(".constructor"):
++        name = name[:-len(".constructor")] + " constructor"
++    plural = "" if required == 1 else "s"
++    return (f'throw_type_error(cx, &crate::cformat!("{name}: At least {required} argument{plural} required, '
++            f'but only {{}} passed", argc));')
++
++
+ def firstCap(string: str) -> str:
+     return f"{string[0].upper()}{string[1:]}"
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/conversions.rs b/servo-script-bindings/conversions.rs
 --- a/servo-script-bindings/conversions.rs
 +++ b/servo-script-bindings/conversions.rs
@@ -421,6 +463,59 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if root_from_object::<D::DOMTokenList>(cx, object).is_ok() {
              return true;
          }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/error.rs b/servo-script-bindings/error.rs
+--- a/servo-script-bindings/error.rs
++++ b/servo-script-bindings/error.rs
+@@ -97,16 +97,43 @@
+ 
+ /// Throw an exception to signal that a `JSObject` can not be converted to a
+ /// given DOM type.
+-pub fn throw_invalid_this(cx: &mut JSContext, proto_id: u16) {
++///
++/// (kweb) In Firefox's words, with the name of what was called, which is the called
++/// function's own ("arc", "get href", "set title"): pages read the message, and a bot
++/// check calls a row of methods on the wrong object to see whose words come back
++/// (Cloudflare's does); Servo's ('"this" object does not implement interface X') are
++/// no browser's.
++pub fn throw_invalid_this(cx: &mut JSContext, proto_id: u16, callee: *mut js::jsapi::JSObject) {
+     debug_assert!(!JS_IsExceptionPending(cx));
+-    let mut vec = "\"this\" object does not implement interface "
+-        .as_bytes()
+-        .to_vec();
+-    vec.extend_from_slice(proto_id_to_name(proto_id).as_bytes());
+-    let error = CString::new(vec).expect("WebIDL name should not contain nul byte");
++    let name = name_of_function(cx, callee).unwrap_or_default();
++    let error = format!(
++        "'{}' called on an object that does not implement interface {}.",
++        name.replace('\0', ""),
++        proto_id_to_name(proto_id)
++    );
++    let error = CString::new(error).expect("WebIDL name should not contain nul byte");
+     throw_type_error(cx, &error);
+ }
+ 
++fn name_of_function(cx: &mut JSContext, callee: *mut js::jsapi::JSObject) -> Option<String> {
++    if callee.is_null() {
++        return None;
++    }
++    unsafe {
++        let function = js::jsapi::JS_GetObjectFunction(callee);
++        if function.is_null() {
++            return None;
++        }
++        js::rooted!(&in(cx) let function = function);
++        js::rooted!(&in(cx) let mut name = std::ptr::null_mut::<js::jsapi::JSString>());
++        if !js::rust::wrappers2::JS_GetFunctionId(cx, function.handle(), name.handle_mut()) {
++            js::jsapi::JS_ClearPendingException(cx.raw_cx());
++            return None;
++        }
++        std::ptr::NonNull::new(name.get()).map(|name| js::conversions::jsstr_to_string(cx, name))
++    }
++}
++
+ pub fn throw_constructor_without_new(cx: &mut JSContext, name: &str) {
+     debug_assert!(!JS_IsExceptionPending(cx));
+     let mut error = name.as_bytes().to_vec();
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/interface.rs b/servo-script-bindings/interface.rs
 --- a/servo-script-bindings/interface.rs
 +++ b/servo-script-bindings/interface.rs
@@ -511,12 +606,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub trait ServoInternalsHelpers {
      fn is_servo_internal(cx: &mut JSContext, global: HandleObject) -> bool;
  }
-@@ -153,6 +157,10 @@
+@@ -153,6 +157,12 @@
          proto: HandleObject,
          object: MutableHandleObject,
      );
 +    /// (kweb) For names Firefox does not have: false while kweb says it is Firefox.
 +    fn not_under_firefox_identity(cx: &mut JSContext, global: HandleObject) -> bool;
++    /// (kweb) For names only Firefox has: true while kweb says it is Firefox.
++    fn under_firefox_identity(cx: &mut JSContext, global: HandleObject) -> bool;
 +    /// (kweb) Servo's `webdriver*` window functions: never shown to pages.
 +    fn webdriver_functions_exposed(cx: &mut JSContext, global: HandleObject) -> bool;
  }
@@ -585,6 +682,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          {
              Some(idx) => {
                  // Partial inlining of `Vec::swap_remove` to avoid having to read and return the value since
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/utils.rs b/servo-script-bindings/utils.rs
+--- a/servo-script-bindings/utils.rs
++++ b/servo-script-bindings/utils.rs
+@@ -521,7 +521,8 @@
+     if !thisobj.get().is_null_or_undefined() && !thisobj.get().is_object() {
+         // `thisobj` is not a platform object, so the security check is not
+         // invoked in this case
+-        throw_invalid_this(cx, proto_id);
++        let callee = unsafe { JS_CALLEE(cx.raw_cx_no_gc(), vp).to_object_or_null() };
++        throw_invalid_this(cx, proto_id, callee);
+         return if EXCEPTION_TO_REJECTION {
+             exception_to_promise(cx, args.rval())
+         } else {
+@@ -557,7 +558,8 @@
+                 }
+                 return true;
+             } else {
+-                throw_invalid_this(cx, proto_id);
++                let callee = unsafe { JS_CALLEE(cx.raw_cx_no_gc(), vp).to_object_or_null() };
++                throw_invalid_this(cx, proto_id, callee);
+                 return if EXCEPTION_TO_REJECTION {
+                     exception_to_promise(cx, args.rval())
+                 } else {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Animatable.webidl b/servo-script-bindings/webidls/Animatable.webidl
 --- a/servo-script-bindings/webidls/Animatable.webidl
 +++ b/servo-script-bindings/webidls/Animatable.webidl
@@ -722,6 +842,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  interface AudioTrack {
    readonly attribute DOMString id;
    readonly attribute DOMString kind;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CanvasRenderingContext2D.webidl b/servo-script-bindings/webidls/CanvasRenderingContext2D.webidl
+--- a/servo-script-bindings/webidls/CanvasRenderingContext2D.webidl
++++ b/servo-script-bindings/webidls/CanvasRenderingContext2D.webidl
+@@ -296,8 +296,9 @@
+   readonly attribute unsigned long width;
+   readonly attribute unsigned long height;
+   [Throws] readonly attribute ImageDataArray data;
+-  readonly attribute ImageDataPixelFormat pixelFormat;
+-  readonly attribute PredefinedColorSpace colorSpace;
++  // (kweb) Firefox has neither, and a page that lists what an `ImageData` has sees it.
++  [Func="Window::not_under_firefox_identity"] readonly attribute ImageDataPixelFormat pixelFormat;
++  [Func="Window::not_under_firefox_identity"] readonly attribute PredefinedColorSpace colorSpace;
+ };
+ 
+ [Exposed=(Window,Worker)]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CaretPosition.webidl b/servo-script-bindings/webidls/CaretPosition.webidl
 --- a/servo-script-bindings/webidls/CaretPosition.webidl
 +++ b/servo-script-bindings/webidls/CaretPosition.webidl
@@ -1937,7 +2072,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
    // check and start loads if appropriate
    // and fulfill promise when all loads complete
-@@ -50,5 +47,5 @@
+@@ -44,11 +41,12 @@
+ 
+   // return whether all fonts in the fontlist are loaded
+   // (does not initiate load if not available)
+-  // boolean check(DOMString font, optional DOMString text = " ");
++  [Pref="dom_fontface_enabled", Throws]
++  boolean check(DOMString font, optional DOMString text = " ");
+ 
+   // async notification that font loading and layout operations are done
    readonly attribute Promise<FontFaceSet> ready;
  
    // loading state, "loading" while one or more fonts loading, "loaded" otherwise
@@ -2716,6 +2859,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Throws] undefined setLiveSeekableRange(double start, double end);
 +  [Throws] undefined clearLiveSeekableRange();
 +  static boolean isTypeSupported(DOMString type);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MouseEvent.webidl b/servo-script-bindings/webidls/MouseEvent.webidl
+--- a/servo-script-bindings/webidls/MouseEvent.webidl
++++ b/servo-script-bindings/webidls/MouseEvent.webidl
+@@ -49,3 +49,20 @@
+                          boolean shiftKeyArg, boolean metaKeyArg,
+                          short buttonArg, EventTarget? relatedTargetArg);
+ };
++
++// (kweb) https://w3c.github.io/pointerlock/#extensions-to-the-mouseevent-interface
++partial interface MouseEvent {
++    readonly attribute long movementX;
++    readonly attribute long movementY;
++};
++
++// (kweb) In no specification and in every browser.
++partial interface MouseEvent {
++    readonly attribute long layerX;
++    readonly attribute long layerY;
++};
++
++// (kweb) Firefox's own, there while kweb gives itself out as Firefox.
++partial interface MouseEvent {
++    [Func="Window::under_firefox_identity"] readonly attribute unsigned short mozInputSource;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Navigation.webidl b/servo-script-bindings/webidls/Navigation.webidl
 --- a/servo-script-bindings/webidls/Navigation.webidl
@@ -3898,6 +4065,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  [Exposed=(Window,Worker)]
  interface mixin WebGLRenderingContextBase
  {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WindowOrWorkerGlobalScope.webidl b/servo-script-bindings/webidls/WindowOrWorkerGlobalScope.webidl
+--- a/servo-script-bindings/webidls/WindowOrWorkerGlobalScope.webidl
++++ b/servo-script-bindings/webidls/WindowOrWorkerGlobalScope.webidl
+@@ -46,6 +46,11 @@
+   readonly attribute boolean isSecureContext;
+ };
+ 
++// (kweb) https://html.spec.whatwg.org/multipage/#dom-crossoriginisolated
++partial interface mixin WindowOrWorkerGlobalScope {
++  readonly attribute boolean crossOriginIsolated;
++};
++
+ // https://www.w3.org/TR/trusted-types/#extensions-to-the-windoworworkerglobalscope-interface
+ partial interface mixin WindowOrWorkerGlobalScope {
+   readonly attribute TrustedTypePolicyFactory trustedTypes;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Window.webidl b/servo-script-bindings/webidls/Window.webidl
 --- a/servo-script-bindings/webidls/Window.webidl
 +++ b/servo-script-bindings/webidls/Window.webidl
@@ -3910,7 +4092,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
    // browsing context
    undefined moveTo(long x, long y);
-@@ -137,10 +139,11 @@
+@@ -126,6 +128,9 @@
+ 
+   // client
+   [Replaceable] readonly attribute long screenX;
++  // (kweb) Firefox's own: where the page's top left corner is on the screen.
++  [Replaceable, Func="Window::under_firefox_identity"] readonly attribute double mozInnerScreenX;
++  [Replaceable, Func="Window::under_firefox_identity"] readonly attribute double mozInnerScreenY;
+   [Replaceable] readonly attribute long screenLeft;
+   [Replaceable] readonly attribute long screenY;
+   [Replaceable] readonly attribute long screenTop;
+@@ -137,10 +142,11 @@
  // WebDriver extensions
  partial interface Window {
    // Shouldn't be public, but just to make things work for now
@@ -3926,7 +4118,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  // https://html.spec.whatwg.org/multipage/#dom-sessionstorage
-@@ -180,5 +183,5 @@
+@@ -180,5 +186,5 @@
  };
  
  partial interface Window {

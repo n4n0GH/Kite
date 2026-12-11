@@ -46,6 +46,8 @@ class KwebView : public QQuickItem
     // of a new one. Set before the item is complete.
     Q_PROPERTY(QString adopt READ adopt WRITE setAdopt)
     Q_PROPERTY(bool crashed READ crashed NOTIFY crashedChanged)
+    // Why, in the engine's words (what the page's thread said as it ended, and where).
+    Q_PROPERTY(QString crashReason READ crashReason NOTIFY crashedChanged)
     // Whether a notch of the mouse wheel moves the page in an eased glide instead of one
     // jump, and whether a scroll that a page asks to be smooth (`scroll-behavior`,
     // `scrollTo({behavior: "smooth"})`) is ("web.smoothScrolling", as for QtWebEngine's
@@ -105,6 +107,7 @@ public:
     QString adopt() const { return m_adopt; }
     void setAdopt(const QString &token) { m_adopt = token; }
     bool crashed() const { return m_crashed; }
+    QString crashReason() const { return m_crashReason; }
 
     Q_INVOKABLE void goBack();
     Q_INVOKABLE void goForward();
@@ -217,9 +220,11 @@ Q_SIGNALS:
     void requestStarted(const QString &url, const QString &method, const QString &kind, bool main, bool blocked);
     // A page load Kite sends elsewhere (a warning page of its own): show that instead.
     void diverted(const QString &url);
-    // The page couldn't be loaded (kweb shows an error page): its address, and whether the
-    // server's certificate was why.
-    void loadFailed(const QString &url, bool certificate);
+    // The page couldn't be loaded (kweb shows an error page): its address, whether the
+    // server's certificate was why, and the network's words for what went wrong.
+    // `waitedMs`: how long ago the page was asked for when the engine gave up (-1 if
+    // not known).
+    void loadFailed(const QString &url, bool certificate, const QString &reason, int waitedMs);
     // What the network says of a request while it is watched (watchNetwork):
     // {phase: "answered" | "finished" | "failed", id, …}.
     void networkEvent(const QVariantMap &event);
@@ -255,6 +260,8 @@ private:
     void start();
     void resizeView();
     void tellScreen();
+    void tellPlaceIfMoved();
+    QPointF m_toldPlace{-1, -1};
     qreal scale() const;
     void key(QKeyEvent *event, bool down);
     void wheelStep();
@@ -274,6 +281,16 @@ private:
     QUrl m_icon;
     bool m_dark = false;
     bool m_crashed = false;
+    QString m_crashReason;
+    // A load the engine said has failed, to be told (loadFailed) when the load of the
+    // page it shows instead has ended.
+    QString m_failedUrl;
+    QString m_failedReason;
+    bool m_failedCertificate = false;
+    int m_failedWaited = -1;
+    // Since the page on its way was asked for (a load, a reload, a step in the history,
+    // or a link or script of the page itself).
+    QElapsedTimer m_askedAt;
     // The engine is loading, or showing, the page it puts in a crashed page's place
     // (Servo's own "Servo crashed!" with a backtrace): none of the view's business, the
     // tab says what happened. Until the user goes somewhere or reloads.
