@@ -543,6 +543,8 @@ void KwebView::reload()
     if (afresh) kweb_view_load(m_view, m_url.toString(QUrl::FullyEncoded).toUtf8().constData());
     else if (m_view) kweb_view_do(m_view, 0);
 }
+// (The browser's Stop: what is loading stops, a script that keeps the page busy ends.)
+void KwebView::stop() { m_failedUrl.clear(); if (m_view) kweb_view_do(m_view, 7); }
 void KwebView::exitFullScreen() { if (m_view) kweb_view_do(m_view, 3); }
 void KwebView::copy() { if (m_view) kweb_view_do(m_view, 4); }
 void KwebView::cut() { if (m_view) kweb_view_do(m_view, 5); }

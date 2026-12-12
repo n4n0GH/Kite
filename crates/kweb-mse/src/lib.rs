@@ -57,7 +57,7 @@ mod ffi {
         pub fn kweb_source_buffer_remove(buffer: *mut GObject, start: u64, end: u64, error: *mut *mut GError) -> gboolean;
         pub fn kweb_source_buffer_get_updating(buffer: *mut GObject) -> gboolean;
         pub fn kweb_source_buffer_get_buffered(buffer: *mut GObject, error: *mut *mut GError) -> *mut GArray;
-        pub fn kweb_source_buffer_set_timestamp_offset(buffer: *mut GObject, offset: u64, error: *mut *mut GError) -> gboolean;
+        pub fn kweb_source_buffer_set_timestamp_offset(buffer: *mut GObject, offset: i64, error: *mut *mut GError) -> gboolean;
         pub fn kweb_source_buffer_set_append_window_start(buffer: *mut GObject, start: u64, error: *mut *mut GError) -> gboolean;
         pub fn kweb_source_buffer_set_append_window_end(buffer: *mut GObject, end: u64, error: *mut *mut GError) -> gboolean;
         pub fn kweb_source_buffer_set_append_mode(buffer: *mut GObject, mode: c_uint, error: *mut *mut GError) -> gboolean;
@@ -354,12 +354,13 @@ impl SourceBuffer {
         }
     }
 
-    /// Moves what is appended from here on by so many seconds. (Not backwards: the
-    /// library has no negative times.)
+    /// Moves what is appended from here on by so many seconds, forwards or back (hls.js
+    /// moves an MPEG-TS stream back by its first time). A frame moved before 0 is dropped.
     pub fn set_timestamp_offset(&self, offset: f64) -> Result<(), Error> {
-        let Some(offset) = nanoseconds(offset) else {
-            return Err(Error::NotSupported("a negative offset".into()));
-        };
+        if !offset.is_finite() {
+            return Err(Error::Type("not a time".into()));
+        }
+        let offset = (offset * 1e9).round() as i64;
         let mut error = std::ptr::null_mut();
         unsafe { outcome(ffi::kweb_source_buffer_set_timestamp_offset(self.raw(), offset, &mut error), error) }
     }

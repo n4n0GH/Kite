@@ -86,11 +86,11 @@ GArray * kweb_source_buffer_get_buffered (KwebSourceBuffer * self,
 
 KWEB_MSE_API
 gboolean kweb_source_buffer_set_timestamp_offset (KwebSourceBuffer * self,
-                                                 GstClockTime offset,
+                                                 GstClockTimeDiff offset,
                                                  GError ** error);
 
 KWEB_MSE_API
-GstClockTime kweb_source_buffer_get_timestamp_offset (KwebSourceBuffer * self);
+GstClockTimeDiff kweb_source_buffer_get_timestamp_offset (KwebSourceBuffer * self);
 
 KWEB_MSE_API
 gboolean kweb_source_buffer_set_append_window_start (KwebSourceBuffer * self,

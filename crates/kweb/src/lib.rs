@@ -409,6 +409,10 @@ pub(crate) struct Shared {
     pub gpu: Mutex<Option<Arc<gpu::Handoff>>>,
     /// The screen and the window the view is in (`View::set_screen`), in device pixels.
     pub screen: Mutex<Option<Screen>>,
+    /// (kweb) The address of the page's navigation still waiting for its page, if any:
+    /// a Reload then loads it afresh (Servo's reload is of the page shown, and is not
+    /// heard while a navigation waits).
+    pub navigating: Mutex<Option<String>>,
 }
 
 /// (kweb) The screen a view is shown on and the window it is in, in device pixels: what
@@ -444,6 +448,7 @@ impl Shared {
             notify: Mutex::new(None),
             gpu: Mutex::new(None),
             screen: Mutex::new(None),
+            navigating: Mutex::new(None),
         })
     }
 
@@ -487,6 +492,7 @@ pub enum TouchPhase {
 pub(crate) enum ViewCmd {
     Load(String),
     Reload,
+    Stop,
     GoBack,
     GoForward,
     Resize(u32, u32, f32),
@@ -888,6 +894,12 @@ impl View {
     }
     pub fn reload(&self) {
         self.send(ViewCmd::Reload)
+    }
+    /// The browser's Stop: what is still loading is stopped (a navigation still waiting
+    /// for its page is called off, the page shown stops loading), and a script that has
+    /// kept the page busy for a while is ended.
+    pub fn stop(&self) {
+        self.send(ViewCmd::Stop)
     }
     pub fn go_back(&self) {
         self.send(ViewCmd::GoBack)

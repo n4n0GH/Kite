@@ -763,6 +763,7 @@ pub unsafe extern "C" fn kweb_view_do(h: *mut KwebHandle, what: c_int) {
         4 => view.edit(kweb::Edit::Copy),
         5 => view.edit(kweb::Edit::Cut),
         6 => view.edit(kweb::Edit::Paste),
+        7 => view.stop(),
         _ => {}
     }
 }

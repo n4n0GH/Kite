@@ -46130,7 +46130,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -1579,6 +1810,11 @@
+@@ -904,6 +1135,11 @@
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#nav-stop>
++    /// (kweb) The browser's Stop: as `window.stop()`, for the embedder.
++    pub(crate) fn stop_loading_for_browser(&self, cx: &mut JSContext) {
++        self.stop_loading(cx);
++    }
++
+     fn stop_loading(&self, cx: &mut JSContext) {
+         // 1. Let document be navigable's active document.
+         let document = self.Document();
+@@ -1579,6 +1815,11 @@
          self.Document().history(cx)
      }
  
@@ -46142,7 +46154,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1692,7 +1928,15 @@
+@@ -1692,7 +1933,15 @@
              return None;
          }
          // Step 7.
@@ -46159,7 +46171,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1897,6 +2141,12 @@
+@@ -1897,6 +2146,12 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -46172,7 +46184,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2283,61 @@
+@@ -2033,10 +2288,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -46234,7 +46246,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2345,14 @@
+@@ -2044,6 +2350,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -46249,7 +46261,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2490,10 @@
+@@ -2181,7 +2495,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -46261,7 +46273,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2250,6 +2562,15 @@
+@@ -2250,6 +2567,15 @@
          self.client_window().min.x
      }
  
@@ -46277,7 +46289,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#ref-for-dom-window-screenleft>
      fn ScreenLeft(&self) -> i32 {
          self.client_window().min.x
-@@ -2367,6 +2688,19 @@
+@@ -2367,6 +2693,19 @@
          self.as_global_scope().is_secure_context()
      }
  
@@ -46297,7 +46309,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
      fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
          if name.is_empty() {
-@@ -2534,6 +2868,21 @@
+@@ -2534,6 +2873,21 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -46319,7 +46331,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +2980,488 @@
+@@ -2631,11 +2985,488 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -46810,7 +46822,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3487,8 @@
+@@ -2661,6 +3492,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -46819,7 +46831,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2800,7 +3628,7 @@
+@@ -2800,7 +3633,7 @@
          // layout runs, so that the map can gather their elements in DOM order.
          document.id_map().resolve_all(cx.no_gc(), document.upcast());
  
@@ -46828,7 +46840,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let should_update_accessibility_tree = matches!(
              reflow_goal,
              ReflowGoal::UpdateTheRendering | ReflowGoal::LayoutQuery(QueryMsg::AccessKitNodeQuery)
-@@ -2827,6 +3655,7 @@
+@@ -2827,6 +3660,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -46836,7 +46848,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2840,6 +3669,9 @@
+@@ -2840,6 +3674,9 @@
              highlighted_dom_node: document.highlighted_dom_node().map(|node| node.to_opaque()),
              frame_focused: self.webview_state().has_system_focus.get() &&
                  document.focus_handler().has_focus(),
@@ -46846,7 +46858,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              halt_lcp: self.has_dispatched_scroll_event.get() ||
                  self.has_dispatched_input_event.get(),
              paint_timing_eligible: document.paint_timing_eligible(),
-@@ -2848,7 +3680,27 @@
+@@ -2848,7 +3685,27 @@
              accessibility,
          };
  
@@ -46875,7 +46887,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +3715,35 @@
+@@ -2863,11 +3720,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -46913,7 +46925,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +3764,51 @@
+@@ -2888,6 +3769,51 @@
  
          document.update_animations_post_reflow();
  
@@ -46965,7 +46977,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3988,28 @@
+@@ -3067,6 +3993,28 @@
          );
      }
  
@@ -46994,7 +47006,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +4067,26 @@
+@@ -3124,14 +4072,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -47022,7 +47034,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +4117,41 @@
+@@ -3162,6 +4122,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -47064,7 +47076,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3252,6 +4242,9 @@
+@@ -3252,6 +4247,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -47074,7 +47086,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3663,6 +4656,25 @@
+@@ -3663,6 +4661,25 @@
          self.parent_info.is_none()
      }
  
@@ -47100,7 +47112,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +4790,28 @@
+@@ -3778,6 +4795,28 @@
          self.throttled.get()
      }
  
@@ -47129,7 +47141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3924,10 +4958,8 @@
+@@ -3924,10 +4963,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -47140,7 +47152,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,12 +5021,112 @@
+@@ -3989,14 +5026,114 @@
              }
          }
  
@@ -47218,9 +47230,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            self.Document().add_rendering_update_reason(
 +                crate::dom::document::RenderingUpdateReason::SvgSerializationPending,
 +            );
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// (kweb) See `svgs_missing_references`.
 +    /// (kweb) An `<svg>` element is drawn from the picture at this address from now on.
 +    pub(crate) fn svg_picture_taken(&self, url: &ServoUrl) {
@@ -47253,12 +47265,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // (A page that refers to ids it never has does not grow this without end.)
 +        if watched.len() >= 1024 {
 +            watched.remove(0);
-         }
++        }
 +        watched.push(Dom::from_ref(svg));
-     }
- 
++    }
++
      #[expect(unsafe_code)]
-@@ -4150,8 +5282,10 @@
+     fn handle_accessibility_actions(
+         &self,
+@@ -4150,8 +5287,10 @@
              script_chan: control_chan,
          };
  
@@ -47269,7 +47283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5320,7 @@
+@@ -4186,6 +5325,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -47277,7 +47291,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4211,8 +5346,33 @@
+@@ -4211,8 +5351,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -47311,7 +47325,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5381,18 @@
+@@ -4221,11 +5386,18 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -47330,7 +47344,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5402,7 @@
+@@ -4235,6 +5407,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -47338,7 +47352,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +5675,43 @@
+@@ -4507,6 +5680,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -47765,7 +47779,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worlds.rs b/servo-script/dom/worlds.rs
 --- a/servo-script/dom/worlds.rs
 +++ b/servo-script/dom/worlds.rs
-@@ -0,0 +1,538 @@
+@@ -0,0 +1,542 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -48279,6 +48293,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        Some(rval),
 +    )
 +}
++
++/// (kweb) The embedder's "evaluate" with this script stops the page's loading instead
++/// (the browser's Stop, `WebView::stop`): a page cannot send it.
++pub const STOP_LOADING: &str = "//kweb:stop-loading";
 +
 +/// What the embedder's "evaluate" is aimed at. A script that begins with the line
 +/// `//kweb:<world>:<a or t>` runs in that world, and with `a` in the documents of the
@@ -48905,6 +48923,140 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              thread::sleep(Duration::from_millis(50));
          }
      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/busy_script.rs b/servo-script/event_loop/busy_script.rs
+--- a/servo-script/event_loop/busy_script.rs
++++ b/servo-script/event_loop/busy_script.rs
+@@ -0,0 +1,119 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Ending a page's script that keeps its thread busy, for the browser's Stop and
++//! Reload. A script thread takes its messages in turns; while a turn's script runs, the
++//! thread hears nothing else: a page caught in a loop could be neither stopped nor
++//! reloaded, it stayed as it was until the loop ended, if ever (work.txt 2026-12-12:
++//! "some websites appear to crash during loading and loading can't be stopped").
++//!
++//! Each script thread here notes when its turn began. [`stop_busy_script`] asks the
++//! threads busy for longer than it is given to interrupt their script; the interrupt,
++//! on the thread, ends the running script if it belongs to the tab asked about (as
++//! Firefox's "Stop It" for a slow script). The thread then goes on with its messages:
++//! the Stop or the Reload that came meanwhile among them.
++
++use std::cell::RefCell;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::{Arc, LazyLock, Mutex};
++use std::time::{Duration, Instant};
++
++use servo_base::id::WebViewId;
++
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::window::Window;
++use crate::runtime::script_runtime::ThreadSafeJSContext;
++
++struct Thread {
++    js: ThreadSafeJSContext,
++    /// When the turn running now began (milliseconds after [`START`], plus one); 0
++    /// while the thread waits for messages.
++    since: AtomicU64,
++    /// The tab whose script is to be ended, for the interrupt asked for.
++    stop_for: Mutex<Option<WebViewId>>,
++}
++
++static START: LazyLock<Instant> = LazyLock::new(Instant::now);
++static THREADS: LazyLock<Mutex<Vec<Arc<Thread>>>> = LazyLock::new(Default::default);
++
++thread_local! {
++    static CURRENT: RefCell<Option<Arc<Thread>>> = const { RefCell::new(None) };
++}
++
++fn now() -> u64 {
++    START.elapsed().as_millis() as u64 + 1
++}
++
++/// As a script thread starts.
++pub(crate) fn register(js: ThreadSafeJSContext) {
++    let thread = Arc::new(Thread {
++        js,
++        since: AtomicU64::new(0),
++        stop_for: Mutex::new(None),
++    });
++    THREADS.lock().unwrap().push(thread.clone());
++    CURRENT.with(|current| *current.borrow_mut() = Some(thread));
++}
++
++/// As it ends.
++pub(crate) fn unregister() {
++    if let Some(thread) = CURRENT.with(|current| current.borrow_mut().take()) {
++        THREADS
++            .lock()
++            .unwrap()
++            .retain(|other| !Arc::ptr_eq(other, &thread));
++    }
++}
++
++/// A turn begins: messages have come.
++pub(crate) fn turn_began() {
++    CURRENT.with(|current| {
++        if let Some(thread) = &*current.borrow() {
++            thread.since.store(now(), Ordering::Relaxed);
++        }
++    });
++}
++
++/// The thread waits for messages again. An interrupt asked for the turn that ended is
++/// dropped: it must not end a script of a later one.
++pub(crate) fn turn_ended() {
++    CURRENT.with(|current| {
++        if let Some(thread) = &*current.borrow() {
++            thread.since.store(0, Ordering::Relaxed);
++            thread.stop_for.lock().unwrap().take();
++        }
++    });
++}
++
++/// In the interrupt callback: whether the script running is to be ended.
++pub(crate) fn should_stop() -> bool {
++    let Some(webview) = CURRENT.with(|current| {
++        current
++            .borrow()
++            .as_ref()
++            .and_then(|thread| thread.stop_for.lock().unwrap().take())
++    }) else {
++        return false;
++    };
++    GlobalScope::current()
++        .and_then(|global| global.downcast::<Window>().map(|window| window.webview_id()))
++        == Some(webview)
++}
++
++/// Asks the script threads that have been busy for `busy_for` or longer to end the
++/// script of `webview` they run. Whether any was asked.
++pub fn stop_busy_script(webview: WebViewId, busy_for: Duration) -> bool {
++    let now = now();
++    let mut asked = false;
++    for thread in THREADS.lock().unwrap().iter() {
++        let since = thread.since.load(Ordering::Relaxed);
++        if since != 0 && now.saturating_sub(since) >= busy_for.as_millis() as u64 {
++            *thread.stop_for.lock().unwrap() = Some(webview);
++            thread.js.request_interrupt_callback();
++            asked = true;
++        }
++    }
++    asked
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/mod.rs b/servo-script/event_loop/mod.rs
+--- a/servo-script/event_loop/mod.rs
++++ b/servo-script/event_loop/mod.rs
+@@ -2,6 +2,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++pub(crate) mod busy_script;
+ #[cfg(feature = "devtools")]
+ mod devtools;
+ pub(crate) mod document_collection;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/script_thread.rs b/servo-script/event_loop/script_thread.rs
 --- a/servo-script/event_loop/script_thread.rs
 +++ b/servo-script/event_loop/script_thread.rs
@@ -48990,7 +49142,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Whether an animation tick or ScriptThread-triggered rendering update is pending. This might
      /// either be because the Servo renderer is managing animations and the [`ScriptThread`] has
      /// received a [`ScriptThreadMessage::TickAllAnimations`] message, because the [`ScriptThread`]
-@@ -500,39 +554,44 @@
+@@ -452,8 +506,14 @@
+     let res = ScriptThread::can_continue_running();
+     if !res {
+         ScriptThread::prepare_for_shutdown();
++        return res;
+     }
+-    res
++    // (kweb) A Stop or Reload of a tab whose script kept the thread busy (busy_script.rs).
++    if crate::event_loop::busy_script::should_stop() {
++        warn!("kweb: a script that kept its page busy was ended for a Stop or Reload");
++        return false;
++    }
++    true
+ }
+ 
+ /// In the event of thread panic, all data on the stack runs its destructor. However, there
+@@ -500,39 +560,44 @@
              .name(format!("Script#{script_thread_id}"))
              .stack_size(8 * 1024 * 1024) // 8 MiB stack to be consistent with other browsers.
              .spawn(move || {
@@ -49066,7 +49234,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              })
              .expect("Thread spawning failed")
      }
-@@ -970,6 +1029,8 @@
+@@ -882,6 +947,7 @@
+ 
+         let task_queue = TaskQueue::new(self_receiver);
+ 
++        crate::event_loop::busy_script::register(runtime.thread_safe_js_context());
+         let closing = Arc::new(AtomicBool::new(false));
+         let background_hang_monitor_exit_signal = BHMExitSignal {
+             closing: closing.clone(),
+@@ -970,6 +1036,8 @@
                      window_proxies: Default::default(),
                      incomplete_loads: DomRefCell::new(vec![]),
                      incomplete_parser_contexts: IncompleteParserContexts(RefCell::new(vec![])),
@@ -49075,7 +49251,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      senders,
                      receivers,
                      image_cache_factory,
-@@ -1003,6 +1064,13 @@
+@@ -1003,6 +1071,13 @@
                      gpu_id_hub,
                      layout_factory,
                      scheduled_update_the_rendering: Default::default(),
@@ -49089,7 +49265,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      needs_rendering_update: Arc::new(AtomicBool::new(false)),
                      #[cfg(feature = "devtools")]
                      debugger_global: debugger_global.as_traced(),
-@@ -1153,7 +1221,8 @@
+@@ -1046,6 +1121,7 @@
+             debug!("Running script thread.");
+         }
+         debug!("Stopped script thread.");
++        crate::event_loop::busy_script::unregister();
+     }
+ 
+     /// Process input events as part of a "update the rendering task".
+@@ -1153,7 +1229,8 @@
              // documents aren't currently correctly set to the visible state when navigating
  
              // doc's rendering is suppressed for view transitions; or
@@ -49099,7 +49283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // doc's node navigable doesn't currently have a rendering opportunity.
              //
-@@ -1166,7 +1235,15 @@
+@@ -1166,7 +1243,15 @@
              // trigger new reasons for updating the rendering don't get lost.
              document.clear_rendering_update_reasons();
  
@@ -49116,7 +49300,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // `process_pending_input_events` handles the focusing steps as well as other events
              // from `Paint`.
  
-@@ -1226,7 +1303,6 @@
+@@ -1226,7 +1311,6 @@
                  // Note: this will reflow the doc.
                  depth = document.broadcast_active_resize_observations(cx);
              }
@@ -49124,7 +49308,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if document.has_skipped_resize_observations() {
                  document.deliver_resize_loop_error_notification(cx);
                  // Ensure that another turn of the event loop occurs to process
-@@ -1242,8 +1318,8 @@
+@@ -1242,8 +1326,8 @@
              // > focus changed during ongoing navigation to false.
              document.focus_handler().perform_focus_fixup_rule(cx);
  
@@ -49135,7 +49319,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // > 19. For each doc of docs, run the update intersection observations steps for doc,
              // > passing in the relative high resolution time given now and
-@@ -1268,6 +1344,22 @@
+@@ -1268,6 +1352,22 @@
                  painters_generating_frames.insert(document.webview_id().into());
              }
  
@@ -49158,8 +49342,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // TODO: Process top layer removals according to
              // https://drafts.csswg.org/css-position-4/#process-top-layer-removals.
          }
-@@ -1383,15 +1475,21 @@
+@@ -1381,17 +1481,25 @@
+ 
+         // Notify the background-hang-monitor we are waiting for an event.
          self.background_hang_monitor.notify_wait();
++        crate::event_loop::busy_script::turn_ended();
  
          // Receive at least one message so we don't spinloop.
 +        // (kweb) Unless messages are left over from the turn before: then only what has
@@ -49182,11 +49369,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        };
  
 -        loop {
++        crate::event_loop::busy_script::turn_began();
 +        while let Some(event) = next_event.take() {
              debug!("Handling event: {event:?}");
  
              // Dispatch any completed timers, so that their tasks can be run below.
-@@ -1425,14 +1523,31 @@
+@@ -1425,14 +1533,31 @@
              // If any of our input sources has an event pending, we'll perform another
              // iteration and check for events. If there are no events pending, we'll move
              // on and execute the sequential events.
@@ -49223,7 +49411,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let result = match message
                  .pipeline_id()
                  .and_then(|id| self.documents.borrow().find_global(id))
-@@ -1450,6 +1565,24 @@
+@@ -1450,6 +1575,24 @@
              }
          }
          debug!("Done processing messages");
@@ -49248,7 +49436,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          for (_, doc) in self.documents.borrow().iter() {
              let window = doc.window();
-@@ -1458,8 +1591,21 @@
+@@ -1458,8 +1601,21 @@
                  .perform_a_dom_garbage_collection_checkpoint();
          }
  
@@ -49272,7 +49460,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.maybe_fulfill_font_ready_promises(cx);
          self.maybe_resolve_pending_screenshot_readiness_requests(cx);
-@@ -1474,6 +1620,27 @@
+@@ -1474,6 +1630,27 @@
      }
  
      fn handle_message(&self, cx: &mut JSContext, message: MixedMessage) -> ControlFlow<()> {
@@ -49300,7 +49488,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          debug!("Processing: {message:?}");
  
          // If we've received the closed signal from the BHM, only handle exit messages.
-@@ -1533,6 +1700,122 @@
+@@ -1533,6 +1710,122 @@
          result
      }
  
@@ -49423,7 +49611,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn categorize_msg(&self, msg: &MixedMessage) -> ScriptThreadEventCategory {
          match *msg {
              MixedMessage::FromConstellation(ref inner_msg) => match *inner_msg {
-@@ -1567,6 +1850,7 @@
+@@ -1567,6 +1860,7 @@
          self.background_hang_monitor
              .notify_activity(HangAnnotation::Script(category.into()));
          let start = Instant::now();
@@ -49431,7 +49619,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value = if self.profile_script_events {
              let profiler_chan = self.senders.time_profiler_sender.clone();
              match category {
-@@ -1720,6 +2004,27 @@
+@@ -1720,6 +2014,27 @@
              f()
          };
          let task_duration = start.elapsed();
@@ -49459,7 +49647,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          for (doc_id, doc) in self.documents.borrow().iter() {
              if let Some(pipeline_id) = pipeline_id &&
                  pipeline_id == doc_id &&
-@@ -2022,6 +2327,15 @@
+@@ -2022,6 +2337,15 @@
              return;
          };
  
@@ -49475,7 +49663,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.profile_event(
              ScriptThreadEventCategory::SetScrollState,
              Some(pipeline_id),
-@@ -2032,6 +2346,15 @@
+@@ -2032,6 +2356,15 @@
              },
          );
  
@@ -49491,7 +49679,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          window
              .Document()
              .event_handler()
-@@ -2867,6 +3190,7 @@
+@@ -2867,6 +3200,7 @@
          match window {
              Some(window) => {
                  window.set_throttled(throttled);
@@ -49499,7 +49687,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return;
              },
              None => {
-@@ -3230,6 +3554,62 @@
+@@ -3230,6 +3564,62 @@
              return None;
          };
  
@@ -49562,7 +49750,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let load = self.incomplete_loads.borrow_mut().remove(idx);
          metadata.map(|meta| self.load(cx, meta, load, origin))
      }
-@@ -3255,6 +3635,10 @@
+@@ -3255,6 +3645,10 @@
          // Abort the parser, if any,
          // to prevent any further incoming networking messages from being handled.
          let document = self.documents.borrow_mut().remove(pipeline_id);
@@ -49573,7 +49761,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(document) = document {
              // We should never have a pipeline that's still an incomplete load, but also has a Document.
              debug_assert!(
-@@ -3269,6 +3653,14 @@
+@@ -3269,6 +3663,14 @@
                  parser.abort(cx, AbortReason::PipelineExited);
              }
  
@@ -49588,7 +49776,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if !document.window_detached() {
                  debug!("{pipeline_id}: Shutting down layout");
                  document.window().layout_mut().exit_now();
-@@ -3326,9 +3718,89 @@
+@@ -3326,9 +3728,89 @@
          // or that have been dropped on other threads.
          LivePromiseReferences::expensive_prune_dropped_promises();
  
@@ -49678,7 +49866,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Handles a request to exit the script thread and shut down layout.
      fn handle_exit_script_thread_msg(&self, cx: &mut JSContext) {
          debug!("Exiting script thread.");
-@@ -3615,6 +4087,13 @@
+@@ -3615,6 +4097,13 @@
              );
          }
  
@@ -49692,7 +49880,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut realm = enter_auto_realm(cx, &*window);
          let cx = &mut realm;
  
-@@ -3638,6 +4117,14 @@
+@@ -3638,6 +4127,14 @@
              Some(final_url.clone()),
          );
  
@@ -49707,7 +49895,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +4143,12 @@
+@@ -3656,6 +4153,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -49720,7 +49908,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -3702,6 +4195,20 @@
+@@ -3702,6 +4205,20 @@
              image_cache,
          );
  
@@ -49741,7 +49929,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 8. Let loadTimingInfo be a new document load timing info with its
          //   navigation start time set to navigationParams's response's timing
          //   info's start time.
-@@ -3873,6 +4380,8 @@
+@@ -3873,6 +4390,8 @@
  
          if incomplete.throttled {
              window.set_throttled(true);
@@ -49750,7 +49938,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          document
-@@ -4156,7 +4665,7 @@
+@@ -4156,7 +4675,7 @@
          }
  
          let source_origin = origin_from_snapshot();
@@ -49759,7 +49947,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              incomplete.webview_id(),
              incomplete.pipeline_id,
              incomplete.load_data.url.clone(),
-@@ -4165,6 +4674,10 @@
+@@ -4165,6 +4684,10 @@
              incomplete.target_snapshot_params,
              source_origin,
          );
@@ -49770,7 +49958,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.incomplete_parser_contexts
              .0
              .borrow_mut()
-@@ -4192,6 +4705,18 @@
+@@ -4192,6 +4715,18 @@
              return;
          };
  
@@ -49789,7 +49977,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match message {
              FetchResponseMsg::ProcessResponse(_request_id, metadata) => {
                  self.handle_fetch_metadata(cx, pipeline_id, metadata)
-@@ -4210,6 +4735,37 @@
+@@ -4210,6 +4745,37 @@
          }
      }
  
@@ -49827,7 +50015,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn handle_fetch_metadata(
          &self,
          cx: &mut JSContext,
-@@ -4231,6 +4787,10 @@
+@@ -4231,6 +4797,10 @@
          if let Some(&mut (_, ref mut ctxt)) = parser {
              ctxt.process_response(self, cx, fetch_metadata);
          }
@@ -49838,13 +50026,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn handle_fetch_chunk(&self, cx: &mut JSContext, pipeline_id: PipelineId, chunk: Bytes) {
-@@ -4616,18 +5176,53 @@
+@@ -4616,18 +5186,68 @@
              return;
          };
  
 -        let global_scope = window.as_global_scope();
 -        let mut realm = enter_auto_realm(cx, global_scope);
 -        let cx = &mut realm.current_realm();
++        // (kweb) The browser's Stop (`WebView::stop`): the page stops loading, as by
++        // `window.stop()`, which the page itself may have replaced.
++        if script == crate::dom::worlds::STOP_LOADING {
++            window.stop_loading_for_browser(cx);
++            let _ = self.senders.pipeline_to_constellation_sender.send((
++                webview_id,
++                pipeline_id,
++                ScriptToConstellationMessage::FinishJavaScriptEvaluation(
++                    evaluation_id,
++                    Ok(embedder_traits::JSValue::Undefined),
++                ),
++            ));
++            return;
++        }
+ 
 +        // kweb: the script may name a world and ask for the frames as well (dom/worlds.rs).
 +        let (world, all_frames, format, script) = crate::dom::worlds::evaluation_target(&script);
 +        if all_frames {
@@ -49861,7 +50064,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                let _ = crate::dom::worlds::run_in_world(cx, &frame, world, script, "", None);
 +            }
 +        }
- 
++
 +        let global_scope = window.as_global_scope();
          rooted!(&in(cx) let mut return_value = UndefinedValue());
 -        if let Err(err) = global_scope.evaluate_js_on_global(
@@ -49899,7 +50102,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
-@@ -4805,3 +5400,114 @@
+@@ -4805,3 +5425,114 @@
      // TODO
      Some(browsing_context)
  }
@@ -50757,7 +50960,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  mod fetch;
  #[macro_use]
  mod dom;
-@@ -49,6 +54,15 @@
+@@ -49,7 +54,18 @@
  mod window_named_properties;
  mod xpath;
  
@@ -50771,9 +50974,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub use dom::worlds::{WorldScript, set_world_scripts, world_message_prefix};
 +pub use dom::clipboard::clipboard::take_page_read as take_clipboard_page_read;
  pub use event_loop::script_thread::ScriptThread;
++pub use event_loop::busy_script::stop_busy_script;
++pub use dom::worlds::STOP_LOADING as STOP_LOADING_SCRIPT;
  pub(crate) use script_bindings::DomTypes;
  pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
-@@ -62,3 +76,15 @@
+ 
+@@ -62,3 +78,15 @@
  pub use crate::dom::serviceworker::serviceworker_manager::ServiceWorkerManager;
  pub use crate::engine::handle::JSEngineSetup;
  pub use crate::engine::init::init;

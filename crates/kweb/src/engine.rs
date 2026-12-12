@@ -611,14 +611,40 @@ fn new_context(width: u32, height: u32, painting: Painting) -> Option<(Rc<dyn Re
     }
 }
 
+/// (kweb) How long a page's script thread must have been busy for a Stop or Reload to
+/// end its script.
+const BUSY_FOR_STOP: std::time::Duration = std::time::Duration::from_millis(500);
+
 fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &Arc<Shared>, controls: &Controls, cmd: ViewCmd) {
     let at = |x: f32, y: f32| DevicePoint::new(x, y).into();
     match cmd {
         ViewCmd::Load(url) => match Url::parse(&url) {
-            Ok(url) => webview.load(url),
+            Ok(url) => {
+                // (Until it has its page: a Reload meanwhile asks for it again.)
+                *shared.navigating.lock().unwrap() =
+                    matches!(url.scheme(), "http" | "https").then(|| url.as_str().to_owned());
+                webview.load(url)
+            },
             Err(error) => log::warn!("kweb: not an address: {url} ({error})"),
         },
-        ViewCmd::Reload => webview.reload(),
+        // (A page whose script keeps its thread busy hears nothing until it is ended: see
+        // `script::stop_busy_script`. Half a second: a turn of a busy page's own work,
+        // not a caught one, is shorter.)
+        ViewCmd::Reload => {
+            script::stop_busy_script(webview.id(), BUSY_FOR_STOP);
+            let navigating = shared.navigating.lock().unwrap().clone();
+            match navigating.and_then(|url| Url::parse(&url).ok()) {
+                // The page waited for, afresh, in place of the request on its way (work.txt
+                // 2026-12-12: a page still loading could not be reloaded).
+                Some(url) => webview.load(url),
+                None => webview.reload(),
+            }
+        },
+        ViewCmd::Stop => {
+            script::stop_busy_script(webview.id(), BUSY_FOR_STOP);
+            shared.navigating.lock().unwrap().take();
+            webview.stop();
+        },
         ViewCmd::GoBack => {
             if webview.can_go_back() {
                 webview.go_back(1);
@@ -867,6 +893,8 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_url_changed(&self, _: WebView, url: Url) {
+        // (The navigation has its page.)
+        self.shared.navigating.lock().unwrap().take();
         self.shared.push(Event::Url(url.into()));
     }
 
@@ -969,12 +997,14 @@ impl WebViewDelegate for Delegate {
     fn request_navigation(&self, _: WebView, request: NavigationRequest) {
         // (Addresses a server answers: only those end in a page or in being called off.)
         if request.main_frame && matches!(request.url.scheme(), "http" | "https") {
+            *self.shared.navigating.lock().unwrap() = Some(request.url.as_str().to_owned());
             self.shared.push(Event::Navigating(request.url.as_str().to_owned()));
         }
         request.allow();
     }
 
     fn notify_navigation_called_off(&self, _: WebView) {
+        self.shared.navigating.lock().unwrap().take();
         self.shared.push(Event::NavigationCalledOff);
     }
 

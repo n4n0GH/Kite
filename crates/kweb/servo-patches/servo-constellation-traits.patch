@@ -1,3 +1,16 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/lib.rs b/servo-constellation-traits/lib.rs
+--- a/servo-constellation-traits/lib.rs
++++ b/servo-constellation-traits/lib.rs
+@@ -69,6 +69,9 @@
+     WebDriverCommand(WebDriverCommandMsg),
+     /// Reload a top-level browsing context.
+     Reload(WebViewId),
++    /// (kweb) The browser's Stop: the navigations of a top-level browsing context that
++    /// are still waiting for their page are called off.
++    CallOffNavigations(WebViewId),
+     /// A log entry, with the top-level browsing context id and thread name
+     LogEntry(Option<ScriptEventLoopId>, Option<String>, LogEntry),
+     /// Create a new top level browsing context.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/structured_data/mod.rs b/servo-constellation-traits/structured_data/mod.rs
 --- a/servo-constellation-traits/structured_data/mod.rs
 +++ b/servo-constellation-traits/structured_data/mod.rs

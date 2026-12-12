@@ -150,7 +150,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          }
      }
  
-@@ -2875,6 +2933,37 @@
+@@ -1325,6 +1383,10 @@
+                         return warn!("{}: LoadUrl for unknown browsing context", webview_id);
+                     },
+                 };
++                // (kweb) A page the user asks for takes the place of one still on its way,
++                // as in browsers: before, an address typed while a slow page was awaited
++                // did nothing (`load_url` keeps a pending page).
++                self.call_off_navigations(webview_id, false);
+                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
+                 // bypassing schedule_navigation.
+                 self.load_url(
+@@ -1380,6 +1442,9 @@
+             EmbedderToConstellationMessage::Reload(webview_id) => {
+                 self.handle_reload_msg(webview_id);
+             },
++            EmbedderToConstellationMessage::CallOffNavigations(webview_id) => {
++                self.call_off_navigations(webview_id, true);
++            },
+             EmbedderToConstellationMessage::LogEntry(event_loop_id, thread_name, entry) => {
+                 self.handle_log_entry(event_loop_id, thread_name, entry);
+             },
+@@ -2875,6 +2940,37 @@
              warn!("Exit private web storage thread failed ({})", e);
          }
  
@@ -188,7 +209,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          #[cfg(feature = "bluetooth")]
          {
              debug!("Exiting bluetooth thread.");
-@@ -3085,6 +3174,8 @@
+@@ -3085,6 +3181,8 @@
          };
          let viewport_details = browsing_context.viewport_details;
          let pipeline_id = browsing_context.pipeline_id;
@@ -197,7 +218,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
              return warn!("failed pipeline is missing");
-@@ -3121,7 +3212,7 @@
+@@ -3121,7 +3219,7 @@
              ..old_load_data.clone()
          };
  
@@ -206,7 +227,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          self.new_pipeline(
              new_pipeline_id,
              browsing_context_id,
-@@ -3366,7 +3457,8 @@
+@@ -3366,7 +3464,8 @@
          let pipeline_id = PipelineId::new();
          let browsing_context_id = BrowsingContextId::from(webview_id);
          let load_data = LoadData::new_for_new_unrelated_webview(url);
@@ -216,7 +237,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          // Register this new top-level browsing context id as a webview and set
          // its focused browsing context to be itself.
-@@ -3411,6 +3503,8 @@
+@@ -3411,6 +3510,8 @@
      #[servo_tracing::instrument(skip_all)]
      /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
      fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
@@ -225,7 +246,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          debug!("{webview_id}: Closing");
  
          // Step 1. Let browsingContext be traversable's active browsing context.
-@@ -4137,11 +4231,17 @@
+@@ -4137,11 +4238,17 @@
              self.handle_allow_navigation_response(source_id, true);
          } else {
              // Allow the embedder to handle the url itself
@@ -243,9 +264,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  ),
              );
          }
-@@ -4354,13 +4454,17 @@
+@@ -4353,14 +4460,50 @@
+     }
  
      #[servo_tracing::instrument(skip_all)]
++    /// (kweb) The navigations of a webview's top-level browsing context still waiting for
++    /// their page are called off, as a script's own abort does for each: for the browser's
++    /// Stop (`tell`: the embedder hears of it), and before a load it asks for (not told:
++    /// a navigation follows).
++    fn call_off_navigations(&mut self, webview_id: WebViewId, tell: bool) {
++        let top = BrowsingContextId::from(webview_id);
++        let pending: Vec<PipelineId> = self
++            .webviews
++            .get(&webview_id)
++            .map(|webview| {
++                webview
++                    .pending_changes
++                    .iter()
++                    .filter(|change| change.browsing_context_id == top)
++                    .map(|change| change.new_pipeline_id)
++                    .collect()
++            })
++            .unwrap_or_default();
++        for pipeline_id in pending {
++            if tell {
++                self.handle_abort_load_url_msg(webview_id, pipeline_id);
++            } else if self
++                .webviews
++                .get_mut(&webview_id)
++                .and_then(|webview| webview.remove_pending_change_for_pipeline(pipeline_id))
++                .is_some()
++            {
++                self.close_pipeline(pipeline_id, DiscardBrowsingContext::No, ExitPipelineMode::Normal);
++            }
++        }
++    }
++
      fn handle_abort_load_url_msg(&mut self, webview_id: WebViewId, new_pipeline_id: PipelineId) {
 -        if self
 +        let Some(change) = self
@@ -264,7 +318,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          }
  
          self.close_pipeline(
-@@ -4740,6 +4844,8 @@
+@@ -4740,6 +4883,8 @@
                      None => None,
                  };
                  let new_pipeline_id = PipelineId::new();
@@ -273,7 +327,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  self.new_pipeline(
                      new_pipeline_id,
                      browsing_context_id,
-@@ -5714,6 +5820,115 @@
+@@ -5714,6 +5859,115 @@
                      .replace_reloader(NeedsToReload::No(alive_id), dead);
              }
          };
@@ -495,3 +549,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          )),
          Level::Error => Some(LogEntry::Error(format!("{}", record.args()))),
          Level::Warn => Some(LogEntry::Warn(format!("{}", record.args()))),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/tracing.rs b/servo-constellation/tracing.rs
+--- a/servo-constellation/tracing.rs
++++ b/servo-constellation/tracing.rs
+@@ -58,6 +58,7 @@
+                 Self::TickAnimation(..) => target!("TickAnimation"),
+                 Self::WebDriverCommand(..) => target!("WebDriverCommand"),
+                 Self::Reload(..) => target!("Reload"),
++                Self::CallOffNavigations(..) => target!("CallOffNavigations"),
+                 Self::LogEntry(..) => target!("LogEntry"),
+                 Self::NewWebView(..) => target!("NewWebView"),
+                 Self::CloseWebView(..) => target!("CloseWebView"),

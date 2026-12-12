@@ -114,7 +114,7 @@ public:
     Q_INVOKABLE void reload();
     Q_INVOKABLE void reloadAndBypassCache() { reload(); }
     // (kweb can't stop a load yet.)
-    Q_INVOKABLE void stop() {}
+    Q_INVOKABLE void stop();
     // A download of this engine's (downloadRequested): saved to `path` (false if it can't
     // be), called off, how far it is ({received, total (-1: not known), state:
     // "in_progress" | "complete" | "failed" | "failed_file" | "cancelled" | "unknown"}),

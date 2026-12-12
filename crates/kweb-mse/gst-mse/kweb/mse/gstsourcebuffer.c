@@ -148,7 +148,9 @@ struct _KwebSourceBuffer
   GstClockTime append_window_end;
   gchar *content_type;
   gboolean generate_timestamps;
-  GstClockTime timestamp_offset;
+  /* (kweb) Signed: a page may move its media back (hls.js does by the stream's first
+   * time, -1.4 s for ffmpeg's MPEG-TS), where the library took none below 0. */
+  GstClockTimeDiff timestamp_offset;
   gboolean updating;
   gboolean errored;
   gsize size_limit;
@@ -862,6 +864,9 @@ is_within_append_window_unlocked (KwebSourceBuffer * self, GstSample * sample)
   return end <= self->append_window_end;
 }
 
+static gboolean apply_timestamp_offset_unlocked (KwebSourceBuffer * self,
+    GstSample * sample);
+
 static void
 on_new_sample (KwebAppendPipeline * pipeline, KwebMediaSourceTrack * track,
     GstSample * sample, gpointer user_data)
@@ -875,7 +880,8 @@ on_new_sample (KwebAppendPipeline * pipeline, KwebMediaSourceTrack * track,
 #endif
 
   GST_OBJECT_LOCK (self);
-  gboolean is_within_window = is_within_append_window_unlocked (self, sample);
+  gboolean is_within_window = apply_timestamp_offset_unlocked (self, sample)
+      && is_within_append_window_unlocked (self, sample);
   GST_OBJECT_UNLOCK (self);
 
   TRACKS_LOCK (self);
@@ -929,8 +935,37 @@ update_track_buffer_modes (KwebSourceBuffer * self)
     KwebMediaSourceTrackBuffer *buffer = KWEB_MEDIA_SOURCE_TRACK_BUFFER (value);
     kweb_media_source_track_buffer_process_init_segment (buffer, enabled);
     kweb_media_source_track_buffer_set_group_start (buffer,
-        self->timestamp_offset);
+        MAX (self->timestamp_offset, 0));
   }
+}
+
+/* (kweb) In "segments" mode the timestamp offset is added to each frame's times before
+ * the append window looks at them (the standard's coded frame processing, step 1.5):
+ * the library added it only in "sequence" mode. A frame moved before 0 is dropped, as
+ * the window (which starts at 0 or later) would; a decode time moved below 0 is held
+ * at 0. Before, hls.js with MPEG-TS played nothing: kaa.lt, 2026-12-12. */
+static gboolean
+apply_timestamp_offset_unlocked (KwebSourceBuffer * self, GstSample * sample)
+{
+  if (self->append_mode != KWEB_SOURCE_BUFFER_APPEND_MODE_SEGMENTS
+      || self->timestamp_offset == 0) {
+    return TRUE;
+  }
+  GstBuffer *buffer = gst_sample_get_buffer (sample);
+  GstClockTime pts = GST_BUFFER_PTS (buffer);
+  GstClockTime dts = GST_BUFFER_DTS (buffer);
+  if (GST_CLOCK_TIME_IS_VALID (pts)) {
+    GstClockTimeDiff moved = (GstClockTimeDiff) pts + self->timestamp_offset;
+    if (moved < 0) {
+      return FALSE;
+    }
+    GST_BUFFER_PTS (buffer) = (GstClockTime) moved;
+  }
+  if (GST_CLOCK_TIME_IS_VALID (dts)) {
+    GstClockTimeDiff moved = (GstClockTimeDiff) dts + self->timestamp_offset;
+    GST_BUFFER_DTS (buffer) = moved < 0 ? 0 : (GstClockTime) moved;
+  }
+  return TRUE;
 }
 
 static void
@@ -1593,13 +1628,13 @@ kweb_source_buffer_remove (KwebSourceBuffer * self, GstClockTime start,
  * Returns: The current timestamp offset as a #GstClockTime
  * Since: 1.24
  */
-GstClockTime
+GstClockTimeDiff
 kweb_source_buffer_get_timestamp_offset (KwebSourceBuffer * self)
 {
   g_return_val_if_fail (KWEB_IS_SOURCE_BUFFER (self), FALSE);
 
   GST_OBJECT_LOCK (self);
-  GstClockTime timestamp_offset = self->timestamp_offset;
+  GstClockTimeDiff timestamp_offset = self->timestamp_offset;
   GST_OBJECT_UNLOCK (self);
 
   return timestamp_offset;
@@ -1620,8 +1655,8 @@ kweb_source_buffer_get_timestamp_offset (KwebSourceBuffer * self)
  * Since: 1.24
  */
 gboolean
-kweb_source_buffer_set_timestamp_offset (KwebSourceBuffer * self, GstClockTime
-    offset, GError ** error)
+kweb_source_buffer_set_timestamp_offset (KwebSourceBuffer * self,
+    GstClockTimeDiff offset, GError ** error)
 {
   g_return_val_if_fail (KWEB_IS_SOURCE_BUFFER (self), FALSE);
 
@@ -1649,7 +1684,7 @@ kweb_source_buffer_set_timestamp_offset (KwebSourceBuffer * self, GstClockTime
   g_hash_table_iter_init (&iter, self->track_buffers);
   for (gpointer value; g_hash_table_iter_next (&iter, NULL, &value);) {
     KwebMediaSourceTrackBuffer *buffer = value;
-    kweb_media_source_track_buffer_set_group_start (buffer, offset);
+    kweb_media_source_track_buffer_set_group_start (buffer, MAX (offset, 0));
   }
   TRACKS_UNLOCK (self);
 

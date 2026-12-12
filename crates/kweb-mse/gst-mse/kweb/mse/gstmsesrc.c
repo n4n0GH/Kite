@@ -1687,6 +1687,41 @@ playback_position (KwebMseSrc * self)
   return known ? (GstClockTime) position : kweb_mse_src_get_position (self);
 }
 
+/* kweb: a position before the start of all media, within a second of it, near the
+ * stream's beginning, counts as that start: Chromium's room for seeking to the start
+ * (kSeekToStartFudgeRoom). hls.js with an MPEG-TS stream buffers from 0.083 s (its first
+ * frame) while the element stands at 0: the ready state stayed "metadata", autoplay never
+ * began, and hls.js, which jumps holes only in media that plays, waited for ever (kaa.lt,
+ * 2026-12-12). Called with the media source lock held. */
+static GstClockTime
+position_past_start_gap (KwebMseSrc * self, GstClockTime position)
+{
+  if (!GST_CLOCK_TIME_IS_VALID (position) || position >= GST_SECOND) {
+    return position;
+  }
+  KwebSourceBufferList *active =
+      kweb_media_source_get_active_source_buffers (self->media_source);
+  GstClockTime start = 0;
+  gboolean all = TRUE;
+  guint i = 0;
+  for (KwebSourceBuffer * buf; all
+      && (buf = kweb_source_buffer_list_index (active, i)) != NULL; i++) {
+    GArray *ranges = kweb_source_buffer_get_buffered (buf, NULL);
+    if (ranges != NULL && ranges->len > 0) {
+      start = MAX (start, g_array_index (ranges, KwebMediaSourceRange, 0).start);
+    } else {
+      all = FALSE;
+    }
+    g_clear_pointer (&ranges, g_array_unref);
+    gst_object_unref (buf);
+  }
+  g_object_unref (active);
+  if (!all || i == 0 || start <= position || start - position > GST_SECOND) {
+    return position;
+  }
+  return start;
+}
+
 static void
 update_ready_state (KwebMseSrc * self)
 {
@@ -1700,7 +1735,8 @@ update_ready_state (KwebMseSrc * self)
     goto done;
   }
 
-  GstClockTime position = playback_position (self);
+  GstClockTime position = position_past_start_gap (self,
+      playback_position (self));
   GstClockTime duration = self->duration;
 
   /* kweb: once the stream has ended, what there is is all there will be. A stream

@@ -285,7 +285,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
          // There are two possibilities here. Either the WebView is a new toplevel
          // WebView in which case `Self::create_new_webview_responder` is `None` or this
          // is the response to a `WebViewDelegate::request_create_new` method in which
-@@ -1112,6 +1120,10 @@
+@@ -548,6 +556,19 @@
+     }
+ 
+     /// Reload the currently loaded page in this [`WebView`].
++    /// (kweb) The browser's Stop: a navigation still waiting for its page is called off,
++    /// and the page shown stops loading, as by `window.stop()`.
++    pub fn stop(&self) {
++        self.servo()
++            .constellation_proxy()
++            .send(EmbedderToConstellationMessage::CallOffNavigations(self.id()));
++        self.servo().javascript_evaluator_mut().evaluate(
++            self.id(),
++            script::STOP_LOADING_SCRIPT.to_owned(),
++            Box::new(|_| {}),
++        );
++    }
++
+     pub fn reload(&self) {
+         self.inner_mut().load_status = LoadStatus::Started;
+         self.servo()
+@@ -1112,6 +1133,10 @@
      #[cfg(feature = "gamepad")]
      gamepad_delegate: Option<Rc<dyn GamepadDelegate>>,
      geolocation_delegate: Option<Rc<dyn GeolocationDelegate>>,
@@ -296,7 +316,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
  }
  
  impl WebViewBuilder {
-@@ -1132,6 +1144,8 @@
+@@ -1132,6 +1157,8 @@
              #[cfg(feature = "gamepad")]
              gamepad_delegate: None,
              geolocation_delegate: None,
@@ -305,7 +325,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
          }
      }
  
-@@ -1200,6 +1214,22 @@
+@@ -1200,6 +1227,22 @@
          self
      }
  

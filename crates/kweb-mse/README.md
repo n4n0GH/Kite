@@ -67,6 +67,8 @@ through it. They are written to be sent upstream.
 | A seek held the media source's lock while it took each source buffer's; an append holds its source buffer's and asks the media source for its state. A seek while a page appended, as a player does when the quality changes, stopped both for ever, and the page with them | A seek goes through the source buffers without the media source's lock, an append asks the media source before it takes its own locks, and the media source's state is read without a lock | `gstmediasource.c` (`kweb_media_source_seek`, the getters), `gstsourcebuffer.c` (`kweb_source_buffer_append_buffer`) |
 | A seek took a second for every track that had been fed all there was: the task that feeds a track slept that long before it saw that it had been cancelled | Cancelling wakes the task (`kweb_media_source_track_buffer_await_new_data_or_cancel`, `…_wake`), which waits a quarter of a second at most. (First the wait was cut to a fiftieth of a second: a track that had been fed all there was then went through all its frames fifty times a second, half a percent of a processor each) | `gstsourcebuffer.c` (`track_feed_task`, `stop_track_feed`), `gstmediasourcetrackbuffer.c` |
 | A new pad's segment had its start set and nothing else (its time and position stayed 0), which is right only for a pad that starts at 0 | All of it, as a seek sets it | `gstmsesrc.c` (`kweb_mse_src_pad_new`) |
+| `timestampOffset` was taken into account in "sequence" mode only; in "segments" mode, what pages use, it changed nothing. And it could not be negative (the library's times are unsigned): hls.js, which moves an MPEG-TS stream back by its first time (`-1.4` for ffmpeg's), had its append refused, started over, and played nothing (kaa.lt, 2026-12-12) | The offset is signed, and in "segments" mode it is added to each frame's times before the append window looks at them (the standard's coded frame processing). A frame moved before 0 is dropped, as the window would; a decode time moved below 0 is held at 0. "Sequence" mode takes it from 0 up, as before | `gstsourcebuffer.c` (`apply_timestamp_offset_unlocked`, `kweb_source_buffer_set_timestamp_offset`), `gstsourcebuffer.h` |
+| A playback position before the first frame (an MPEG-TS stream through hls.js starts at 0.083 s while the element stands at 0) had no data: the ready state stayed "metadata", autoplay never began, and hls.js, which jumps such holes only while the media plays, waited for ever. It played or not by how the threads met | A position within a second of the start of all the source buffers' media, before it, counts as that start: Chromium's room for seeking to the start (`kSeekToStartFudgeRoom`) | `gstmsesrc.c` (`position_past_start_gap`) |
 
 ## What kweb adds
 
@@ -89,7 +91,6 @@ is `Idle` in the patched servo-media-gstreamer (`player.rs`).
 
 - `abort()` ends the library's append pipeline instead of resetting it; kweb does not
   call it (see `dom/media/sourcebuffer.rs` in the patched Servo).
-- A negative `timestampOffset` cannot be said (the library's times are unsigned).
 - After `endOfStream()` the library has ended its append pipelines; whether a later
   append (a page seeking back and filling a gap) is taken has not been tried.
 - A frame that does not say how long it is is taken to last a sixtieth of a second.
