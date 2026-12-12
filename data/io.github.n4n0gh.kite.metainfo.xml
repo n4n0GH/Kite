@@ -35,6 +35,12 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.8" date="2026-12-12">
+      <description>
+        <p>In kweb: picking a file to upload no longer ends the tab on sites that clear their file field by script, and the developer tools have a Performance part with the tab's processor use, memory and frames per second.</p>
+        <p>kweb also gives itself away less as no browser to sites that check for robots: the console reads nothing of what a page logs, computed styles are empty where the standard says so, and names only kweb had are gone.</p>
+      </description>
+    </release>
     <release version="1.0.7" date="2026-12-12">
       <description>
         <p>In kweb: icons that went blank on pages such as Reddit stay (a fault of 1.0.6), and animated pictures no longer take gigabytes of memory: large ones are decoded as they play.</p>
