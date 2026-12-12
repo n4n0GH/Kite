@@ -1504,10 +1504,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// The data to use for the broken image icon used when images cannot load.
      broken_image_icon_data: Arc<Vec<u8>>,
      /// Thread pool for image decoding. This is shared with other [`ImageCache`]s in the
-@@ -1080,13 +1358,17 @@
-                 self.svg_id_image_id_map.lock().insert(svg_id, image_id) &&
-             old_mapped_image_id != image_id
-         {
+@@ -893,6 +1171,20 @@
+     usvg_font_resolver: Arc<dyn FontResolver>,
+ }
+ 
++impl ImageCacheImpl {
++    /// (kweb) Whether the picture of a drawing is still needed: an `<svg>` element is
++    /// drawn from it, now or until its next picture is made, or it is still among the
++    /// loaded images, where another `<svg>` of the same drawing will ask for it.
++    fn vector_image_is_drawn_from(&self, store: &ImageCacheStore, id: PendingImageId) -> bool {
++        self.svg_id_image_id_map.lock().values().any(|mapped| *mapped == id) ||
++            self.svg_id_previous_image_id_map
++                .lock()
++                .values()
++                .any(|mapped| *mapped == id) ||
++            store.completed_loads.values().any(|load| load.id == id)
++    }
++}
++
+ impl ImageCache for ImageCacheImpl {
+     fn memory_reports(&self, prefix: &str, ops: &mut MallocSizeOfOps) -> Vec<Report> {
+         let store_size = self.store.lock().size_of(ops);
+@@ -1075,18 +1367,28 @@
+             return RasterizationResult::Image(result.clone());
+         }
+ 
+-        if let Some(svg_id) = svg_id &&
+-            let Some(old_mapped_image_id) =
+-                self.svg_id_image_id_map.lock().insert(svg_id, image_id) &&
+-            old_mapped_image_id != image_id
+-        {
 -            store.vector_images.remove(&old_mapped_image_id);
 -            store
 -                .rasterized_vector_images
@@ -1515,21 +1541,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 -            store
 -                .svg_rasterization_task_store
 -                .remove_all_for_id(old_mapped_image_id);
++        // (kweb: each lock is let go of before the next step. `vector_image_is_drawn_from`
++        // takes both, and a lock taken in the condition of an `if let` is held to the
++        // end of its block: the third picture of an animated `<svg>` waited for itself
++        // for ever, and the engine with it.)
++        let old_mapped_image_id = svg_id.and_then(|svg_id| {
++            let old = self.svg_id_image_id_map.lock().insert(svg_id, image_id);
++            old.filter(|old| *old != image_id).map(|old| (svg_id, old))
++        });
++        if let Some((svg_id, old_mapped_image_id)) = old_mapped_image_id {
 +            // (kweb) The old one is kept while this one is made (layout draws it
 +            // meanwhile); the one before it goes.
-+            if let Some(before) = self
++            let before = self
 +                .svg_id_previous_image_id_map
 +                .lock()
-+                .insert(svg_id, old_mapped_image_id) &&
++                .insert(svg_id, old_mapped_image_id);
++            if let Some(before) = before &&
 +                before != image_id &&
-+                before != old_mapped_image_id
++                before != old_mapped_image_id &&
++                !self.vector_image_is_drawn_from(&store, before)
 +            {
 +                store.remove_vector_image_and_rasterizations(before);
 +            }
          }
  
          let natural_size = vector_image.svg_tree.size().to_int_size();
-@@ -1130,10 +1412,31 @@
+@@ -1130,10 +1432,31 @@
  
          let store = self.store.clone();
          self.thread_pool.spawn(move || {
@@ -1564,7 +1601,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              let mut pixmap = tiny_skia::Pixmap::new(
                  tinyskia_requested_size.width(),
                  tinyskia_requested_size.height(),
-@@ -1168,10 +1471,11 @@
+@@ -1168,10 +1491,11 @@
                      metadata: ImageMetadata {
                          width: tinyskia_requested_size.width(),
                          height: tinyskia_requested_size.height(),
@@ -1577,17 +1614,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      id: None,
                      cors_status: vector_image.cors_status,
                      load_time: None,
-@@ -1232,6 +1536,9 @@
+@@ -1227,22 +1551,34 @@
+         cors_setting: &Option<CorsSettings>,
+     ) {
+         let mut store = self.store.lock();
++        // (kweb) A drawing's picture goes with it, unless an `<svg>` is still drawn from
++        // it (see `vector_image_is_drawn_from`): it then goes when that one lets go.
++        let drawing = store
++            .completed_loads
++            .get(&(url.clone(), origin.clone(), *cors_setting))
++            .and_then(|load| match &load.image_response {
++                ImageResponse::Loaded(Image::Vector(vector), _) => Some(vector.id),
++                _ => None,
++            });
+         store.remove_loaded_image(url, origin, cors_setting);
++        if let Some(id) = drawing &&
++            !self.vector_image_is_drawn_from(&store, id)
++        {
++            store.remove_vector_image_and_rasterizations(id);
++        }
+     }
  
      fn evict_rasterized_image(&self, svg_id: &Uuid) {
          let mut store = self.store.lock();
-+        if let Some(previous) = self.svg_id_previous_image_id_map.lock().remove(svg_id) {
-+            store.remove_vector_image_and_rasterizations(previous);
-+        }
-         if let Some(mapped_image_id) = self.svg_id_image_id_map.lock().remove(svg_id) {
-             store.pending_loads.remove(&mapped_image_id);
-             store.vector_images.remove(&mapped_image_id);
-@@ -1290,6 +1597,7 @@
+-        if let Some(mapped_image_id) = self.svg_id_image_id_map.lock().remove(svg_id) {
+-            store.pending_loads.remove(&mapped_image_id);
+-            store.vector_images.remove(&mapped_image_id);
+-            let images_to_remove = store
+-                .rasterized_vector_images
+-                .keys()
+-                .filter(|(id, _size)| *id == mapped_image_id)
+-                .cloned()
+-                .collect::<Vec<_>>();
+-            for (id, requested_size) in images_to_remove {
+-                store.remove_rasterized_vector_image(&id, &requested_size);
++        // (kweb) What this `<svg>` was drawn from goes only if nothing else is: the same
++        // drawing in many places (the icons of a feed) is one picture, and it went, with
++        // all its sizes, when the first of them left the page or changed. The others
++        // were blank from then on.
++        let previous = self.svg_id_previous_image_id_map.lock().remove(svg_id);
++        let mapped = self.svg_id_image_id_map.lock().remove(svg_id);
++        for id in [previous, mapped].into_iter().flatten() {
++            if !self.vector_image_is_drawn_from(&store, id) {
++                store.remove_vector_image_and_rasterizations(id);
+             }
+         }
+     }
+@@ -1290,6 +1626,7 @@
                              let img_metadata = ImageMetadata {
                                  width: info.width as u32,
                                  height: info.height as u32,
@@ -1595,7 +1668,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                              };
                              for listener in &pending_load.listeners {
                                  listener.respond(ImageResponse::MetadataLoaded(img_metadata));
-@@ -1334,6 +1642,15 @@
+@@ -1334,6 +1671,23 @@
                                  content_type,
                                  usvg_options,
                              );
@@ -1608,10 +1681,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +                            {
 +                                image.bytes.set_encoded(bytes.clone());
 +                            }
++                            // (kweb) A large animated one keeps its file too: its
++                            // frames are decoded from it as it plays
++                            // (`pixels::stream`).
++                            if let Some(DecodedImage::Raster(image)) = &msg.image &&
++                                let Some(stream) = image.bytes.stream()
++                            {
++                                stream.set_encoded(bytes.clone());
++                            }
                              local_store.lock().handle_decoder(msg);
                          });
                      },
-@@ -1371,6 +1688,7 @@
+@@ -1371,6 +1725,7 @@
      fn clear(&self) {
          self.store.lock().clear();
          *self.svg_id_image_id_map.lock() = Default::default();
@@ -1893,7 +1974,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/request_interceptor.rs b/servo-net/request_interceptor.rs
 --- a/servo-net/request_interceptor.rs
 +++ b/servo-net/request_interceptor.rs
-@@ -84,5 +84,19 @@
+@@ -32,7 +32,14 @@
+         let is_for_main_frame = matches!(request.destination, Destination::Document);
+         let web_resource_request = WebResourceRequest {
+             method: request.method.clone(),
+-            url: request.url(),
++            // (kweb) The address that is asked for now, not the first of the chain: after
++            // a redirect the embedder was shown the address the chain began with. Its
++            // filter then judged every step by the first (a blocker never saw where a
++            // redirect led), and an answer that rewrites the address (below) put the
++            // first one, rewritten, in the redirect's place: an http link that Kite
++            // upgrades and the site then redirects (http://youtu.be/…) went round until
++            // the limit of redirects and showed nothing.
++            url: request.current_url(),
+             headers: request.headers.clone(),
+             destination: request.destination,
+             referrer_url: request.referrer.to_url().cloned(),
+@@ -84,5 +91,19 @@
                  WebResourceResponseMsg::DoNotIntercept => break,
              }
          }

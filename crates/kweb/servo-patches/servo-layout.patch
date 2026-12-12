@@ -7450,7 +7450,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  mod shaping_queue;
  mod small_kana;
  pub mod text_run;
-@@ -116,6 +118,7 @@
+@@ -108,6 +110,7 @@
+ use style::computed_values::text_wrap_mode::T as TextWrapMode;
+ use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
+ use style::computed_values::word_break::T as WordBreak;
++use style::values::computed::OverflowWrap;
+ use style::context::{QuirksMode, SharedStyleContext};
+ use style::properties::ComputedValues;
+ use style::values::computed::BaselineShift;
+@@ -116,6 +119,7 @@
  use style::values::specified::box_::BaselineSource;
  use style::values::specified::text::TextAlignKeyword;
  use style::values::specified::{AlignmentBaseline, TextAlignLast, TextJustify};
@@ -7458,7 +7466,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use text_run::{TextRun, get_font_for_first_font_for_style};
  use unicode_bidi::{BidiInfo, Level};
  
-@@ -177,6 +180,10 @@
+@@ -177,6 +181,10 @@
      /// <https://www.w3.org/TR/css-pseudo-4/#first-formatted-line>.
      has_first_formatted_line: bool,
  
@@ -7469,7 +7477,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether or not this [`InlineFormattingContext`] contains floats.
      pub(super) contains_floats: bool,
  
-@@ -203,6 +210,10 @@
+@@ -203,6 +211,10 @@
  pub(crate) struct SharedInlineStyles {
      pub style: SharedStyle,
      pub selected: SharedStyle,
@@ -7480,7 +7488,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  impl SharedInlineStyles {
-@@ -214,7 +225,17 @@
+@@ -214,7 +226,17 @@
          Self {
              style: SharedStyle::new(info.style.clone()),
              selected: SharedStyle::new(info.node.selected_style(&context.style_context)),
@@ -7498,7 +7506,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  }
  
-@@ -226,6 +247,9 @@
+@@ -226,6 +248,9 @@
              true, /* forced_line_break */
              true, /* for_block_level */
          );
@@ -7508,7 +7516,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let fragment = layout_block_level_child(
              layout.layout_context,
-@@ -484,6 +508,10 @@
+@@ -484,6 +509,10 @@
      /// currently inside of.
      cloneable_inline_box_pbm_size: LogicalSides1D<Au>,
  
@@ -7519,7 +7527,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// The inline size of any trailing hangable white space in this line.
      trailing_hangable_white_space: Au,
  
-@@ -504,6 +532,7 @@
+@@ -504,6 +533,7 @@
              for_block_level: false,
              caret_placeholder: None,
              cloneable_inline_box_pbm_size: Default::default(),
@@ -7527,7 +7535,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              trailing_hangable_white_space: Au::zero(),
              trailing_removable_white_space: Au::zero(),
          }
-@@ -514,6 +543,23 @@
+@@ -514,6 +544,23 @@
          let _ = self.placement_among_floats.set(new_placement);
      }
  
@@ -7551,7 +7559,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Trim the trailing removable white space in this line, returning the amount of
      /// white space that hangs.
      ///
-@@ -812,6 +858,10 @@
+@@ -812,6 +859,10 @@
      /// The LineItems for the segment under construction
      line_items: Vec<LineItem>,
  
@@ -7562,7 +7570,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether any active linebox has added a glyph or atomic element to this line
      /// segment, which indicates that the next run that exceeds the line length can cause
      /// a line break.
-@@ -838,6 +888,7 @@
+@@ -838,6 +889,7 @@
                  size_for_baseline_positioning: BaselineRelativeSize::zero(),
              },
              line_items: Vec::new(),
@@ -7570,7 +7578,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              has_content: false,
              trailing_hangable_white_space: Au::zero(),
              trailing_removable_white_space: Au::zero(),
-@@ -848,6 +899,7 @@
+@@ -848,6 +900,7 @@
      /// Reset this segment after its contents have been committed to a line.
      fn reset(&mut self) {
          assert!(self.line_items.is_empty()); // Preserve allocated memory.
@@ -7578,7 +7586,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.inline_size = Au::zero();
          self.max_block_size = LineBlockSizes::zero();
          self.has_content = false;
-@@ -1052,6 +1104,46 @@
+@@ -1052,6 +1105,46 @@
      /// is encountered.
      pub have_deferred_soft_wrap_opportunity: bool,
  
@@ -7625,7 +7633,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether or not the layout of this InlineFormattingContext depends on the block size
      /// of its container for the purposes of flexbox layout.
      depends_on_block_constraints: bool,
-@@ -1129,6 +1221,7 @@
+@@ -1129,6 +1222,7 @@
              self.layout_context,
              self.current_inline_container_state(),
              inline_box.default_font.clone(),
@@ -7633,7 +7641,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          self.depends_on_block_constraints |= inline_box
-@@ -1230,10 +1323,12 @@
+@@ -1230,10 +1324,12 @@
  
          // Finally we finish the line itself and convert all of the LineItems into
          // fragments.
@@ -7646,7 +7654,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Finish layout of all inline boxes for the current line. This will gather all
-@@ -1244,6 +1339,119 @@
+@@ -1244,6 +1340,119 @@
          last_line_or_forced_line_break: bool,
          for_block_level: bool,
      ) {
@@ -7766,7 +7774,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let hanging_white_space = self
              .current_line
              .trim_trailing_white_space_and_calculate_hanging(
-@@ -1265,6 +1473,14 @@
+@@ -1265,6 +1474,14 @@
                  hanging_white_space,
                  last_line_or_forced_line_break,
              );
@@ -7781,7 +7789,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          // https://drafts.csswg.org/css-inline-3/#invisible-line-boxes
          // > Line boxes that contain no text, no preserved white space, no inline boxes with non-zero
-@@ -1405,6 +1621,31 @@
+@@ -1405,6 +1622,31 @@
              },
          }
          .as_physical(Some(containing_block));
@@ -7813,7 +7821,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.fragments
              .push(Fragment::Positioning(PositioningFragment::new_anonymous(
                  self.root_nesting_level.style.clone(),
-@@ -1621,7 +1862,7 @@
+@@ -1621,7 +1863,7 @@
          };
  
          let ceiling = self.current_line_block_start_considering_placement_among_floats();
@@ -7822,7 +7830,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              &sequential_layout_state.floats,
              ceiling + ifc_offset_in_float_container.block,
              LogicalVec2 {
-@@ -1658,6 +1899,17 @@
+@@ -1658,6 +1900,17 @@
                  block: MAX_AU,
              }
          };
@@ -7840,7 +7848,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let inline_would_overflow = potential_line_size.inline > available_line_space.inline;
          let block_would_overflow = potential_line_size.block > available_line_space.block;
-@@ -1687,7 +1939,7 @@
+@@ -1687,7 +1940,7 @@
  
          // If the potential line is larger than the containing block we do not even need to consider
          // floats. We definitely have to do a linebreak.
@@ -7849,7 +7857,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              return true;
          }
  
-@@ -1782,6 +2034,7 @@
+@@ -1782,6 +2035,7 @@
          text_run: &TextRun,
          info: &FontAndScriptInfo,
          character_range: Range<Utf32CodeUnits>,
@@ -7857,7 +7865,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) {
          let mut block_contribution = LineBlockSizes::zero();
          let quirks_mode = self.layout_context.style_context.quirks_mode() != QuirksMode::NoQuirks;
-@@ -1818,6 +2071,14 @@
+@@ -1818,6 +2072,14 @@
              block_contribution.max_assign(&font_block_conribution);
          }
  
@@ -7872,7 +7880,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut segment_flags = SegmentContentFlags::empty();
          if slice.has_non_hangable_non_removable_content() {
              segment_flags.insert(SegmentContentFlags::IncorporateTrailingWhiteSpace);
-@@ -1844,8 +2105,39 @@
+@@ -1844,8 +2106,137 @@
                  info: info.clone(),
                  character_range_in_dom_node: character_range,
                  is_empty_for_text_cursor: false,
@@ -7880,6 +7888,104 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
          ));
 +        self.current_line_segment.hyphen_at_end = hyphen;
++    }
++
++    /// (kweb) <https://drafts.csswg.org/css-text/#overflow-wrap-property>: text of an
++    /// element with `overflow-wrap: anywhere` or `break-word` (or the old `word-break:
++    /// break-word`). A word that is too long for a line of its own is broken where the
++    /// line ends, between any two characters: a long address ran out of its box and
++    /// under what was next to it. As for any word, it goes to the next line whole first,
++    /// where the line has something already; it is broken only when a line of its own
++    /// does not hold it. No hyphen shows.
++    fn push_shaped_text_slice_breaking_where_it_must(
++        &mut self,
++        slice: Arc<ShapedTextSlice>,
++        text_run: &TextRun,
++        info: &FontAndScriptInfo,
++        character_range: Range<Utf32CodeUnits>,
++    ) {
++        let mut rest = slice;
++        let mut start = character_range.start;
++        while !rest.all_white_space() {
++            // The room the line has after what is on it and what goes with this text
++            // unbroken (the white space this text ends with needs none: it hangs or goes).
++            let content = rest.total_advance() - rest.hangable_advance() - rest.removable_advance();
++            let room = self.room_on_line_for_more_text();
++            if content <= room {
++                break;
++            }
++            if self.current_line.has_content {
++                self.rewind_trailing_inline_box_starts();
++                self.process_line_break(
++                    false, /* forced_line_break */
++                    false, /* for_block_level */
++                );
++                continue;
++            }
++            let at_least_one = !self.current_line_segment.has_content;
++            let Some((head, tail)) = rest.split_to_fit(room, at_least_one) else {
++                if at_least_one {
++                    // Nothing to cut (one character, or text from right to left).
++                    break;
++                }
++                // What goes before this text unbroken has the line to itself.
++                self.commit_current_segment_to_line();
++                self.process_line_break(
++                    false, /* forced_line_break */
++                    false, /* for_block_level */
++                );
++                continue;
++            };
++            let end = start + head.character_count();
++            self.push_shaped_text_slice_to_unbreakable_segment(head, text_run, info, start..end, false);
++            self.commit_current_segment_to_line();
++            self.process_line_break(
++                false, /* forced_line_break */
++                false, /* for_block_level */
++            );
++            start = end;
++            rest = tail;
++        }
++        self.push_shaped_text_slice_to_unbreakable_segment(
++            rest,
++            text_run,
++            info,
++            start..character_range.end,
++            false,
++        );
++    }
++
++    /// (kweb) How much more text the current line takes, after what is on it and what
++    /// is in the unbreakable segment: for `push_shaped_text_slice_breaking_where_it_must`.
++    /// (As `new_potential_line_size_causes_line_break` finds the line's space.)
++    fn room_on_line_for_more_text(&mut self) -> Au {
++        let taken = LogicalVec2 {
++            inline: self.current_line.inline_position +
++                self.current_line_segment.inline_size +
++                self.cloneable_inline_box_pbm_size.end,
++            block: self
++                .current_line_max_block_size_including_nested_containers()
++                .max(&self.current_line_segment.max_block_size)
++                .resolve(),
++        };
++        let containing_block = self.containing_block();
++        let containing_inline_size = containing_block.size.inline;
++        let available = if self.sequential_layout_state.is_some() {
++            self.current_line
++                .placement_among_floats
++                .get_or_init(|| self.place_line_among_floats(&taken))
++                .size
++                .inline
++        } else {
++            containing_inline_size
++        };
++        let narrowed = self
++            .narrowed
++            .filter(|(from_line, _)| self.lines_done >= *from_line)
++            .map_or(containing_inline_size, |(_, inline_size)| {
++                inline_size.min(containing_inline_size)
++            });
++        available.min(narrowed) - taken.inline
 +    }
 +
 +    /// (kweb) <https://drafts.csswg.org/css-text-4/#hyphenate-character>: the hyphen
@@ -7912,7 +8018,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// If the current line is empty and this [`InlineFormattingContext`] has a selection, push an
-@@ -1882,6 +2174,7 @@
+@@ -1882,6 +2273,7 @@
                  character_range_in_dom_node: caret_placeholder.character_index..
                      caret_placeholder.character_index + Utf32CodeUnits(1),
                  is_empty_for_text_cursor: true,
@@ -7920,7 +8026,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
          ));
  
-@@ -1909,6 +2202,11 @@
+@@ -1909,6 +2301,11 @@
          removable_size: Au,
          segment_flags: SegmentContentFlags,
      ) {
@@ -7932,7 +8038,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if segment_flags.contains(SegmentContentFlags::IncorporateTrailingWhiteSpace) {
              self.current_line_segment.trailing_hangable_white_space = Au::zero();
              self.current_line_segment.trailing_removable_white_space = Au::zero();
-@@ -1942,6 +2240,9 @@
+@@ -1942,6 +2339,9 @@
              .max_assign(block_sizes_of_content);
  
          self.current_line_segment.inline_size += inline_size;
@@ -7942,7 +8048,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          // Propagate the whitespace setting to the current nesting level.
          self.current_inline_container_state().has_content.set(true);
-@@ -1978,7 +2279,13 @@
+@@ -1978,7 +2378,13 @@
      }
  
      fn unbreakable_segment_fits_on_line(&mut self) -> bool {
@@ -7957,7 +8063,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// After a line break triggered by a soft wrap opportunity, any trailing opening
-@@ -2033,6 +2340,9 @@
+@@ -2033,6 +2439,9 @@
      /// Commit the current unbreakable segment to the current line. In addition, this will
      /// place all floats in the unbreakable segment and expand the line dimensions.
      fn commit_current_segment_to_line(&mut self) {
@@ -7967,7 +8073,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Take a snapshot of the IFC layout's current cloneable PBM. This ensures that the
          // line reflects the reality of *only* the committed segments.
          self.current_line.cloneable_inline_box_pbm_size = self.cloneable_inline_box_pbm_size;
-@@ -2107,6 +2417,7 @@
+@@ -2107,6 +2516,7 @@
          self.current_line.line_items.append(&mut segment_items);
          self.current_line_segment.line_items = segment_items;
          self.current_line.has_content |= self.current_line_segment.has_content;
@@ -7975,7 +8081,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          self.current_line_segment.reset();
      }
-@@ -2132,6 +2443,7 @@
+@@ -2132,6 +2542,7 @@
          has_first_formatted_line: bool,
          is_single_line_text_input: bool,
          starting_bidi_level: Level,
@@ -7983,7 +8089,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> Self {
          // This is to prevent a double borrow.
          let text_content: String = builder.text_segments.into_iter().collect();
-@@ -2157,6 +2469,23 @@
+@@ -2157,6 +2568,23 @@
              )
          };
  
@@ -8007,7 +8113,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut options = LineBreakOptions::default();
  
          // TODO: These settings need to be handled on an inline box basis and not based
-@@ -2179,10 +2508,13 @@
+@@ -2179,10 +2607,13 @@
  
          // Enable Chinese/Japanese line breaking behavior when this inline formatting context
          // has a Japanese or Chinese language set.
@@ -8023,7 +8129,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for item in &mut builder.inline_items {
              match item {
                  InlineItem::TextRun(text_run) => {
-@@ -2191,6 +2523,8 @@
+@@ -2191,6 +2622,8 @@
                          &text_content,
                          layout_context,
                          &bidi_levels,
@@ -8032,7 +8138,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      );
                      for entry in shaping_queue_entries.into_iter() {
                          shaping_queue.push(entry);
-@@ -2198,7 +2532,12 @@
+@@ -2198,7 +2631,12 @@
                  },
                  InlineItem::StartInlineBox(inline_box) => {
                      let inline_box = &mut *inline_box.borrow_mut();
@@ -8046,7 +8152,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          &inline_box.base.style,
                          &layout_context.font_context,
                      ) {
-@@ -2225,11 +2564,16 @@
+@@ -2225,11 +2663,16 @@
          }
  
          shaping_queue.flush();
@@ -8063,7 +8169,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let has_right_to_left_content = bidi_levels.info.as_ref().is_some_and(BidiInfo::has_rtl);
          builder
-@@ -2244,6 +2588,7 @@
+@@ -2244,6 +2687,7 @@
              shared_inline_styles,
              default_font,
              has_first_formatted_line,
@@ -8071,7 +8177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              contains_floats: builder.contains_floats,
              is_single_line_text_input,
              has_right_to_left_content,
-@@ -2286,6 +2631,222 @@
+@@ -2286,6 +2730,222 @@
          collapsible_with_parent_start_margin: CollapsibleWithParentStartMargin,
          ignore_block_margins_for_stretch: LogicalSides1D<bool>,
      ) -> IndependentFormattingContextLayoutResult {
@@ -8294,7 +8400,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Clear any cached inline fragments from previous layouts.
          for inline_box in self.inline_boxes.iter() {
              inline_box.borrow().base.clear_fragments();
-@@ -2316,12 +2877,22 @@
+@@ -2316,12 +2976,22 @@
                  inline: self.inline_start_for_first_line(containing_block.into()),
                  block: Au::zero(),
              }),
@@ -8323,7 +8429,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              inline_box_state_stack: Vec::new(),
              cloneable_inline_box_pbm_size: Default::default(),
              inline_box_states: Vec::with_capacity(self.inline_boxes.len()),
-@@ -2330,6 +2901,30 @@
+@@ -2330,6 +3000,30 @@
              caret_placeholder: None,
              deferred_br_clear: Clear::None,
              have_deferred_soft_wrap_opportunity: false,
@@ -8354,7 +8460,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              depends_on_block_constraints: false,
              white_space_collapse: style_text.white_space_collapse,
              text_wrap_mode: style_text.text_wrap_mode,
-@@ -2337,6 +2932,10 @@
+@@ -2337,6 +3031,10 @@
          };
  
          for item in self.inline_items.iter() {
@@ -8365,7 +8471,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              // Any new box should flush a pending hard line break.
              if !matches!(item, InlineItem::EndInlineBox(..)) {
                  layout.possibly_flush_deferred_forced_line_break();
-@@ -2376,19 +2975,28 @@
+@@ -2376,19 +3074,28 @@
              }
          }
  
@@ -8404,7 +8510,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      pub(crate) fn subtree_size(&self) -> usize {
-@@ -2595,8 +3203,13 @@
+@@ -2595,8 +3302,13 @@
          parent_container: Option<&InlineContainerState>,
          default_font: Option<FontRef>,
      ) -> Self {
@@ -8418,7 +8524,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              .map(|font| font.metrics().clone())
              .unwrap_or_else(FontMetrics::empty);
          let mut baseline_offset = Au::zero();
-@@ -2739,9 +3352,61 @@
+@@ -2739,9 +3451,61 @@
              &self.font_metrics,
              &self.font_metrics,
          );
@@ -8481,7 +8587,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  AlignmentBaseline::TextTop => {
                      child_block_size.size_for_baseline_positioning.ascent - self.font_metrics.ascent
                  },
-@@ -2838,6 +3503,8 @@
+@@ -2838,6 +3602,8 @@
          {
              layout.process_soft_wrap_opportunity();
          }
@@ -8490,10 +8596,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let size = pbm_sums.sum() + fragment.base.rect().size.to_logical(container_writing_mode);
          let baseline_offset = self
-@@ -3276,6 +3943,17 @@
+@@ -3260,6 +4026,8 @@
+         // > sizes derived thereof.
+         let hangable_characters_count_for_max_content =
+             parent_style.white_space_may_hang_conditionally();
++        let breaks_anywhere_for_least_width = style_text.overflow_wrap == OverflowWrap::Anywhere ||
++            style_text.word_break == WordBreak::BreakWord;
+ 
+         for (run_index, run) in segment.runs.iter().enumerate() {
+             // Break before each unbreakable run in this TextRun, except the first unless the
+@@ -3275,6 +4043,27 @@
+                 self.commit_pending_opening_pbm_for_inline_boxes();
                  self.commit_pending_whitespace();
                  self.add_inline_size(advance - removable_advance - hangable_advance);
-             }
++                // (kweb) `overflow-wrap: anywhere` (and the old `word-break: break-word`,
++                // which is the same): a line may end after any character, and the least
++                // width of the text is a character's. (`overflow-wrap: break-word` breaks
++                // as it does and leaves this width the word's, by the specification.)
++                if can_wrap && breaks_anywhere_for_least_width {
++                    let widest = run.widest_character_advance();
++                    let before = self.current_line.min_content - (advance - removable_advance - hangable_advance);
++                    self.paragraph.min_content.max_assign(before.max(Au::zero()) + widest);
++                    self.current_line.min_content = widest;
++                }
++            }
 +            // (kweb) A part of a word is on a line of its own with a hyphen after it:
 +            // the least width of the text has room for it. (Measured as the font's
 +            // hyphen-minus, whatever `hyphenate-character` says.)
@@ -8504,10 +8630,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                    let with_hyphen = self.current_line.min_content + hyphen;
 +                    self.paragraph.min_content.max_assign(with_hyphen);
 +                }
-+            }
+             }
  
              self.pending_whitespace.min_content += hangable_advance;
-             if hangable_characters_count_for_max_content {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/shaping_queue.rs b/servo-layout/flow/inline/shaping_queue.rs
 --- a/servo-layout/flow/inline/shaping_queue.rs
 +++ b/servo-layout/flow/inline/shaping_queue.rs
@@ -8842,7 +8967,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/text_run.rs b/servo-layout/flow/inline/text_run.rs
 --- a/servo-layout/flow/inline/text_run.rs
 +++ b/servo-layout/flow/inline/text_run.rs
-@@ -261,12 +261,19 @@
+@@ -22,6 +22,9 @@
+ use style::computed_values::font_variant_position::T as FontVariantPosition;
+ use style::computed_values::text_rendering::T as TextRendering;
+ use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
++use style::computed_values::text_wrap_mode::T as TextWrapMode;
++use style::computed_values::word_break::T as WordBreak;
++use style::values::computed::OverflowWrap;
+ use style::font_face::FontLanguageOverride;
+ use style::properties::ComputedValues;
+ use style::values::computed::{
+@@ -261,37 +264,75 @@
          self.byte_range.end = next_byte_index;
      }
  
@@ -8863,7 +8998,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if self.break_at_start && soft_wrap_policy == SegmentStartSoftWrapPolicy::FollowLinebreaker
          {
              soft_wrap_policy = SegmentStartSoftWrapPolicy::Force;
-@@ -275,12 +282,22 @@
+         }
+ 
++        let breaks_where_it_must = !for_first_line && from.is_none() && {
++            let style = text_run.run_data.inline_styles.style.borrow();
++            let text = style.get_inherited_text();
++            text.overflow_wrap != OverflowWrap::Normal || text.word_break == WordBreak::BreakWord
++        };
++
          let mut character_range_start = self.character_range.start;
          for (run_index, run) in self.runs.iter().enumerate() {
              let new_character_range_end = character_range_start + run.character_count();
@@ -8885,8 +9027,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            }
  
              let run_start = text_run.run_data.character_range_in_ifc_text.start;
++            // (kweb) `overflow-wrap`: a word too long for a line is broken where the
++            // line ends. (Not in a block with a `::first-line` style, whose text is
++            // laid out twice and counted piece by piece.)
++            if breaks_where_it_must && ifc.text_wrap_mode == TextWrapMode::Wrap {
++                ifc.push_shaped_text_slice_breaking_where_it_must(
++                    run.clone(),
++                    text_run,
++                    &self.info,
++                    character_range_start - run_start..new_character_range_end - run_start,
++                );
++                character_range_start = new_character_range_end;
++                continue;
++            }
              ifc.push_shaped_text_slice_to_unbreakable_segment(
-@@ -288,10 +305,12 @@
+                 run.clone(),
                  text_run,
                  &self.info,
                  character_range_start - run_start..new_character_range_end - run_start,
@@ -8899,7 +9054,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      pub(crate) fn is_compatible_with_old_shaping_result(&self, old_segment: &Self) -> bool {
-@@ -443,6 +462,17 @@
+@@ -443,6 +484,17 @@
      /// by things such as font and script as well as separating out hard line breaks.
      /// segments, and shaped.
      pub items: Vec<TextRunItem>,
@@ -8917,7 +9072,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  impl TextRun {
-@@ -460,8 +490,10 @@
+@@ -460,8 +512,10 @@
              base_fragment_info,
              run_data,
              parent_box: None,
@@ -8928,7 +9083,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  
-@@ -475,15 +507,51 @@
+@@ -475,15 +529,51 @@
          formatting_context_text: &str,
          layout_context: &LayoutContext,
          bidi_levels: &BidiLevels,
@@ -8981,7 +9136,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // If a previous box tree layout seeded this [`TextRun`] with old shaping results, use those
          // to try to prevent re-shaping.
          let mut old_text_run_items = std::mem::replace(&mut self.items, items).into_iter();
-@@ -498,6 +566,7 @@
+@@ -498,6 +588,7 @@
                      text_run_item,
                      index,
                      old_text_run_item,
@@ -8989,7 +9144,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  )
              })
              .collect()
-@@ -506,12 +575,18 @@
+@@ -506,12 +597,18 @@
      /// Take the [`TextRun`]'s text and turn it into [`TextRunSegment`]s. Each segment has a matched
      /// font and script. Fonts may differ when glyphs are found in fallback fonts.
      /// [`super::InlineFormattingContext`].
@@ -9008,7 +9163,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> Vec<TextRunItem> {
          let font_style = parent_style.clone_font();
          let language = font_style._x_lang.0.parse().unwrap_or(Language::UNKNOWN);
-@@ -561,13 +636,20 @@
+@@ -561,13 +658,20 @@
                  }
              };
  
@@ -9032,7 +9187,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              // The current character index within the entire inline formatting context's text.
              let current_character_index = self.run_data.character_range_in_ifc_text.start +
                  Utf32CodeUnits(relative_character_index as u32);
-@@ -597,13 +679,13 @@
+@@ -597,13 +701,13 @@
                  // under `break-spaces`.
                  let break_at_start = *parent_style.get_white_space_collapse() ==
                      WhiteSpaceCollapse::BreakSpaces &&
@@ -9048,7 +9203,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      break_at_start,
                  });
                  continue;
-@@ -613,7 +695,7 @@
+@@ -613,7 +717,7 @@
                  (
                      None,
                      Script::Common,
@@ -9057,7 +9212,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  )
              } else {
                  (
-@@ -624,7 +706,7 @@
+@@ -624,7 +728,7 @@
                          language,
                      ),
                      Script::from(character),
@@ -9066,7 +9221,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  )
              };
  
-@@ -706,7 +788,40 @@
+@@ -706,7 +810,40 @@
              false => SegmentStartSoftWrapPolicy::FollowLinebreaker,
          };
  
@@ -9107,7 +9262,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              ifc.possibly_flush_deferred_forced_line_break();
  
              match item {
-@@ -721,13 +836,68 @@
+@@ -721,13 +858,68 @@
                      break_at_start,
                  } => self.process_preserved_tab(ifc, *bidi_level, *break_at_start),
                  TextRunItem::TextSegment(segment) => {
@@ -9177,7 +9332,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn process_preserved_tab(
          &self,
          ifc_layout: &mut InlineFormattingContextLayout,
-@@ -737,6 +907,8 @@
+@@ -737,6 +929,8 @@
          if break_at_start {
              ifc_layout.process_soft_wrap_opportunity();
          }
@@ -20367,7 +20522,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  input:disabled,
  textarea:disabled {
    cursor: unset;
-@@ -121,10 +132,16 @@
+@@ -77,6 +88,12 @@
+ textarea::-servo-text-control-inner-editor,
+ textarea::placeholder {
+   min-width: stretch;
++}
++
++/* (kweb) A field of one line breaks nothing; a <textarea>'s text has the element's own
++   `overflow-wrap`, which the user-agent sheet makes `break-word`. */
++input::-servo-text-control-inner-editor,
++input::placeholder {
+   overflow-wrap: normal;
+ }
+ 
+@@ -121,10 +138,16 @@
    background: ButtonFace;
    border-radius: 2px;
    border: 1px solid ButtonBorder;
@@ -20385,7 +20553,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  input[type="text"],
  input[type="email"],
  input[type="date"],
-@@ -281,120 +298,180 @@
+@@ -281,120 +304,180 @@
  /* Checkbox and radio button inputs */
  input[type="checkbox"],
  input[type="radio"] {
@@ -20653,7 +20821,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  td[align="left"]    { text-align: left; }
-@@ -430,6 +507,17 @@
+@@ -430,6 +513,17 @@
    display: block;
  }
  
@@ -20671,7 +20839,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  details::details-content {
    /* TODO: This should be "display: block; content-visibility: hidden;",
    but servo does not support content-visibility yet */
-@@ -441,13 +529,13 @@
+@@ -441,13 +535,13 @@
  }
  
  /*
@@ -20691,7 +20859,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
  *|*::-servo-anonymous-box {
    unicode-bidi: inherit;
-@@ -564,3 +652,96 @@
+@@ -564,3 +658,96 @@
  *::selection {
    background: rgba(176, 214, 255, 1.0);
  }
@@ -20824,7 +20992,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
    outline: thin dotted;
  }
  
-@@ -409,7 +417,9 @@
+@@ -354,6 +362,9 @@
+ }
+ 
+ textarea { white-space: pre-wrap; }
++/* (kweb) As in Chromium and Firefox: a word longer than the box is broken, and does not
++   make the box scroll sideways. */
++textarea { overflow-wrap: break-word; }
+ 
+ hr {
+   color: gray;
+@@ -409,7 +420,9 @@
  
    /* The internal-only -servo-top-layer property is used
       to implement https://fullscreen.spec.whatwg.org/#top-layer */

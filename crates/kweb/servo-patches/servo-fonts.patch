@@ -1017,7 +1017,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// The total advance of the characters represented by this [`ShapedTextSlice`].
      #[inline]
      pub fn total_advance(&self) -> Au {
-@@ -733,6 +878,7 @@
+@@ -733,9 +878,88 @@
              // white space. Once that changes this should be calculated based on what is
              // split off.
              all_white_space: true,
@@ -1025,7 +1025,88 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          })
      }
  
-@@ -767,6 +913,23 @@
++    /// (kweb) `overflow-wrap`: this slice in two, cut within a word: as much of it as is
++    /// no wider than `available`, and the rest. The cut is before a glyph that begins a
++    /// character (not within a ligature's or an accent's glyphs) and before the white
++    /// space this slice ends with. With `at_least_one`, the first part has the first
++    /// character and its glyphs even where that is wider than `available`: a line takes
++    /// one character at least. `None` where there is no such cut: nothing fits (without
++    /// `at_least_one`), everything is one character, or the text runs right to left.
++    pub fn split_to_fit(&self, available: Au, at_least_one: bool) -> Option<(Arc<Self>, Arc<Self>)> {
++        if self.shaped_text.is_rtl {
++            return None;
++        }
++        let trailing =
++            self.trailing_white_space.hangable.count + self.trailing_white_space.removable.count;
++        let most = self.glyph_range.len().checked_sub(trailing)?;
++        let mut taken = 0;
++        let (mut advance, mut characters, mut separators) = (Au::zero(), Utf32CodeUnits(0), 0);
++        // What is counted and not taken yet: the glyphs of a character under way.
++        let (mut count, mut ahead_advance, mut ahead_characters, mut ahead_separators) =
++            (0, Au::zero(), Utf32CodeUnits(0), 0);
++        for glyph in self.shaped_text.glyph_slice(self.glyph_range.clone()).take(most) {
++            if glyph.character_count() > Utf32CodeUnits(0) && count > taken {
++                // The glyphs up to here are whole characters: a place to cut.
++                if advance + ahead_advance <= available || (at_least_one && taken == 0) {
++                    taken = count;
++                    advance += ahead_advance;
++                    characters += ahead_characters;
++                    separators += ahead_separators;
++                    (ahead_advance, ahead_characters, ahead_separators) = (Au::zero(), Utf32CodeUnits(0), 0);
++                } else {
++                    break;
++                }
++            }
++            count += 1;
++            ahead_advance += glyph.advance();
++            ahead_characters += glyph.character_count();
++            if glyph.char_is_word_separator() {
++                ahead_separators += 1;
++            }
++        }
++        if taken == 0 {
++            return None;
++        }
++        let none = || TrailingWhiteSpace {
++            hangable: GlyphCountAndAdvance::new(0, Au::zero()),
++            removable: GlyphCountAndAdvance::new(0, Au::zero()),
++        };
++        let head = Self {
++            shaped_text: self.shaped_text.clone(),
++            glyph_range: self.glyph_range.start..self.glyph_range.start + taken,
++            total_advance: advance,
++            character_count: characters,
++            total_word_separators: separators,
++            trailing_white_space: none(),
++            all_white_space: false,
++            ends_at_hyphenation_point: false,
++        };
++        let mut tail = self.clone();
++        tail.glyph_range = self.glyph_range.start + taken..self.glyph_range.end;
++        tail.total_advance = self.total_advance - advance;
++        tail.character_count = self.character_count - characters;
++        tail.total_word_separators = self.total_word_separators.saturating_sub(separators);
++        Some((Arc::new(head), Arc::new(tail)))
++    }
++
++    /// (kweb) `overflow-wrap: anywhere`: the advance of the widest character of this
++    /// slice, with all its glyphs: the least width a line of this text needs.
++    pub fn widest_character_advance(&self) -> Au {
++        let (mut widest, mut current) = (Au::zero(), Au::zero());
++        for glyph in self.shaped_text.glyph_slice(self.glyph_range.clone()) {
++            if glyph.character_count() > Utf32CodeUnits(0) {
++                widest = widest.max(current);
++                current = Au::zero();
++            }
++            current += glyph.advance();
++        }
++        widest.max(current)
++    }
++
+     /// Produce a new [`ShapedTextSlice`] that includes all of the glyphs that `self`
+     /// does except for the removable portion of the slice.
+     pub fn without_removable_white_space(&self) -> Arc<Self> {
+@@ -767,6 +991,23 @@
          }
      }
  
@@ -1049,7 +1130,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Given a desired character offset, consume glyphs until that character offset
      /// is reached (inclusive of glyphs that come from zero characters). Return those
      /// glyphs as a [`ShapedTextSlice`] tagged with the given whitespace-related
-@@ -866,6 +1029,7 @@
+@@ -866,6 +1107,7 @@
                  removable: GlyphCountAndAdvance::new(removable_glyph_count, removable_advance),
              },
              all_white_space,
@@ -1931,7 +2012,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
              line_gap: Au::from_f64_px(line_height),
              zero_horizontal_advance,
              ic_horizontal_advance,
-@@ -386,7 +404,9 @@
+@@ -373,20 +391,32 @@
+ 
+         let metrics = unsafe { &(*face.as_ref().glyph).metrics };
+ 
++        // (kweb) A font of pictures (colour emoji) has them at one size, and FreeType
++        // gives a glyph's box at that size: as its advance is, the box is brought to
++        // the size asked for. An emoji measured 101 pixels above the baseline at any
++        // font size (`measureText().actualBoundingBoxAscent`).
++        let scale = if face.scalable() {
++            1.
++        } else {
++            self.unscalable_font_metrics_scale() as f32
++        };
++
+         Rect::new(
+             Point2D::new(
+                 metrics.horiBearingX as f32,
+                 (metrics.horiBearingY - metrics.height) as f32,
+             ),
+             Size2D::new(metrics.width as f32, metrics.height as f32),
+-        ) * (1. / 64.)
++        ) * (scale / 64.)
+     }
+ 
+     fn webrender_font_instance_flags(&self) -> FontInstanceFlags {
          // On other platforms, we only pass this when we know that we are loading a font with
          // color characters, but not passing this flag simply *prevents* WebRender from
          // loading bitmaps. There's no harm to always passing it.

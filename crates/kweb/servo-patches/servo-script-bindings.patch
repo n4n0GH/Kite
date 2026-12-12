@@ -2378,7 +2378,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLImageElement.webidl b/servo-script-bindings/webidls/HTMLImageElement.webidl
 --- a/servo-script-bindings/webidls/HTMLImageElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLImageElement.webidl
-@@ -40,8 +40,8 @@
+@@ -30,6 +30,15 @@
+   readonly attribute USVString currentSrc;
+   [CEReactions]
+            attribute DOMString referrerPolicy;
++  // (kweb) As every browser has them. `loading` and `decoding` say what the attributes
++  // say and change nothing here: pictures are fetched at once and decoded off the
++  // page's thread. `fetchPriority` likewise.
++  [CEReactions]
++           attribute DOMString decoding;
++  [CEReactions]
++           attribute DOMString fetchPriority;
++  [CEReactions]
++           attribute DOMString loading;
+ 
+   Promise<undefined> decode();
+ 
+@@ -40,8 +49,8 @@
  partial interface HTMLImageElement {
    [CEReactions]
             attribute DOMString name;
@@ -2389,7 +2405,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [CEReactions]
             attribute DOMString align;
    [CEReactions]
-@@ -57,6 +57,7 @@
+@@ -57,6 +66,7 @@
  
  // https://drafts.csswg.org/cssom-view/#extensions-to-the-htmlimageelement-interface
  partial interface HTMLImageElement {
@@ -4083,7 +4099,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Window.webidl b/servo-script-bindings/webidls/Window.webidl
 --- a/servo-script-bindings/webidls/Window.webidl
 +++ b/servo-script-bindings/webidls/Window.webidl
-@@ -101,6 +101,8 @@
+@@ -76,6 +76,11 @@
+   undefined releaseEvents();
+ };
+ 
++// (kweb) https://html.spec.whatwg.org/multipage/#dom-originagentcluster
++partial interface Window {
++  readonly attribute boolean originAgentCluster;
++};
++
+ // https://drafts.csswg.org/cssom/#extensions-to-the-window-interface
+ partial interface Window {
+    [NewObject]
+@@ -101,6 +106,8 @@
    [Exposed=(Window), NewObject] MediaQueryList matchMedia(DOMString query);
    [SameObject, Replaceable] readonly attribute Screen screen;
    [Pref="dom_visual_viewport_enabled", SameObject, Replaceable] readonly attribute VisualViewport? visualViewport;
@@ -4092,7 +4120,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
    // browsing context
    undefined moveTo(long x, long y);
-@@ -126,6 +128,9 @@
+@@ -126,6 +133,9 @@
  
    // client
    [Replaceable] readonly attribute long screenX;
@@ -4102,7 +4130,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [Replaceable] readonly attribute long screenLeft;
    [Replaceable] readonly attribute long screenY;
    [Replaceable] readonly attribute long screenTop;
-@@ -137,10 +142,11 @@
+@@ -137,10 +147,11 @@
  // WebDriver extensions
  partial interface Window {
    // Shouldn't be public, but just to make things work for now
@@ -4118,7 +4146,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  // https://html.spec.whatwg.org/multipage/#dom-sessionstorage
-@@ -180,5 +186,5 @@
+@@ -180,5 +191,5 @@
  };
  
  partial interface Window {

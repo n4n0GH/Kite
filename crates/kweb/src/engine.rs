@@ -293,6 +293,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     stylo_static_prefs::set_pref!("layout.css.scroll-behavior.enabled", true);
     // `contain`: kweb's patch to the layout reads it (`ComputedValuesExt::containment`).
     stylo_static_prefs::set_pref!("layout.css.contain.enabled", true);
+    // `word-break: break-word`, the old way to say `overflow-wrap: anywhere`: kweb's
+    // patch to the layout breaks a word too long for a line (`overflow-wrap`).
+    stylo_static_prefs::set_pref!("layout.css.word-break.break-word.enabled", true);
     // What has no effect here, by the standards' own words: there is no forced colours
     // mode, and nothing reads the text that `content` gives for its pictures aloud.
     stylo_static_prefs::set_pref!("layout.css.forced-color-adjust.enabled", true);

@@ -591,7 +591,56 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          id: None,
          cors_status,
          load_time: None,
-@@ -367,13 +469,13 @@
+@@ -317,7 +419,11 @@
+         LoopCount::Finite(repeat_time) => Repeat::Finite(repeat_time),
+         LoopCount::Infinite => Repeat::Infinite,
+     };
+-    let frames: Vec<ImageFrame> = animated_image_decoder
++    // (kweb) An animation that comes to more than `stream::KEPT_WHOLE` keeps its first
++    // frame only; the rest of this pass counts the frames and reads their delays, and
++    // the frames are decoded again as the animation plays (`crate::stream`).
++    let mut streamed = false;
++    let mut frames: Vec<ImageFrame> = animated_image_decoder
+         .into_frames()
+         .map_while(|decoded_frame| {
+             let mut animated_frame = match decoded_frame {
+@@ -328,6 +434,22 @@
+                 },
+             };
+ 
++            if !streamed &&
++                !frame_data.is_empty() &&
++                total_number_of_bytes + animated_frame.buffer().len() > crate::stream::KEPT_WHOLE
++            {
++                streamed = true;
++                frame_data.truncate(1);
++            }
++            if streamed {
++                return Some(ImageFrame {
++                    byte_range: 0..0,
++                    delay: Some(Duration::from(animated_frame.delay())),
++                    width: animated_frame.buffer().width(),
++                    height: animated_frame.buffer().height(),
++                });
++            }
++
+             // Store pre-multiplied data as that prevents having to do conversions of the data at later
+             // times. This does cause an issue with some canvas APIs. See:
+             // https://github.com/servo/servo/issues/40257
+@@ -360,6 +482,12 @@
+         return None;
+     }
+ 
++    if streamed {
++        let first = frame_data.swap_remove(0).into_buffer();
++        let (width, height) = (first.width(), first.height());
++        return Some(streamed_image(cors_status, first.into_raw(), (width, height), &mut frames, loop_count));
++    }
++
+     // Coalesce the frame data into one single shared memory region.
+     let mut bytes = Vec::with_capacity(total_number_of_bytes);
+     for frame in frame_data {
+@@ -367,14 +495,94 @@
      }
  
      Some(RasterImage {
@@ -607,10 +656,91 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          is_opaque,
          loop_count: Some(loop_count),
      })
+ }
++
++/// (kweb) An animated picture that keeps its first frame (premultiplied already) and
++/// decodes the others as it plays (`crate::stream`). Every frame is of the first one's
++/// size and is the one stretch of bytes the picture has; which frame those bytes are
++/// is for whoever plays it. A later frame may be see-through where the first is not, so
++/// the picture is not said to be opaque.
++fn streamed_image(
++    cors_status: CorsStatus,
++    first: Vec<u8>,
++    (width, height): (u32, u32),
++    frames: &mut Vec<ImageFrame>,
++    loop_count: Repeat,
++) -> RasterImage {
++    for frame in frames.iter_mut() {
++        frame.byte_range = 0..first.len();
++        frame.width = width;
++        frame.height = height;
++    }
++    let stream = crate::stream::FrameStream::new(first.len(), frames.len());
++    RasterImage {
++        metadata: ImageMetadata { width, height, sizeless: false },
++        cors_status,
++        load_time: None,
++        frames: std::mem::take(frames),
++        id: None,
++        format: PixelFormat::RGBA8,
++        bytes: crate::ImagePixels::new_streamed(Arc::new(first), stream),
++        is_opaque: false,
++        loop_count: Some(loop_count),
++    }
++}
++
++/// (kweb) A large animated GIF: its frames counted and their delays read from the
++/// file's blocks (`stream::gif_frames`), the first one decoded and the rest left for
++/// when it plays. Decoding them all only to count them took ten seconds of a decoding
++/// thread for a screen recording, and its first frame showed after that. `None` for a
++/// GIF that is kept whole, which `decode_animated_image` is for.
++pub(crate) fn decode_large_gif(cors_status: CorsStatus, buffer: &[u8]) -> Option<RasterImage> {
++    let ((width, height), delays) = crate::stream::gif_frames(buffer)?;
++    let frame_len = width as usize * height as usize * 4;
++    if delays.len() < 2 || frame_len.checked_mul(delays.len())? <= crate::stream::KEPT_WHOLE {
++        return None;
++    }
++    let decoder = gif::GifDecoder::new(Cursor::new(buffer)).ok()?;
++    let loop_count = match decoder.loop_count() {
++        LoopCount::Finite(repeat_time) => Repeat::Finite(repeat_time),
++        LoopCount::Infinite => Repeat::Infinite,
++    };
++    let mut first = decoder.into_frames().next()?.ok()?.into_buffer();
++    if (first.width(), first.height()) != (width, height) {
++        return None;
++    }
++    rgba8_premultiply_inplace(&mut first);
++    let mut frames = delays
++        .into_iter()
++        .map(|delay| ImageFrame { byte_range: 0..0, delay: Some(delay), width, height })
++        .collect();
++    Some(streamed_image(cors_status, first.into_raw(), (width, height), &mut frames, loop_count))
++}
++
++/// (kweb) The frames of an animated picture, from a file that is kept: for
++/// `crate::stream`, which decodes them one at a time.
++pub(crate) fn frames_of(encoded: Arc<Vec<u8>>) -> Option<image::Frames<'static>> {
++    struct File(Arc<Vec<u8>>);
++    impl AsRef<[u8]> for File {
++        fn as_ref(&self) -> &[u8] {
++            &self.0
++        }
++    }
++    let format = crate::detect_image_format(&encoded).ok()?;
++    let reader = Cursor::new(File(encoded));
++    match format {
++        ImageFormat::Gif => Some(gif::GifDecoder::new(reader).ok()?.into_frames()),
++        ImageFormat::WebP => Some(webp::WebPDecoder::new(reader).ok()?.into_frames()),
++        ImageFormat::Png => {
++            Some(png::PngDecoder::with_limits(reader, Limits::default()).ok()?.apng().ok()?.into_frames())
++        },
++        _ => None,
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/discard.rs b/servo-pixels/discard.rs
 --- a/servo-pixels/discard.rs
 +++ b/servo-pixels/discard.rs
-@@ -0,0 +1,447 @@
+@@ -0,0 +1,457 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -982,6 +1112,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    registry().drawn.values().any(|keys| keys.contains(&key))
 +}
 +
++/// Whether a display list of a tab that is not hidden draws the picture now: whether
++/// the frames of a large animation are worth decoding ([`crate::stream`]).
++pub fn drawn_in_sight(key: ImageKey) -> bool {
++    let registry = registry();
++    registry
++        .drawn
++        .iter()
++        .any(|(owner, keys)| keys.contains(&key) && !registry.hidden.contains_key(owner))
++}
++
 +/// A picture that was to be put back but is no longer drawn: WebRender does not have it.
 +pub fn not_put_back(key: ImageKey) {
 +    if let Some(entry) = registry().entries.get_mut(&key) {
@@ -1061,17 +1201,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/lib.rs b/servo-pixels/lib.rs
 --- a/servo-pixels/lib.rs
 +++ b/servo-pixels/lib.rs
-@@ -2,7 +2,9 @@
+@@ -2,7 +2,10 @@
   * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
 +mod avif;
  mod decoding;
 +pub mod discard;
++pub mod stream;
  mod snapshot;
  
  use std::borrow::Cow;
-@@ -21,6 +23,8 @@
+@@ -21,6 +24,8 @@
  use servo_base::cross_process_instant::CrossProcessInstant;
  use servo_base::generic_channel::GenericSharedMemory;
  pub use snapshot::*;
@@ -1080,7 +1221,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  use webrender_api::units::DeviceIntSize;
  use webrender_api::{
      ImageDescriptor, ImageDescriptorFlags, ImageFormat as WebRenderImageFormat, ImageKey,
-@@ -297,6 +301,130 @@
+@@ -297,6 +302,153 @@
      pub is_opaque: bool,
  }
  
@@ -1100,6 +1241,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    /// When the pixels were last asked for: a picture that script draws (onto a canvas,
 +    /// say) is in no display list, and is not idle for that ([`discard::IDLE_AFTER`]).
 +    asked: std::sync::Mutex<Option<std::time::Instant>>,
++    /// For a large animated picture, of which these pixels are the first frame: where
++    /// the frames after it come from ([`stream`]).
++    stream: Option<Arc<stream::FrameStream>>,
 +}
 +
 +impl ImagePixels {
@@ -1110,7 +1254,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +            encoded: Default::default(),
 +            len,
 +            asked: Default::default(),
++            stream: None,
 +        }))
++    }
++
++    /// The first frame of a large animated picture, with where its other frames come
++    /// from ([`stream`]).
++    pub fn new_streamed(first_frame: Arc<Vec<u8>>, stream: Arc<stream::FrameStream>) -> Self {
++        let len = first_frame.len();
++        ImagePixels(Arc::new(PixelsInner {
++            pixels: std::sync::Mutex::new(Some(first_frame)),
++            encoded: Default::default(),
++            len,
++            asked: Default::default(),
++            stream: Some(stream),
++        }))
++    }
++
++    /// Where the frames of a large animated picture come from as it plays; `None` for
++    /// a still picture and for an animation that is kept whole.
++    pub fn stream(&self) -> Option<&Arc<stream::FrameStream>> {
++        self.0.stream.as_ref()
 +    }
 +
 +    /// The pixels, decoded again if they had been let go of.
@@ -1211,7 +1375,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  #[derive(Clone, MallocSizeOf)]
  pub struct RasterImage {
      pub metadata: ImageMetadata,
-@@ -304,8 +432,8 @@
+@@ -304,8 +456,8 @@
      pub id: Option<ImageKey>,
      pub cors_status: CorsStatus,
      pub load_time: Option<CrossProcessInstant>,
@@ -1222,7 +1386,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
      pub frames: Vec<ImageFrame>,
      /// Whether or not all of the frames of this image are opaque.
      pub is_opaque: bool,
-@@ -344,12 +472,14 @@
+@@ -344,12 +496,14 @@
      }
  }
  
@@ -1239,7 +1403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  }
  
  impl ImageFrameView<'_> {
-@@ -366,9 +496,13 @@
+@@ -366,9 +520,13 @@
      fn frame_view<'image>(&'image self, frame: &ImageFrame) -> ImageFrameView<'image> {
          ImageFrameView {
              delay: frame.delay,
@@ -1254,7 +1418,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          }
      }
  
-@@ -399,7 +533,7 @@
+@@ -399,7 +557,7 @@
              size.cast(),
              format,
              alpha_mode,
@@ -1263,7 +1427,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              self.frames[0].byte_range.clone(),
          )
      }
-@@ -424,16 +558,17 @@
+@@ -424,16 +582,19 @@
          let (format, data, should_animate) = match self.format {
              PixelFormat::BGRA8 => (
                  WebRenderImageFormat::BGRA8,
@@ -1274,8 +1438,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              PixelFormat::RGBA8 => (
                  WebRenderImageFormat::RGBA8,
 -                GenericSharedMemory::from_arc_vec(self.bytes.clone()),
+-                self.should_animate(),
 +                GenericSharedMemory::from_arc_vec(self.bytes.get()),
-                 self.should_animate(),
++                // (kweb) Of a picture whose frames are decoded as it plays there is
++                // nothing for the painter to keep: each frame is sent to it.
++                self.should_animate() && self.bytes.stream().is_none(),
              ),
              PixelFormat::RGB8 => {
 -                let frame_bytes = &self.bytes[frame.byte_range.clone()];
@@ -1284,7 +1451,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
                  let mut bytes = Vec::with_capacity(frame_bytes.len() / 3 * 4);
                  for rgb in frame_bytes.chunks(3) {
                      bytes.extend_from_slice(&[rgb[2], rgb[1], rgb[0], 0xff]);
-@@ -503,7 +638,7 @@
+@@ -503,7 +664,7 @@
              format: self.format,
              id: self.id,
              cors_status: self.cors_status,
@@ -1293,7 +1460,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              frames: self.frames.clone(),
              is_opaque: self.is_opaque,
          })
-@@ -524,6 +659,14 @@
+@@ -524,6 +685,14 @@
  pub struct ImageMetadata {
      pub width: u32,
      pub height: u32,
@@ -1308,7 +1475,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  }
  
  // FIXME: Images must not be copied every frame. Instead we should atomically
-@@ -549,7 +692,11 @@
+@@ -546,10 +715,21 @@
+                 return None;
+             };
+ 
++            // (kweb)
++            if format == ImageFormat::Gif &&
++                let Some(image) = decoding::decode_large_gif(cors_status, buffer)
++            {
++                return Some(image);
++            }
++
              if image_decoder.is_animated() {
                  decoding::decode_animated_image(cors_status, image_decoder.animated_decoder())
              } else {
@@ -1321,7 +1498,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              }
          },
      }
-@@ -569,6 +716,9 @@
+@@ -569,6 +749,9 @@
          Ok(ImageFormat::Bmp)
      } else if is_ico(buffer) {
          Ok(ImageFormat::Ico)
@@ -1331,3 +1508,249 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
      } else {
          Err("Image Format Not Supported")
      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/stream.rs b/servo-pixels/stream.rs
+--- a/servo-pixels/stream.rs
++++ b/servo-pixels/stream.rs
+@@ -0,0 +1,242 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Large animated pictures, decoded a frame at a time as they play.
++//!
++//! An animated picture was decoded whole when it arrived, every frame, and kept so for
++//! as long as its page was open: 4 bytes a pixel a frame. A GIF of 9 MB with 357 frames
++//! of 720x450 came to 463 MB, a screen recording of ten seconds at 1080p to 4.8 GB, and
++//! a page with a few of them (a subreddit about a desktop, say) to 14 GB.
++//!
++//! An animation whose frames come to more than [`KEPT_WHOLE`] keeps its first frame and
++//! its file instead (other browsers do the same; the size is Firefox's
++//! `image.animated.decode-on-demand.threshold-kb`). While it is drawn, a thread of its
++//! own decodes the frames in turn, [`AHEAD`] of the one shown, and whoever plays it asks
++//! for [`FrameStream::frame`] at each tick. A GIF's frames build on one another, so there
++//! is no going to a frame without the ones before it: when decoding does not keep up,
++//! the animation plays behind its clock, every frame late, and skips none. Nobody asking
++//! for [`IDLE`] ends the thread and lets go of the frames it had ready.
++
++use std::collections::VecDeque;
++use std::sync::{Arc, Condvar, Mutex};
++use std::time::{Duration, Instant};
++
++use crate::rgba8_premultiply_inplace;
++
++/// An animation whose frames, decoded, come to no more than this is kept whole.
++pub const KEPT_WHOLE: usize = 20 * 1024 * 1024;
++
++/// How many frames past the one shown are decoded in advance.
++const AHEAD: usize = 3;
++
++/// How long the frames decoded in advance are kept while nobody asks for one.
++const IDLE: Duration = Duration::from_secs(3);
++
++pub struct FrameStream {
++    /// The file. Without one (a picture decoded for something that shows its first
++    /// frame only) there are no further frames.
++    encoded: Mutex<Option<Arc<Vec<u8>>>>,
++    /// The size of a frame, decoded; all are of the first one's size.
++    frame_len: usize,
++    /// The number of frames in the file.
++    count: usize,
++    state: Mutex<State>,
++    wake: Condvar,
++}
++
++struct State {
++    /// The frames decoded and not shown yet, in turn. A frame's number counts on over
++    /// the loops of the animation: frame `number % count` of the file.
++    ready: VecDeque<(u64, Arc<Vec<u8>>)>,
++    /// The number of the frame handed out last.
++    shown: u64,
++    asked: Instant,
++    /// Whether the decoding thread is there.
++    running: bool,
++}
++
++impl FrameStream {
++    pub(crate) fn new(frame_len: usize, count: usize) -> Arc<Self> {
++        Arc::new(FrameStream {
++            encoded: Default::default(),
++            frame_len,
++            count,
++            state: Mutex::new(State {
++                ready: VecDeque::new(),
++                shown: 0,
++                asked: Instant::now(),
++                running: false,
++            }),
++            wake: Condvar::new(),
++        })
++    }
++
++    /// The file the frames are decoded from.
++    pub fn set_encoded(&self, encoded: Arc<Vec<u8>>) {
++        *self.encoded.lock().unwrap_or_else(|e| e.into_inner()) = Some(encoded);
++    }
++
++    pub fn has_encoded(&self) -> bool {
++        self.encoded.lock().unwrap_or_else(|e| e.into_inner()).is_some()
++    }
++
++    /// How much the frames decoded in advance come to now.
++    pub fn held(&self) -> usize {
++        self.state.lock().unwrap_or_else(|e| e.into_inner()).ready.len() * self.frame_len
++    }
++
++    /// The frame to show when the animation's clock is at frame `index`: the latest one
++    /// decoded that is not past it. `None` when that is the frame handed out before
++    /// (nothing newer is decoded yet, or the clock has not moved on).
++    pub fn frame(self: &Arc<Self>, index: usize) -> Option<Arc<Vec<u8>>> {
++        if self.count < 2 || !self.has_encoded() {
++            return None;
++        }
++        let count = self.count as u64;
++        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
++        state.asked = Instant::now();
++        // The clock's frame, at or after the one shown: the animation only goes on.
++        let wanted = state.shown + (index as u64 % count + count - state.shown % count) % count;
++        let mut found = None;
++        while state.ready.front().is_some_and(|(number, _)| *number <= wanted) {
++            found = state.ready.pop_front();
++        }
++        if let Some((number, _)) = &found {
++            state.shown = *number;
++        }
++        if !state.running {
++            state.running = true;
++            let stream = self.clone();
++            let from = state.shown + 1;
++            let started = std::thread::Builder::new()
++                .name("ImageFrames".into())
++                .spawn(move || stream.decode_from(from));
++            if started.is_err() {
++                state.running = false;
++            }
++        }
++        drop(state);
++        self.wake.notify_all();
++        found.map(|(_, pixels)| pixels)
++    }
++
++    /// The decoding thread: frame `from` and the ones after it, while they are asked for.
++    fn decode_from(self: Arc<Self>, from: u64) {
++        let Some(encoded) = self.encoded.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
++            self.state.lock().unwrap_or_else(|e| e.into_inner()).running = false;
++            return;
++        };
++        let count = self.count as u64;
++        let mut frames = None;
++        // The number of the frame the decoder gives next.
++        let mut number = from - from % count;
++        loop {
++            {
++                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
++                loop {
++                    if state.asked.elapsed() > IDLE {
++                        state.ready.clear();
++                        state.running = false;
++                        return;
++                    }
++                    if state.ready.len() < AHEAD {
++                        break;
++                    }
++                    state = self
++                        .wake
++                        .wait_timeout(state, Duration::from_millis(500))
++                        .unwrap_or_else(|e| e.into_inner())
++                        .0;
++                }
++            }
++            if frames.is_none() {
++                frames = crate::decoding::frames_of(encoded.clone());
++            }
++            let Some(decoder) = frames.as_mut() else {
++                self.state.lock().unwrap_or_else(|e| e.into_inner()).running = false;
++                return;
++            };
++            let at_start = number % count == 0;
++            let frame = match decoder.next() {
++                Some(Ok(frame)) => frame,
++                // The end of the file, or of what can be read of it: from the start
++                // again, as the next loop (a file with nothing to read ends this).
++                _ => {
++                    if at_start {
++                        self.state.lock().unwrap_or_else(|e| e.into_inner()).running = false;
++                        return;
++                    }
++                    number += count - number % count;
++                    frames = None;
++                    continue;
++                },
++            };
++            let mut pixels = frame.into_buffer().into_raw();
++            let this = number;
++            number += 1;
++            if number % count == 0 {
++                frames = None;
++            }
++            if this < from || pixels.len() != self.frame_len {
++                continue;
++            }
++            // Premultiplied, as the frames of an animation kept whole are.
++            rgba8_premultiply_inplace(&mut pixels);
++            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
++            if this > state.shown {
++                state.ready.push_back((this, Arc::new(pixels)));
++            }
++        }
++    }
++}
++
++/// The delays of the frames of a GIF, read from its blocks without decoding a pixel,
++/// with the size of its canvas: how many frames there are and how much they come to,
++/// known before any is decoded. `None` for what is no GIF or has no frame.
++pub(crate) fn gif_frames(file: &[u8]) -> Option<((u32, u32), Vec<Duration>)> {
++    if file.len() < 13 || !(file.starts_with(b"GIF87a") || file.starts_with(b"GIF89a")) {
++        return None;
++    }
++    let size = (
++        u16::from_le_bytes([file[6], file[7]]) as u32,
++        u16::from_le_bytes([file[8], file[9]]) as u32,
++    );
++    let table = |flags: u8| if flags & 0x80 != 0 { 3 * (2usize << (flags & 7)) } else { 0 };
++    // Past a run of sub-blocks, each with its length before it, to the empty one.
++    let past_blocks = |mut at: usize| -> Option<usize> {
++        loop {
++            let len = *file.get(at)? as usize;
++            at += 1 + len;
++            if len == 0 {
++                return Some(at);
++            }
++        }
++    };
++    let mut at = 13 + table(file[10]);
++    let mut delays = Vec::new();
++    let mut delay = Duration::ZERO;
++    while let Some(&block) = file.get(at) {
++        match block {
++            // An image: its place and size, a colour table perhaps, the code size, data.
++            0x2C => {
++                let Some(&flags) = file.get(at + 9) else { break };
++                let Some(next) = past_blocks(at + 10 + table(flags) + 1) else { break };
++                delays.push(delay);
++                delay = Duration::ZERO;
++                at = next;
++            },
++            // An extension; the graphic control one has the delay of the image after it.
++            0x21 => {
++                if file.get(at + 1) == Some(&0xF9) && file.get(at + 2) == Some(&4) {
++                    let (Some(&low), Some(&high)) = (file.get(at + 4), file.get(at + 5)) else { break };
++                    delay = Duration::from_millis(u16::from_le_bytes([low, high]) as u64 * 10);
++                }
++                let Some(next) = past_blocks(at + 2) else { break };
++                at = next;
++            },
++            _ => break,
++        }
++    }
++    (!delays.is_empty()).then_some((size, delays))
++}

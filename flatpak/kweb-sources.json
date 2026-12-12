@@ -103,6 +103,12 @@
   },
   {
     "type": "file",
+    "url": "https://static.crates.io/crates/servo-canvas/servo-canvas-0.8.0.crate",
+    "sha256": "318945d504987838d404bb7dce122e0ad17afeaf02ebd3d3a3167b739b73db7d",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
     "url": "https://static.crates.io/crates/servo-webgl/servo-webgl-0.8.0.crate",
     "sha256": "28d10b20a6a3dd77133b91fbd0e7840c582faf379ee5b870abad9429d0863aa6",
     "dest": "kweb-sources"
@@ -123,6 +129,12 @@
     "type": "file",
     "url": "https://static.crates.io/crates/servo-constellation/servo-constellation-0.8.0.crate",
     "sha256": "327d28714f0dcbb946844c83995ca01926d103c2bcbf6c6797f3f09c7893b4ea",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-constellation-traits/servo-constellation-traits-0.8.0.crate",
+    "sha256": "a877d7852a4d254dc250fc6e9883b5c01db639012660aab65050be2f53835ec8",
     "dest": "kweb-sources"
   },
   {

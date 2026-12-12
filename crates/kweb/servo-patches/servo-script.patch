@@ -2965,6 +2965,167 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[cfg(feature = "js_backtrace")]
      unsafe {
          capture_stack!(&in(cx) let stack);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/bindings/structuredclone.rs b/servo-script/dom/bindings/structuredclone.rs
+--- a/servo-script/dom/bindings/structuredclone.rs
++++ b/servo-script/dom/bindings/structuredclone.rs
+@@ -620,14 +620,25 @@
+     }
+ }
+ 
++/// (kweb) Asked when a `SharedArrayBuffer` is cloned, where the clone's policy has
++/// let it be (`write_for_this_process`, and `read` of what that wrote): it may.
+ unsafe extern "C" fn sab_cloned_callback(
+     _cx: *mut RawJSContext,
+     _receiving: bool,
+     _closure: *mut ::std::os::raw::c_void,
+ ) -> bool {
+-    false
++    true
+ }
+ 
++/// (kweb) The clone buffer of a message written for this process, kept until the
++/// message is read (`ForThisProcess`): it holds the references to the shared memory the
++/// message names by address. It is let go of on whatever thread the message ends on;
++/// what it frees then are those references, which are counted for any thread (the
++/// callback for what was to be transferred and was not does nothing here).
++struct KeptCloneBuffer(#[allow(dead_code)] JSAutoStructuredCloneBufferWrapper);
++unsafe impl Send for KeptCloneBuffer {}
++unsafe impl Sync for KeptCloneBuffer {}
++
+ static STRUCTURED_CLONE_CALLBACKS: JSStructuredCloneCallbacks = JSStructuredCloneCallbacks {
+     read: Some(read_callback),
+     write: Some(write_callback),
+@@ -645,6 +656,48 @@
+     message: HandleValue,
+     transfer: Option<CustomAutoRooterGuard<Vec<*mut JSObject>>>,
+ ) -> Fallible<StructuredSerializedData> {
++    write_as(cx, message, transfer, false)
++}
++
++/// (kweb) Writes a structured clone of a message that a worker of this page, the page
++/// of this worker, or this global itself reads (`postMessage` between a page and its
++/// dedicated worker, `structuredClone`). Where `global` is cross-origin isolated the
++/// message may hold shared memory (a `SharedArrayBuffer`, a shared WebAssembly memory),
++/// which the reader then shares, as in every browser; it threw a `DataCloneError`.
++/// Messages that go other ways (ports, broadcast channels, other windows, storage) are
++/// written by [`write`] and hold none.
++///
++/// Such a message is written for this process: the memory is named by its address,
++/// and the buffer it was written into, which holds the memory, goes with the message
++/// until it is read (`ForThisProcess`). A transferred `ArrayBuffer` is named by address
++/// in such a message too, and owned by that buffer and by the reader both; a message
++/// that transfers one is written the usual way, and shared memory in it is refused.
++pub(crate) fn write_for_this_process(
++    cx: &mut JSContext,
++    global: &GlobalScope,
++    message: HandleValue,
++    transfer: Option<CustomAutoRooterGuard<Vec<*mut JSObject>>>,
++) -> Fallible<StructuredSerializedData> {
++    let transfers_a_buffer = transfer.as_ref().is_some_and(|transfer| {
++        transfer
++            .iter()
++            .any(|object| unsafe { !js::jsapi::UnwrapArrayBuffer(*object).is_null() })
++    });
++    let share = global.cross_origin_isolated() && !transfers_a_buffer;
++    write_as(cx, message, transfer, share)
++}
++
++fn write_as(
++    cx: &mut JSContext,
++    message: HandleValue,
++    transfer: Option<CustomAutoRooterGuard<Vec<*mut JSObject>>>,
++    for_this_process: bool,
++) -> Fallible<StructuredSerializedData> {
++    let scope = if for_this_process {
++        StructuredCloneScope::SameProcess
++    } else {
++        StructuredCloneScope::DifferentProcess
++    };
+     unsafe {
+         rooted!(&in(cx) let mut val = UndefinedValue());
+         if let Some(transfer) = transfer {
+@@ -653,20 +706,18 @@
+         let mut sc_writer = StructuredDataWriter::default();
+         let sc_writer_ptr = &mut sc_writer as *mut _;
+ 
+-        let scbuf = JSAutoStructuredCloneBufferWrapper::new(
+-            StructuredCloneScope::DifferentProcess,
+-            &STRUCTURED_CLONE_CALLBACKS,
+-        );
++        let scbuf = JSAutoStructuredCloneBufferWrapper::new(scope, &STRUCTURED_CLONE_CALLBACKS);
+         let scdata = &mut ((*scbuf.as_raw_ptr()).data_);
++        // (Both: the engine reads shared memory only where the two are allowed.)
+         let policy = CloneDataPolicy {
+-            allowIntraClusterClonableSharedObjects_: false,
+-            allowSharedMemoryObjects_: false,
++            allowIntraClusterClonableSharedObjects_: for_this_process,
++            allowSharedMemoryObjects_: for_this_process,
+         };
+         let result = JS_WriteStructuredClone(
+             cx,
+             message,
+             scdata,
+-            StructuredCloneScope::DifferentProcess,
++            scope,
+             &policy,
+             &STRUCTURED_CLONE_CALLBACKS,
+             sc_writer_ptr as *mut raw::c_void,
+@@ -705,6 +756,12 @@
+             offscreen_canvases: sc_writer.offscreen_canvases.take(),
+             image_data: sc_writer.image_data.take(),
+             crypto_keys: sc_writer.crypto_keys.take(),
++            for_this_process: servo_constellation_traits::ForThisProcess(
++                for_this_process.then(|| {
++                    std::sync::Arc::new(KeptCloneBuffer(scbuf))
++                        as std::sync::Arc<dyn std::any::Any + Send + Sync>
++                }),
++            ),
+         };
+ 
+         Ok(data)
+@@ -744,11 +801,18 @@
+         crypto_keys: data.crypto_keys.take(),
+     };
+     let sc_reader_ptr = &mut sc_reader as *mut _;
++    // (kweb) A message written for this process (`write_for_this_process`) is read as
++    // one, and what it holds on to is kept until it is read: then the reader holds the
++    // shared memory itself. Only a cross-origin isolated global is given shared memory.
++    let kept = data.for_this_process.0.take();
++    let scope = if kept.is_some() {
++        StructuredCloneScope::SameProcess
++    } else {
++        StructuredCloneScope::DifferentProcess
++    };
++    let shares = kept.is_some() && global.cross_origin_isolated();
+     unsafe {
+-        let scbuf = JSAutoStructuredCloneBufferWrapper::new(
+-            StructuredCloneScope::DifferentProcess,
+-            &STRUCTURED_CLONE_CALLBACKS,
+-        );
++        let scbuf = JSAutoStructuredCloneBufferWrapper::new(scope, &STRUCTURED_CLONE_CALLBACKS);
+         let scdata = &mut ((*scbuf.as_raw_ptr()).data_);
+ 
+         WriteBytesToJSStructuredCloneData(
+@@ -761,15 +825,16 @@
+             cx,
+             scdata,
+             JS_STRUCTURED_CLONE_VERSION,
+-            StructuredCloneScope::DifferentProcess,
++            scope,
+             rval,
+             &CloneDataPolicy {
+-                allowIntraClusterClonableSharedObjects_: false,
+-                allowSharedMemoryObjects_: false,
++                allowIntraClusterClonableSharedObjects_: shares,
++                allowSharedMemoryObjects_: shares,
+             },
+             &STRUCTURED_CLONE_CALLBACKS,
+             sc_reader_ptr as *mut raw::c_void,
+         );
++        drop(kept);
+         if !result {
+             let error = if JS_IsExceptionPending(cx) {
+                 Error::JSFailed
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/canvas/2d/canvas_state.rs b/servo-script/dom/canvas/2d/canvas_state.rs
 --- a/servo-script/dom/canvas/2d/canvas_state.rs
 +++ b/servo-script/dom/canvas/2d/canvas_state.rs
@@ -11214,7 +11375,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.start_pending_animations(key, set, now, pipeline_id);
  
              // When necessary, iterate our running animations to the next iteration.
-@@ -247,12 +597,15 @@
+@@ -247,18 +597,44 @@
          }
      }
  
@@ -11233,7 +11394,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .animating_images
              .write()
              .node_to_state_map
-@@ -281,11 +634,16 @@
+             .values_mut()
+             .filter_map(|state| {
+-                if !state.update_frame_for_animation_timeline_value(now) {
++                let moved_on = state.update_frame_for_animation_timeline_value(now);
++
++                // (kweb) A large animation's frames are decoded as it plays
++                // (`pixels::stream`), and only while something draws it: the frame for
++                // where its clock is, or the latest one decoded when decoding is
++                // behind (asked for at every tick, then, not only as the clock moves).
++                if let Some(stream) = state.image.bytes.stream() {
++                    let key = state.image.id?;
++                    if !pixels::discard::drawn_in_sight(key) {
++                        return None;
++                    }
++                    let frame = stream.frame(state.active_frame)?;
++                    let descriptor = state.image.webrender_image_descriptor_and_offset_for_frame()?;
++                    return Some(ImageUpdate::UpdateImage(
++                        key,
++                        descriptor,
++                        paint_api::SerializableImageData::Raw(
++                            servo_base::generic_channel::GenericSharedMemory::from_arc_vec(frame),
++                        ),
++                        None,
++                    ));
++                }
++
++                if !moved_on {
+                     return None;
+                 }
+ 
+@@ -281,11 +657,16 @@
                  }
              })
              .collect();
@@ -11250,7 +11441,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn root_nodes_with_newly_animating_images(&self) {
-@@ -407,6 +765,14 @@
+@@ -407,6 +788,14 @@
          for animation in set.animations.iter_mut() {
              if animation.state == AnimationState::Running && animation.has_ended(now) {
                  animation.state = AnimationState::Finished;
@@ -11265,7 +11456,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_animation_event(
                      key,
                      animation,
-@@ -420,6 +786,15 @@
+@@ -420,6 +809,15 @@
          for transition in set.transitions.iter_mut() {
              if transition.state == AnimationState::Running && transition.has_ended(now) {
                  transition.state = AnimationState::Finished;
@@ -11281,7 +11472,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_transition_event(
                      key,
                      transition,
-@@ -443,6 +818,15 @@
+@@ -443,6 +841,15 @@
      ) {
          for transition in &set.transitions {
              if transition.state == AnimationState::Canceled {
@@ -11297,7 +11488,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_transition_event(
                      key,
                      transition,
-@@ -454,7 +838,16 @@
+@@ -454,7 +861,16 @@
          }
  
          for animation in &set.animations {
@@ -11315,7 +11506,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_animation_event(
                      key,
                      animation,
-@@ -571,6 +964,10 @@
+@@ -571,6 +987,10 @@
          now: f64,
          pipeline_id: PipelineId,
      ) {
@@ -11326,7 +11517,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let iteration_index = match animation.iteration_state {
              KeyframesIterationState::Finite(current, _) |
              KeyframesIterationState::Infinite(current) => current,
-@@ -620,6 +1017,9 @@
+@@ -620,6 +1040,9 @@
          //
          // Take all of the events here, in case sending one of these events
          // triggers adding new events by forcing a layout.
@@ -16396,6 +16587,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#secure-context>
      pub(crate) fn is_secure_context(&self) -> bool {
          // This differs from the specification, but it seems that
+@@ -3043,7 +3161,7 @@
+                 .map(|js| js.get())
+                 .collect::<Vec<_>>());
+ 
+-        let data = structuredclone::write(cx, value, Some(guard))?;
++        let data = structuredclone::write_for_this_process(cx, self, value, Some(guard))?;
+ 
+         structuredclone::read(cx, self, data, retval)?;
+ 
 @@ -3233,6 +3351,8 @@
  ) -> DomRoot<GlobalScope> {
      unsafe {
@@ -17544,6 +17744,43 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // <https://html.spec.whatwg.org/multipage/#dom-img-height>
      fn Height(&self, cx: &mut JSContext) -> u32 {
          // > The height getter steps are to return the height of this's dimensions.
+@@ -1794,6 +1855,36 @@
+     // <https://html.spec.whatwg.org/multipage/#dom-img-referrerpolicy>
+     make_setter!(SetReferrerPolicy, "referrerpolicy");
+ 
++    // (kweb) <https://html.spec.whatwg.org/multipage/#dom-img-decoding>
++    make_enumerated_getter!(
++        Decoding,
++        "decoding",
++        "sync" | "async" | "auto",
++        missing => "auto",
++        invalid => "auto"
++    );
++    make_setter!(SetDecoding, "decoding");
++
++    // (kweb) <https://html.spec.whatwg.org/multipage/#dom-img-fetchpriority>
++    make_enumerated_getter!(
++        FetchPriority,
++        "fetchpriority",
++        "high" | "low" | "auto",
++        missing => "auto",
++        invalid => "auto"
++    );
++    make_setter!(SetFetchPriority, "fetchpriority");
++
++    // (kweb) <https://html.spec.whatwg.org/multipage/#dom-img-loading>
++    make_enumerated_getter!(
++        Loading,
++        "loading",
++        "lazy" | "eager",
++        missing => "eager",
++        invalid => "eager"
++    );
++    make_setter!(SetLoading, "loading");
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-img-decode>
+     fn Decode(&self, cx: &mut JSContext) -> RootedPromise {
+         // Step 1. Let promise be a new promise.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlmediaelement.rs b/servo-script/dom/html/embedded_content/htmlmediaelement.rs
 --- a/servo-script/dom/html/embedded_content/htmlmediaelement.rs
 +++ b/servo-script/dom/html/embedded_content/htmlmediaelement.rs
@@ -19793,7 +20030,100 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmltextareaelement.rs b/servo-script/dom/html/form_controls/htmltextareaelement.rs
 --- a/servo-script/dom/html/form_controls/htmltextareaelement.rs
 +++ b/servo-script/dom/html/form_controls/htmltextareaelement.rs
-@@ -335,20 +335,43 @@
+@@ -5,7 +5,9 @@
+ use std::cell::{Cell, Ref, RefCell, RefMut};
+ use std::default::Default;
+ 
++use app_units::Au;
+ use dom_struct::dom_struct;
++use euclid::Point2D;
+ use embedder_traits::{EmbedderControlRequest, InputMethodRequest, InputMethodType};
+ use html5ever::{LocalName, Prefix, local_name, ns};
+ use js::context::{JSContext, NoGC};
+@@ -35,7 +37,7 @@
+ use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
+ use crate::dom::html::form_controls::input_type::text_input_widget::TextInputWidget;
+ use crate::dom::html::form_controls::text_control::TextControlElement;
+-use crate::dom::html::form_controls::text_input::{KeyReaction, Lines, TextInput};
++use crate::dom::html::form_controls::text_input::{KeyReaction, LineMoveEnd, Lines, TextInput};
+ use crate::dom::html::htmlelement::HTMLElement;
+ use crate::dom::html::htmlformelement::{FormControl, HTMLFormElement};
+ use crate::dom::node::virtualmethods::VirtualMethods;
+@@ -54,6 +56,13 @@
+     #[no_trace]
+     text_input: DomRefCell<TextInput<EmbedderClipboardProvider>>,
+     placeholder: RefCell<TracedDOMString>,
++    /// (kweb) Where the caret was put by the last move a line up or down (a character
++    /// offset), and how far across the caret was when such moves began (in app units): a
++    /// caret that goes down over a short line and on comes back out to where it was. It
++    /// holds while the caret is still where that move left it.
++    kweb_line_goal: Cell<Option<(u32, i32)>>,
++    /// (kweb) How far across the move under way aims (`kweb_line_move`).
++    kweb_line_aim: Cell<i32>,
+     // https://html.spec.whatwg.org/multipage/#concept-textarea-dirty
+     value_dirty: Cell<bool>,
+     form_owner: MutNullableDom<HTMLFormElement>,
+@@ -123,6 +132,8 @@
+                     webview_id: document.webview_id(),
+                 },
+             )),
++            kweb_line_goal: Cell::new(None),
++            kweb_line_aim: Cell::new(0),
+             value_dirty: Cell::new(false),
+             form_owner: Default::default(),
+             labels_node_list: Default::default(),
+@@ -245,6 +256,50 @@
+         self.text_input.borrow_mut()
+     }
+ 
++    /// (kweb) A line up or down, by the lines as they are shown. The caret's place is
++    /// asked of layout, the place a line's height above or below it is looked up as a
++    /// click there would be, and from the first line and the last the caret goes to the
++    /// start and the end of all the text, as in other browsers. (The text's own lines
++    /// were gone by: Up in a paragraph that wraps jumped to the line before the
++    /// paragraph, or to the very start.)
++    fn kweb_line_move(&self, cx: &mut JSContext, forward: bool) -> Option<LineMoveEnd> {
++        let text = self.text_input_widget.borrow().value_text_node()?;
++        let window = self.owner_window();
++        let caret = self.text_input.borrow().edit_point_character_offset();
++        let here = window.text_rects_query(cx, &text, caret..caret).into_iter().last()?;
++        let height = here.max_y() - here.min_y();
++        if height <= Au(0) {
++            return None;
++        }
++        let across = match self.kweb_line_goal.get() {
++            Some((at, across)) if at == caret.0 => Au(across),
++            _ => here.min_x(),
++        };
++        let down = if forward { here.max_y() + height / 2 } else { here.min_y() - height / 2 };
++        let found = window
++            .text_index_query_on_node_for_event(cx, self.upcast(), Point2D::new(across, down))
++            .map(|(_, offset)| offset);
++        // Whether that is on another line: where there is none that way, it is not.
++        let there = found.and_then(|found| {
++            window.text_rects_query(cx, &text, found..found).into_iter().last()
++        });
++        let other_line = there.is_some_and(|there| {
++            let middle = (there.min_y() + there.max_y()) / 2;
++            if forward { middle > here.max_y() } else { middle < here.min_y() }
++        });
++        self.kweb_line_aim.set(across.0);
++        Some(match found {
++            Some(found) if other_line => LineMoveEnd::Character(found),
++            _ if forward => LineMoveEnd::End,
++            _ => LineMoveEnd::Start,
++        })
++    }
++
++    fn kweb_line_moved(&self, _cx: &mut JSContext) {
++        let caret = self.text_input.borrow().edit_point_character_offset();
++        self.kweb_line_goal.set(Some((caret.0, self.kweb_line_aim.get())));
++    }
++
+     fn selection_api_applies(&self) -> bool {
+         true
+     }
+@@ -335,20 +390,43 @@
          match action {
              KeyReaction::TriggerDefaultAction => (),
              KeyReaction::DispatchInput(text, input_type) => {
@@ -21214,7 +21544,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/text_control.rs b/servo-script/dom/html/form_controls/text_control.rs
 --- a/servo-script/dom/html/form_controls/text_control.rs
 +++ b/servo-script/dom/html/form_controls/text_control.rs
-@@ -20,6 +20,7 @@
+@@ -9,7 +9,7 @@
+ 
+ use std::cell::{Ref, RefMut};
+ 
+-use embedder_traits::EditingAction;
++use embedder_traits::{EditingAction, EditingDirection, EditingMotion};
+ use js::context::JSContext;
+ use layout_api::QueryMsg;
+ use script_bindings::domstring::TracedDOMString;
+@@ -20,12 +20,13 @@
  use crate::dom::bindings::codegen::Bindings::HTMLFormElementBinding::SelectionMode;
  use crate::dom::bindings::error::{Error, ErrorResult};
  use crate::dom::bindings::reflector::DomGlobal;
@@ -21222,7 +21561,49 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::bindings::str::DOMString;
  use crate::dom::event::inputevent::{InputEvent, InputEventFlags};
  use crate::dom::event::{EventBubbles, EventCancelable, EventFlags};
-@@ -141,6 +142,35 @@
+ use crate::dom::eventtarget::EventTarget;
+ use crate::dom::html::form_controls::text_input::{
+-    Lines, SelectionDirection, SelectionState, TextInput,
++    Lines, SelectionDirection, SelectionState, TextInput, LineMoveEnd,
+ };
+ use crate::dom::node::focus::FocusTrigger;
+ use crate::dom::node::{Node, NodeTraits};
+@@ -61,12 +62,34 @@
+         self.handle_text_content_changed(cx);
+     }
+ 
++    /// (kweb) Where a caret that goes a line up or down (`forward`) ends, by the lines as
++    /// they are shown; `None` where that is not known (a field of one line, a control
++    /// that is not laid out), and the text's own lines are gone by.
++    fn kweb_line_move(&self, _cx: &mut JSContext, _forward: bool) -> Option<LineMoveEnd> {
++        None
++    }
++
++    /// (kweb) The edit point is where `kweb_line_move` said: noted for the next such move.
++    fn kweb_line_moved(&self, _cx: &mut JSContext) {}
++
+     fn perform_editing_action(&self, cx: &mut JSContext, action: EditingAction) -> bool {
+         let canceled = self.maybe_fire_beforeinput_event_for_editing_action(cx, &action);
+         if canceled {
+             return false;
+         }
+ 
++        // (kweb) Up and down go by the lines as they are shown, where layout can say
++        // (`kweb_line_move`): the text's own lines are what the user typed Enter
++        // between, and a paragraph that wraps over ten lines is one of those.
++        if let EditingAction::MoveCursor(direction, EditingMotion::Line, update_selection) = action &&
++            let Some(to) = self.kweb_line_move(cx, direction == EditingDirection::Forward)
++        {
++            self.text_input_mut().move_edit_point_to(to, update_selection);
++            self.kweb_line_moved(cx);
++            self.handle_key_reaction(cx, KeyReaction::RedrawSelection);
++            return true;
++        }
++
+         let key_reaction = self.text_input_mut().perform_editing_action(action);
+         if key_reaction == KeyReaction::Nothing {
+             return false;
+@@ -141,6 +164,35 @@
              !node.is_being_rendered_or_delegates_rendering(None)
      }
  
@@ -21261,7 +21642,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/text_input.rs b/servo-script/dom/html/form_controls/text_input.rs
 --- a/servo-script/dom/html/form_controls/text_input.rs
 +++ b/servo-script/dom/html/form_controls/text_input.rs
-@@ -226,6 +226,12 @@
+@@ -120,6 +120,14 @@
+     direction: SelectionDirection,
+ }
+ 
++/// (kweb) Where a move by a line as it is shown ends: see `TextInput::move_edit_point_to`.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(crate) enum LineMoveEnd {
++    Character(Utf32CodeUnits),
++    Start,
++    End,
++}
++
+ /// Encapsulated state for handling keyboard input in a single or multiline text input control.
+ #[derive(JSTraceable, MallocSizeOf)]
+ pub struct TextInput<T: ClipboardProvider> {
+@@ -226,6 +234,12 @@
          self.edit_point
      }
  
@@ -21274,6 +21670,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub fn selection_origin(&self) -> Option<RopeIndex> {
          self.selection_origin
      }
+@@ -459,6 +473,35 @@
+         self.update_selection_direction();
+     }
+ 
++    /// (kweb) The edit point put where a move by a line as it is shown ends
++    /// (`TextControlElement::kweb_line_move`): at a character of the text, or at the
++    /// start or end of all of it. A selection is kept or begun, or dropped, as for any
++    /// other move.
++    pub(crate) fn move_edit_point_to(&mut self, to: LineMoveEnd, update_selection: ModifySelection) {
++        let to = match to {
++            LineMoveEnd::Character(offset) => {
++                self.rope
++                    .move_by(Default::default(), RopeMovement::Character, offset.0 as isize)
++            },
++            LineMoveEnd::Start => Default::default(),
++            LineMoveEnd::End => self.rope.last_index(),
++        };
++        match update_selection {
++            ModifySelection::Yes => {
++                if self.selection_origin.is_none() {
++                    self.selection_origin = Some(self.edit_point);
++                }
++                self.edit_point = to;
++                self.update_selection_direction();
++            },
++            ModifySelection::No => {
++                self.clear_selection();
++                self.edit_point = to;
++            },
++        }
++        self.assert_ok_selection();
++    }
++
+     pub fn modify_selection_or_edit_point(
+         &mut self,
+         amount: isize,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/grouping_content/htmldlistelement.rs b/servo-script/dom/html/grouping_content/htmldlistelement.rs
 --- a/servo-script/dom/html/grouping_content/htmldlistelement.rs
 +++ b/servo-script/dom/html/grouping_content/htmldlistelement.rs
@@ -44637,7 +45069,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#ref-for-dom-window-screenleft>
      fn ScreenLeft(&self) -> i32 {
          self.client_window().min.x
-@@ -2367,6 +2688,11 @@
+@@ -2367,6 +2688,19 @@
          self.as_global_scope().is_secure_context()
      }
  
@@ -44646,10 +45078,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.as_global_scope().cross_origin_isolated()
 +    }
 +
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#dom-originagentcluster>: whether
++    /// this page's agent cluster is of its origin alone. Pages of a site share one
++    /// here (they may still set `document.domain`), so it is not; the name was not
++    /// there at all, which no browser has. A cross-origin isolated page's is.
++    fn OriginAgentCluster(&self) -> bool {
++        self.as_global_scope().cross_origin_isolated()
++    }
++
      /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
      fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
          if name.is_empty() {
-@@ -2534,6 +2860,21 @@
+@@ -2534,6 +2868,21 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -44671,7 +45111,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +2972,488 @@
+@@ -2631,11 +2980,488 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -45162,7 +45602,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3479,8 @@
+@@ -2661,6 +3487,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -45171,7 +45611,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2800,7 +3620,7 @@
+@@ -2800,7 +3628,7 @@
          // layout runs, so that the map can gather their elements in DOM order.
          document.id_map().resolve_all(cx.no_gc(), document.upcast());
  
@@ -45180,7 +45620,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let should_update_accessibility_tree = matches!(
              reflow_goal,
              ReflowGoal::UpdateTheRendering | ReflowGoal::LayoutQuery(QueryMsg::AccessKitNodeQuery)
-@@ -2827,6 +3647,7 @@
+@@ -2827,6 +3655,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -45188,7 +45628,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2848,7 +3669,27 @@
+@@ -2848,7 +3677,27 @@
              accessibility,
          };
  
@@ -45217,7 +45657,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +3704,35 @@
+@@ -2863,11 +3712,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -45255,7 +45695,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +3753,51 @@
+@@ -2888,6 +3761,51 @@
  
          document.update_animations_post_reflow();
  
@@ -45307,7 +45747,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3977,28 @@
+@@ -3067,6 +3985,28 @@
          );
      }
  
@@ -45336,7 +45776,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +4056,26 @@
+@@ -3124,14 +4064,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -45364,7 +45804,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +4106,41 @@
+@@ -3162,6 +4114,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -45406,7 +45846,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3252,6 +4231,9 @@
+@@ -3252,6 +4239,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -45416,7 +45856,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3663,6 +4645,25 @@
+@@ -3663,6 +4653,25 @@
          self.parent_info.is_none()
      }
  
@@ -45442,7 +45882,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +4779,28 @@
+@@ -3778,6 +4787,28 @@
          self.throttled.get()
      }
  
@@ -45471,7 +45911,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3924,10 +4947,8 @@
+@@ -3924,10 +4955,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -45482,7 +45922,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,14 +5010,114 @@
+@@ -3989,14 +5018,114 @@
              }
          }
  
@@ -45602,7 +46042,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[expect(unsafe_code)]
      fn handle_accessibility_actions(
          &self,
-@@ -4150,8 +5271,10 @@
+@@ -4150,8 +5279,10 @@
              script_chan: control_chan,
          };
  
@@ -45613,7 +46053,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5309,7 @@
+@@ -4186,6 +5317,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -45621,7 +46061,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4211,8 +5335,33 @@
+@@ -4211,8 +5343,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -45655,7 +46095,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5370,18 @@
+@@ -4221,11 +5378,18 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -45674,7 +46114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5391,7 @@
+@@ -4235,6 +5399,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -45682,7 +46122,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +5664,32 @@
+@@ -4507,6 +5672,32 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -45727,7 +46167,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let is_nested_browsing_context = current_global.is_nested_browsing_context();
  
          let worker_type = worker_options.type_;
-@@ -585,6 +587,7 @@
+@@ -489,6 +491,9 @@
+                 // because it will never outlive it (runtime destruction happens at the end of this function)
+                 let mut cx = unsafe { runtime.cx() };
+                 let cx = &mut cx;
++                // (kweb) A worker may wait (`Atomics.wait`), as in every browser: its
++                // thread is its own. It threw a TypeError.
++                unsafe { js::jsapi::JS_SetFutexCanWait(cx.raw_cx()) };
+                 #[cfg(feature = "devtools")]
+                 let debugger_global = DebuggerGlobalScope::new(
+                     pipeline_id,
+@@ -585,6 +590,7 @@
                  let worker_global_scope =
                      dedicated_worker_global_scope.upcast::<WorkerGlobalScope>();
                  let global_scope = dedicated_worker_global_scope.upcast::<GlobalScope>();
@@ -45735,7 +46185,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  // Step 12. Obtain script by switching on options["type"]:
                  {
-@@ -939,7 +942,11 @@
+@@ -939,7 +945,11 @@
                  target,
                  scope.upcast(),
                  message.handle(),
@@ -45748,6 +46198,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  None,
                  ports,
              );
+@@ -1052,7 +1062,13 @@
+         message: HandleValue,
+         transfer: CustomAutoRooterGuard<Vec<*mut JSObject>>,
+     ) -> ErrorResult {
+-        let data = structuredclone::write(cx, message, Some(transfer))?;
++        // (kweb) And so does the page with its worker.
++        let data = structuredclone::write_for_this_process(
++            cx,
++            self.upcast::<GlobalScope>(),
++            message,
++            Some(transfer),
++        )?;
+         let worker = self.worker.borrow().as_ref().unwrap().clone();
+         let global_scope = self.upcast::<GlobalScope>();
+         let pipeline_id = global_scope.pipeline_id();
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/workers/sharedworker.rs b/servo-script/dom/workers/sharedworker.rs
 --- a/servo-script/dom/workers/sharedworker.rs
 +++ b/servo-script/dom/workers/sharedworker.rs
@@ -46056,6 +46521,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-online>
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/workers/worker.rs b/servo-script/dom/workers/worker.rs
+--- a/servo-script/dom/workers/worker.rs
++++ b/servo-script/dom/workers/worker.rs
+@@ -144,7 +144,9 @@
+         message: HandleValue,
+         transfer: CustomAutoRooterGuard<Vec<*mut JSObject>>,
+     ) -> ErrorResult {
+-        let data = structuredclone::write(cx, message, Some(transfer))?;
++        // (kweb) A worker of a cross-origin isolated page shares its memory.
++        let data =
++            structuredclone::write_for_this_process(cx, &self.global(), message, Some(transfer))?;
+         let address = Trusted::new(self);
+ 
+         // NOTE: step 9 of https://html.spec.whatwg.org/multipage/#dom-messageport-postmessage
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worlds.rs b/servo-script/dom/worlds.rs
 --- a/servo-script/dom/worlds.rs
 +++ b/servo-script/dom/worlds.rs

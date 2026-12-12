@@ -1,0 +1,407 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas/backend.rs b/servo-canvas/backend.rs
+--- a/servo-canvas/backend.rs
++++ b/servo-canvas/backend.rs
+@@ -49,7 +49,7 @@
+         transform: Transform2D<f64>,
+     );
+     fn draw_surface_with_shadow(
+-        &self,
++        &mut self,
+         surface: Self::SourceSurface,
+         dest: &Point2D<f32>,
+         shadow_options: ShadowOptions,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas/canvas_data.rs b/servo-canvas/canvas_data.rs
+--- a/servo-canvas/canvas_data.rs
++++ b/servo-canvas/canvas_data.rs
+@@ -129,10 +129,29 @@
+         text_bounds: Rect<f64>,
+         text_runs: Vec<TextRun>,
+         fill_or_stroke_style: FillOrStrokeStyle,
+-        _shadow_options: ShadowOptions,
++        shadow_options: ShadowOptions,
+         composition_options: CompositionOptions,
+         transform: Transform2D<f64>,
+     ) {
++        // (kweb) Text has a shadow too, as paths have (below): none was drawn.
++        if shadow_options.need_to_draw_shadow() {
++            let bounds = text_shadow_bounds(&text_bounds, &text_runs, 0.0).cast();
++            self.draw_with_shadow(
++                &bounds,
++                shadow_options,
++                composition_options,
++                transform,
++                |new_draw_target, transform| {
++                    new_draw_target.fill_text(
++                        text_runs,
++                        fill_or_stroke_style,
++                        composition_options,
++                        transform,
++                    );
++                },
++            );
++            return;
++        }
+         self.maybe_bound_shape_with_pattern(
+             fill_or_stroke_style,
+             composition_options,
+@@ -152,10 +171,31 @@
+         text_runs: Vec<TextRun>,
+         fill_or_stroke_style: FillOrStrokeStyle,
+         line_options: LineOptions,
+-        _shadow_options: ShadowOptions,
++        shadow_options: ShadowOptions,
+         composition_options: CompositionOptions,
+         transform: Transform2D<f64>,
+     ) {
++        // (kweb)
++        if shadow_options.need_to_draw_shadow() {
++            let bounds =
++                text_shadow_bounds(&text_bounds, &text_runs, stroke_reach(&line_options)).cast();
++            self.draw_with_shadow(
++                &bounds,
++                shadow_options,
++                composition_options,
++                transform,
++                |new_draw_target, transform| {
++                    new_draw_target.stroke_text(
++                        text_runs,
++                        fill_or_stroke_style,
++                        line_options,
++                        composition_options,
++                        transform,
++                    );
++                },
++            );
++            return;
++        }
+         self.maybe_bound_shape_with_pattern(
+             fill_or_stroke_style,
+             composition_options,
+@@ -228,8 +268,11 @@
+         }
+ 
+         if shadow_options.need_to_draw_shadow() {
++            // (kweb) The line is half on the outside of the rectangle: the picture of
++            // it has room for that.
++            let reach = stroke_reach(&line_options) as f32;
+             self.draw_with_shadow(
+-                rect,
++                &rect.inflate(reach, reach),
+                 shadow_options,
+                 composition_options,
+                 transform,
+@@ -267,7 +310,7 @@
+         path: &Path,
+         fill_rule: FillRule,
+         style: FillOrStrokeStyle,
+-        _shadow_options: ShadowOptions,
++        shadow_options: ShadowOptions,
+         composition_options: CompositionOptions,
+         transform: Transform2D<f64>,
+     ) {
+@@ -275,6 +318,21 @@
+             return; // Paint nothing if gradient size is zero.
+         }
+ 
++        // (kweb) A filled path has a shadow, as a rectangle has: none was drawn.
++        if shadow_options.need_to_draw_shadow() {
++            let bounds = path.bounding_box().inflate(1.0, 1.0).cast();
++            self.draw_with_shadow(
++                &bounds,
++                shadow_options,
++                composition_options,
++                transform,
++                |new_draw_target, transform| {
++                    new_draw_target.fill(path, fill_rule, style, composition_options, transform);
++                },
++            );
++            return;
++        }
++
+         self.maybe_bound_shape_with_pattern(
+             style,
+             composition_options,
+@@ -293,7 +351,7 @@
+         path: &Path,
+         style: FillOrStrokeStyle,
+         line_options: LineOptions,
+-        _shadow_options: ShadowOptions,
++        shadow_options: ShadowOptions,
+         composition_options: CompositionOptions,
+         transform: Transform2D<f64>,
+     ) {
+@@ -301,6 +359,22 @@
+             return; // Paint nothing if gradient size is zero.
+         }
+ 
++        // (kweb) So has a stroked one.
++        if shadow_options.need_to_draw_shadow() {
++            let reach = stroke_reach(&line_options) + 1.0;
++            let bounds = path.bounding_box().inflate(reach, reach).cast();
++            self.draw_with_shadow(
++                &bounds,
++                shadow_options,
++                composition_options,
++                transform,
++                |new_draw_target, transform| {
++                    new_draw_target.stroke(path, style, line_options, composition_options, transform);
++                },
++            );
++            return;
++        }
++
+         self.maybe_bound_shape_with_pattern(
+             style,
+             composition_options,
+@@ -375,7 +449,7 @@
+     }
+ 
+     fn draw_with_shadow<F>(
+-        &self,
++        &mut self,
+         rect: &Rect<f32>,
+         shadow_options: ShadowOptions,
+         composition_options: CompositionOptions,
+@@ -384,7 +458,12 @@
+     ) where
+         F: FnOnce(&mut DrawTarget, Transform2D<f64>),
+     {
+-        let shadow_src_rect = transform.outer_transformed_rect(&rect.cast());
++        // (kweb) Whole pixels: the picture of the shape was a pixel short where its
++        // edge was within one.
++        let shadow_src_rect = transform.outer_transformed_rect(&rect.cast()).round_out();
++        if shadow_src_rect.is_empty() {
++            return;
++        }
+         // Because this comes from the rect on f32 precision, casting it down should be ok.
+         let mut new_draw_target = self.create_draw_target_for_shadow(&shadow_src_rect.cast());
+         let shadow_transform = transform
+@@ -529,3 +608,35 @@
+         )
+     }
+ }
++
++/// (kweb) How far a stroke reaches beyond the outline it follows: half its width, and
++/// at a pointed corner up to the mitre limit times that.
++fn stroke_reach(line_options: &LineOptions) -> f64 {
++    line_options.width / 2.0 * line_options.miter_limit.max(1.5)
++}
++
++/// (kweb) The part of the canvas a text is drawn in, for the picture its shadow is made
++/// from. `text_bounds` is right across and, down, mirrored at the baseline (it is
++/// measured with the letters' tops upward), so the height is taken from where the
++/// glyphs stand: a line of the font's size and a half above each and three quarters
++/// below, which holds any letter of the font, with `reach` more all round.
++fn text_shadow_bounds(text_bounds: &Rect<f64>, text_runs: &[TextRun], reach: f64) -> Rect<f64> {
++    let (mut top, mut bottom, mut widest) = (f64::MAX, f64::MIN, 0f64);
++    for run in text_runs {
++        let size = run.pt_size as f64;
++        widest = widest.max(size);
++        for glyph in &run.glyphs_and_positions {
++            let baseline = glyph.point.y as f64;
++            top = top.min(baseline - 1.5 * size);
++            bottom = bottom.max(baseline + 0.75 * size);
++        }
++    }
++    if top > bottom {
++        return *text_bounds;
++    }
++    let side = widest / 2.0 + reach;
++    Rect::new(
++        Point2D::new(text_bounds.min_x() - side, top - reach),
++        Size2D::new(text_bounds.width() + 2.0 * side, bottom - top + 2.0 * reach),
++    )
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas/vello_backend.rs b/servo-canvas/vello_backend.rs
+--- a/servo-canvas/vello_backend.rs
++++ b/servo-canvas/vello_backend.rs
+@@ -373,7 +373,7 @@
+     }
+ 
+     fn draw_surface_with_shadow(
+-        &self,
++        &mut self,
+         _surface: Vec<u8>,
+         _dest: &Point2D<f32>,
+         _shadow_options: ShadowOptions,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas/vello_cpu_backend.rs b/servo-canvas/vello_cpu_backend.rs
+--- a/servo-canvas/vello_cpu_backend.rs
++++ b/servo-canvas/vello_cpu_backend.rs
+@@ -291,20 +291,86 @@
+         })
+     }
+ 
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#drawing-model>: `surface` is the
++    /// picture of what is drawn, in the canvas's pixels at `dest`. Its shadow is that
++    /// picture's coverage in the shadow's colour, moved by the shadow's offsets and
++    /// blurred by half of `shadowBlur` as the standard deviation; the shadow goes on the
++    /// canvas first, then the picture. (This did nothing at all: with a shadow set,
++    /// neither the shadow nor the shape was drawn.) The picture has the global alpha in
++    /// it already, so both are put on the canvas as they are.
+     fn draw_surface_with_shadow(
+-        &self,
+-        _surface: Self::SourceSurface,
+-        _dest: &Point2D<f32>,
+-        _shadow_options: ShadowOptions,
+-        _composition_options: CompositionOptions,
++        &mut self,
++        surface: Self::SourceSurface,
++        dest: &Point2D<f32>,
++        shadow_options: ShadowOptions,
++        composition_options: CompositionOptions,
+     ) {
+-        log::warn!("no support for drawing shadows");
+-        /*
+-        We will need to do some changes to support drawing shadows with vello, as current abstraction is made for azure.
+-        In vello we do not need new draw target (we will use layers) and we need to pass whole rect.
+-        offsets will be applied to rect directly. shadow blur will be passed directly to let backend do transforms.
+-        */
+-        // self_.scene.draw_blurred_rounded_rect(self_.transform, rect, color, 0.0, sigma);
++        let (width, height) = (surface.width() as usize, surface.height() as usize);
++        if width == 0 || height == 0 {
++            return;
++        }
++        let as_it_is = CompositionOptions {
++            alpha: 1.0,
++            composition_operation: composition_options.composition_operation,
++        };
++        let size = Size2D::new(width as f64, height as f64);
++        let dest = Point2D::new(dest.x as f64, dest.y as f64);
++
++        let sigma = (shadow_options.blur / 2.0).clamp(0.0, 250.0);
++        let pad = (sigma * 3.0).ceil() as usize;
++        let (padded_width, padded_height) = (width + 2 * pad, height + 2 * pad);
++        if padded_width <= u16::MAX as usize && padded_height <= u16::MAX as usize {
++            let mut coverage = vec![0f32; padded_width * padded_height];
++            for (row, pixels) in surface.data().chunks_exact(width).enumerate() {
++                let start = (row + pad) * padded_width + pad;
++                for (to, pixel) in coverage[start..start + width].iter_mut().zip(pixels) {
++                    *to = pixel.a as f32 / 255.0;
++                }
++            }
++            blur_coverage(&mut coverage, padded_width, padded_height, sigma);
++            let color: peniko::Color = shadow_options.color.convert();
++            let [red, green, blue, alpha] = color.components;
++            let shadow = coverage
++                .iter()
++                .map(|coverage| {
++                    let alpha = (coverage * alpha).clamp(0.0, 1.0);
++                    let premultiplied = |c: f32| (c.clamp(0.0, 1.0) * alpha * 255.0).round() as u8;
++                    peniko::color::PremulRgba8 {
++                        r: premultiplied(red),
++                        g: premultiplied(green),
++                        b: premultiplied(blue),
++                        a: (alpha * 255.0).round() as u8,
++                    }
++                })
++                .collect();
++            let shadow = Arc::new(vello_cpu::Pixmap::from_parts(
++                shadow,
++                padded_width as u16,
++                padded_height as u16,
++            ));
++            let shadow_size = Size2D::new(padded_width as f64, padded_height as f64);
++            let shadow_at = Point2D::new(
++                dest.x + shadow_options.offset_x - pad as f64,
++                dest.y + shadow_options.offset_y - pad as f64,
++            );
++            self.draw_surface(
++                shadow,
++                Rect::new(shadow_at, shadow_size),
++                Rect::new(Point2D::zero(), shadow_size),
++                Filter::Nearest,
++                as_it_is,
++                Transform2D::identity(),
++            );
++        }
++
++        self.draw_surface(
++            surface,
++            Rect::new(dest, size),
++            Rect::new(Point2D::zero(), size),
++            Filter::Nearest,
++            as_it_is,
++            Transform2D::identity(),
++        );
+     }
+ 
+     fn fill(
+@@ -619,3 +685,78 @@
+         }
+     }
+ }
++
++/// (kweb) A Gaussian blur of a plane of coverage, for a canvas's shadows: three box
++/// blurs each way, whose widths are chosen for the deviation (the usual way; they come
++/// to the Gaussian within a few per cent), or the Gaussian's own weights where it is
++/// narrow and boxes would be one pixel wide.
++fn blur_coverage(plane: &mut [f32], width: usize, height: usize, sigma: f64) {
++    if sigma <= 0.0 {
++        return;
++    }
++    let mut line = vec![0f32; width.max(height)];
++    let mut pass = |plane: &mut [f32], blur_line: &dyn Fn(&[f32], &mut [f32])| {
++        let mut out = vec![0f32; width.max(height)];
++        for row in plane.chunks_exact_mut(width) {
++            blur_line(row, &mut out[..width]);
++            row.copy_from_slice(&out[..width]);
++        }
++        for x in 0..width {
++            for y in 0..height {
++                line[y] = plane[y * width + x];
++            }
++            blur_line(&line[..height], &mut out[..height]);
++            for y in 0..height {
++                plane[y * width + x] = out[y];
++            }
++        }
++    };
++    if sigma < 2.5 {
++        let radius = (sigma * 3.0).ceil() as isize;
++        let weights: Vec<f32> = (-radius..=radius)
++            .map(|i| (-((i * i) as f64) / (2.0 * sigma * sigma)).exp() as f32)
++            .collect();
++        let total: f32 = weights.iter().sum();
++        pass(plane, &|from, to| {
++            for (i, to) in to.iter_mut().enumerate() {
++                let mut sum = 0.0;
++                for (k, weight) in weights.iter().enumerate() {
++                    let at = i as isize + k as isize - radius;
++                    if at >= 0 && (at as usize) < from.len() {
++                        sum += from[at as usize] * weight;
++                    }
++                }
++                *to = sum / total;
++            }
++        });
++        return;
++    }
++    // The widths of three boxes for this deviation, all odd.
++    let ideal = (12.0 * sigma * sigma / 3.0 + 1.0).sqrt();
++    let mut lower = ideal.floor() as isize;
++    if lower % 2 == 0 {
++        lower -= 1;
++    }
++    let upper = lower + 2;
++    let lowers = ((12.0 * sigma * sigma - (3 * lower * lower + 12 * lower + 9) as f64) /
++        (-4.0 * lower as f64 - 4.0))
++        .round() as isize;
++    for n in 0..3 {
++        let radius = ((if n < lowers { lower } else { upper }) - 1) / 2;
++        let size = (2 * radius + 1) as f32;
++        pass(plane, &|from, to| {
++            let len = from.len() as isize;
++            let mut sum: f32 = (0..=radius.min(len - 1)).map(|i| from[i as usize]).sum();
++            for i in 0..len {
++                to[i as usize] = sum / size;
++                let (leaves, enters) = (i - radius, i + radius + 1);
++                if leaves >= 0 {
++                    sum -= from[leaves as usize];
++                }
++                if enters < len {
++                    sum += from[enters as usize];
++                }
++            }
++        });
++    }
++}

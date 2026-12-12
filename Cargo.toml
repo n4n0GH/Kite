@@ -30,6 +30,7 @@ opt-level = 3
 [patch.crates-io]
 rustls = { path = "third_party/servo/rustls" }
 h2 = { path = "third_party/servo/h2" }
+servo-canvas = { path = "third_party/servo/servo-canvas" }
 servo-canvas-traits = { path = "third_party/servo/servo-canvas-traits" }
 servo-fonts = { path = "third_party/servo/servo-fonts" }
 servo-fonts-traits = { path = "third_party/servo/servo-fonts-traits" }
@@ -48,6 +49,7 @@ servo-webgl = { path = "third_party/servo/servo-webgl" }
 servo-net-traits = { path = "third_party/servo/servo-net-traits" }
 servo = { path = "third_party/servo/servo" }
 servo-constellation = { path = "third_party/servo/servo-constellation" }
+servo-constellation-traits = { path = "third_party/servo/servo-constellation-traits" }
 servo-storage = { path = "third_party/servo/servo-storage" }
 stylo = { path = "third_party/servo/stylo" }
 stylo_atoms = { path = "third_party/servo/stylo_atoms" }

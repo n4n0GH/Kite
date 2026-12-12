@@ -8699,19 +8699,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/servo-canvas/servo-canvas-0.8.0.crate",
-    "sha256": "318945d504987838d404bb7dce122e0ad17afeaf02ebd3d3a3167b739b73db7d",
-    "dest": "cargo/vendor/servo-canvas-0.8.0"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"318945d504987838d404bb7dce122e0ad17afeaf02ebd3d3a3167b739b73db7d\", \"files\": {}}",
-    "dest": "cargo/vendor/servo-canvas-0.8.0",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/servo-config/servo-config-0.8.0.crate",
     "sha256": "cdc1c3fa6136a6d3337ba6297118e3ce5194a9e5a17d41ef91a4973fde68d74e",
     "dest": "cargo/vendor/servo-config-0.8.0"
@@ -8733,19 +8720,6 @@
     "type": "inline",
     "contents": "{\"package\": \"8aba6f6fa0f5c0370b852a3a9a9b4efb75161a432ef06b727540a1362bf15a94\", \"files\": {}}",
     "dest": "cargo/vendor/servo-config-macro-0.8.0",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/servo-constellation-traits/servo-constellation-traits-0.8.0.crate",
-    "sha256": "a877d7852a4d254dc250fc6e9883b5c01db639012660aab65050be2f53835ec8",
-    "dest": "cargo/vendor/servo-constellation-traits-0.8.0"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"a877d7852a4d254dc250fc6e9883b5c01db639012660aab65050be2f53835ec8\", \"files\": {}}",
-    "dest": "cargo/vendor/servo-constellation-traits-0.8.0",
     "dest-filename": ".cargo-checksum.json"
   },
   {
