@@ -950,6 +950,12 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "postScreenGameEnd"]
         fn post_screen_game_end(self: &Browser, session: &QString);
+        /// For the performance part of kweb's developer tools: the processor time of
+        /// Kite's thread `thread` (a tab's script thread), Kite's own and its memory, as
+        /// JSON (devstats.rs).
+        #[qinvokable]
+        #[cxx_name = "devStats"]
+        fn dev_stats(self: &Browser, thread: i32) -> QString;
         /// Copy Image for a page kweb shows: the picture at `url` fetched (with the page
         /// as referrer) and decoded as kweb decodes pictures, onto the clipboard;
         /// `pictureCopied` says how it went.
@@ -2942,6 +2948,9 @@ impl qobject::Browser {
 
     fn post_screen_info(&self, kweb: bool) -> QString {
         q(&crate::postscreen::info(kweb).to_string())
+    }
+    fn dev_stats(&self, thread: i32) -> QString {
+        q(&crate::devstats::stats(thread).to_string())
     }
     fn post_screen_game(&self, session: &QString, line: &QString, start: bool) -> QString {
         q(&crate::postscreen::game(&session.to_string(), &line.to_string(), start).to_string())

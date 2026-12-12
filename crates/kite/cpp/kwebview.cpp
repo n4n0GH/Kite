@@ -892,6 +892,7 @@ void KwebView::pump()
             if (wasLoading) Q_EMIT loadingChanged();
         }
     }
+    if (frame) m_framesShown++;
     if (frame && (m_gpu || kweb_view_paints_shared(m_view))) {
         // (The texture is taken on the render thread, in updatePaintNode.)
         m_gpu = true;

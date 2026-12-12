@@ -47538,7 +47538,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worlds.rs b/servo-script/dom/worlds.rs
 --- a/servo-script/dom/worlds.rs
 +++ b/servo-script/dom/worlds.rs
-@@ -0,0 +1,491 @@
+@@ -0,0 +1,538 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -47842,6 +47842,52 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    true
 +}
 +
++/// `__kwebPerformance()` in a world: for the embedder's developer tools, what the
++/// page's script thread is and holds, as a JSON string: `thread` (its id in the
++/// system, for its processor time in /proc), `page` (the bytes the page's own
++/// JavaScript holds: its window's zone, the collector's cells, what they hold in malloc
++/// such as arrays' contents and buffers, and compiled code), `heap` (the same for all
++/// on the thread), `documents` (how many documents, of pages and their frames, the
++/// thread runs: all of them share its time and that heap). The call runs on that
++/// thread.
++#[expect(unsafe_code)]
++unsafe extern "C" fn performance(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) -> bool {
++    let args = unsafe { CallArgs::from_vp(vp, argc) };
++    // (The callee first: the return value takes its place.)
++    let callee = args.callee();
++    args.rval().set(UndefinedValue());
++    let Some(raw) = NonNull::new(cx) else {
++        return true;
++    };
++    let mut cx = unsafe { JSContext::from_ptr(raw) };
++    let thread = unsafe { libc::gettid() };
++    let heap = unsafe { js::jsapi::js::GetGCHeapUsage(raw.as_ptr()) };
++    let page = window_of_world_function(callee)
++        .map(|window| {
++            let object = window.reflector().get_jsobject().get();
++            unsafe {
++                let zone = js::jsapi::GetObjectZone(object);
++                if zone.is_null() {
++                    return 0;
++                }
++                js::jsapi::js::GetGCHeapSizeForZone(zone) +
++                    js::jsapi::js::GetMallocHeapSizeForZone(zone) +
++                    js::jsapi::js::GetJITHeapSizeForZone(zone)
++            }
++        })
++        .unwrap_or(0);
++    let documents = crate::event_loop::script_thread::with_script_thread(|script_thread| {
++        script_thread.get_fully_active_document_ids().len()
++    });
++    let text = format!(
++        "{{\"thread\":{thread},\"page\":{page},\"heap\":{heap},\"documents\":{documents}}}"
++    );
++    rooted!(&in(&mut cx) let mut value = UndefinedValue());
++    text.to_jsval(&mut cx, value.handle_mut());
++    args.rval().set(value.get());
++    true
++}
++
 +/// `__kwebAskToSave(url, name)` in a world: the next response to the window's going to
 +/// `url` is saved, not shown (as for a link with `download`, crate::downloads), under
 +/// `name` if one is given. For the embedder's "Save Link/Picture As": the world then
@@ -47893,6 +47939,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebMediaAction".as_ptr(), Some(media_action), 1, 0);
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebAskToSave".as_ptr(), Some(ask_to_save), 2, 0);
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebGlide".as_ptr(), Some(glide), 4, 0);
++        JS_DefineFunction(&mut realm, object.handle(), c"__kwebPerformance".as_ptr(), Some(performance), 0, 0);
 +        JS_DefineProperty(&mut realm, object.handle(), c"__kwebWindow".as_ptr(), window_value.handle(), 0);
 +    }
 +    let _ = window.as_global_scope().evaluate_js_on_global(

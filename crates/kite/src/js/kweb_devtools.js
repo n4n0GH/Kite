@@ -975,6 +975,27 @@
     return out;
   }
 
+  // ---- performance (KwebDevPerformance.qml) ----
+  // What the page holds: its script thread (its id, its JavaScript heap, how many
+  // documents share it: __kwebPerformance, the engine's), the elements of its document,
+  // its frames, and what it has loaded.
+  function stats() {
+    const out = {thread: 0, heap: 0, documents: 0};
+    attempt(() => {
+      if (typeof __kwebPerformance === 'function') Object.assign(out, JSON.parse(__kwebPerformance()));
+    });
+    out.nodes = attempt(() => doc.getElementsByTagName('*').length, 0);
+    out.frames = attempt(() => win.frames.length, 0);
+    attempt(() => {
+      const list = win.performance.getEntriesByType('resource');
+      let bytes = 0;
+      for (const e of list) bytes += e.transferSize || 0;
+      out.resources = list.length;
+      out.transferred = bytes;
+    });
+    return out;
+  }
+
   // ---- sources ----
   function sources() {
     const out = [{k: 'doc', i: 0, s: doc.URL}];
@@ -1145,6 +1166,7 @@
     storageRemove: (area, key) => text(storageRemove(area, key)),
     storageClear: area => text(storageClear(area)),
     perf: () => text(perf()),
+    stats: () => text(stats()),
     sources: () => text(sources()),
     sourceText: (kind, i, req, pretty) => text(sourceText(kind, i, req, pretty)),
     // The tools are closed: nothing stays behind.

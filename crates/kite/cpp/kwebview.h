@@ -139,6 +139,10 @@ public:
     // The same in the page and in its frames (those of the page's own site). The
     // callback gets the page's answer; the frames' are dropped.
     Q_INVOKABLE void runInFrames(const QString &code, int world = 0, const QJSValue &callback = QJSValue());
+    // How many pictures of the page the engine has handed over so far: the
+    // developer tools' frames per second count them (KwebDevPerformance.qml). A page
+    // that changes nothing hands over none.
+    Q_INVOKABLE int framesShown() const { return m_framesShown; }
     // For developer tools: runs the code in the page's own world, as it stands (so a
     // page's policy against eval doesn't matter and its top-level names are in reach),
     // and gives what it evaluates to, or the error it ends with ({message, file, line,
@@ -301,6 +305,7 @@ private:
     // The newest picture and whether the scene graph has it yet.
     QImage m_frame;
     bool m_frameNew = false;
+    int m_framesShown = 0;
     // When kweb paints into textures of the window's own OpenGL share group: the size of
     // the one drawn (none yet: empty).
     bool m_gpu = false;

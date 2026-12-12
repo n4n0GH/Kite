@@ -462,6 +462,7 @@ FocusScope {
                 {text: "Network", icon: "network-wired"},
                 {text: "Storage", icon: "server-database"},
                 {text: "Sources", icon: "code-context"},
+                {text: "Performance", icon: "office-chart-line"},
             ]
             // The parts have their names beside their icons while there is room for
             // that (2). Docked at the side there mostly is not: then the part that is
@@ -593,6 +594,7 @@ FocusScope {
             KwebDevNetwork { id: network; dev: tools; shown: bar.currentIndex === 2 }
             KwebDevStorage { id: storage; dev: tools; shown: bar.currentIndex === 3 }
             KwebDevSources { id: sources; dev: tools; shown: bar.currentIndex === 4 }
+            KwebDevPerformance { id: performance; dev: tools; shown: bar.currentIndex === 5 }
         }
     }
 }
