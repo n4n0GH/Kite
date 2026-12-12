@@ -383,7 +383,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  pub(crate) const ZERO: Tag = Tag::new(b"zero");
  
  pub const LAST_RESORT_GLYPH_ADVANCE: FractionalPixel = 10.0;
-@@ -231,6 +241,9 @@
+@@ -170,6 +180,13 @@
+     fn table_for_tag(&self, _: Tag) -> Option<FontTable>;
+     fn typographic_bounds(&self, _: GlyphId) -> Rect<f32>;
+ 
++    /// (kweb) The glyph's box as FreeType gives it after hinting it (light): in whole
++    /// pixels, as Firefox measures text on a canvas. The unhinted box where a platform
++    /// has no such thing.
++    fn hinted_typographic_bounds(&self, glyph: GlyphId) -> Rect<f32> {
++        self.typographic_bounds(glyph)
++    }
++
+     /// Get the necessary [`FontInstanceFlags`] for this font.
+     fn webrender_font_instance_flags(&self) -> FontInstanceFlags;
+ 
+@@ -231,6 +248,9 @@
      pub descent: Au,
      pub max_advance: Au,
      pub average_advance: Au,
@@ -393,7 +407,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      pub line_gap: Au,
      pub zero_horizontal_advance: Option<Au>,
      pub ic_horizontal_advance: Option<Au>,
-@@ -313,6 +326,49 @@
+@@ -313,6 +333,49 @@
      /// This is the name as it is declared in the `name` table, *not* the name provided by the system
      /// font service.
      family_name: OnceLock<Result<Atom, NoUsableFamilyName>>,
@@ -443,7 +457,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  /// An error indicating that the `name` table contained no usable family names.
-@@ -369,6 +425,23 @@
+@@ -369,6 +432,23 @@
          )?;
          let variation_axes = VariationAxes::from_platform_font(&handle);
  
@@ -467,7 +481,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          // Compute and apply the OpenType variations
          let handle = if servo_config::pref!(layout_css_font_variations_enabled) &&
              variation_axes.contains(VariationAxes::IS_VARIABLE)
-@@ -394,6 +467,10 @@
+@@ -394,6 +474,10 @@
              has_color_bitmap_or_colr_table: OnceLock::new(),
              can_do_fast_shaping: OnceLock::new(),
              family_name: Default::default(),
@@ -478,7 +492,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          })
      }
  
-@@ -407,7 +484,107 @@
+@@ -407,7 +491,107 @@
      }
  
      pub(crate) fn webrender_font_instance_flags(&self) -> FontInstanceFlags {
@@ -587,7 +601,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  
      pub(crate) fn webrender_font_instance_platform_options(&self) -> FontInstancePlatformOptions {
-@@ -462,6 +639,16 @@
+@@ -462,6 +646,16 @@
          const RTL_FLAG = 1 << 4;
          /// Set if word-break is set to keep-all.
          const KEEP_ALL_FLAG = 1 << 5;
@@ -604,7 +618,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  }
  
-@@ -522,9 +709,16 @@
+@@ -522,9 +716,16 @@
  impl Font {
      #[servo_tracing::instrument(name = "Font::shape_text", skip_all)]
      pub fn shape_text(&self, text: &str, options: &ShapingOptions) -> Arc<ShapedText> {
@@ -624,7 +638,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          let lookup_key = ShapeCacheEntry {
              text: text.to_owned(),
              letter_spacing: options.letter_spacing,
-@@ -629,18 +823,15 @@
+@@ -629,18 +830,15 @@
                  return *glyph;
              }
          }
@@ -651,7 +665,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
          let mut cache = self.cached_shape_data.write();
          cache.glyph_indices.insert(codepoint, glyph_index);
-@@ -802,6 +993,22 @@
+@@ -680,6 +878,15 @@
+         self.handle.typographic_bounds(glyph_id)
+     }
+ 
++    /// (kweb) See [`PlatformFontMethods::hinted_typographic_bounds`]. Of a font of
++    /// pictures (colour emoji) the box as it is: Firefox's are not in whole pixels.
++    pub fn hinted_typographic_bounds(&self, glyph_id: GlyphId) -> Rect<f32> {
++        if self.has_color_bitmap_or_colr_table() {
++            return self.handle.typographic_bounds(glyph_id);
++        }
++        self.handle.hinted_typographic_bounds(glyph_id)
++    }
++
+     /// Get the [`FontBaseline`] for this font.
+     pub fn baseline(&self) -> Option<FontBaseline> {
+         self.shaper.get_or_init(|| Shaper::new(self)).baseline()
+@@ -802,6 +1009,22 @@
      /// It's unclear if this is the right thing to do. Perhaps fallbacks should
      /// always be stored here as it's quite likely that they will be used again.
      fallbacks: RwLock<HashMap<FallbackKey, FontRef>>,
@@ -674,7 +704,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  impl FontGroup {
-@@ -817,6 +1024,9 @@
+@@ -817,6 +1040,9 @@
              descriptor,
              families,
              fallbacks: Default::default(),
@@ -684,7 +714,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          }
      }
  
-@@ -824,6 +1034,19 @@
+@@ -824,6 +1050,19 @@
      /// `codepoint`. If no such font is found, returns the first available font or fallback font
      /// (which will cause a "glyph not found" character to be rendered). If no font at all can be
      /// found, returns None.
@@ -704,7 +734,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      pub fn find_by_codepoint(
          &self,
          font_context: &FontContext,
-@@ -839,12 +1062,27 @@
+@@ -839,12 +1078,27 @@
              _ => codepoint,
          };
  
@@ -736,7 +766,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  return font.synthesized_small_caps.clone();
              }
              Some(font)
-@@ -867,11 +1105,36 @@
+@@ -867,11 +1121,36 @@
          let char_in_template =
              |template: FontTemplateRef| template.char_in_unicode_range(options.character);
  
@@ -778,7 +808,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
              return font_or_synthesized_small_caps(font);
          }
  
-@@ -889,11 +1152,11 @@
+@@ -889,11 +1168,11 @@
              &char_in_template,
              &font_has_glyph_and_presentation,
          ) {
@@ -2012,7 +2042,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
              line_gap: Au::from_f64_px(line_height),
              zero_horizontal_advance,
              ic_horizontal_advance,
-@@ -373,20 +391,32 @@
+@@ -373,6 +391,40 @@
  
          let metrics = unsafe { &(*face.as_ref().glyph).metrics };
  
@@ -2026,17 +2056,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +            self.unscalable_font_metrics_scale() as f32
 +        };
 +
++        Rect::new(
++            Point2D::new(
++                metrics.horiBearingX as f32,
++                (metrics.horiBearingY - metrics.height) as f32,
++            ),
++            Size2D::new(metrics.width as f32, metrics.height as f32),
++        ) * (scale / 64.)
++    }
++
++    fn hinted_typographic_bounds(&self, glyph_id: GlyphId) -> Rect<f32> {
++        let face = self.face.lock();
++        if !face.scalable() {
++            drop(face);
++            return self.typographic_bounds(glyph_id);
++        }
++        // FT_LOAD_TARGET_LIGHT: hinted vertically only, as fontconfig's "hintslight",
++        // the usual setting on Linux desktops and Firefox's there.
++        let load_flags = FT_LOAD_DEFAULT as i32 | freetype_sys::FT_LOAD_TARGET_LIGHT;
++        let result = unsafe { FT_Load_Glyph(face.as_ptr(), glyph_id as FT_UInt, load_flags) };
++        if 0 != result {
++            drop(face);
++            return self.typographic_bounds(glyph_id);
++        }
++        let metrics = unsafe { &(*face.as_ref().glyph).metrics };
          Rect::new(
              Point2D::new(
                  metrics.horiBearingX as f32,
-                 (metrics.horiBearingY - metrics.height) as f32,
-             ),
-             Size2D::new(metrics.width as f32, metrics.height as f32),
--        ) * (1. / 64.)
-+        ) * (scale / 64.)
-     }
- 
-     fn webrender_font_instance_flags(&self) -> FontInstanceFlags {
+@@ -386,7 +438,9 @@
          // On other platforms, we only pass this when we know that we are loading a font with
          // color characters, but not passing this flag simply *prevents* WebRender from
          // loading bitmaps. There's no harm to always passing it.

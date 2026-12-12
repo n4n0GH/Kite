@@ -114,18 +114,19 @@
   }
 
   /* ---- check boxes and radio buttons ---- */
+  /* (The outline inside the box, not a border: see servo.css.) */
   input[type="checkbox"] {
     background-color: light-dark(#ffffff, #1b1e20);
-    border: 1px solid light-dark(#9a9c9e, #6e7173);
+    box-shadow: inset 0 0 0 1px light-dark(#9a9c9e, #6e7173);
     border-radius: 3px;
   }
   input[type="checkbox"]:hover:not(:disabled) {
-    border-color: __KITE_ACCENT__;
+    box-shadow: inset 0 0 0 1px __KITE_ACCENT__;
   }
   input[type="checkbox"]:checked:not(:disabled),
   input[type="checkbox"]:indeterminate:not(:disabled) {
     background-color: __KITE_ACCENT__;
-    border-color: __KITE_ACCENT__;
+    box-shadow: inset 0 0 0 1px __KITE_ACCENT__;
   }
   input[type="checkbox"]:checked:not(:disabled)::before,
   input[type="checkbox"]:indeterminate:not(:disabled)::before {
@@ -137,7 +138,7 @@
   }
   input[type="checkbox"]:disabled {
     background-color: light-dark(#f7f7f7, #232629);
-    border-color: light-dark(#d5d7d8, #3f4245);
+    box-shadow: inset 0 0 0 1px light-dark(#d5d7d8, #3f4245);
   }
   input[type="checkbox"]:focus-visible,
   input[type="radio"]:focus-visible {

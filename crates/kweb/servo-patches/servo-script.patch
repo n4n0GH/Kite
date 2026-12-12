@@ -2965,6 +2965,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[cfg(feature = "js_backtrace")]
      unsafe {
          capture_stack!(&in(cx) let stack);
+@@ -254,7 +264,31 @@
+ }
+ 
+ impl ErrorInfo {
+-    fn from_native_error(cx: &JSContext, object: HandleObject) -> Option<ErrorInfo> {
++    /// (kweb) The name of the kind of error a native error object is of ("TypeError"),
++    /// from the engine's own record of it and without reading the object's `name`: for
++    /// the console, which reads nothing of what it is handed.
++    pub(crate) fn native_error_kind(cx: &JSContext, object: HandleObject) -> Option<&'static str> {
++        use js::jsapi::JSExnType;
++        js::rust::borrowed_error_report(cx, |cx, report| {
++            if !unsafe { JS_ErrorFromException(cx, object, report) } {
++                return None;
++            }
++            let kind = unsafe { (*report.report_).exnType };
++            Some(match kind {
++                k if k == JSExnType::JSEXN_INTERNALERR as i16 => "InternalError",
++                k if k == JSExnType::JSEXN_AGGREGATEERR as i16 => "AggregateError",
++                k if k == JSExnType::JSEXN_EVALERR as i16 => "EvalError",
++                k if k == JSExnType::JSEXN_RANGEERR as i16 => "RangeError",
++                k if k == JSExnType::JSEXN_REFERENCEERR as i16 => "ReferenceError",
++                k if k == JSExnType::JSEXN_SYNTAXERR as i16 => "SyntaxError",
++                k if k == JSExnType::JSEXN_TYPEERR as i16 => "TypeError",
++                k if k == JSExnType::JSEXN_URIERR as i16 => "URIError",
++                _ => "Error",
++            })
++        })
++    }
++
++    pub(crate) fn from_native_error(cx: &JSContext, object: HandleObject) -> Option<ErrorInfo> {
+         js::rust::borrowed_error_report(cx, |cx, report| {
+             let success = unsafe { JS_ErrorFromException(cx, object, report) };
+             if !success {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/bindings/structuredclone.rs b/servo-script/dom/bindings/structuredclone.rs
 --- a/servo-script/dom/bindings/structuredclone.rs
 +++ b/servo-script/dom/bindings/structuredclone.rs
@@ -3347,7 +3380,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  struct UnshapedTextRun<'a> {
      font: Option<FontRef>,
      script: Script,
-@@ -2721,6 +2781,21 @@
+@@ -2681,9 +2741,15 @@
+                     point: Point2D::new(previous_advance + advance, glyph_offset.y.to_f32_px()),
+                 };
+ 
+-                let glyph_bounds = font
+-                    .typographic_bounds(glyph.id())
+-                    .translate(Vector2D::new(advance + previous_advance, 0.0));
++                // (kweb) Under the Firefox identity the glyph's box is hinted, as
++                // Firefox's is: an ink box of whole pixels (ascent 23 where it was
++                // 22.906) is how Firefox measures text, and how a page tells it.
++                let glyph_bounds = if crate::firefox_identity() {
++                    font.hinted_typographic_bounds(glyph.id())
++                } else {
++                    font.typographic_bounds(glyph.id())
++                }
++                .translate(Vector2D::new(advance + previous_advance, 0.0));
+                 bounds = Some(bounds.get_or_insert(glyph_bounds).union(&glyph_bounds));
+ 
+                 advance += glyph.advance().to_f32_px();
+@@ -2721,6 +2787,21 @@
      string: &DOMString,
  ) -> Result<AbsoluteColor, ()> {
      let string = string.str();
@@ -3369,7 +3421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      let mut parser = Parser::new(&string);
      let context = parser_context_for_anonymous_content(
          CssRuleType::Style,
-@@ -2738,6 +2813,13 @@
+@@ -2738,6 +2819,13 @@
          //
          // Fast path: if the parsed color is already absolute we can return immediately.
          if let ComputedColor::Absolute(color) = color {
@@ -3578,16 +3630,177 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  /// <https://developer.mozilla.org/en-US/docs/Web/API/Console>
  #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
-@@ -582,6 +591,7 @@
+@@ -572,22 +581,155 @@
+     }
+ }
+ 
++/// (kweb) What the console shows of a value, made **without running any of the page's
++/// code**: no getter, no `toString`, `toSource` or `toJSON`, no trap of a proxy. A
++/// browser whose developer tools are closed reads nothing of what a page logs, and a
++/// page tells a debugger or a driver of automation by exactly that: it logs an object
++/// whose getter notes that it ran (bot checks do, Cloudflare's among them). This wrote
++/// every logged object out in full, through its getters, for a console nobody had open.
++///
++/// So an object is described by what the engine holds of it: its class, its own data
++/// properties (an accessor is shown as such and not called), an error's own record of
++/// its message and place, a date's time, a regular expression's source, a DOM object's
++/// interface and, of an element, its tag, id and classes.
+ #[expect(unsafe_code)]
+ pub(crate) fn stringify_handle_value(cx: &mut JSContext, message: HandleValue) -> DOMString {
+     if message.is_string() {
+         let jsstr = std::ptr::NonNull::new(message.to_string()).unwrap();
+         return unsafe { jsstr_to_string(cx, jsstr) }.into();
+     }
++
++    fn class_name(object: *mut jsapi::JSObject) -> String {
++        let name = unsafe { (*js::rust::get_object_class(object)).name };
++        if name.is_null() {
++            return "Object".to_owned();
++        }
++        unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy().into_owned()
++    }
++
++    fn is_proxy(object: *mut jsapi::JSObject) -> bool {
++        unsafe { (*js::rust::get_object_class(object)).flags & jsapi::JSCLASS_IS_PROXY != 0 }
++    }
++
++    /// 1970-01-01T00:00:00.000Z, from milliseconds since then.
++    fn iso_date(msec: f64) -> String {
++        if !msec.is_finite() {
++            return "Invalid Date".to_owned();
++        }
++        let msec = msec as i64;
++        let (days, of_day) = (msec.div_euclid(86_400_000), msec.rem_euclid(86_400_000));
++        // (Days to a civil date, after Howard Hinnant's algorithm.)
++        let z = days + 719_468;
++        let era = z.div_euclid(146_097);
++        let doe = z.rem_euclid(146_097);
++        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
++        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
++        let mp = (5 * doy + 2) / 153;
++        let day = doy - (153 * mp + 2) / 5 + 1;
++        let month = if mp < 10 { mp + 3 } else { mp - 9 };
++        let year = yoe + era * 400 + i64::from(month <= 2);
++        format!(
++            "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
++            of_day / 3_600_000,
++            of_day / 60_000 % 60,
++            of_day / 1000 % 60,
++            of_day % 1000
++        )
++    }
++
++    fn describe_dom_object(cx: &mut JSContext, obj: HandleObject, interface: String) -> DOMString {
++        let Ok(element) = crate::dom::bindings::conversions::root_from_handleobject::<
++            crate::dom::element::Element,
++        >(cx, obj) else {
++            return interface.into();
++        };
++        let mut text = format!("<{}", element.local_name());
++        for (name, mark) in [(html5ever::local_name!("id"), '#'), (html5ever::local_name!("class"), '.')] {
++            if let Some(value) = element.get_attribute_string_value(&name) {
++                for part in value.split_ascii_whitespace().take(4) {
++                    text.push(mark);
++                    text.push_str(part);
++                }
++            }
++        }
++        text.push('>');
++        text.into()
++    }
++
++    fn describe_error(cx: &mut JSContext, obj: HandleObject) -> DOMString {
++        use crate::dom::bindings::error::ErrorInfo;
++        let kind = ErrorInfo::native_error_kind(cx, obj).unwrap_or("Error");
++        match ErrorInfo::from_native_error(cx, obj) {
++            Some(info) if info.message.is_empty() => {
++                format!("{kind} ({}:{})", info.filename, info.lineno).into()
++            },
++            Some(info) => format!("{kind}: {} ({}:{})", info.message, info.filename, info.lineno).into(),
++            None => kind.into(),
++        }
++    }
++
+     fn stringify_object_from_handle_value(
          cx: &mut JSContext,
          value: HandleValue,
          parents: Vec<u64>,
 +        entries_left: &mut usize,
      ) -> DOMString {
          rooted!(&in(cx) let mut obj = value.to_object());
++        // (A DOM object first: some are proxies of the engine's own making, a document
++        // or a list of nodes, and those run nothing of the page's to say what they are.)
++        if let Ok(dom_class) = unsafe { get_dom_class(obj.get()) } {
++            let interface = format!("{:?}", dom_class.interface_chain[dom_class.depth as usize]);
++            return describe_dom_object(cx, obj.handle(), interface);
++        }
++        // A proxy answers every question with the page's code (and a wrapper of an
++        // object of another realm is asked nothing either).
++        if is_proxy(obj.get()) {
++            return class_name(obj.get()).into();
++        }
          let mut object_class = ESClass::Other;
-@@ -607,8 +617,15 @@
+         if !unsafe { GetBuiltinClass(cx, obj.handle(), &mut object_class as *mut _) } {
+             return DOMString::from_static("/* invalid */");
          }
++        match object_class {
++            ESClass::Array | ESClass::Object => {},
++            ESClass::Error => return describe_error(cx, obj.handle()),
++            ESClass::Date => {
++                let mut msec = f64::NAN;
++                if !unsafe { js::rust::wrappers2::DateGetMsecSinceEpoch(cx, obj.handle(), &mut msec) } {
++                    unsafe { JS_ClearPendingException(cx) };
++                }
++                return format!("Date {}", iso_date(msec)).into();
++            },
++            ESClass::RegExp => {
++                let source = unsafe { js::rust::wrappers2::GetRegExpSource(cx, obj.handle()) };
++                return match std::ptr::NonNull::new(source) {
++                    Some(source) => format!("/{}/", unsafe { jsstr_to_string(cx, source) }).into(),
++                    None => {
++                        unsafe { JS_ClearPendingException(cx) };
++                        DOMString::from_static("RegExp")
++                    },
++                };
++            },
++            ESClass::Function => {
++                // (Its name as the engine has it; its source is the page's to give.)
++                rooted!(&in(cx) let function = unsafe { jsapi::JS_GetObjectFunction(obj.get()) });
++                rooted!(&in(cx) let mut name = std::ptr::null_mut::<jsapi::JSString>());
++                if function.get().is_null() ||
++                    !unsafe {
++                        js::rust::wrappers2::JS_GetFunctionDisplayId(cx, function.handle(), name.handle_mut())
++                    }
++                {
++                    unsafe { JS_ClearPendingException(cx) };
++                    return DOMString::from_static("function");
++                }
++                return match std::ptr::NonNull::new(name.get()) {
++                    Some(name) => format!("function {}()", unsafe { jsstr_to_string(cx, name) }).into(),
++                    None => DOMString::from_static("function"),
++                };
++            },
++            _ => return class_name(obj.get()).into(),
++        }
++
+         let mut ids = IdVector::new(cx);
+         if !GetPropertyKeys(
+             cx,
+@@ -595,20 +737,21 @@
+             jsapi::JSITER_OWNONLY | jsapi::JSITER_SYMBOLS,
+             ids.handle_mut(),
+         ) {
++            unsafe { JS_ClearPendingException(cx) };
+             return DOMString::from_static("/* invalid */");
+         }
+         let truncate = ids.len() > MAX_LOG_CHILDREN;
+-        if object_class != ESClass::Array && object_class != ESClass::Object {
+-            if truncate {
+-                return DOMString::from_static("…");
+-            } else {
+-                return handle_value_to_string(cx, value);
+-            }
+-        }
  
          let mut explicit_keys = object_class == ESClass::Object;
 -        let mut props = Vec::with_capacity(ids.len());
@@ -3603,17 +3816,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rooted!(&in(cx) let id = *id);
              rooted!(&in(cx) let mut desc = PropertyDescriptor::default());
  
-@@ -639,7 +656,8 @@
+@@ -620,12 +763,11 @@
+                 desc.handle_mut(),
+                 &mut is_none,
+             ) {
++                unsafe { JS_ClearPendingException(cx) };
+                 return DOMString::from_static("/* invalid */");
+             }
+-
+-            rooted!(&in(cx) let mut property = UndefinedValue());
+-            if !JS_GetPropertyById(cx, obj.handle(), id.handle(), property.handle_mut()) {
+-                return DOMString::from_static("/* invalid */");
++            if is_none {
++                continue;
+             }
+ 
+             if !explicit_keys {
+@@ -639,7 +781,16 @@
                      explicit_keys = false;
                  }
              }
 -            let value_string = stringify_inner(cx, property.handle(), parents.clone());
-+            let value_string =
-+                stringify_inner(cx, property.handle(), parents.clone(), entries_left);
++            // (kweb) The value the property holds; what a getter would give is not
++            // asked for.
++            let is_accessor = (desc.hasGetter_() && !desc.getter_.is_null()) ||
++                (desc.hasSetter_() && !desc.setter_.is_null());
++            let value_string = if is_accessor {
++                DOMString::from_static("(getter)")
++            } else {
++                rooted!(&in(cx) let property = desc.value_);
++                stringify_inner(cx, property.handle(), parents.clone(), entries_left)
++            };
              if explicit_keys {
                  let key = if id.is_string() || id.is_symbol() || id.is_int() {
                      rooted!(&in(cx) let mut key_value = UndefinedValue());
-@@ -664,10 +682,18 @@
+@@ -664,10 +815,18 @@
              DOMString::from(format!("{{{}}}", itertools::join(props, ", ")))
          }
      }
@@ -3633,10 +3870,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value_bits = value.asBits_;
          if parents.contains(&value_bits) {
              return DOMString::from_static("[circular]");
-@@ -685,9 +711,9 @@
-         {
-             return repr;
+@@ -676,72 +835,31 @@
+             // This produces a better value than "(void 0)" from JS_ValueToSource.
+             return DOMString::from_static("undefined");
+         } else if !value.is_object() {
++            // (A primitive: nothing of the page's runs for its source.)
+             return handle_value_to_string(cx, value);
          }
+         parents.push(value_bits);
+-
+-        if value.is_object() &&
+-            let Some(repr) = maybe_stringify_dom_object(cx, value)
+-        {
+-            return repr;
+-        }
 -        stringify_object_from_handle_value(cx, value, parents)
 +        stringify_object_from_handle_value(cx, value, parents, entries_left)
      }
@@ -3644,8 +3891,114 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    stringify_inner(cx, message, Vec::new(), &mut MAX_LOG_ENTRIES.clone())
  }
  
++/// (kweb) A value as a string the way script makes one (`String(value)`), which runs
++/// the page's `toString` and the like: for what the console standard and browsers do
++/// make a string of (`%s`, `%c`, the label of a group). A value that throws gives "".
  #[expect(unsafe_code)]
-@@ -944,7 +970,15 @@
+-fn maybe_stringify_dom_object(cx: &mut JSContext, value: HandleValue) -> Option<DOMString> {
+-    // The standard object serialization is not effective for DOM objects,
+-    // since their properties generally live on the prototype object.
+-    // Instead, fall back to the output of JSON.stringify combined
+-    // with the class name extracted from the output of toString().
+-    rooted!(&in(cx) let obj = value.to_object());
+-    let is_dom_class = unsafe { get_dom_class(obj.get()).is_ok() };
+-    if !is_dom_class {
+-        return None;
+-    }
+-    rooted!(&in(cx) let class_name = unsafe { ToString(cx, value) });
+-    let Some(class_name) = NonNull::new(class_name.get()) else {
+-        return Some(DOMString::from_static(
+-            "<error converting DOM object to string>",
+-        ));
+-    };
+-    let class_name = unsafe { jsstr_to_string(cx, class_name) }
+-        .replace("[object ", "")
+-        .replace("]", "");
+-    let mut repr = format!("{} ", class_name);
+-    rooted!(&in(cx) let mut value = value.get());
+-
+-    #[expect(unsafe_code)]
+-    unsafe extern "C" fn stringified(
+-        string: *const u16,
+-        len: u32,
+-        data: *mut std::ffi::c_void,
+-    ) -> bool {
+-        let s = data as *mut String;
+-        let string_chars = unsafe { slice::from_raw_parts(string, len as usize) };
+-        unsafe { (*s).push_str(&String::from_utf16_lossy(string_chars)) };
+-        true
+-    }
+-
+-    rooted!(&in(cx) let space = Int32Value(2));
+-    let stringify_result = unsafe {
+-        JS_Stringify(
+-            cx,
+-            value.handle_mut(),
+-            HandleObject::null(),
+-            space.handle(),
+-            Some(stringified),
+-            &mut repr as *mut String as *mut _,
+-        )
+-    };
+-    if !stringify_result {
+-        return Some(DOMString::from_static(
+-            "<error converting DOM object to string>",
+-        ));
++fn to_string_as_script_does(cx: &mut JSContext, value: HandleValue) -> String {
++    if value.is_symbol() {
++        return handle_value_to_string(cx, value).to_string();
++    }
++    rooted!(&in(cx) let string = unsafe { ToString(cx, value) });
++    match NonNull::new(string.get()) {
++        Some(string) => unsafe { jsstr_to_string(cx, string) },
++        None => {
++            unsafe { JS_ClearPendingException(cx) };
++            String::new()
++        },
+     }
+-    Some(repr.into())
+ }
+ 
+ /// Apply sprintf-style substitutions to console format arguments per the WHATWG Console spec.
+@@ -772,7 +890,8 @@
+             Some('s') => {
+                 chars.next();
+                 if arg_index < messages.len() {
+-                    result.push_str(&stringify_handle_value(cx, messages[arg_index]).str());
++                    // (kweb) As the standard and browsers have it: `String(argument)`.
++                    result.push_str(&to_string_as_script_does(cx, messages[arg_index]));
+                     arg_index += 1;
+                 } else {
+                     result.push_str("%s");
+@@ -818,7 +937,10 @@
+             Some('c') => {
+                 chars.next();
+                 if arg_index < messages.len() {
+-                    arg_index += 1; // consume but ignore CSS styling
++                    // Consume but ignore CSS styling. (kweb: made a string of, as
++                    // browsers do, though nothing is done with it.)
++                    let _ = to_string_as_script_does(cx, messages[arg_index]);
++                    arg_index += 1;
+                 }
+             },
+             Some('%') => {
+@@ -854,6 +976,15 @@
+     }
+ }
+ 
++/// (kweb) The label of a console group: a string of each argument as script makes one
++/// (browsers do make these, unlike what is merely logged).
++fn group_label(cx: &mut JSContext, messages: &[HandleValue]) -> DOMString {
++    DOMString::from(itertools::join(
++        messages.iter().copied().map(|message| to_string_as_script_does(cx, message)),
++        " ",
++    ))
++}
++
+ fn stringify_handle_values(cx: &mut JSContext, messages: &[HandleValue]) -> DOMString {
+     DOMString::from(itertools::join(
+         messages
+@@ -944,7 +1075,15 @@
  }
  
  impl ConsoleTable {
@@ -3662,7 +4015,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let has_values = self.rows.iter().any(|row| row.value.is_some());
  
          let mut headers = vec!["(index)".to_string()];
-@@ -973,7 +1007,12 @@
+@@ -973,7 +1112,12 @@
                  line
              })
              .collect();
@@ -3675,7 +4028,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let widths: Vec<usize> = (0..headers.len())
              .map(|i| {
                  std::iter::once(&headers[i])
-@@ -1154,12 +1193,10 @@
+@@ -1004,6 +1148,7 @@
+     }
+ }
+ 
++#[expect(unsafe_code)]
+ /// Calls `f(cx, key, value)` for each own enumerable string/index property of `obj`.
+ /// Returns false if a JSAPI call failed (an exception may be pending).
+ fn for_each_own_property(
+@@ -1011,6 +1156,10 @@
+     obj: HandleObject,
+     mut f: impl FnMut(&mut JSContext, String, HandleValue),
+ ) -> bool {
++    // (kweb) A proxy lists its properties with the page's code: it has none here.
++    if unsafe { (*js::rust::get_object_class(obj.get())).flags & jsapi::JSCLASS_IS_PROXY != 0 } {
++        return true;
++    }
+     let mut ids = IdVector::new(cx);
+     // No JSITER_HIDDEN -> enumerable only; no JSITER_SYMBOLS -> skip symbols (like Chrome/Firefox).
+     if !GetPropertyKeys(cx, obj, jsapi::JSITER_OWNONLY, ids.handle_mut()) {
+@@ -1024,11 +1173,18 @@
+         }
+         let key = stringify_handle_value(cx, key.handle()).to_string();
+ 
+-        rooted!(&in(cx) let mut value = UndefinedValue());
+-        // Note: this can run getters, which can throw.
+-        if !JS_GetPropertyById(cx, obj, id.handle(), value.handle_mut()) {
++        // (kweb) What the property holds; a getter is not run (see
++        // `stringify_handle_value`), and its cell is empty.
++        rooted!(&in(cx) let mut desc = PropertyDescriptor::default());
++        let mut is_none = false;
++        if !unsafe {
++            JS_GetOwnPropertyDescriptorById(cx, obj, id.handle(), desc.handle_mut(), &mut is_none)
++        } {
+             return false;
+         }
++        let is_accessor = (desc.hasGetter_() && !desc.getter_.is_null()) ||
++            (desc.hasSetter_() && !desc.setter_.is_null());
++        rooted!(&in(cx) let value = if is_none || is_accessor { UndefinedValue() } else { desc.value_ });
+         f(cx, key, value.handle());
+     }
+     true
+@@ -1154,12 +1310,10 @@
              Console::send_to_devtools(global, Self::build_message(cx, level, arguments, None));
          }
  
@@ -3691,7 +4085,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://developer.mozilla.org/en-US/docs/Web/API/Console/clear>
-@@ -1329,6 +1366,11 @@
+@@ -1314,12 +1468,23 @@
+ 
+     /// <https://console.spec.whatwg.org/#group>
+     fn Group(cx: &mut JSContext, global: &GlobalScope, messages: Vec<HandleValue>) {
+-        global.push_console_group(stringify_handle_values(cx, &messages));
++        global.push_console_group(group_label(cx, &messages));
++    }
++
++    /// (kweb) <https://console.spec.whatwg.org/#dirxml>: as `log` here. It was not there.
++    fn Dirxml(cx: &mut JSContext, global: &GlobalScope, messages: Vec<HandleValue>) {
++        Console::method(
++            cx,
++            global,
++            ConsoleLogLevel::Log,
++            messages,
++            IncludeStackTrace::No,
++        )
+     }
+ 
+     /// <https://console.spec.whatwg.org/#groupcollapsed>
+     fn GroupCollapsed(cx: &mut JSContext, global: &GlobalScope, messages: Vec<HandleValue>) {
+-        global.push_console_group(stringify_handle_values(cx, &messages));
++        global.push_console_group(group_label(cx, &messages));
+     }
+ 
+     /// <https://console.spec.whatwg.org/#groupend>
+@@ -1329,6 +1494,11 @@
  
      /// <https://console.spec.whatwg.org/#count>
      fn Count(cx: &mut JSContext, global: &GlobalScope, label: DOMString) {
@@ -7842,10 +8262,66 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssstyledeclaration.rs b/servo-script/dom/css/cssstyledeclaration.rs
 --- a/servo-script/dom/css/cssstyledeclaration.rs
 +++ b/servo-script/dom/css/cssstyledeclaration.rs
-@@ -272,6 +272,19 @@
-         )
-     }
+@@ -25,6 +25,8 @@
+ use super::cssrule::CSSRule;
+ use crate::dom::bindings::codegen::Bindings::CSSStyleDeclarationBinding::CSSStyleDeclarationMethods;
+ use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
++use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
++use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::ShadowRootMethods;
+ use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
+ use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::bindings::reflector::DomGlobal;
+@@ -200,27 +202,6 @@
+     Readonly,
+ }
  
+-macro_rules! css_properties(
+-    ( $([$getter:ident, $setter:ident, $id:expr],)* ) => (
+-        $(
+-            fn $getter(&self) -> DOMString {
+-                debug_assert!(
+-                    $id.enabled_for_all_content(),
+-                    "Someone forgot a #[Pref] annotation"
+-                );
+-                self.get_property_value($id)
+-            }
+-            fn $setter(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
+-                debug_assert!(
+-                    $id.enabled_for_all_content(),
+-                    "Someone forgot a #[Pref] annotation"
+-                );
+-                self.set_property(cx, $id, value, DOMString::new())
+-            }
+-        )*
+-    );
+-);
+-
+ fn remove_property(decls: &mut PropertyDeclarationBlock, id: &PropertyId) -> bool {
+     let first_declaration = decls.first_declaration_to_remove(id);
+     let first_declaration = match first_declaration {
+@@ -261,15 +242,30 @@
+         pseudo: Option<PseudoElement>,
+         modification_access: CSSModificationAccess,
+     ) -> DomRoot<CSSStyleDeclaration> {
+-        reflect_dom_object(
++        // (kweb) Every such declaration is a CSSStyleProperties, which has the
++        // properties' accessors; what has descriptors (an @font-face rule's) makes its
++        // own subclass.
++        let properties = reflect_dom_object(
+             cx,
+-            Box::new(CSSStyleDeclaration::new_inherited(
+-                owner,
+-                pseudo,
+-                modification_access,
++            Box::new(crate::dom::css::cssstyleproperties::CSSStyleProperties::new_inherited(
++                CSSStyleDeclaration::new_inherited(owner, pseudo, modification_access),
+             )),
+             global,
+-        )
++        );
++        DomRoot::upcast(properties)
++    }
++
 +    /// (kweb) The kind of rule the declarations are of, for what they may hold: those
 +    /// of an `@page` rule and of a rule for a page's margin have properties of their
 +    /// own. All others are read as a style rule's, as before.
@@ -7857,12 +8333,93 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            },
 +            _ => CssRuleType::Style,
 +        }
+     }
+ 
+     pub(crate) fn update_property_declaration_block(
+@@ -283,6 +279,55 @@
+         }
+     }
+ 
++    /// (kweb) <https://drafts.csswg.org/cssom/#dom-window-getcomputedstyle>, step 6: a
++    /// computed style has values only for an element that is connected, part of the
++    /// flat tree, and in a document whose frame (if it has one) is being rendered;
++    /// otherwise it is empty, of length 0. Firefox does so. kweb gave all 393 values of
++    /// a light child of a shadow host that has no slot for it, and of an element in a
++    /// frame that is `display: none`: Cloudflare's check puts a span under a closed
++    /// shadow root without slots, sets its colour to a system colour and reads it back,
++    /// and Firefox reads "" where kweb gave the colour.
++    fn has_computed_values(&self) -> bool {
++        let CSSStyleOwner::Element(element) = &self.owner else {
++            return false;
++        };
++        let node = element.upcast::<Node>();
++        if !node.is_connected() {
++            return false;
++        }
++        // Part of the flat tree: each light child of a shadow host on the way up is
++        // assigned to a slot of the host's shadow tree.
++        let mut current = DomRoot::from_ref(node);
++        loop {
++            if let Some(root) = current.downcast::<crate::dom::types::ShadowRoot>() {
++                current = DomRoot::from_ref(root.Host().upcast::<Node>());
++                continue;
++            }
++            let Some(parent) = current.GetParentNode() else {
++                break;
++            };
++            if parent
++                .downcast::<Element>()
++                .is_some_and(|parent| parent.shadow_root().is_some()) &&
++                current.assigned_slot().is_none()
++            {
++                return false;
++            }
++            current = parent;
++        }
++        // A document in a frame that is not rendered (`display: none`) has no styles
++        // when that frame's own window is asked (Firefox's reading of the standard's
++        // "browsing context container is being rendered"; asked by the window above, it
++        // gives them).
++        let window = DomRoot::from_ref(self.global().as_window());
++        if let Some(frame) = window.window_proxy().frame_element() &&
++            !frame.upcast::<Node>().is_being_rendered_or_delegates_rendering(None)
++        {
++            return false;
++        }
++        true
 +    }
 +
-     pub(crate) fn update_property_declaration_block(
+     fn get_computed_style(&self, property: PropertyId) -> DOMString {
+         match self.owner {
+             CSSStyleOwner::CSSRule(..) => {
+@@ -290,7 +335,7 @@
+             },
+             CSSStyleOwner::Element(ref el) => {
+                 let node = el.upcast::<Node>();
+-                if !node.is_connected() {
++                if !self.has_computed_values() {
+                     return DOMString::new();
+                 }
+                 let addr = node.to_trusted_node_address();
+@@ -301,7 +346,7 @@
+         }
+     }
+ 
+-    fn get_property_value(&self, id: PropertyId) -> DOMString {
++    pub(crate) fn get_property_value(&self, id: PropertyId) -> DOMString {
+         if matches!(self.owner, CSSStyleOwner::Null) {
+             return DOMString::new();
+         }
+@@ -321,7 +366,7 @@
+     }
+ 
+     /// <https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-setproperty>
+-    fn set_property(
++    pub(crate) fn set_property(
          &self,
-         pdb: &Arc<Locked<PropertyDeclarationBlock>>,
-@@ -397,7 +410,7 @@
+         cx: &mut JSContext,
+         id: PropertyId,
+@@ -397,7 +442,7 @@
                  Some(window.css_error_reporter()),
                  ParsingMode::DEFAULT,
                  quirks_mode,
@@ -7871,7 +8428,59 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              );
  
              // Step 6
-@@ -630,7 +643,7 @@
+@@ -468,6 +513,10 @@
+         if self.readonly {
+             // Readonly style declarations are used for getComputedStyle.
+             // TODO: include custom properties whose computed value is not the guaranteed-invalid value.
++            // (kweb: none where there is nothing to compute; see `has_computed_values`.)
++            if !self.has_computed_values() {
++                return 0;
++            }
+             return ENABLED_LONGHAND_PROPERTIES.len() as u32;
+         }
+         self.owner.with_block(|pdb| pdb.declarations().len() as u32)
+@@ -566,29 +615,25 @@
+         }
+     }
+ 
+-    /// <https://drafts.csswg.org/cssom/#dom-cssstyleproperties-cssfloat>
+-    fn CssFloat(&self) -> DOMString {
+-        self.get_property_value(PropertyId::NonCustom(LonghandId::Float.into()))
+-    }
+-
+-    /// <https://drafts.csswg.org/cssom/#dom-cssstyleproperties-cssfloat>
+-    fn SetCssFloat(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
+-        self.set_property(
+-            cx,
+-            PropertyId::NonCustom(LonghandId::Float.into()),
+-            value,
+-            DOMString::new(),
+-        )
+-    }
+-
+     /// <https://dev.w3.org/csswg/cssom/#the-cssstyledeclaration-interface>
+     fn IndexedGetter(&self, index: u32) -> Option<DOMString> {
+         if matches!(self.owner, CSSStyleOwner::Null) {
++            // (kweb) See below.
++            if self.readonly && crate::firefox_identity() {
++                return ENABLED_LONGHAND_PROPERTIES
++                    .get(index as usize)
++                    .map(|longhand| DOMString::from(longhand.name()));
++            }
+             return None;
+         }
+         if self.readonly {
+             // Readonly style declarations are used for getComputedStyle.
+             // TODO: include custom properties whose computed value is not the guaranteed-invalid value.
++            // (kweb) Firefox names a property at each index of a computed style even
++            // where it is empty and of length 0, and so does kweb under its identity.
++            if !self.has_computed_values() && !crate::firefox_identity() {
++                return None;
++            }
+             let longhand = ENABLED_LONGHAND_PROPERTIES.get(index as usize)?;
+             return Some(DOMString::from(longhand.name()));
+         }
+@@ -630,13 +675,11 @@
                  &base_url,
                  Some(window.css_error_reporter()),
                  quirks_mode,
@@ -7880,6 +8489,100 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              );
          });
  
+         Ok(())
+     }
+ 
+-    // https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-_camel_cased_attribute
+-    style::css_properties_accessors!(css_properties);
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssstyleproperties.rs b/servo-script/dom/css/cssstyleproperties.rs
+--- a/servo-script/dom/css/cssstyleproperties.rs
++++ b/servo-script/dom/css/cssstyleproperties.rs
+@@ -0,0 +1,84 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) <https://drafts.csswg.org/cssom/#cssstyleproperties>: the declarations of a
++//! style rule, of an element's `style` and of a computed style, with an accessor for
++//! each property. They were all `CSSStyleDeclaration`s with the accessors on it, which
++//! no browser has: `Object.prototype.toString.call(element.style)` said
++//! "[object CSSStyleDeclaration]" where Firefox and Chromium say
++//! "[object CSSStyleProperties]", and the base interface had more than a thousand
++//! members where browsers' has nine.
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use style::properties::{LonghandId, PropertyId, ShorthandId};
++
++use crate::dom::bindings::codegen::Bindings::CSSStyleDeclarationBinding::CSSStyleDeclarationMethods;
++use crate::dom::bindings::codegen::Bindings::CSSStylePropertiesBinding::CSSStylePropertiesMethods;
++use crate::dom::bindings::error::ErrorResult;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::css::cssstyledeclaration::CSSStyleDeclaration;
++
++#[dom_struct]
++pub(crate) struct CSSStyleProperties {
++    style_declaration: CSSStyleDeclaration,
++}
++
++impl CSSStyleProperties {
++    pub(crate) fn new_inherited(style_declaration: CSSStyleDeclaration) -> CSSStyleProperties {
++        CSSStyleProperties { style_declaration }
++    }
++}
++
++macro_rules! css_properties(
++    ( $([$getter:ident, $setter:ident, $id:expr],)* ) => (
++        $(
++            fn $getter(&self) -> DOMString {
++                debug_assert!(
++                    $id.enabled_for_all_content(),
++                    "Someone forgot a #[Pref] annotation"
++                );
++                self.style_declaration.get_property_value($id)
++            }
++            fn $setter(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++                debug_assert!(
++                    $id.enabled_for_all_content(),
++                    "Someone forgot a #[Pref] annotation"
++                );
++                self.style_declaration.set_property(cx, $id, value, DOMString::new())
++            }
++        )*
++    );
++);
++
++impl CSSStylePropertiesMethods<crate::DomTypeHolder> for CSSStyleProperties {
++    /// <https://drafts.csswg.org/cssom/#dom-cssstyleproperties-cssfloat>
++    fn CssFloat(&self) -> DOMString {
++        self.style_declaration
++            .get_property_value(PropertyId::NonCustom(LonghandId::Float.into()))
++    }
++
++    /// <https://drafts.csswg.org/cssom/#dom-cssstyleproperties-cssfloat>
++    fn SetCssFloat(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.style_declaration.set_property(
++            cx,
++            PropertyId::NonCustom(LonghandId::Float.into()),
++            value,
++            DOMString::new(),
++        )
++    }
++
++    /// The base's: the bindings of an interface with an indexed getter ask the
++    /// interface the object is of.
++    fn IndexedGetter(&self, index: u32) -> Option<DOMString> {
++        CSSStyleDeclarationMethods::IndexedGetter(&self.style_declaration, index)
++    }
++
++    fn Length(&self, _cx: &js::context::JSContext) -> u32 {
++        CSSStyleDeclarationMethods::Length(&self.style_declaration)
++    }
++
++    // https://drafts.csswg.org/cssom/#dom-cssstyleproperties-camel-cased-attribute
++    style::css_properties_accessors!(css_properties);
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssstylerule.rs b/servo-script/dom/css/cssstylerule.rs
 --- a/servo-script/dom/css/cssstylerule.rs
 +++ b/servo-script/dom/css/cssstylerule.rs
@@ -9593,7 +10296,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod cssfontfacedescriptors;
  pub(crate) mod cssfontfacerule;
  pub(crate) mod cssfontfeaturevaluesmap;
-@@ -12,22 +13,62 @@
+@@ -12,22 +13,63 @@
  pub(crate) mod cssgroupingrule;
  pub(crate) mod cssimportrule;
  pub(crate) mod csskeyframerule;
@@ -9602,6 +10305,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub(crate) mod cssmarginrule;
 +pub(crate) mod csspagedescriptors;
 +pub(crate) mod csspagerule;
++pub(crate) mod cssstyleproperties;
 +pub(crate) mod csspositiontrydescriptors;
 +pub(crate) mod csspositiontryrule;
  pub(crate) mod csslayerblockrule;
@@ -15360,6 +16064,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.event.IsTrusted()
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/uievent.rs b/servo-script/dom/event/uievent.rs
+--- a/servo-script/dom/event/uievent.rs
++++ b/servo-script/dom/event/uievent.rs
+@@ -204,4 +204,20 @@
+     fn Which(&self) -> u32 {
+         self.which.get()
+     }
++
++    /// (kweb) Firefox's: a mouse event's place in its layer, 0 for other events.
++    fn LayerX(&self) -> i32 {
++        use crate::dom::bindings::codegen::Bindings::MouseEventBinding::MouseEventMethods;
++        use crate::dom::bindings::inheritance::Castable;
++        self.downcast::<crate::dom::types::MouseEvent>()
++            .map_or(0, |event| event.LayerX())
++    }
++
++    /// (kweb) See `LayerX`.
++    fn LayerY(&self) -> i32 {
++        use crate::dom::bindings::codegen::Bindings::MouseEventBinding::MouseEventMethods;
++        use crate::dom::bindings::inheritance::Castable;
++        self.downcast::<crate::dom::types::MouseEvent>()
++            .map_or(0, |event| event.LayerY())
++    }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/contenteditable/caret.rs b/servo-script/dom/execcommand/contenteditable/caret.rs
 --- a/servo-script/dom/execcommand/contenteditable/caret.rs
 +++ b/servo-script/dom/execcommand/contenteditable/caret.rs
@@ -17839,7 +18567,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-media-duration>
      duration: Cell<f64>,
      /// <https://html.spec.whatwg.org/multipage/#current-playback-position>
-@@ -436,6 +447,8 @@
+@@ -359,15 +370,23 @@
+         let id = Uuid::new_v4().to_string();
+         let document = self.owner_document();
+         document.register_media_controls(&id, &shadow_root);
+-        let media_controls_script = MEDIA_CONTROL_JS.replace("@@@id@@@", &id);
++        // (kweb) And the root is handed to the script under a name made for it alone,
++        // which the script takes away again; `document.servoGetMediaControls` is not
++        // there under the Firefox identity (a page that lists the document's names
++        // found "servo" among them).
++        // (The script runs when the media element is connected, which may be later:
++        // `HTMLScriptElement::execute` asks `controls_handed_to_script`.)
++        let media_controls_script = MEDIA_CONTROL_JS
++            .replace("@@@id@@@", &id)
++            .replace("@@@key@@@", &controls_key(&id));
+         *self.media_controls_id.borrow_mut() = Some(id);
+         script
+             .upcast::<Node>()
+             .set_text_content_for_element(cx, Some(DOMString::from(media_controls_script)));
+-        if let Err(e) = shadow_root
++        let appended = shadow_root
+             .upcast::<Node>()
+-            .AppendChild(cx, script.upcast::<Node>())
+-        {
++            .AppendChild(cx, script.upcast::<Node>());
++        if let Err(e) = appended {
+             warn!("Could not render media controls {:?}", e);
+             return;
+         }
+@@ -436,6 +455,8 @@
              audio_renderer: Default::default(),
              event_handler: Default::default(),
              show_poster: Cell::new(true),
@@ -17848,7 +18604,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              duration: Cell::new(f64::NAN),
              current_playback_position: Cell::new(0.),
              official_playback_position: Cell::new(0.),
-@@ -483,7 +496,12 @@
+@@ -483,7 +504,12 @@
              .as_ref()
              .is_some_and(|player| !player.lock().unwrap().paused());
  
@@ -17862,7 +18618,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if let Some(ref player) = *self.player.borrow() {
                  let player = player.lock().unwrap();
  
-@@ -498,6 +516,7 @@
+@@ -498,6 +524,7 @@
                  }
              }
          } else if is_playing &&
@@ -17870,7 +18626,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let Some(ref player) = *self.player.borrow() &&
              let Err(error) = player.lock().unwrap().pause()
          {
-@@ -622,6 +641,24 @@
+@@ -622,6 +649,24 @@
          // Step 2. Let other cues be a list of cues, initialized to contain
          // all the cues of hidden and showing text tracks of the media element
          // that are not present in current cues.
@@ -17895,7 +18651,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let Some(text_tracks_list) = self.text_tracks_list.get() else {
              return;
          };
-@@ -673,18 +710,7 @@
+@@ -673,18 +718,7 @@
                  vec![]
              };
  
@@ -17915,7 +18671,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 7. If all of the cues in current cues have their text track cue active flag set,
          // none of the cues in other cues have their text track cue active flag set,
-@@ -1327,6 +1353,16 @@
+@@ -1327,6 +1361,16 @@
          // attribute to the result of applying the URL serializer to urlRecord.
          *self.current_src.safe_borrow_mut(cx.no_gc()) = url_record.as_str().into();
  
@@ -17932,7 +18688,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 9.attribute.5. If urlRecord is not failure, then run the resource fetch
          // algorithm with urlRecord. If that algorithm returns without aborting this one,
          // then the load failed.
-@@ -1599,6 +1635,7 @@
+@@ -1599,6 +1643,7 @@
          *current_fetch_context = Some(HTMLMediaElementFetchContext::new(
              request.id,
              global.core_resource_thread(),
@@ -17940,7 +18696,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ));
          let listener =
              HTMLMediaElementFetchListener::new(self, request.id, url, offset.unwrap_or(0));
-@@ -1703,11 +1740,16 @@
+@@ -1703,11 +1748,16 @@
                  // Steps 5.remote.2-5.remote.8
                  self.fetch_request(cx, None, None);
              },
@@ -17958,7 +18714,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              *self.blob_url.borrow_mut() =
                                  Some(ServoUrl::parse(&blob_url.str()).expect("infallible"));
                              self.fetch_request(cx, None, None);
-@@ -1735,6 +1777,88 @@
+@@ -1735,6 +1785,88 @@
          }
      }
  
@@ -18047,7 +18803,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Queues a task to run the [dedicated media source failure steps][steps].
      ///
      /// [steps]: https://html.spec.whatwg.org/multipage/#dedicated-media-source-failure-steps
-@@ -2207,6 +2331,11 @@
+@@ -2207,6 +2339,11 @@
  
          self.current_seek_position.set(time);
  
@@ -18059,7 +18815,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 12. Wait until the user agent has established whether or not the media data for the
          // new playback position is available, and, if it is, until it has decoded enough data to
          // play back that position.
-@@ -2262,12 +2391,14 @@
+@@ -2262,12 +2399,14 @@
                  if let Some(ref src_object) = *self.src_object.borrow() {
                      match src_object {
                          SrcObject::MediaStream(_) => StreamType::Stream,
@@ -18074,7 +18830,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => StreamType::Seekable,
          };
  
-@@ -2389,6 +2520,13 @@
+@@ -2389,6 +2528,13 @@
          self.video_renderer.lock().unwrap().reset();
          *self.event_handler.borrow_mut() = None;
  
@@ -18088,7 +18844,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(video_element) = self.downcast::<HTMLVideoElement>() {
              video_element.set_natural_dimensions(no_gc, None, None);
          }
-@@ -2722,11 +2860,16 @@
+@@ -2722,11 +2868,16 @@
          // in principle infinite), update the duration attribute to the value positive Infinity.
          // Note: The user agent will queue a media element task given the media element to fire an
          // event named durationchange at the element at this point.
@@ -18110,7 +18866,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.queue_media_element_task_to_fire_event(atom!("durationchange"));
  
          // Step 5. For video elements, set the videoWidth and videoHeight attributes, and queue a
-@@ -2744,6 +2887,14 @@
+@@ -2744,6 +2895,14 @@
          // Step 6. Set the readyState attribute to HAVE_METADATA.
          self.change_ready_state(cx, ReadyState::HaveMetadata);
  
@@ -18125,7 +18881,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 7. Let jumped be false.
          let mut jumped = false;
  
-@@ -2797,6 +2948,12 @@
+@@ -2797,6 +2956,12 @@
      }
  
      fn playback_duration_changed(&self, duration: Option<Duration>) {
@@ -18138,7 +18894,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let duration = duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64());
  
          if self.duration.get() == duration {
-@@ -2837,38 +2994,50 @@
+@@ -2837,38 +3002,50 @@
              return;
          }
  
@@ -18206,7 +18962,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
              return;
          }
-@@ -2961,13 +3130,23 @@
+@@ -2961,13 +3138,23 @@
          match *state {
              PlaybackState::Paused => {
                  media_session_playback_state = MediaSessionPlaybackState::Paused;
@@ -18232,7 +18988,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      self.change_ready_state(cx, ReadyState::HaveEnoughData);
                  }
              },
-@@ -3283,6 +3462,14 @@
+@@ -3283,6 +3470,14 @@
      }
  }
  
@@ -18247,7 +19003,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
      /// <https://html.spec.whatwg.org/multipage/#dom-media-networkstate>
      fn NetworkState(&self) -> u16 {
-@@ -3374,19 +3561,24 @@
+@@ -3374,19 +3569,24 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
@@ -18276,7 +19032,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          *self.src_object.borrow_mut() = value.map(|value| value.into());
          self.media_element_load_algorithm(cx);
      }
-@@ -3885,6 +4077,8 @@
+@@ -3885,6 +4085,8 @@
  enum Resource {
      Object,
      Url(ServoUrl),
@@ -18285,7 +19041,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  #[derive(Debug, MallocSizeOf, PartialEq)]
-@@ -3902,6 +4096,8 @@
+@@ -3902,6 +4104,8 @@
      locked: Cell<bool>,
      /// Temporary storage for incoming data.
      buffers: VecDeque<DataBuffer>,
@@ -18294,7 +19050,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl BufferedDataSource {
-@@ -3909,6 +4105,7 @@
+@@ -3909,6 +4113,7 @@
          BufferedDataSource {
              locked: Cell::new(true),
              buffers: VecDeque::default(),
@@ -18302,7 +19058,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -3938,10 +4135,16 @@
+@@ -3938,10 +4143,16 @@
          while let Some(buffer) = self.buffers.pop_front() {
              match buffer {
                  DataBuffer::Payload(payload) => {
@@ -18320,7 +19076,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  },
                  DataBuffer::EndOfStream => {
                      if let Err(error) = player.lock().unwrap().end_of_stream() {
-@@ -3984,6 +4187,8 @@
+@@ -3984,6 +4195,8 @@
      origin_clean: bool,
      /// The buffered data source which to be processed by media backend.
      data_source: RefCell<BufferedDataSource>,
@@ -18329,7 +19085,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Fetch controller. Allows cancelling the current fetch request by
      /// manually calling its .cancel() method or automatically on Drop.
      fetch_controller: FetchController,
-@@ -3993,9 +4198,11 @@
+@@ -3993,9 +4206,11 @@
      fn new(
          request_id: RequestId,
          core_resource_thread: CoreResourceThread,
@@ -18341,7 +19097,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              cancel_reason: None,
              is_seekable: false,
              origin_clean: true,
-@@ -4008,6 +4215,11 @@
+@@ -4008,6 +4223,11 @@
          self.request_id
      }
  
@@ -18353,7 +19109,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn is_seekable(&self) -> bool {
          self.is_seekable
      }
-@@ -4226,6 +4438,14 @@
+@@ -4226,6 +4446,14 @@
      ) {
          let element = self.element.root();
  
@@ -18368,7 +19124,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // <https://html.spec.whatwg.org/multipage/#media-data-processing-steps-list>
          if status.is_ok() && self.fetched_content_length != 0 {
              // => "Once the entire media resource has been fetched..."
-@@ -4416,7 +4636,7 @@
+@@ -4416,7 +4644,7 @@
              PlayerEvent::MetadataUpdated(ref metadata) => {
                  element.playback_metadata_updated(cx, metadata)
              },
@@ -18377,7 +19133,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              PlayerEvent::PositionChanged(position) => {
                  element.playback_position_changed(cx, position)
              },
-@@ -4426,6 +4646,20 @@
+@@ -4426,6 +4654,20 @@
              PlayerEvent::SeekDone(position) => element.playback_seek_done(cx, position),
              PlayerEvent::StateChanged(ref state) => element.playback_state_changed(cx, state),
              PlayerEvent::VideoFrameUpdated => element.playback_video_frame_updated(cx.no_gc()),
@@ -18398,6 +19154,79 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  }
+@@ -4438,3 +4680,72 @@
+         assert_in_script();
+     }
+ }
++
++/// (kweb) The name under which the controls' script finds their root: from the
++/// controls' id, which no page sees.
++fn controls_key(id: &str) -> String {
++    format!("_{}", id.replace('-', ""))
++}
++
++/// (kweb) Runs `run` with the root of the media controls that `script` is the script
++/// of on the window under the script's name for it (see `controls_key`), and takes it
++/// away afterwards: for `HTMLScriptElement::execute`. Any other script just runs.
++pub(crate) fn controls_handed_to_script(
++    cx: &mut JSContext,
++    script: &Node,
++    run: impl FnOnce(&mut JSContext),
++) {
++    let handover = script
++        .GetParentNode()
++        .and_then(|parent| DomRoot::downcast::<ShadowRoot>(parent))
++        .and_then(|root| {
++            use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::ShadowRootMethods;
++            let host = root.Host();
++            let media = host.downcast::<HTMLMediaElement>()?;
++            let id = media.media_controls_id.borrow().clone()?;
++            Some((root, controls_key(&id)))
++        });
++    let Some((root, key)) = handover else {
++        return run(cx);
++    };
++    let window = script.owner_window();
++    hand_controls_to_script(cx, &window, &key, Some(&root));
++    run(cx);
++    hand_controls_to_script(cx, &window, &key, None);
++}
++
++/// (kweb) Puts the root of a media element's controls on the window under `key`, for
++/// the controls' script, which runs as it is inserted (`Some`); or takes it away
++/// again (`None`). Neither enumerable nor kept: the page has no chance to see it.
++#[expect(unsafe_code)]
++fn hand_controls_to_script(
++    cx: &mut JSContext,
++    window: &crate::dom::window::Window,
++    key: &str,
++    root: Option<&ShadowRoot>,
++) {
++    use script_bindings::reflector::DomObject;
++    let Ok(name) = std::ffi::CString::new(key) else {
++        return;
++    };
++    rooted!(&in(cx) let global = window.reflector().get_jsobject().get());
++    rooted!(&in(cx) let value = match root {
++        Some(root) => js::jsval::ObjectValue(root.reflector().get_jsobject().get()),
++        None => js::jsval::UndefinedValue(),
++    });
++    let mut realm = js::realm::AutoRealm::new_from_handle(cx, global.handle());
++    unsafe {
++        if root.is_some() {
++            js::rust::wrappers2::JS_DefineProperty(
++                &mut realm,
++                global.handle(),
++                name.as_ptr(),
++                value.handle(),
++                0,
++            );
++        } else {
++            let mut result = js::jsapi::ObjectOpResult { code_: 0 };
++            js::rust::wrappers2::JS_DeleteProperty(&mut realm, global.handle(), name.as_ptr(), &mut result);
++        }
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlobjectelement.rs b/servo-script/dom/html/embedded_content/htmlobjectelement.rs
 --- a/servo-script/dom/html/embedded_content/htmlobjectelement.rs
 +++ b/servo-script/dom/html/embedded_content/htmlobjectelement.rs
@@ -22301,6 +23130,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod htmlcollection;
  pub(crate) mod htmlelement;
  pub(crate) mod htmlslotelement;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/scripting/htmlscriptelement.rs b/servo-script/dom/html/scripting/htmlscriptelement.rs
+--- a/servo-script/dom/html/scripting/htmlscriptelement.rs
++++ b/servo-script/dom/html/scripting/htmlscriptelement.rs
+@@ -1067,11 +1067,19 @@
+                 }
+ 
+                 // Step 6."classic".3. Run the classic script given by el's result.
+-                _ = self.owner_global().run_a_classic_script(
++                // (kweb: a media element's controls get their root as they run.)
++                let global = self.owner_global();
++                crate::dom::html::embedded_content::htmlmediaelement::controls_handed_to_script(
+                     cx,
+-                    script,
+-                    RethrowErrors::No,
+-                    None, // return_value
++                    self.upcast::<Node>(),
++                    |cx| {
++                        _ = global.run_a_classic_script(
++                            cx,
++                            script,
++                            RethrowErrors::No,
++                            None, // return_value
++                        );
++                    },
+                 );
+ 
+                 // Step 6."classic".4. Set document's currentScript attribute to oldCurrentScript.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/tabular_data/htmltablecaptionelement.rs b/servo-script/dom/html/tabular_data/htmltablecaptionelement.rs
 --- a/servo-script/dom/html/tabular_data/htmltablecaptionelement.rs
 +++ b/servo-script/dom/html/tabular_data/htmltablecaptionelement.rs
@@ -45922,7 +46778,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,14 +5018,114 @@
+@@ -3989,12 +5018,112 @@
              }
          }
  
@@ -46000,9 +46856,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            self.Document().add_rendering_update_reason(
 +                crate::dom::document::RenderingUpdateReason::SvgSerializationPending,
 +            );
-         }
-     }
- 
++        }
++    }
++
 +    /// (kweb) See `svgs_missing_references`.
 +    /// (kweb) An `<svg>` element is drawn from the picture at this address from now on.
 +    pub(crate) fn svg_picture_taken(&self, url: &ServoUrl) {
@@ -46035,13 +46891,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // (A page that refers to ids it never has does not grow this without end.)
 +        if watched.len() >= 1024 {
 +            watched.remove(0);
-+        }
+         }
 +        watched.push(Dom::from_ref(svg));
-+    }
-+
+     }
+ 
      #[expect(unsafe_code)]
-     fn handle_accessibility_actions(
-         &self,
 @@ -4150,8 +5279,10 @@
              script_chan: control_chan,
          };
@@ -46122,7 +46976,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +5672,32 @@
+@@ -4507,6 +5672,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -46143,6 +46997,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        _global: js::rust::HandleObject,
 +    ) -> bool {
 +        crate::firefox_identity()
++    }
++
++    /// (kweb) There, unless kweb gives itself out as Firefox and the global is not a
++    /// window's (a worker's): what Firefox has in windows only.
++    #[expect(unsafe_code)]
++    fn on_window_under_firefox_identity(
++        _cx: &mut js::context::JSContext,
++        global: js::rust::HandleObject,
++    ) -> bool {
++        !crate::firefox_identity() ||
++            unsafe { crate::dom::globalscope::GlobalScope::from_object(global.get()) }.is::<Window>()
 +    }
 +
 +    /// (kweb) kweb runs no WebDriver server, so nothing needs these.
@@ -50268,7 +51133,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/resources/media-controls.js b/servo-script/resources/media-controls.js
 --- a/servo-script/resources/media-controls.js
 +++ b/servo-script/resources/media-controls.js
-@@ -2,91 +2,224 @@
+@@ -2,93 +2,229 @@
   * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
@@ -50558,9 +51423,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      constructor() {
 -      this.nonce = Date.now();
        // Get the instance of the shadow root where these controls live.
-       this.controls = document.servoGetMediaControls("@@@id@@@");
+-      this.controls = document.servoGetMediaControls("@@@id@@@");
++      // (kweb: handed over under a name made for this script, and taken away again.)
++      const handed = Object.getOwnPropertyDescriptor(window, "@@@key@@@");
++      delete window["@@@key@@@"];
++      this.controls = handed ? handed.value : document.servoGetMediaControls("@@@id@@@");
        // Get the instance of the host of these controls.
-@@ -96,7 +229,7 @@
+       this.media = this.controls.host;
+ 
+@@ -96,7 +232,7 @@
          for (const mutation of mutations) {
            // Here we handle the `controls` attribute removal.
            if (mutation.type === "attributes") {
@@ -50569,7 +51440,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                this.initializeDom();
              } else {
                this.cleanupDom();
-@@ -130,174 +263,102 @@
+@@ -130,174 +266,102 @@
        // controls scripts run, but we don't want to show anything.
        // The above mutation observer then ensures that the controls do
        // render if at a later stage these controls should be shown.
@@ -50819,7 +51690,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      cleanupCompleteControls() {
-@@ -307,61 +368,11 @@
+@@ -307,61 +371,11 @@
        this.controls = null;
      }
  
@@ -50882,7 +51753,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          this.onMediaEvent(event);
        } else {
          this.onControlEvent(event);
-@@ -369,98 +380,271 @@
+@@ -369,98 +383,271 @@
      }
  
      onControlEvent(event) {
