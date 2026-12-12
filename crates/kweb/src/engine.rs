@@ -995,6 +995,21 @@ impl WebViewDelegate for Delegate {
     }
 
     fn request_navigation(&self, _: WebView, request: NavigationRequest) {
+        // (An address of another program's, `mailto:`, `smb:`, `magnet:`, `ftp:`: the engine
+        // cannot show it, and the page showed "Error loading page". The browser is told,
+        // and asks whether to hand it to the desktop, as with QtWebEngine; work.txt
+        // 2026-12-12.)
+        let scheme = request.url.scheme().to_owned();
+        let loads = matches!(scheme.as_str(), "http" | "https" | "file" | "data" | "blob" | "about" | "javascript" | "view-source")
+            || scheme == crate::pdf::SCHEME
+            || self.core.config.schemes.iter().any(|(own, _)| *own == scheme);
+        if !loads {
+            if request.main_frame {
+                self.shared.push(Event::External(request.url.as_str().to_owned()));
+            }
+            request.deny();
+            return;
+        }
         // (Addresses a server answers: only those end in a page or in being called off.)
         if request.main_frame && matches!(request.url.scheme(), "http" | "https") {
             *self.shared.navigating.lock().unwrap() = Some(request.url.as_str().to_owned());

@@ -152,7 +152,9 @@ pub enum LoadAction {
 }
 
 const KNOWN_SCHEMES: &[&str] = &[
-    "http", "https", "file", "ftp", "data", "about", "kite", "view-source", "javascript",
+    // (Not `ftp`: no browser engine loads it any more, Chromium and Firefox dropped it
+    // in 2021. It goes to the desktop, whose file manager opens it.)
+    "http", "https", "file", "data", "about", "kite", "view-source", "javascript",
     "moz-extension", "chrome", "devtools", "mailto", "blob",
 ];
 
@@ -433,8 +435,9 @@ mod tests {
         assert!(is_external_url("smb://nas/share"));
         assert!(is_external_url("SMB://nas"));
         assert!(is_external_url("magnet:?xt=urn:btih:abc"));
+        assert!(is_external_url("ftp://ftp.kde.org/pub/"));
         assert!(is_external_url("steam://run/1"));
-        for own in ["https://a.b/", "http://a", "file:///x", "kite:start", "about:blank", "data:text/plain,x", "blob:x", "javascript:0", "moz-extension://a/", "view-source:https://a", "wss://a", "mailto:a@b.c", "ftp://a"] {
+        for own in ["https://a.b/", "http://a", "file:///x", "kite:start", "about:blank", "data:text/plain,x", "blob:x", "javascript:0", "moz-extension://a/", "view-source:https://a", "wss://a", "mailto:a@b.c"] {
             assert!(!is_external_url(own), "{own}");
         }
         for text in ["no scheme", "a b://c", "1abc://x", "kde.org", ""] {

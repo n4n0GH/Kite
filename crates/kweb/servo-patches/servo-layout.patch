@@ -22607,7 +22607,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      #[inline]
-@@ -191,6 +209,19 @@
+@@ -143,7 +161,15 @@
+     // 3. Overflow is dirty, in which case overflow needs to be cleared.
+     //
+     // In every other case, just return early.
+-    let needs_fragment_tree_rebuild = layout_damage.contains(LayoutDamage::Relayout);
++    // (kweb) Box damage counts too. A change under an element without boxes (`<head>`,
++    // anything `display: none`) as the dirty root comes up as box damage alone, without
++    // relayout: this returned early, the whole box tree was then made anew and never laid
++    // out, and the root element had a box without fragments (its height read 0, its
++    // computed height "auto") while `<body>` kept its old ones. Disqus adds a script to
++    // its `<head>` when its frame comes into sight, measures its `<html>`, and set its
++    // frame's height to 0: omgubuntu.co.uk's comments vanished (2026-12-12).
++    let needs_fragment_tree_rebuild = layout_damage
++        .intersects(LayoutDamage::Relayout | LayoutDamage::DescendantHasBoxDamage);
+     let needs_overflow_recalculation = layout_damage.contains(LayoutDamage::RecalculateOverflow);
+     if !needs_fragment_tree_rebuild && !needs_overflow_recalculation {
+         assert!(!layout_damage.contains(LayoutDamage::DescendantCollectedAsLayoutRoot));
+@@ -191,6 +217,19 @@
          )
      };
  
@@ -22627,7 +22644,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      let has_dirty_descendants;
      #[expect(unsafe_code)]
      unsafe {
-@@ -335,7 +366,11 @@
+@@ -335,7 +374,11 @@
              layout_roots.truncate(self.incoming_layout_root_count);
          };
  
@@ -22640,7 +22657,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let will_rebuild_box = action.rebuilds_box();
          let damage_for_parent = match action {
              BoxDamageAction::TryRebuild => {
-@@ -454,12 +489,22 @@
+@@ -454,12 +497,22 @@
          // structures' style references.
          if !self.on_element.is_empty() && !will_rebuild_box {
              self.node.repair_style(&layout_context.style_context);
@@ -22664,7 +22681,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // When a parent box is going to be reconstructed, that overrides everything else.
          if self
              .from_parent
-@@ -477,6 +522,7 @@
+@@ -477,6 +530,7 @@
  
          if element_and_children_damage.contains(LayoutDamage::Relayout) &&
              !self.from_parent.contains(LayoutDamage::Relayout) &&

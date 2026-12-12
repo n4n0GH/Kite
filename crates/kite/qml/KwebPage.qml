@@ -569,6 +569,8 @@ KwebView {
         wt.window.pageLoaded(wt)
     }
     onLinkHovered: hoveredUrl => wt.hoveredLink = hoveredUrl.toString()
+    // (An address for another program: asked about, as for QtWebEngine's tabs.)
+    onExternalRequested: url => wt.externalPrompt = url
     onCrashedChanged: if (crashed) { wt.crashInfo = {kweb: true, reason: crashReason, how: "", at: Date.now()}; wt.crashed = true; dropContexts() }
     // What a page opens is a tab shown by kweb too. One nobody looks at opens its
     // tab in the background, as with QtWebEngine; so does a link the user opened in a

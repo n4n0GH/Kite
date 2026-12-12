@@ -189,6 +189,10 @@ pub enum Event {
     /// follows once it has, or `NavigationCalledOff`. (A `View::load` is not told so:
     /// who called it knows.)
     Navigating(String),
+    /// The page went to an address the engine cannot show, one for another program
+    /// (`mailto:`, `smb://…`, `magnet:`): not followed. The browser may offer to hand it
+    /// to the desktop.
+    External(String),
     /// What `Navigating` told of came to nothing: the server sent nothing to show (a
     /// 204) or a file to save. The page that was there stays.
     NavigationCalledOff,

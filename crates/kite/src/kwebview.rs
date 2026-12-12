@@ -625,6 +625,7 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
             kweb::Event::Url(url) => json!({"t": "url", "url": url}),
             kweb::Event::Navigating(url) => json!({"t": "navigating", "url": url}),
             kweb::Event::NavigationCalledOff => json!({"t": "navigating", "url": ""}),
+            kweb::Event::External(url) => json!({"t": "external", "url": url}),
             kweb::Event::Title(title) => json!({"t": "title", "title": title}),
             kweb::Event::Load(load) => json!({"t": "load", "state": match load {
                 kweb::Load::Started => "started",

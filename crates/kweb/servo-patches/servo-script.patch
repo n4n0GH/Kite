@@ -8336,7 +8336,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn update_property_declaration_block(
-@@ -283,6 +279,55 @@
+@@ -283,6 +279,66 @@
          }
      }
  
@@ -8380,11 +8380,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // when that frame's own window is asked (Firefox's reading of the standard's
 +        // "browsing context container is being rendered"; asked by the window above, it
 +        // gives them).
++        // An `<object>` (or `<embed>`) shows its document in an iframe of its own shadow
++        // tree, which an object keeps `display: none` while the document loads: the
++        // element whose tree it is, is what is rendered or not. (pdf.js in an object
++        // read the position of its container as "" and stopped.)
 +        let window = DomRoot::from_ref(self.global().as_window());
-+        if let Some(frame) = window.window_proxy().frame_element() &&
-+            !frame.upcast::<Node>().is_being_rendered_or_delegates_rendering(None)
-+        {
-+            return false;
++        if let Some(frame) = window.window_proxy().frame_element() {
++            let frame = DomRoot::from_ref(frame.upcast::<Node>());
++            let shown = match frame.containing_shadow_root() {
++                Some(root) if root.is_user_agent_widget() => {
++                    DomRoot::from_ref(root.Host().upcast::<Node>())
++                },
++                _ => frame,
++            };
++            if !shown.is_being_rendered_or_delegates_rendering(None) {
++                return false;
++            }
 +        }
 +        true
 +    }
@@ -8392,7 +8403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn get_computed_style(&self, property: PropertyId) -> DOMString {
          match self.owner {
              CSSStyleOwner::CSSRule(..) => {
-@@ -290,7 +335,7 @@
+@@ -290,7 +346,7 @@
              },
              CSSStyleOwner::Element(ref el) => {
                  let node = el.upcast::<Node>();
@@ -8401,7 +8412,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      return DOMString::new();
                  }
                  let addr = node.to_trusted_node_address();
-@@ -301,7 +346,7 @@
+@@ -301,7 +357,7 @@
          }
      }
  
@@ -8410,7 +8421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if matches!(self.owner, CSSStyleOwner::Null) {
              return DOMString::new();
          }
-@@ -321,7 +366,7 @@
+@@ -321,7 +377,7 @@
      }
  
      /// <https://drafts.csswg.org/cssom/#dom-cssstyledeclaration-setproperty>
@@ -8419,7 +8430,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          &self,
          cx: &mut JSContext,
          id: PropertyId,
-@@ -397,7 +442,7 @@
+@@ -397,7 +453,7 @@
                  Some(window.css_error_reporter()),
                  ParsingMode::DEFAULT,
                  quirks_mode,
@@ -8428,7 +8439,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              );
  
              // Step 6
-@@ -468,6 +513,10 @@
+@@ -468,6 +524,10 @@
          if self.readonly {
              // Readonly style declarations are used for getComputedStyle.
              // TODO: include custom properties whose computed value is not the guaranteed-invalid value.
@@ -8439,7 +8450,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return ENABLED_LONGHAND_PROPERTIES.len() as u32;
          }
          self.owner.with_block(|pdb| pdb.declarations().len() as u32)
-@@ -566,29 +615,25 @@
+@@ -566,29 +626,25 @@
          }
      }
  
@@ -8480,7 +8491,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let longhand = ENABLED_LONGHAND_PROPERTIES.get(index as usize)?;
              return Some(DOMString::from(longhand.name()));
          }
-@@ -630,13 +675,11 @@
+@@ -630,13 +686,11 @@
                  &base_url,
                  Some(window.css_error_reporter()),
                  quirks_mode,

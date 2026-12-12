@@ -730,6 +730,9 @@ void KwebView::pump()
             const QString title = e.value(QLatin1String("title")).toString();
             // (Not the title of the engine's page for a crashed one: the tab keeps its page's.)
             if (title != m_title && !m_crashPage) { m_title = title; Q_EMIT titleChanged(); }
+        } else if (t == QLatin1String("external")) {
+            // An address for another program the page went to (mailto:, smb://…).
+            Q_EMIT externalRequested(e.value(QLatin1String("url")).toString());
         } else if (t == QLatin1String("navigating")) {
             // The page is on its way somewhere (a link, a script, a new view's first
             // page), or that was called off (an empty address).

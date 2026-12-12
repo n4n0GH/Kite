@@ -174,6 +174,8 @@ Q_SIGNALS:
     void titleChanged();
     void loadingChanged();
     void navigatingUrlChanged();
+    // The page went to an address for another program, which the engine did not follow.
+    void externalRequested(const QString &url);
     void loadProgressChanged();
     void canGoBackChanged();
     void canGoForwardChanged();
