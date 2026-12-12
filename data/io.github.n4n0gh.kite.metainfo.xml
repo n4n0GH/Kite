@@ -35,6 +35,12 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.7" date="2026-12-12">
+      <description>
+        <p>In kweb: icons that went blank on pages such as Reddit stay (a fault of 1.0.6), and animated pictures no longer take gigabytes of memory: large ones are decoded as they play.</p>
+        <p>Long words and addresses break at the end of their line, Up and Down in a text area go by the lines as they wrap, a 2D canvas draws shadows, and links that Kite moves to https and the site then redirects open again.</p>
+      </description>
+    </release>
     <release version="1.0.6" date="2026-12-11">
       <description>
         <p>A crashed tab and a page that could not be loaded show a start-up screen like a PC's of the 1990s, with what is known of the failure and a prompt that takes words like RETRY and BACK. Settings, Appearance, turns it off.</p>
