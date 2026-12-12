@@ -48,7 +48,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/request.rs b/servo-net-traits/request.rs
 --- a/servo-net-traits/request.rs
 +++ b/servo-net-traits/request.rs
-@@ -43,6 +43,58 @@
+@@ -43,6 +43,65 @@
      }
  }
  
@@ -85,6 +85,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    /// The user asked the browser itself: an address typed in or opened from outside, a
 +    /// bookmark, a reload.
 +    Browser,
++    /// A page's script loads it again (`location.reload()`) where the page was what the
++    /// user asked the browser for: Firefox keeps `Sec-Fetch-Site: none` for it, and says
++    /// nothing of the user (no `Sec-Fetch-User`). Cloudflare's challenge page reloads
++    /// itself so after a pass, and kweb's reload said `same-origin`; the reload was
++    /// refused.
++    ReloadOfBrowserLoad,
 +}
 +
 +/// (kweb) The name of the header a navigation's `LoadData` carries what
@@ -99,6 +105,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    let value = headers.remove(USER_NAVIGATION_HEADER)?;
 +    Some(match value.as_bytes() {
 +        b"browser" => UserNavigation::Browser,
++        b"browser-reload" => UserNavigation::ReloadOfBrowserLoad,
 +        b"activated" => UserNavigation::Activated,
 +        _ => UserNavigation::No,
 +    })
@@ -107,7 +114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  /// An [initiator](https://fetch.spec.whatwg.org/#concept-request-initiator)
  #[derive(Clone, Copy, Debug, Deserialize, MallocSizeOf, PartialEq, Serialize)]
  pub enum Initiator {
-@@ -518,6 +570,10 @@
+@@ -518,6 +577,10 @@
  
      /// <https://fetch.spec.whatwg.org/#concept-request-initiator>
      pub initiator: Initiator,
@@ -118,7 +125,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      pub response_tainting: ResponseTainting,
      /// Servo internal: if crash details are present, trigger a crash error page with these details.
      pub crash: Option<String>,
-@@ -563,6 +619,8 @@
+@@ -563,6 +626,8 @@
              url_list: vec![],
              parser_metadata: ParserMetadata::Default,
              initiator: Initiator::None,
@@ -127,7 +134,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              response_tainting: ResponseTainting::Basic,
              is_internal_request: Default::default(),
              crash: None,
-@@ -580,6 +638,12 @@
+@@ -580,6 +645,12 @@
          self
      }
  
@@ -140,7 +147,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// <https://fetch.spec.whatwg.org/#concept-request-method>
      pub fn method(mut self, method: Method) -> RequestBuilder {
          self.method = method;
-@@ -743,6 +807,8 @@
+@@ -743,6 +814,8 @@
          );
          request.preload_id = self.preload_id;
          request.initiator = self.initiator;
@@ -149,7 +156,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          request.method = self.method;
          request.headers = self.headers;
          request.unsafe_request = self.unsafe_request;
-@@ -820,6 +886,10 @@
+@@ -820,6 +893,10 @@
      pub service_workers_mode: ServiceWorkersMode,
      /// <https://fetch.spec.whatwg.org/#concept-request-initiator>
      pub initiator: Initiator,
@@ -160,7 +167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// <https://fetch.spec.whatwg.org/#concept-request-destination>
      pub destination: Destination,
      // TODO: priority object
-@@ -888,6 +958,8 @@
+@@ -888,6 +965,8 @@
              keep_alive: false,
              service_workers_mode: ServiceWorkersMode::All,
              initiator: Initiator::None,

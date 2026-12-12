@@ -1114,7 +1114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              http_request
                  .headers
                  .typed_insert(CacheControl::new().with_max_age(Duration::from_secs(0)));
-@@ -2976,8 +3298,17 @@
+@@ -2976,8 +3298,21 @@
      // Step 3. Set header’s value to same-origin.
      let mut header = SecFetchSite::SameOrigin;
  
@@ -1125,7 +1125,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    // address the user asked for: where a server sends it on, the header is what the
 +    // addresses on the way make it, as below.)
 +    if r.is_navigation_request() &&
-+        r.user_navigation == net_traits::request::UserNavigation::Browser &&
++        matches!(
++            r.user_navigation,
++            net_traits::request::UserNavigation::Browser |
++                net_traits::request::UserNavigation::ReloadOfBrowserLoad
++        ) &&
 +        r.url_list.len() <= 1
 +    {
 +        header = SecFetchSite::None;
@@ -1133,7 +1137,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // Step 5. If header’s value is not none, then for each url in r’s url list:
      if header != SecFetchSite::None {
-@@ -3010,8 +3341,15 @@
+@@ -3010,8 +3345,21 @@
      debug_assert!(r.current_url().is_potentially_trustworthy());
  
      // Step 2. If r is not a navigation request, or if r’s user-activation is false, return.
@@ -1142,7 +1146,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    // (kweb: known now, `UserNavigation`. Servo said `?1` of every navigation, also of
 +    // one a script made by itself, which is what a bot check's page does when it loads
 +    // itself again and is what it then reads.)
-+    if !r.is_navigation_request() || r.user_navigation == net_traits::request::UserNavigation::No {
++    if !r.is_navigation_request() ||
++        matches!(
++            r.user_navigation,
++            net_traits::request::UserNavigation::No |
++                net_traits::request::UserNavigation::ReloadOfBrowserLoad
++        )
++    {
 +        return;
 +    }
 +    // (kweb) And not of what a page loads into a frame: Firefox, whose name kweb goes
