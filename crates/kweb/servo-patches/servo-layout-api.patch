@@ -511,7 +511,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// The phases that were run during this reflow.
      pub reflow_phases_run: ReflowPhasesRun,
      pub reflow_statistics: ReflowStatistics,
-@@ -803,7 +1210,12 @@
+@@ -766,6 +1173,22 @@
+     pub rooted_nodes_for_integrity_check: Option<FxHashSet<OpaqueNode>>,
+ }
+ 
++/// (kweb) The caret of editable content (`contenteditable`), worked out by script from
++/// the selection: text inputs paint theirs from their text's selection, editable content
++/// had none. A place between elements is given as an edge of a box (a `<br>` has one of
++/// no width, as tall as its line); an element with nothing in it as its own start.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum EditingCaret {
++    /// In a text node, before the character at this offset (of its own text).
++    InText(OpaqueNode, Utf32CodeUnits),
++    /// At the start of the element's first box.
++    BoxStart(OpaqueNode),
++    /// At the end of the element's box.
++    BoxEnd(OpaqueNode),
++    /// In an element with nothing shown in it: where its first line would start.
++    Empty(OpaqueNode),
++}
++
+ /// Information needed for a script-initiated reflow.
+ #[derive(Debug)]
+ pub struct ReflowRequest {
+@@ -792,6 +1215,9 @@
+     /// Whether or not this document has system focus and is the focused frame
+     /// in the frame tree.
+     pub frame_focused: bool,
++    /// (kweb) Where the caret of the editable content that has the focus is, if a
++    /// collapsed selection is in it: see [`EditingCaret`].
++    pub editing_caret: Option<EditingCaret>,
+     /// Whether LCP computation should be halted for this reflow.
+     /// From <https://www.w3.org/TR/largest-contentful-paint/#limitations>:
+     /// > The LargestContentfulPaint ... algorithm halts ... inputs.
+@@ -803,7 +1229,12 @@
      /// <https://www.w3.org/TR/paint-timing/#paint-timing-info>
      pub paint_timing_info: PaintTimingInfo,
      /// The current font context.
@@ -525,7 +558,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// If an accessibility tree update is necessary, all the information needed to do the update.
      pub accessibility: Option<ReflowRequestAccessibility>,
  }
-@@ -1111,6 +1523,7 @@
+@@ -1111,6 +1542,7 @@
              metadata: ImageMetadata {
                  width: 100,
                  height: 100,
@@ -533,7 +566,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              format: PixelFormat::BGRA8,
              id: None,
-@@ -1153,6 +1566,7 @@
+@@ -1153,6 +1585,7 @@
              metadata: ImageMetadata {
                  width: 100,
                  height: 100,

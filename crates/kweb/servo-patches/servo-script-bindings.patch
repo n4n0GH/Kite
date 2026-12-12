@@ -1956,6 +1956,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  // https://html.spec.whatwg.org/multipage/#dom-document-nameditem-filter
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/DragEvent.webidl b/servo-script-bindings/webidls/DragEvent.webidl
+--- a/servo-script-bindings/webidls/DragEvent.webidl
++++ b/servo-script-bindings/webidls/DragEvent.webidl
+@@ -0,0 +1,19 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://html.spec.whatwg.org/multipage/#the-dragevent-interface
++// Every browser has it, and editors name it when they tell what an event is
++// (Lexical's paste handler reads `DragEvent`: without it, pasting into Reddit's
++// comment box threw a ReferenceError and did nothing). kweb fires no drag events
++// yet; pages can make them.
++[Exposed=Window]
++interface DragEvent : MouseEvent {
++  constructor(DOMString type, optional DragEventInit eventInitDict = {});
++
++  readonly attribute DataTransfer? dataTransfer;
++};
++
++dictionary DragEventInit : MouseEventInit {
++  DataTransfer? dataTransfer = null;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ElementCSSInlineStyle.webidl b/servo-script-bindings/webidls/ElementCSSInlineStyle.webidl
 --- a/servo-script-bindings/webidls/ElementCSSInlineStyle.webidl
 +++ b/servo-script-bindings/webidls/ElementCSSInlineStyle.webidl

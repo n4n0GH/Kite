@@ -14331,6 +14331,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          .shortcut(Modifiers::empty(), Key::Named(NamedKey::Home), || {
              Some(EditingAction::MoveCursor(
                  EditingDirection::Backward,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/focus.rs b/servo-script/dom/document/focus.rs
+--- a/servo-script/dom/document/focus.rs
++++ b/servo-script/dom/document/focus.rs
+@@ -259,6 +259,13 @@
+         }
+ 
+         *self.focused_area.borrow_mut() = new_focusable_area;
++
++        // (kweb) Whether editable content shows its caret depends on the focus
++        // (`Selection::editing_caret`): a new look at the selection, and with it a
++        // reflow, even where nothing is styled by `:focus` (a shadow tree's box).
++        if let Some(selection) = self.window.Document().selection() {
++            selection.set_visible_selection_dirty();
++        }
+     }
+ 
+     /// Get the last sequence number sent to the constellation.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/tree_ordered_index_map.rs b/servo-script/dom/document/tree_ordered_index_map.rs
 --- a/servo-script/dom/document/tree_ordered_index_map.rs
 +++ b/servo-script/dom/document/tree_ordered_index_map.rs
@@ -15341,6 +15358,93 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.event.IsTrusted()
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/dragevent.rs b/servo-script/dom/event/dragevent.rs
+--- a/servo-script/dom/event/dragevent.rs
++++ b/servo-script/dom/event/dragevent.rs
+@@ -0,0 +1,83 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) <https://html.spec.whatwg.org/multipage/#the-dragevent-interface>: a mouse event
++//! with the data being dragged. kweb fires no drag events yet; the interface is there
++//! for pages that make one or that test what an event is (Lexical's paste handler names
++//! it, and threw a ReferenceError without it).
++
++use dom_struct::dom_struct;
++use euclid::Point2D;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++use script_traits::MouseButtons;
++
++use crate::dom::bindings::codegen::Bindings::DragEventBinding::{DragEventInit, DragEventMethods};
++use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::datatransfer::DataTransfer;
++use crate::dom::event::{Event, EventBubbles, EventCancelable};
++use crate::dom::mouseevent::MouseEvent;
++use crate::dom::window::Window;
++
++#[dom_struct]
++pub(crate) struct DragEvent {
++    mouseevent: MouseEvent,
++    data_transfer: MutNullableDom<DataTransfer>,
++}
++
++impl DragEventMethods<crate::DomTypeHolder> for DragEvent {
++    /// <https://html.spec.whatwg.org/multipage/#dom-dragevent-constructor>
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        event_type: DOMString,
++        init: &DragEventInit,
++    ) -> DomRoot<DragEvent> {
++        let mouse = &init.parent;
++        let scroll_offset = window.scroll_offset();
++        let event = reflect_dom_object_with_proto(
++            cx,
++            Box::new(DragEvent {
++                mouseevent: MouseEvent::new_inherited(),
++                data_transfer: MutNullableDom::new(init.dataTransfer.as_deref()),
++            }),
++            window,
++            proto,
++        );
++        event.mouseevent.initialize_mouse_event(
++            event_type.into(),
++            EventBubbles::from(mouse.parent.parent.parent.bubbles),
++            EventCancelable::from(mouse.parent.parent.parent.cancelable),
++            mouse.parent.parent.view.as_deref(),
++            mouse.parent.parent.detail,
++            Point2D::new(mouse.screenX, mouse.screenY),
++            Point2D::new(mouse.clientX, mouse.clientY),
++            Point2D::new(scroll_offset.x as i32 + mouse.clientX, scroll_offset.y as i32 + mouse.clientY),
++            mouse.parent.modifiers(),
++            mouse.button.into(),
++            MouseButtons::from_bits_retain(mouse.buttons),
++            mouse.relatedTarget.as_deref(),
++            None,
++        );
++        event
++            .upcast::<Event>()
++            .set_composed(mouse.parent.parent.parent.composed);
++        event
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-dragevent-datatransfer>
++    fn GetDataTransfer(&self) -> Option<DomRoot<DataTransfer>> {
++        self.data_transfer.get()
++    }
++
++    /// <https://dom.spec.whatwg.org/#dom-event-istrusted>
++    fn IsTrusted(&self) -> bool {
++        self.mouseevent.upcast::<Event>().IsTrusted()
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/event.rs b/servo-script/dom/event/event.rs
 --- a/servo-script/dom/event/event.rs
 +++ b/servo-script/dom/event/event.rs
@@ -15575,15 +15679,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod customevent;
  pub(crate) mod errorevent;
  #[expect(clippy::module_inception, reason = "The interface name is Event")]
-@@ -20,6 +21,7 @@
+@@ -20,7 +21,9 @@
  pub(crate) mod keyboardevent;
  pub(crate) mod messageevent;
  pub(crate) mod mouseevent;
 +pub(crate) mod pagerevealevent;
  pub(crate) mod pagetransitionevent;
++pub(crate) mod dragevent;
  pub(crate) mod pointerevent;
  pub(crate) mod popstateevent;
-@@ -28,6 +30,7 @@
+ pub(crate) mod progressevent;
+@@ -28,6 +31,7 @@
  pub(crate) mod storageevent;
  pub(crate) mod submitevent;
  pub(crate) mod textevent;
@@ -30047,7 +30153,57 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/selection.rs b/servo-script/dom/selection.rs
 --- a/servo-script/dom/selection.rs
 +++ b/servo-script/dom/selection.rs
-@@ -774,6 +774,69 @@
+@@ -9,7 +9,7 @@
+ use bitflags::bitflags;
+ use dom_struct::dom_struct;
+ use js::context::{JSContext, NoGC};
+-use layout_api::QueryMsg;
++use layout_api::{EditingCaret, QueryMsg};
+ use rustc_hash::{FxHashMap, FxHashSet};
+ use script_bindings::cell::DomRefCell;
+ use script_bindings::codegen::GenericBindings::ShadowRootBinding::ShadowRootMethods;
+@@ -333,6 +333,40 @@
+         });
+     }
+ 
++    /// (kweb) Where layout is to paint the caret of editable content: when this selection
++    /// is collapsed in content that is editable and its editing host has the focus (a
++    /// caret of a box that is not being typed into would mislead). Text inputs paint
++    /// theirs from their own selection. Reddit's comment box showed no caret, 2026-12-12.
++    pub(crate) fn editing_caret(&self) -> Option<EditingCaret> {
++        let (node, offset) = {
++            let range = self.range.borrow();
++            let range = range.as_ref()?;
++            if !range.collapsed() {
++                return None;
++            }
++            (DomRoot::from_ref(&*range.start.container), range.start.offset)
++        };
++        if !node.is_connected() {
++            return None;
++        }
++        let host = node.editing_host_of()?;
++        let focused = DomRoot::from_ref(
++            self.document
++                .focus_handler()
++                .focused_area()
++                .element()?
++                .upcast::<Node>(),
++        );
++        // The host itself, or a shadow host it is in (where the focus is told by the host).
++        let has_focus = *focused == *host ||
++            (focused.is_shadow_including_inclusive_ancestor_of(&host) &&
++                !focused.is_inclusive_ancestor_of(&host));
++        if !has_focus {
++            return None;
++        }
++        editing_caret_at(&node, offset, 0)
++    }
++
+     pub(crate) fn update_overlaps_document_selection_flags(&self, no_gc: &NoGC) {
+         if !self.visible_selection_dirty.take() {
+             return;
+@@ -774,6 +808,69 @@
          }
      }
  
@@ -30117,7 +30273,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Call [`Selection::SetBaseAndExtent`] with the given `anchor` and `focus`
      /// arguments. Like `SetBaseAndExtent` the selection direction is determined by the
      /// order of `anchor` and `focus` in the DOM.
-@@ -885,6 +948,67 @@
+@@ -885,6 +982,67 @@
          }
      }
  
@@ -30185,7 +30341,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/selection-api/#dom-selection-getrangeat>
      fn GetRangeAt(&self, cx: &mut JSContext, index: u32) -> Fallible<DomRoot<Range>> {
          // > The method must throw an IndexSizeError exception if index is not 0, or if this
-@@ -1689,7 +1813,23 @@
+@@ -1689,7 +1847,23 @@
      fn traversal(&self) -> VisibleSelectionTraversal<'no_gc> {
          let start_position = position_in_flat_tree_for_selection(self.no_gc, &self.start);
          let end_position = position_in_flat_tree_for_selection(self.no_gc, &self.end);
@@ -30209,7 +30365,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              following: start_position
                  .node()
                  .following_flat_tree_nodes_unrooted(self.no_gc),
-@@ -1707,6 +1847,9 @@
+@@ -1707,6 +1881,9 @@
      end: FlatTreeNodePosition,
      finished: bool,
      skip_subtree: bool,
@@ -30219,7 +30375,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl<'no_gc> Iterator for VisibleSelectionTraversal<'no_gc> {
-@@ -1737,6 +1880,9 @@
+@@ -1737,6 +1914,9 @@
                      {
                          self.skip_subtree = true;
                      }
@@ -30229,7 +30385,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      return Some(node);
                  },
                  PrePostIteration::Leave(node) => {
-@@ -1843,7 +1989,13 @@
+@@ -1843,7 +2023,13 @@
                  flat_tree_selection.range_for_character_data(character_data)
              });
              self.set_character_data_selection(character_data, range);
@@ -30244,6 +30400,67 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.needs_new_display_list = true;
          }
      }
+@@ -1857,3 +2043,60 @@
+         }
+     }
+ }
++
++/// (kweb) The caret at `offset` in `node`, for [`Selection::editing_caret`]: in text it
++/// is in the text; between nodes it goes into the text next to it, else to the edge of
++/// the element next to it (a `<br>`, a picture), else into an element next to it; an
++/// element with nothing in it has the caret at its start.
++fn editing_caret_at(node: &Node, offset: u32, depth: u32) -> Option<EditingCaret> {
++    let text_of = |node: &Node| {
++        node.downcast::<crate::dom::text::Text>()
++            .map(|text| text.upcast::<CharacterData>().data().clone())
++    };
++    if let Some(text) = text_of(node) {
++        if !text.is_empty() {
++            return Some(EditingCaret::InText(
++                node.to_opaque(),
++                Utf16CodeUnits(offset).to_utf32_code_units_in(&text),
++            ));
++        }
++        // Empty text has no place of its own: the place of the node in its parent.
++        let parent = node.GetParentNode()?;
++        return (depth < 8).then(|| editing_caret_at(&parent, node.index(), depth + 1))?;
++    }
++    if node.is::<CharacterData>() || depth >= 8 {
++        return None;
++    }
++    let before = offset
++        .checked_sub(1)
++        .and_then(|index| node.children().nth(index as usize));
++    let after = node.children().nth(offset as usize);
++    let nonempty_text = |node: &Option<DomRoot<Node>>| {
++        node.as_ref()
++            .filter(|node| text_of(node).is_some_and(|text| !text.is_empty()))
++            .cloned()
++    };
++    if let Some(text) = nonempty_text(&before) {
++        return editing_caret_at(&text, text.len(), depth + 1);
++    }
++    if let Some(text) = nonempty_text(&after) {
++        return editing_caret_at(&text, 0, depth + 1);
++    }
++    let shows_nothing = |node: &Node| {
++        node.children()
++            .all(|child| text_of(&child).is_some_and(|text| text.is_empty()))
++    };
++    if let Some(element) = after.as_ref().filter(|node| node.is::<crate::dom::element::Element>()) {
++        if shows_nothing(element) {
++            return Some(EditingCaret::BoxStart(element.to_opaque()));
++        }
++        return editing_caret_at(element, 0, depth + 1);
++    }
++    if let Some(element) = before.as_ref().filter(|node| node.is::<crate::dom::element::Element>()) {
++        if shows_nothing(element) {
++            return Some(EditingCaret::BoxEnd(element.to_opaque()));
++        }
++        return editing_caret_at(element, element.children_count(), depth + 1);
++    }
++    shows_nothing(node).then(|| EditingCaret::Empty(node.to_opaque()))
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/encoding.rs b/servo-script/dom/servoparser/encoding.rs
 --- a/servo-script/dom/servoparser/encoding.rs
 +++ b/servo-script/dom/servoparser/encoding.rs
@@ -46619,7 +46836,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2848,7 +3677,27 @@
+@@ -2840,6 +3669,9 @@
+             highlighted_dom_node: document.highlighted_dom_node().map(|node| node.to_opaque()),
+             frame_focused: self.webview_state().has_system_focus.get() &&
+                 document.focus_handler().has_focus(),
++            editing_caret: document
++                .selection()
++                .and_then(|selection| selection.editing_caret()),
+             halt_lcp: self.has_dispatched_scroll_event.get() ||
+                 self.has_dispatched_input_event.get(),
+             paint_timing_eligible: document.paint_timing_eligible(),
+@@ -2848,7 +3680,27 @@
              accessibility,
          };
  
@@ -46648,7 +46875,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +3712,35 @@
+@@ -2863,11 +3715,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -46686,7 +46913,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +3761,51 @@
+@@ -2888,6 +3764,51 @@
  
          document.update_animations_post_reflow();
  
@@ -46738,7 +46965,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3985,28 @@
+@@ -3067,6 +3988,28 @@
          );
      }
  
@@ -46767,7 +46994,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +4064,26 @@
+@@ -3124,14 +4067,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -46795,7 +47022,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +4114,41 @@
+@@ -3162,6 +4117,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -46837,7 +47064,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3252,6 +4239,9 @@
+@@ -3252,6 +4242,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -46847,7 +47074,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3663,6 +4653,25 @@
+@@ -3663,6 +4656,25 @@
          self.parent_info.is_none()
      }
  
@@ -46873,7 +47100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +4787,28 @@
+@@ -3778,6 +4790,28 @@
          self.throttled.get()
      }
  
@@ -46902,7 +47129,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3924,10 +4955,8 @@
+@@ -3924,10 +4958,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -46913,7 +47140,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,12 +5018,112 @@
+@@ -3989,12 +5021,112 @@
              }
          }
  
@@ -47031,7 +47258,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[expect(unsafe_code)]
-@@ -4150,8 +5279,10 @@
+@@ -4150,8 +5282,10 @@
              script_chan: control_chan,
          };
  
@@ -47042,7 +47269,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5317,7 @@
+@@ -4186,6 +5320,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -47050,7 +47277,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4211,8 +5343,33 @@
+@@ -4211,8 +5346,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -47084,7 +47311,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5378,18 @@
+@@ -4221,11 +5381,18 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -47103,7 +47330,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5399,7 @@
+@@ -4235,6 +5402,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -47111,7 +47338,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +5672,43 @@
+@@ -4507,6 +5675,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
