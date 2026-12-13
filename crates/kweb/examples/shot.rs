@@ -208,6 +208,7 @@ fn main() {
                 },
                 kweb::Event::Url(url) => println!("{at:>6} ms  url      {url}"),
                 kweb::Event::Title(title) => println!("{at:>6} ms  title    {title}"),
+                kweb::Event::Cursor(cursor) => println!("{at:>6} ms  cursor   {cursor}"),
                 kweb::Event::Navigating(url) => println!("{at:>6} ms  going to {url}"),
                 kweb::Event::Load(load) => {
                     println!("{at:>6} ms  load     {load:?}");

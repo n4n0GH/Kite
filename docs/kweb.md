@@ -1717,6 +1717,17 @@ BT.601 at an odd size (VP9) on the screen and through a canvas with what they ar
 behind it. (QtWebEngine's colours there are up to 67 off the bars': Chromium manages a
 video's colours for the screen.)
 
+A session on YouTube recorded with `target/kite-test/perf/speedwatch.sh <url>` (2026-12-13)
+found two more. After every new frame Servo had the page work out the cursor under the
+pointer again, a hit test that also built the stacking context tree whenever the frame
+had made it stale, at every frame of anything moving: about a sixth of the page's thread.
+It is done at most every 100 ms now, and once more after the last change, as Chromium
+does (`kwebt/cursorchange.py`); with the pointer over a page with a spinner the page's
+thread went from 2.1–2.4 % to 1.5 %. And video is decoded on the processor: Servo leaves
+out GStreamer's VA-API decoders ("issues on certain platforms"), and where the system has
+no dav1d an AV1 video (what YouTube sends a browser that says it plays AV1) falls to
+libaom, a slow decoder on one thread (11 % of a core at 1080p here). Not changed yet.
+
 ## CSS and HTML against the standards' tests
 
 kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 with
