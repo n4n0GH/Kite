@@ -805,15 +805,20 @@ QtObject {
         for (let i = 0; i < host.length; ++i) h = (Math.imul(h, 31) + host.charCodeAt(i)) >>> 0
         return h >>> 0
     }
+    // (Custom CSS and JavaScript only while their plugin, plugins/site-code, is on.
+    // What is stored stays when it is off.)
+    readonly property var siteCodePlugin: plugins.find(p => p.id === "site-code") || null
+    function siteCodeOn() { return !!siteCodePlugin && pluginEnabled(siteCodePlugin) }
     function siteScripts() {
         const out = []
+        const code = siteCodeOn()
         for (const e of JSON.parse(Browser.allSiteSettings())) {
             const header = "// ==UserScript==\n// @match *://" + e.host + "/*\n// ==/UserScript==\n"
-            if (e.settings.css)
+            if (code && e.settings.css)
                 out.push({name: "kite:site-css:" + e.host, worldId: 1, runsOnSubFrames: false, injectionPoint: 0, sourceCode: header
                     + "(() => { const add = () => { const s = document.createElement('style'); s.dataset.kite = 'site-css'; s.textContent = " + JSON.stringify(e.settings.css) + "; document.documentElement.appendChild(s) };"
                     + " if (document.documentElement) add(); else new MutationObserver((_, o) => { if (document.documentElement) { o.disconnect(); add() } }).observe(document, {childList: true}) })();"})
-            if (e.settings.js)
+            if (code && e.settings.js)
                 out.push({name: "kite:site-js:" + e.host, worldId: 0, runsOnSubFrames: false, injectionPoint: 1, sourceCode: header + e.settings.js})
             // Always force light: before the page's scripts, in all its frames.
             if (e.settings.dark_mode === 2)

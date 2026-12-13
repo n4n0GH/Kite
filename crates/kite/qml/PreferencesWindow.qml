@@ -2089,8 +2089,8 @@ ManagerWindow {
                 if (s.cookies === 3) parts.push("Cookies until Kite closes")
                 if (s.fingerprint === 1) parts.push("Fingerprint protection")
                 if (s.user_agent) parts.push("Own user agent")
-                if (s.css) parts.push("Custom CSS")
-                if (s.js) parts.push("Custom JavaScript")
+                if (s.css && w.app.siteCodeOn()) parts.push("Custom CSS")
+                if (s.js && w.app.siteCodeOn()) parts.push("Custom JavaScript")
                 if (!parts.length && (s.javascript || s.images || s.notifications || s.geolocation || s.midi || s.midi_sysex || Object.keys(s.handlers || {}).length)) parts.push("Permissions")
                 return parts.join(" · ") || "Nothing set"
             }
@@ -2102,7 +2102,7 @@ ManagerWindow {
                 Layout.fillWidth: true
                 Hint {
                     Layout.maximumWidth: -1
-                    text: "Sites can have their own zoom level, dark mode, cookie rules, user agent, style sheet and script. Zoom levels you set while browsing are remembered here too."
+                    text: "Sites can have their own zoom level, dark mode, cookie rules" + (w.app.siteCodeOn() ? ", user agent, style sheet and script." : " and user agent.") + " Zoom levels you set while browsing are remembered here too."
                 }
                 RowLayout {
                     QQC2.TextField {
@@ -2201,19 +2201,32 @@ ManagerWindow {
                     cookieRule.currentIndex = site.cookies || 0
                     fingerprint.checked = site.fingerprint === 1
                     uaChoice.load(site.user_agent || "")
-                    css.text = site.css || ""
-                    js.text = site.js || ""
+                    for (let i = 0; i < siteSections.count; ++i) {
+                        const item = siteSections.itemAt(i).item
+                        if (item) item.load(site)
+                    }
+                }
+                // Sections of plugins that are on ("siteSettings" in plugin.json: the
+                // site's custom CSS and JavaScript, plugins/site-code).
+                function sectionsChanged() {
+                    for (let i = 0; i < siteSections.count; ++i) {
+                        const loader = siteSections.itemAt(i)
+                        if (loader && loader.item && loader.item.changed) return true
+                    }
+                    return false
                 }
                 readonly property bool changed: (zoomCustom.checked ? zoomValue.value : -1) !== (site.zoom > 0 ? site.zoom : -1)
-                    || darkMode.currentIndex !== (site.dark_mode || 0) || cookieRule.currentIndex !== (site.cookies || 0) || fingerprint.checked !== (site.fingerprint === 1) || uaChoice.value !== (site.user_agent || "") || css.text !== (site.css || "") || js.text !== (site.js || "")
+                    || darkMode.currentIndex !== (site.dark_mode || 0) || cookieRule.currentIndex !== (site.cookies || 0) || fingerprint.checked !== (site.fingerprint === 1) || uaChoice.value !== (site.user_agent || "") || sectionsChanged()
                 function save() {
                     const h = sitePage.host
                     Browser.setSiteSetting(h, "zoom", zoomCustom.checked ? zoomValue.value : -1)
                     Browser.setSiteSetting(h, "darkMode", darkMode.currentIndex)
                     Browser.setSiteSetting(h, "cookies", cookieRule.currentIndex)
                     Browser.setSiteSetting(h, "fingerprint", fingerprint.checked ? 1 : 0)
-                    Browser.setSiteText(h, "css", css.text)
-                    Browser.setSiteText(h, "js", js.text)
+                    for (let i = 0; i < siteSections.count; ++i) {
+                        const item = siteSections.itemAt(i).item
+                        if (item) item.save(h)
+                    }
                     Browser.setSiteText(h, "userAgent", uaChoice.value)
                     w.app.siteSettingsChanged(h)
                     load()
@@ -2269,21 +2282,17 @@ ManagerWindow {
                         text: "For sites that refuse Kite or show it the wrong page. Some refuse a browser claiming to be Chrome that isn't: \"Kite, naming QtWebEngine\" tells them what it is."
                     }
                 }
-                SectionHeader { text: "Custom CSS" }
-                Hint { Layout.maximumWidth: -1; text: "Added to every page of this site. Use !important to override the site's own styles." }
-                QQC2.ScrollView {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: Kirigami.Units.gridUnit * 9
-                    QQC2.TextArea { id: css; font.family: "monospace"; wrapMode: TextEdit.NoWrap; placeholderText: "body { font-size: 110% !important; }" }
+                Repeater {
+                    id: siteSections
+                    model: w.app.plugins.filter(p => p.siteSettings && w.app.pluginEnabled(p))
+                    delegate: Loader {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Component.onCompleted: setSource(w.app.pluginUrl(modelData, modelData.siteSettings), {app: w.app, plugin: modelData, host: sitePage.host})
+                        onLoaded: item.load(editor.site)
+                    }
                 }
-                SectionHeader { text: "Custom JavaScript" }
-                Hint { Layout.maximumWidth: -1; text: "Runs in every page of this site once it has loaded, with the same access as the site's own scripts. Only add code you trust." }
-                QQC2.ScrollView {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: Kirigami.Units.gridUnit * 9
-                    QQC2.TextArea { id: js; font.family: "monospace"; wrapMode: TextEdit.NoWrap; placeholderText: "document.querySelector('#banner')?.remove()" }
-                }
-                Hint { Layout.maximumWidth: -1; text: "Zoom and forced dark apply to open tabs right away; forced light, the user agent, CSS and JavaScript when the site's pages are next loaded." }
+                Hint { Layout.maximumWidth: -1; text: "Zoom and forced dark apply to open tabs right away; forced light" + (w.app.siteCodeOn() ? ", the user agent, custom CSS and JavaScript" : " and the user agent") + " when the site's pages are next loaded." }
             }
             }
         }

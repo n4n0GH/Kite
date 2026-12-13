@@ -43,6 +43,11 @@ pub struct Plugin {
     /// QML item shown in Settings → Plugins while the plugin is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_page: Option<String>,
+    /// QML item shown in each site's page of Settings → Site Settings while the plugin
+    /// is on. The page calls its `load(site)` with what is stored for the site, reads
+    /// its `changed` and calls its `save(host)` on Apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_settings: Option<String>,
     /// Its entries among the shortcut actions. Its window item's runAction(id)
     /// does the work, so it needs one.
     #[serde(default)]
@@ -134,7 +139,12 @@ impl Plugin {
 
     /// The files it names, relative to the kite crate.
     pub fn files(&self) -> impl Iterator<Item = &String> {
-        self.window.iter().chain(self.app.iter()).chain(self.settings_page.iter()).chain(self.page_scripts.iter().flat_map(|s| s.files.iter()))
+        self.window
+            .iter()
+            .chain(self.app.iter())
+            .chain(self.settings_page.iter())
+            .chain(self.site_settings.iter())
+            .chain(self.page_scripts.iter().flat_map(|s| s.files.iter()))
     }
 }
 

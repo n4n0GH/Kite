@@ -63,6 +63,7 @@ what your feature needs: a manifest alone is valid, although it doesn't do anyth
 | `window` | No | The QML item made once per browser window |
 | `app` | No | The QML item made once for the whole browser |
 | `settingsPage` | No | The QML item shown under its **Configure** button |
+| `siteSettings` | No | The QML item shown in each site's page of Settings → Site Settings |
 | `actions` | No | Actions with optional shortcuts. They need `window` |
 | `pageScripts` | No | Scripts for web pages |
 | `settings` | No | Its settings and their defaults, any JSON. `enabled` isn't allowed |
@@ -151,6 +152,21 @@ the same pieces, all in `org.kde.kite`:
 | `SettingsHint` | What a setting does, in small text under it |
 | `SettingsListRow` | A row of a list, highlighted under the pointer; it holds one `RowLayout` |
 | `SettingsRowButton` | A row's icon button, its `text` as a tooltip (`edit-delete` to remove the row) |
+
+### The site settings section
+
+Shown in each site's page of **Settings → Site Settings** while the plugin is on, after Kite's own
+sections. It's given `app`, `plugin` and `host`, and the page talks to it as to its own fields:
+
+| It has | The page |
+|---|---|
+| `load(site)` | Calls it with what is stored for the site (`Browser.siteSettings(host)`) when the page opens and after Apply |
+| `changed` | Reads it, with its own fields', to enable **Apply** and **Cancel** |
+| `save(host)` | Calls it on **Apply**, before it tells the windows that the site changed |
+
+Kite's own custom CSS and JavaScript are built this way (`plugins/site-code/`), stored with
+`Browser.setSiteText(host, "css" | "js", text)`, which knows only Kite's own site texts. A plugin's own
+data for a site goes in its settings, keyed by `host` (`app.setPluginSetting`).
 
 ### Running a program
 

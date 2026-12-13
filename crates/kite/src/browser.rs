@@ -3286,6 +3286,7 @@ fn builtin_plugins() -> Vec<kite_core::plugins::Plugin> {
         include_str!("../plugins/reader-view/plugin.json"),
         include_str!("../plugins/youtube-download/plugin.json"),
         include_str!("../plugins/translate/plugin.json"),
+        include_str!("../plugins/site-code/plugin.json"),
     ])
     .expect("plugin.json");
     for p in &mut plugins {

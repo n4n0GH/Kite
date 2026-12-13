@@ -1,0 +1,8 @@
+{
+    "id": "site-code",
+    "name": "Custom CSS and JavaScript",
+    "description": "Your own CSS and JavaScript for a site, added to its pages: write them in the site's page of Settings → Site Settings. Off: they are kept but not added, and the fields are hidden.",
+    "icon": "text-css",
+    "defaultEnabled": true,
+    "siteSettings": "plugins/site-code/SiteCodeSection.qml"
+}

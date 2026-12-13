@@ -114,8 +114,9 @@ native messaging hosts (KeePassXC's, say), importing from other browsers' profil
   back/forward history and scroll position.
 * **Home and new tab page:** an address or a local HTML file, used in place or kept as a copy
   in the profile (`kite:startpage/…`); saving the file reloads it.
-* **Site settings:** per-site zoom, forced dark mode, custom CSS and JavaScript, cookie rules,
-  fingerprint protection and user agent, from Settings or the address bar. A zoom back at the
+* **Site settings:** per-site zoom, forced dark mode, custom CSS and JavaScript (a plugin, on by
+  default, so it can be turned off), cookie rules, fingerprint protection and user agent, from
+  Settings or the address bar. A zoom back at the
   default isn't kept as a site's own.
 * **Links for a site:** a site that asks to open links of a kind (a webmail for `mailto:`, say) is
   allowed or blocked once, and that is kept: such links then go to it, until you change the answer
