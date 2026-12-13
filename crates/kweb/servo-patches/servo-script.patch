@@ -49772,7 +49772,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(document) = document {
              // We should never have a pipeline that's still an incomplete load, but also has a Document.
              debug_assert!(
-@@ -3269,6 +3663,14 @@
+@@ -3269,11 +3663,22 @@
                  parser.abort(cx, AbortReason::PipelineExited);
              }
  
@@ -49787,7 +49787,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if !document.window_detached() {
                  debug!("{pipeline_id}: Shutting down layout");
                  document.window().layout_mut().exit_now();
-@@ -3326,9 +3728,89 @@
+             }
+ 
++            // (kweb) Its frames' browsing contexts whose pages are on other threads.
++            self.window_proxies.remove_frames_of(&document);
++
+             // Clear any active animations and unroot all of the associated DOM objects.
+             debug!("{pipeline_id}: Clearing animations");
+             document.animation_manager().clear();
+@@ -3326,9 +3731,89 @@
          // or that have been dropped on other threads.
          LivePromiseReferences::expensive_prune_dropped_promises();
  
@@ -49877,7 +49885,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Handles a request to exit the script thread and shut down layout.
      fn handle_exit_script_thread_msg(&self, cx: &mut JSContext) {
          debug!("Exiting script thread.");
-@@ -3615,6 +4097,13 @@
+@@ -3615,6 +4100,13 @@
              );
          }
  
@@ -49891,7 +49899,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut realm = enter_auto_realm(cx, &*window);
          let cx = &mut realm;
  
-@@ -3638,6 +4127,14 @@
+@@ -3638,6 +4130,14 @@
              Some(final_url.clone()),
          );
  
@@ -49906,7 +49914,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +4153,12 @@
+@@ -3656,6 +4156,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -49919,7 +49927,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -3702,6 +4205,20 @@
+@@ -3702,6 +4208,20 @@
              image_cache,
          );
  
@@ -49940,7 +49948,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 8. Let loadTimingInfo be a new document load timing info with its
          //   navigation start time set to navigationParams's response's timing
          //   info's start time.
-@@ -3873,6 +4390,8 @@
+@@ -3873,6 +4393,8 @@
  
          if incomplete.throttled {
              window.set_throttled(true);
@@ -49949,7 +49957,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          document
-@@ -4156,7 +4675,7 @@
+@@ -4156,7 +4678,7 @@
          }
  
          let source_origin = origin_from_snapshot();
@@ -49958,7 +49966,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              incomplete.webview_id(),
              incomplete.pipeline_id,
              incomplete.load_data.url.clone(),
-@@ -4165,6 +4684,10 @@
+@@ -4165,6 +4687,10 @@
              incomplete.target_snapshot_params,
              source_origin,
          );
@@ -49969,7 +49977,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.incomplete_parser_contexts
              .0
              .borrow_mut()
-@@ -4192,6 +4715,18 @@
+@@ -4192,6 +4718,18 @@
              return;
          };
  
@@ -49988,7 +49996,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match message {
              FetchResponseMsg::ProcessResponse(_request_id, metadata) => {
                  self.handle_fetch_metadata(cx, pipeline_id, metadata)
-@@ -4210,6 +4745,37 @@
+@@ -4210,6 +4748,37 @@
          }
      }
  
@@ -50026,7 +50034,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn handle_fetch_metadata(
          &self,
          cx: &mut JSContext,
-@@ -4231,6 +4797,10 @@
+@@ -4231,6 +4800,10 @@
          if let Some(&mut (_, ref mut ctxt)) = parser {
              ctxt.process_response(self, cx, fetch_metadata);
          }
@@ -50037,7 +50045,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn handle_fetch_chunk(&self, cx: &mut JSContext, pipeline_id: PipelineId, chunk: Bytes) {
-@@ -4616,18 +5186,68 @@
+@@ -4616,18 +5189,68 @@
              return;
          };
  
@@ -50113,7 +50121,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
-@@ -4805,3 +5425,114 @@
+@@ -4805,3 +5428,114 @@
      // TODO
      Some(browsing_context)
  }
@@ -50228,6 +50236,54 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/script_window_proxies.rs b/servo-script/event_loop/script_window_proxies.rs
+--- a/servo-script/event_loop/script_window_proxies.rs
++++ b/servo-script/event_loop/script_window_proxies.rs
+@@ -49,6 +49,44 @@
+         self.map.borrow_mut().remove(&id);
+     }
+ 
++    /// (kweb) Forgets the browsing contexts of a document's frames as the document goes,
++    /// and those whose parent is one of them. A frame starts with `about:blank` on its
++    /// parent's thread; when it goes on to another site, its page is on another thread
++    /// and nothing here was told when the parent went: the proxy stayed in this map with
++    /// its frame element, and the element kept the whole document it was in. A page with
++    /// another site's frame (an ad's) kept one old copy of itself for each reload.
++    /// (Frames on this thread go by `handle_exit_pipeline`, which removes them too.)
++    pub(crate) fn remove_frames_of(&self, document: &crate::dom::types::Document) {
++        let mut map = self.map.borrow_mut();
++        let mut gone: Vec<BrowsingContextId> = map
++            .0
++            .iter()
++            .filter(|(_, proxy)| {
++                proxy.frame_element().is_some_and(|frame| {
++                    std::ptr::eq(&*frame.upcast::<crate::dom::node::Node>().owner_doc(), document)
++                })
++            })
++            .map(|(id, _)| *id)
++            .collect();
++        let mut start = 0;
++        while start < gone.len() {
++            let parents = gone[start..].to_vec();
++            start = gone.len();
++            for (id, proxy) in map.0.iter() {
++                if proxy
++                    .parent()
++                    .is_some_and(|parent| parents.contains(&parent.browsing_context_id())) &&
++                    !gone.contains(id)
++                {
++                    gone.push(*id);
++                }
++            }
++        }
++        for id in gone {
++            map.0.remove(&id);
++        }
++    }
++
+     // Get the browsing context for a pipeline that may exist in another
+     // script thread.  If the browsing context already exists in the
+     // `window_proxies` map, we return it, otherwise we recursively
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/svg_font.rs b/servo-script/event_loop/svg_font.rs
 --- a/servo-script/event_loop/svg_font.rs
 +++ b/servo-script/event_loop/svg_font.rs
