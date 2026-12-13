@@ -1,0 +1,40 @@
+# Kite from the release's AppImage, for the AUR (draft: packaging/aur/README.md).
+# The AppImage brings its own libraries, its loader included, and must be started as a
+# whole: its files can't be unpacked into the system and started one by one.
+pkgname=kite-browser-bin
+pkgver=1.0.9
+pkgrel=1
+pkgdesc="A web browser for KDE Plasma, with its own engine (kweb) beside QtWebEngine"
+arch=(x86_64)
+url="https://github.com/n4n0GH/Kite"
+license=(GPL-3.0-or-later)
+# (The AppImage runtime mounts itself with FUSE.)
+depends=(fuse3 hicolor-icon-theme)
+optdepends=('kwallet: saved passwords and sealed cookies'
+            'yt-dlp: the YouTube Download plugin'
+            'plasma-integration: Plasma Integration plugin (media controls, KDE Connect, KRunner)')
+provides=(kite-browser)
+conflicts=(kite-browser)
+options=(!strip !debug)
+_appimage="Kite-$pkgver-x86_64.AppImage"
+source=("$_appimage::$url/releases/download/v$pkgver/$_appimage"
+        "io.github.n4n0gh.kite.desktop::https://raw.githubusercontent.com/n4n0GH/Kite/v$pkgver/data/io.github.n4n0gh.kite.desktop"
+        "io.github.n4n0gh.kite.svg::https://raw.githubusercontent.com/n4n0GH/Kite/v$pkgver/data/io.github.n4n0gh.kite.svg"
+        "io.github.n4n0gh.kite.metainfo.xml::https://raw.githubusercontent.com/n4n0GH/Kite/v$pkgver/data/io.github.n4n0gh.kite.metainfo.xml")
+noextract=("$_appimage")
+# The AppImage's: `gh release view v$pkgver --json assets` gives it as its digest.
+sha256sums=('f889299eebaa28e9b337e518fcbd2f95a54e74a16fe927bc198139d03a212546'
+            '75bd09077c5ee23c2335941d5e74e442d7bfc1a75e7a5b59a6b382fbff397057'
+            'fd5fd8e26cdf1a333da938e439864ad5f1a8722051d9be9566b89edebfdc5068'
+            'e4688c61e00017b06da79f76c6d9f4c5f0a4bdf52ad214ae73e3d9d341fa87e6')
+
+package() {
+    install -Dm755 "$_appimage" "$pkgdir/opt/kite-browser/Kite.AppImage"
+    # (A script, not a link: the AppImage finds itself by APPIMAGE, which its runtime sets.)
+    install -d "$pkgdir/usr/bin"
+    printf '#!/bin/sh\nexec /opt/kite-browser/Kite.AppImage "$@"\n' > "$pkgdir/usr/bin/kite"
+    chmod 755 "$pkgdir/usr/bin/kite"
+    install -Dm644 io.github.n4n0gh.kite.desktop -t "$pkgdir/usr/share/applications"
+    install -Dm644 io.github.n4n0gh.kite.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+    install -Dm644 io.github.n4n0gh.kite.metainfo.xml -t "$pkgdir/usr/share/metainfo"
+}

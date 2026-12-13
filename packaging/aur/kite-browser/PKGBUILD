@@ -1,0 +1,64 @@
+# Kite built from its source, for the AUR (draft: packaging/aur/README.md).
+# As the Flatpak's build (flatpak/io.github.n4n0gh.kite.yml) does it: kweb's patched
+# Servo crates and pdf.js are made by prepare.sh, from what cargo fetched and from the
+# files below; SpiderMonkey is Servo's published build, not compiled here.
+pkgname=kite-browser
+pkgver=1.0.9
+pkgrel=1
+pkgdesc="A web browser for KDE Plasma, with its own engine (kweb) beside QtWebEngine"
+arch=(x86_64)
+url="https://github.com/n4n0GH/Kite"
+license=(GPL-3.0-or-later)
+depends=(qt6-base qt6-declarative qt6-webengine qt6-webchannel qt6-positioning
+         kirigami qqc2-desktop-style
+         gstreamer gst-plugins-base gst-plugins-base-libs gst-plugins-good gst-plugins-bad-libs gst-libav
+         alsa-lib dbus fontconfig freetype2 glib2 harfbuzz libglvnd openssl wayland
+         hicolor-icon-theme)
+makedepends=(cargo clang cmake gperf llvm python unzip)
+optdepends=('kwallet: saved passwords and sealed cookies'
+            'yt-dlp: the YouTube Download plugin'
+            'plasma-integration: Plasma Integration plugin (media controls, KDE Connect, KRunner)')
+provides=(kite-browser)
+conflicts=(kite-browser-bin)
+# (LTO through C and Rust at once breaks SpiderMonkey's and WebRender's builds in other
+# packages of Servo; left out until tried.)
+options=(!lto)
+_pdfjs=6.5.438
+_mozjs=153.6.0-1
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
+        "pdfjs-$_pdfjs-dist.zip::https://github.com/mozilla/pdf.js/releases/download/v$_pdfjs/pdfjs-$_pdfjs-dist.zip"
+        "libmozjs-x86_64-unknown-linux-gnu.tar.gz::https://github.com/servo/mozjs/releases/download/mozjs-sys-v$_mozjs/libmozjs-x86_64-unknown-linux-gnu.tar.gz")
+noextract=("pdfjs-$_pdfjs-dist.zip" "libmozjs-x86_64-unknown-linux-gnu.tar.gz")
+sha256sums=('82b21d9d82605baf102071fb1fc22adf89c85567154c67704afb3ecbc324e883'
+            'fcbe9ba21d9911843e3502adc178a7f549a524a4055f887bedc942e5490c6ba1'
+            '4b08d48e98839e058c6523ed103f7874874acfa57a1d54ef93cadc21e7168f37')
+
+prepare() {
+    cd "Kite-$pkgver"
+    export CARGO_HOME="$srcdir/cargo-home"
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+    # Servo's crates come from cargo's cache, checked against crates.txt.
+    KITE_SOURCES="$srcdir" crates/kweb/servo-patches/prepare.sh
+}
+
+build() {
+    cd "Kite-$pkgver"
+    export CARGO_HOME="$srcdir/cargo-home"
+    export MOZJS_ARCHIVE="$srcdir/libmozjs-x86_64-unknown-linux-gnu.tar.gz"
+    export QMAKE=/usr/bin/qmake6
+    cargo build --frozen --release -p kite
+}
+
+check() {
+    cd "Kite-$pkgver"
+    export CARGO_HOME="$srcdir/cargo-home"
+    cargo test --frozen --release -p kite-core
+}
+
+package() {
+    cd "Kite-$pkgver"
+    install -Dm755 target/release/kite -t "$pkgdir/usr/bin"
+    install -Dm644 data/io.github.n4n0gh.kite.desktop -t "$pkgdir/usr/share/applications"
+    install -Dm644 data/io.github.n4n0gh.kite.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+    install -Dm644 data/io.github.n4n0gh.kite.metainfo.xml -t "$pkgdir/usr/share/metainfo"
+}
