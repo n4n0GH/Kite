@@ -32,7 +32,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout-api/lib.rs b/servo-layout-api/lib.rs
 --- a/servo-layout-api/lib.rs
 +++ b/servo-layout-api/lib.rs
-@@ -293,15 +293,146 @@
+@@ -249,6 +249,21 @@
+     pub image_key: webrender_api::ImageKey,
+     pub width: i32,
+     pub height: i32,
++    /// (kweb) A frame in YUV: `image_key` is its Y plane, these the rest.
++    pub yuv: Option<MediaFrameYuv>,
++}
++
++/// (kweb) The U and V planes of a video frame in YUV (I420), each a picture of one 8-bit
++/// channel, and how its samples are turned into colours (by the renderer, on the
++/// graphics card).
++#[derive(Clone, Copy, Debug, MallocSizeOf, PartialEq)]
++pub struct MediaFrameYuv {
++    pub u_key: webrender_api::ImageKey,
++    pub v_key: webrender_api::ImageKey,
++    #[ignore_malloc_size_of = "a plain value"]
++    pub color_space: webrender_api::YuvColorSpace,
++    #[ignore_malloc_size_of = "a plain value"]
++    pub color_range: webrender_api::ColorRange,
+ }
+ 
+ pub struct MediaMetadata {
+@@ -293,15 +308,146 @@
      }
  }
  
@@ -179,7 +201,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Set the theme on this [`Layout`]'s [`Device`]. The caller should also trigger a
      /// new layout when this happens, though it can happen later. Returns `true` if the
      /// [`Theme`] actually changed or `false` otherwise.
-@@ -369,6 +500,63 @@
+@@ -369,6 +515,63 @@
      /// Marks that this layout needs to produce a new display list for rendering updates.
      fn set_needs_new_display_list(&self);
  
@@ -243,7 +265,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Returns the [`NodeRenderingType`] for this node and pseudo. This is used to determine
      /// if a node is being rendered, delegating its rendering, or not being rendered at all.
      fn node_rendering_type(
-@@ -391,6 +579,22 @@
+@@ -391,6 +594,22 @@
          exclude_transform_and_inline: bool,
      ) -> Option<Rect<Au, CSSPixel>>;
      fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec;
@@ -266,7 +288,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel>;
      fn query_current_css_zoom(&self, node: TrustedNodeAddress) -> f32;
      fn query_element_inner_outer_text(&self, node: TrustedNodeAddress) -> String;
-@@ -411,6 +615,35 @@
+@@ -411,6 +630,35 @@
          animation_timeline_value: f64,
      ) -> String;
  
@@ -302,7 +324,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_accesskit_node(&self, node: TrustedNodeAddress) -> Option<accesskit::Node>;
  
      fn query_resolved_font_style(
-@@ -507,6 +740,21 @@
+@@ -507,6 +755,21 @@
  
  pub type CSSPixelRectVec = Vec<Rect<Au, CSSPixel>>;
  
@@ -324,7 +346,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  /// Whether or not this node is being rendered or delegates rendering according
  /// to the HTML standard.
  #[derive(Copy, Clone)]
-@@ -584,7 +832,8 @@
+@@ -584,7 +847,8 @@
      Element(UntrustedNodeAddress, AxesOverflow),
  }
  
@@ -334,7 +356,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum QueryMsg {
      BoxArea,
      BoxAreas,
-@@ -614,7 +863,8 @@
+@@ -614,7 +878,8 @@
  /// Please do not add any other types of reflows. In general, all reflow should
  /// go through the *update the rendering* step of the HTML specification. Exceptions
  /// should have careful review.
@@ -344,7 +366,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum ReflowGoal {
      /// A reflow has been requesting by the *update the rendering* step of the HTML
      /// event loop. This nominally driven by the display's VSync.
-@@ -662,9 +912,166 @@
+@@ -662,9 +927,166 @@
      }
  }
  
@@ -511,7 +533,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// The phases that were run during this reflow.
      pub reflow_phases_run: ReflowPhasesRun,
      pub reflow_statistics: ReflowStatistics,
-@@ -766,6 +1173,22 @@
+@@ -766,6 +1188,22 @@
      pub rooted_nodes_for_integrity_check: Option<FxHashSet<OpaqueNode>>,
  }
  
@@ -534,7 +556,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  /// Information needed for a script-initiated reflow.
  #[derive(Debug)]
  pub struct ReflowRequest {
-@@ -792,6 +1215,9 @@
+@@ -792,6 +1230,9 @@
      /// Whether or not this document has system focus and is the focused frame
      /// in the frame tree.
      pub frame_focused: bool,
@@ -544,7 +566,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether LCP computation should be halted for this reflow.
      /// From <https://www.w3.org/TR/largest-contentful-paint/#limitations>:
      /// > The LargestContentfulPaint ... algorithm halts ... inputs.
-@@ -803,7 +1229,12 @@
+@@ -803,7 +1244,12 @@
      /// <https://www.w3.org/TR/paint-timing/#paint-timing-info>
      pub paint_timing_info: PaintTimingInfo,
      /// The current font context.
@@ -558,7 +580,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// If an accessibility tree update is necessary, all the information needed to do the update.
      pub accessibility: Option<ReflowRequestAccessibility>,
  }
-@@ -1111,6 +1542,7 @@
+@@ -1111,6 +1557,7 @@
              metadata: ImageMetadata {
                  width: 100,
                  height: 100,
@@ -566,7 +588,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              format: PixelFormat::BGRA8,
              id: None,
-@@ -1153,6 +1585,7 @@
+@@ -1153,6 +1600,7 @@
              metadata: ImageMetadata {
                  width: 100,
                  height: 100,

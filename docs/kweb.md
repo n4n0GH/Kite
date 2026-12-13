@@ -1674,7 +1674,7 @@ that moves), release build:
 | Twelve skeleton bars (`background-position`) | 15.0 % | 8.9 % | 10.8 % |
 | A box moved by `requestAnimationFrame` | 13.0 % | 8.0 % | 9.4 % |
 | An animated GIF of 800×600, 150 frames | 7.8 % | 7.6 % | 2.9 % |
-| A 1080p H.264 video | 24.1 % | 25.5 % | 16.1 % |
+| A 1080p H.264 video | 25.5 % | 17.1 % | 15.4 to 17.0 % |
 
 The most of it was the frame clock: Servo's ticks 120 times a second, whatever the
 screen, so on the 60 Hz screen every frame was worked out and drawn twice. kweb now
@@ -1689,9 +1689,21 @@ What is left: a spinner and a fade still cost kweb about half again what they co
 Chromium, which moves `transform` and `opacity` animations on its compositor without
 the page's thread; WebRender could do the same with property bindings, and kweb does
 not yet. The GIF is decoded frame by frame as it plays (`ImageFrames`), the price of
-not keeping its 290 MB of decoded frames (above). A video's frames are converted to
-RGB on the processor (`vqueue`) and uploaded as pictures, where Chromium uploads YUV
-and converts on the graphics card.
+not keeping its 290 MB of decoded frames (above).
+
+A video's frames were converted to BGRA on the processor (GStreamer's converter, in
+the `vqueue` thread) and handed to the renderer as pictures of 8 MB each at 1080p. They
+now go as the decoder makes them, in I420: three planes of one 8-bit channel each (1.5
+bytes a pixel), given to WebRender as three pictures and drawn with its YUV primitive,
+which turns them into colours on the graphics card with the frame's matrix (BT.601,
+709 or 2020) and range. A video with transparency stays BGRA (the converter picks it
+over I420 when the frame has alpha), and what reads a frame's pixels (a canvas's
+`drawImage`, `createImageBitmap`, WebGL, WebGPU) gets it converted to BGRA on the
+processor when it asks. `wl/yuvcheck.py` compares colour bars in BT.709 (H.264) and in
+BT.601 at an odd size (VP9) on the screen and through a canvas with what they are
+(within 2 of 255), and that a transparent video (VP8 with alpha) still shows what is
+behind it. (QtWebEngine's colours there are up to 67 off the bars': Chromium manages a
+video's colours for the screen.)
 
 ## CSS and HTML against the standards' tests
 

@@ -559,7 +559,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          self.send_root_pipeline_display_list();
          Ok(())
      }
-@@ -1712,3 +1923,38 @@
+@@ -1712,3 +1923,48 @@
  
      fn deregister(&self) {}
  }
@@ -582,6 +582,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +            },
 +            DisplayItem::RepeatingImage(image) => {
 +                keys.insert(image.image_key);
++            },
++            // (kweb) A video's frame in YUV: its planes.
++            DisplayItem::YuvImage(image) => match image.yuv_data {
++                webrender_api::YuvData::PlanarYCbCr(y, u, v) => keys.extend([y, u, v]),
++                webrender_api::YuvData::NV12(y, uv) |
++                webrender_api::YuvData::P010(y, uv) |
++                webrender_api::YuvData::NV16(y, uv) => keys.extend([y, uv]),
++                webrender_api::YuvData::InterleavedYCbCr(key) => {
++                    keys.insert(key);
++                },
 +            },
 +            DisplayItem::Border(border) => {
 +                if let BorderDetails::NinePatch(nine_patch) = &border.details &&

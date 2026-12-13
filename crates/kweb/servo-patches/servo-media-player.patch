@@ -165,3 +165,106 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        no_media_source()
 +    }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-player/video.rs b/servo-media-player/video.rs
+--- a/servo-media-player/video.rs
++++ b/servo-media-player/video.rs
+@@ -11,6 +11,78 @@
+     Raw(#[conditional_malloc_size_of] Arc<Vec<u8>>),
+     Texture(u32),
+     OESTexture(u32),
++    /// (kweb) The three planes of a frame as the decoder made it (I420), for the
++    /// renderer to turn into colours on the graphics card: converting each frame to
++    /// BGRA on the processor cost a 1080p video a fifth of its processor time.
++    Yuv(#[conditional_malloc_size_of] Arc<YuvPlanes>),
++}
++
++/// (kweb) The colour matrix a YUV frame was made with.
++#[derive(Clone, Copy, Debug, MallocSizeOf, PartialEq)]
++pub enum YuvMatrix {
++    Bt601,
++    Bt709,
++    Bt2020,
++}
++
++/// (kweb) A frame as three planes of 8-bit samples, each row after row without gaps:
++/// Y at the frame's size, U and V at half its width and height (rounded up).
++#[derive(Clone, MallocSizeOf)]
++pub struct YuvPlanes {
++    #[conditional_malloc_size_of]
++    pub y: Arc<Vec<u8>>,
++    #[conditional_malloc_size_of]
++    pub u: Arc<Vec<u8>>,
++    #[conditional_malloc_size_of]
++    pub v: Arc<Vec<u8>>,
++    pub width: i32,
++    pub height: i32,
++    pub chroma_width: i32,
++    pub chroma_height: i32,
++    pub matrix: YuvMatrix,
++    /// Samples from 0 to 255 (else from 16 to 235, and 240 for U and V, as video is).
++    pub full_range: bool,
++}
++
++impl YuvPlanes {
++    /// The frame in BGRA, for what reads its pixels (a canvas, WebGL): worked out on the
++    /// processor, only when asked.
++    pub fn to_bgra(&self) -> Vec<u8> {
++        let (kr, kb) = match self.matrix {
++            YuvMatrix::Bt601 => (0.299f32, 0.114f32),
++            YuvMatrix::Bt709 => (0.2126, 0.0722),
++            YuvMatrix::Bt2020 => (0.2627, 0.0593),
++        };
++        let kg = 1. - kr - kb;
++        let (y_offset, y_scale, c_scale) = if self.full_range {
++            (0., 1., 1.)
++        } else {
++            (16., 255. / 219., 255. / 224.)
++        };
++        let r_v = 2. * (1. - kr) * c_scale;
++        let b_u = 2. * (1. - kb) * c_scale;
++        let g_u = 2. * (1. - kb) * kb / kg * c_scale;
++        let g_v = 2. * (1. - kr) * kr / kg * c_scale;
++        let (width, height) = (self.width.max(0) as usize, self.height.max(0) as usize);
++        let chroma_width = self.chroma_width.max(0) as usize;
++        let mut out = vec![0u8; width * height * 4];
++        let clamp = |value: f32| value.round().clamp(0., 255.) as u8;
++        for row in 0..height {
++            let chroma_row = (row / 2) * chroma_width;
++            for column in 0..width {
++                let luma = (self.y.get(row * width + column).copied().unwrap_or(0) as f32 - y_offset) * y_scale;
++                let at = chroma_row + column / 2;
++                let u = self.u.get(at).copied().unwrap_or(128) as f32 - 128.;
++                let v = self.v.get(at).copied().unwrap_or(128) as f32 - 128.;
++                let pixel = (row * width + column) * 4;
++                out[pixel] = clamp(luma + b_u * u);
++                out[pixel + 1] = clamp(luma - g_u * u - g_v * v);
++                out[pixel + 2] = clamp(luma + r_v * v);
++                out[pixel + 3] = 255;
++            }
++        }
++        out
++    }
+ }
+ 
+ pub trait Buffer: Send + Sync {
+@@ -48,10 +120,20 @@
+     pub fn get_data(&self) -> Arc<Vec<u8>> {
+         match self.data {
+             VideoFrameData::Raw(ref data) => data.clone(),
++            // (kweb) Worked out when asked (see `YuvPlanes::to_bgra`).
++            VideoFrameData::Yuv(ref planes) => Arc::new(planes.to_bgra()),
+             _ => unreachable!("invalid raw data request for texture frame"),
+         }
+     }
+ 
++    /// (kweb) The planes of a frame that is in YUV, if it is.
++    pub fn yuv(&self) -> Option<&Arc<YuvPlanes>> {
++        match self.data {
++            VideoFrameData::Yuv(ref planes) => Some(planes),
++            _ => None,
++        }
++    }
++
+     pub fn get_texture_id(&self) -> u32 {
+         match self.data {
+             VideoFrameData::Texture(data) | VideoFrameData::OESTexture(data) => data,

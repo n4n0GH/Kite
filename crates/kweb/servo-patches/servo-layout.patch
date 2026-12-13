@@ -2745,7 +2745,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn visit_iframe(&mut self, state: &TraversalState, fragment: &Arc<IFrameFragment>) {
-@@ -924,14 +1392,19 @@
+@@ -924,26 +1392,43 @@
          }
  
          let image_rendering = style.get_inherited_box().image_rendering.to_webrender();
@@ -2765,7 +2765,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              .to_webrender();
          let common = self.common_properties(state, clip, &style);
  
-@@ -1024,8 +1497,25 @@
+         if let Some(image_key) = fragment.image_key {
+-            self.wr().push_image(
+-                &common,
+-                rect,
+-                image_rendering,
+-                wr::AlphaType::PremultipliedAlpha,
+-                image_key,
+-                wr::ColorF::WHITE,
+-            );
++            match fragment.yuv {
++                // (kweb) A video's frame in YUV, turned into colours on the graphics card.
++                Some(yuv) => self.wr().push_yuv_image(
++                    &common,
++                    rect,
++                    wr::YuvData::PlanarYCbCr(image_key, yuv.u_key, yuv.v_key),
++                    wr::ColorDepth::Color8,
++                    yuv.color_space,
++                    yuv.color_range,
++                    image_rendering,
++                ),
++                None => self.wr().push_image(
++                    &common,
++                    rect,
++                    image_rendering,
++                    wr::AlphaType::PremultipliedAlpha,
++                    image_key,
++                    wr::ColorF::WHITE,
++                ),
++            }
+ 
+             if self
+                 .paint_timing_handler
+@@ -1024,8 +1509,25 @@
          Fragment::build_display_list_for_text_fragment(fragment, self, state, &line_box_rect);
      }
  
@@ -2792,7 +2824,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// This is an implementation of step 3 from:
-@@ -1169,6 +1659,75 @@
+@@ -1169,6 +1671,75 @@
          state: &TraversalState,
          line_box_rect: &PhysicalRect<Au>,
      ) {
@@ -2868,7 +2900,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // NB: The order of painting text components (CSS Text Decoration Module Level 3) is:
          // shadows, underline, overline, text, text-emphasis, and then line-through.
          let rect = fragment.base.rect().translate(state.origin.to_vector());
-@@ -1187,7 +1746,7 @@
+@@ -1187,7 +1758,7 @@
          }
  
          let parent_style = fragment.style();
@@ -2877,7 +2909,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Gecko gets the text bounding box based on the ink overflow bounds. Since
          // we don't need to calculate this yet (as we do not implement `contain:
          // paint`), we just need to make sure these boundaries are big enough to
-@@ -1199,6 +1758,21 @@
+@@ -1199,6 +1770,21 @@
              .to_webrender();
          let common = builder.common_properties(state, glyph_bounds, &parent_style);
  
@@ -2899,7 +2931,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
          // back).
          let shadows = &parent_style.get_inherited_text().text_shadow;
-@@ -1235,14 +1809,126 @@
+@@ -1235,14 +1821,126 @@
              );
          }
  
@@ -3034,7 +3066,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if builder
              .paint_timing_handler
-@@ -1338,10 +2024,17 @@
+@@ -1338,10 +2036,17 @@
  
              let (color, style, y_offset, height) = match text_decoration_line {
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
@@ -3053,7 +3085,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1468,6 +2161,86 @@
+@@ -1468,6 +2173,86 @@
          );
      }
  
@@ -3140,7 +3172,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      // TODO: This caret/text selection implementation currently does not account for vertical text
      // and RTL text properly.
      fn build_display_list_for_text_selection(
-@@ -1477,8 +2250,34 @@
+@@ -1477,8 +2262,34 @@
          line_box_rect: &PhysicalRect<Au>,
      ) {
          let run_data = &fragment.run_data;
@@ -3177,7 +3209,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          // The selection character range is in pre-transformed character offsets, so use the
-@@ -1575,7 +2374,7 @@
+@@ -1575,7 +2386,7 @@
              return;
          }
  
@@ -3186,7 +3218,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              return;
          }
  
-@@ -1594,32 +2393,7 @@
+@@ -1594,32 +2405,7 @@
          )
          .to_webrender();
  
@@ -3220,7 +3252,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  }
  
-@@ -1764,6 +2538,7 @@
+@@ -1764,6 +2550,7 @@
          if !self.fragment.is_table_grid_with_collapsed_borders() {
              self.build_border(builder, state);
          }
@@ -3228,7 +3260,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let overflow = self
              .fragment
-@@ -1823,7 +2598,8 @@
+@@ -1823,7 +2610,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -3238,7 +3270,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1866,12 +2642,21 @@
+@@ -1866,12 +2654,21 @@
          }
  
          let current_color = style.get_color();
@@ -3261,7 +3293,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut common = builder.common_properties(state, self.border_rect, style);
          if let Some(clip_chain_id) = self.border_edge_clip(builder, state, false) {
-@@ -1880,6 +2665,42 @@
+@@ -1880,6 +2677,42 @@
          builder.wr().push_backdrop_filter(&common, &filters, &[]);
      }
  
@@ -3304,7 +3336,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1924,9 +2745,184 @@
+@@ -1924,9 +2757,184 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -3489,7 +3521,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2040,8 +3036,13 @@
+@@ -2040,8 +3048,13 @@
                  ResolvedImage::Image { image, size, url } => {
                      // FIXME: https://drafts.csswg.org/css-images-4/#the-image-resolution
                      let dppx = 1.0;
@@ -3505,7 +3537,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      let layer =
                          background::layout_layer(self, painter, builder, state, index, intrinsic);
  
-@@ -2255,8 +3256,17 @@
+@@ -2255,8 +3268,17 @@
              return;
          }
  
@@ -3525,7 +3557,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2388,7 +3398,58 @@
+@@ -2388,7 +3410,58 @@
          true
      }
  
@@ -3584,7 +3616,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.fragment.style();
          let outline = style.get_outline();
          if outline.outline_style.none_or_hidden() {
-@@ -2421,7 +3482,10 @@
+@@ -2421,7 +3494,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -3596,7 +3628,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
-@@ -2742,7 +3806,7 @@
+@@ -2742,7 +3818,7 @@
  }
  
  impl BoxFragment {
@@ -5595,7 +5627,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          ))
      }
  
-@@ -687,6 +713,19 @@
+@@ -619,6 +645,7 @@
+             VideoInfo {
+                 image_key: data.current_frame.map(|frame| frame.image_key),
+                 poster_or_src_url: data.poster_or_src_url,
++                yuv: data.current_frame.and_then(|frame| frame.yuv),
+             },
+             natural_size,
+         ))
+@@ -687,6 +714,19 @@
          })
      }
  
@@ -5615,7 +5655,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn inner_layout_data_mut(&self) -> Option<AtomicRefMut<'dom, InnerDOMLayoutData>> {
          self.layout_data().map(|data| {
              data.as_any()
-@@ -822,6 +861,11 @@
+@@ -822,6 +862,11 @@
          }) {
              return false;
          }
@@ -5627,7 +5667,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let Some(inner_layout_data) = self.inner_layout_data() else {
              return false;
-@@ -866,6 +910,11 @@
+@@ -866,6 +911,11 @@
          }) {
              return false;
          }
@@ -11806,7 +11846,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(MallocSizeOf)]
-@@ -117,6 +143,11 @@
+@@ -117,7 +143,15 @@
      /// selected.
      pub selected_style: SharedStyle,
      pub clip: PhysicalRect<Au>,
@@ -11816,9 +11856,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// rectangle stays the box (what scrolls and what is measured do not grow).
 +    pub drawn_beyond: PhysicalSize<Au>,
      pub image_key: Option<ImageKey>,
++    /// (kweb) A video's frame in YUV: the U and V planes (`image_key` is the Y plane),
++    /// drawn with the renderer's YUV picture, which turns them into colours.
++    pub yuv: Option<layout_api::MediaFrameYuv>,
      pub showing_broken_image_icon: bool,
      pub url: Option<ServoUrl>,
-@@ -172,6 +203,77 @@
+     pub load_time: Option<CrossProcessInstant>,
+@@ -172,6 +206,77 @@
          }
      }
  
@@ -11896,7 +11940,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub fn tag(&self) -> Option<Tag> {
          self.base().and_then(|base| base.tag)
      }
-@@ -410,9 +512,110 @@
+@@ -410,9 +515,110 @@
              Fragment::IFrame(fragment) => &fragment.style,
              Fragment::Float(fragment) => &fragment.style,
          };
@@ -12007,7 +12051,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn retrieve_box_fragment(&self) -> Option<RefOrAtomicRef<'_, Arc<BoxFragment>>> {
          match self {
              Fragment::LayoutRoot(layout_root_fragment) => Some(RefOrAtomicRef::AtomicRef(
-@@ -433,6 +636,15 @@
+@@ -433,6 +639,15 @@
  
  impl TextFragment {
      pub(crate) fn style<'a>(&'a self) -> AtomicRef<'a, ServoArc<ComputedValues>> {
@@ -19352,7 +19396,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn from_natural_size_in_dots(natural_size_in_dots: PhysicalSize<f64>) -> Self {
          // FIXME: should 'image-resolution' (when implemented) be used *instead* of
          // `script::dom::htmlimageelement::ImageRequest::current_pixel_density`?
-@@ -161,6 +187,11 @@
+@@ -150,6 +176,8 @@
+ pub(crate) struct VideoInfo {
+     pub image_key: Option<ImageKey>,
+     pub poster_or_src_url: Option<ServoUrl>,
++    /// (kweb) The U and V planes of a frame in YUV (`image_key` being its Y plane).
++    pub yuv: Option<layout_api::MediaFrameYuv>,
+ }
+ 
+ #[derive(Debug, MallocSizeOf)]
+@@ -161,6 +189,11 @@
      SVGElement {
          vector_image: Option<VectorImage>,
          has_viewbox: bool,
@@ -19364,7 +19417,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      },
      Audio,
  }
-@@ -174,13 +205,20 @@
+@@ -174,13 +207,20 @@
          }
  
          let (kind, natural_size) = {
@@ -19387,7 +19440,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  )
              } else if let Some((canvas_info, natural_size_in_dots)) = node.as_canvas() {
                  (
-@@ -198,6 +236,16 @@
+@@ -198,6 +238,17 @@
                      natural_size_in_dots
                          .map_or_else(NaturalSizes::empty, NaturalSizes::from_natural_size_in_dots),
                  )
@@ -19398,13 +19451,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                    ReplacedContentKind::Video(VideoInfo {
 +                        image_key: Some(image_key),
 +                        poster_or_src_url: None,
++                        yuv: None,
 +                    }),
 +                    NaturalSizes::from_width_and_height(width, height),
 +                )
              } else if let Some(svg_data) = node.as_svg() {
                  Self::svg_kind_size(svg_data, context, node)
              } else if node
-@@ -227,6 +275,26 @@
+@@ -227,6 +278,26 @@
                  .handle_animated_image(node.opaque(), image.clone());
          }
  
@@ -19431,7 +19485,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          Some(Self {
              base_fragment_info: node.into(),
              kind,
-@@ -234,9 +302,41 @@
+@@ -234,9 +305,41 @@
              selected: Arc::new(AtomicBool::new(node.replaced_is_selected())),
              selected_style: SharedStyle::new(node.selected_style(&context.style_context)),
              natural_size,
@@ -19473,7 +19527,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn svg_kind_size(
          svg_data: SVGElementData,
          context: &LayoutContext,
-@@ -295,6 +395,7 @@
+@@ -295,6 +398,7 @@
              ratio,
          };
  
@@ -19481,7 +19535,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let svg_source = match svg_data.source {
              None => {
                  // The SVGSVGElement is not yet serialized, so we add it to a list
-@@ -333,6 +434,8 @@
+@@ -333,6 +437,8 @@
              ReplacedContentKind::SVGElement {
                  vector_image,
                  has_viewbox: svg_data.view_box.is_some(),
@@ -19490,7 +19544,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              natural_size,
          )
-@@ -364,7 +467,7 @@
+@@ -364,7 +470,7 @@
          let ComputedUrl::Valid(image_url) = image_url else {
              return None;
          };
@@ -19499,7 +19553,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              node.opaque(),
              image_url.clone().into(),
              LayoutImageDestination::BoxTreeConstruction,
-@@ -378,10 +481,10 @@
+@@ -378,10 +484,10 @@
                              .handle_animated_image(node.opaque(), image.clone());
                      }
                      let metadata = image.metadata();
@@ -19512,7 +19566,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  },
              },
              LayoutImageCacheResult::Pending | LayoutImageCacheResult::LoadError => return None,
-@@ -397,10 +500,25 @@
+@@ -397,10 +503,25 @@
              is_content_replacement: false,
              selected: Arc::new(AtomicBool::new(node.replaced_is_selected())),
              selected_style: SharedStyle::new(node.selected_style(&context.style_context)),
@@ -19539,7 +19593,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub fn from_image(
          element: ServoLayoutNode<'_>,
          context: &LayoutContext,
-@@ -428,6 +546,7 @@
+@@ -428,6 +549,7 @@
              selected: Default::default(),
              selected_style: SharedStyle::new(node.selected_style(&context.style_context)),
              natural_size: NaturalSizes::from_width_and_height(0., 0.),
@@ -19547,7 +19601,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  
-@@ -526,6 +645,24 @@
+@@ -526,6 +648,24 @@
      ) -> Vec<Fragment> {
          let (object_fit_size, rect) = self.calculate_fragment_rect(style, size);
          let clip = PhysicalRect::new(PhysicalPoint::origin(), size);
@@ -19572,7 +19626,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let base = BaseFragment::new(self.base_fragment_info, rect);
          match &self.kind {
-@@ -550,6 +687,7 @@
+@@ -550,6 +690,7 @@
                          style: style.clone().into(),
                          selected_style: self.selected_style.clone(),
                          clip,
@@ -19580,7 +19634,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          image_key: Some(image_key),
                          showing_broken_image_icon: image_info.showing_broken_image_icon,
                          url: image_info.url.clone(),
-@@ -567,6 +705,7 @@
+@@ -557,6 +698,7 @@
+                         natural_width: self.natural_size.width,
+                         natural_height: self.natural_size.height,
+                         selected: self.selected.clone(),
++                        yuv: None,
+                     }))
+                 })
+                 .into_iter()
+@@ -567,6 +709,7 @@
                      style: style.clone().into(),
                      selected_style: self.selected_style.clone(),
                      clip,
@@ -19588,7 +19650,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      image_key: video_info.image_key,
                      showing_broken_image_icon: false,
                      url: video_info.poster_or_src_url.clone(),
-@@ -614,6 +753,7 @@
+@@ -574,6 +717,7 @@
+                     natural_width: self.natural_size.width,
+                     natural_height: self.natural_size.height,
+                     selected: self.selected.clone(),
++                    yuv: video_info.yuv,
+                 }))]
+             },
+             ReplacedContentKind::IFrame(iframe) => {
+@@ -614,6 +758,7 @@
                      style: style.clone().into(),
                      selected_style: self.selected_style.clone(),
                      clip,
@@ -19596,7 +19666,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      image_key: Some(image_key),
                      showing_broken_image_icon: false,
                      url: None,
-@@ -626,9 +766,39 @@
+@@ -621,14 +766,46 @@
+                     natural_width: self.natural_size.width,
+                     natural_height: self.natural_size.height,
+                     selected: self.selected.clone(),
++                    yuv: None,
+                 }))]
+             },
              ReplacedContentKind::SVGElement {
                  vector_image,
                  has_viewbox,
@@ -19630,6 +19706,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                                natural_width: self.natural_size.width,
 +                                natural_height: self.natural_size.height,
 +                                selected: self.selected.clone(),
++                                yuv: None,
 +                            }))
 +                        })
 +                        .into_iter()
@@ -19637,7 +19714,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  };
  
                  if !has_viewbox {
-@@ -665,13 +835,47 @@
+@@ -665,13 +842,47 @@
                          tag.node,
                          vector_image.svg_id,
                      )
@@ -19687,6 +19764,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                              image_key: Some(image_key),
                              showing_broken_image_icon: false,
                              url: None,
+@@ -679,6 +890,7 @@
+                             natural_width: self.natural_size.width,
+                             natural_height: self.natural_size.height,
+                             selected: self.selected.clone(),
++                            yuv: None,
+                         }))
+                     })
+                     .into_iter()
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/ruby.rs b/servo-layout/ruby.rs
 --- a/servo-layout/ruby.rs
 +++ b/servo-layout/ruby.rs

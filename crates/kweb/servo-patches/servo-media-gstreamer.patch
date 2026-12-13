@@ -1475,6 +1475,99 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let (tx_ack, rx_ack) = mpsc::channel();
          let _ = self
              .backend_chan
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/render.rs b/servo-media-gstreamer/render.rs
+--- a/servo-media-gstreamer/render.rs
++++ b/servo-media-gstreamer/render.rs
+@@ -8,7 +8,8 @@
+ use servo_media_gstreamer_render::Render;
+ use servo_media_player::PlayerError;
+ use servo_media_player::context::PlayerGLContext;
+-use servo_media_player::video::{Buffer, VideoFrame, VideoFrameData};
++use gstreamer_video::VideoFrameExt;
++use servo_media_player::video::{Buffer, VideoFrame, VideoFrameData, YuvMatrix, YuvPlanes};
+ 
+ #[cfg(any(
+     target_os = "linux",
+@@ -86,11 +87,60 @@
+ 
+ impl Buffer for GStreamerBuffer {
+     fn to_vec(&self) -> Option<VideoFrameData> {
++        // (kweb) A frame in I420 goes on as its planes, turned into colours by the
++        // renderer on the graphics card (`VideoFrameData::Yuv`).
++        if self.frame.format() == gstreamer_video::VideoFormat::I420 {
++            return self.yuv_planes().map(|planes| VideoFrameData::Yuv(Arc::new(planes)));
++        }
+         let data = self.frame.plane_data(0).ok()?;
+         Some(VideoFrameData::Raw(Arc::new(data.to_vec())))
+     }
+ }
+ 
++impl GStreamerBuffer {
++    /// (kweb) The three planes of an I420 frame, each without the padding its rows may
++    /// have, with the frame's colour matrix and range.
++    fn yuv_planes(&self) -> Option<YuvPlanes> {
++        let info = self.frame.info();
++        let (width, height) = (info.width() as usize, info.height() as usize);
++        let (chroma_width, chroma_height) = (width.div_ceil(2), height.div_ceil(2));
++        let plane = |index: u32, plane_width: usize, plane_height: usize| -> Option<Vec<u8>> {
++            let data = self.frame.plane_data(index).ok()?;
++            let stride = *self.frame.plane_stride().get(index as usize)? as usize;
++            if stride == plane_width && data.len() >= plane_width * plane_height {
++                return Some(data[..plane_width * plane_height].to_vec());
++            }
++            let mut out = Vec::with_capacity(plane_width * plane_height);
++            for row in 0..plane_height {
++                out.extend_from_slice(data.get(row * stride..row * stride + plane_width)?);
++            }
++            Some(out)
++        };
++        let colorimetry = info.colorimetry();
++        let matrix = match colorimetry.matrix() {
++            gstreamer_video::VideoColorMatrix::Bt709 => YuvMatrix::Bt709,
++            gstreamer_video::VideoColorMatrix::Bt2020 => YuvMatrix::Bt2020,
++            gstreamer_video::VideoColorMatrix::Bt601 |
++            gstreamer_video::VideoColorMatrix::Smpte240m |
++            gstreamer_video::VideoColorMatrix::Fcc => YuvMatrix::Bt601,
++            // (Not said: by the size, as players guess.)
++            _ if height > 576 => YuvMatrix::Bt709,
++            _ => YuvMatrix::Bt601,
++        };
++        Some(YuvPlanes {
++            y: Arc::new(plane(0, width, height)?),
++            u: Arc::new(plane(1, chroma_width, chroma_height)?),
++            v: Arc::new(plane(2, chroma_width, chroma_height)?),
++            width: width as i32,
++            height: height as i32,
++            chroma_width: chroma_width as i32,
++            chroma_height: chroma_height as i32,
++            matrix,
++            full_range: colorimetry.range() == gstreamer_video::VideoColorRange::Range0_255,
++        })
++    }
++}
++
+ pub struct GStreamerRender {
+     render: Option<platform::Render>,
+ }
+@@ -140,8 +190,17 @@
+         if let Some(render) = self.render.as_ref() {
+             render.build_video_sink(appsink.upcast_ref::<gstreamer::Element>(), pipeline)?
+         } else {
++            // (kweb) I420 as well as BGRA: the converter before the sink keeps a
++            // decoder's I420 as it is (no conversion on the processor), and picks BGRA
++            // for a video with transparency, which I420 would lose.
+             let caps = gstreamer::Caps::builder("video/x-raw")
+-                .field("format", gstreamer_video::VideoFormat::Bgra.to_str())
++                .field(
++                    "format",
++                    gstreamer::List::new([
++                        gstreamer_video::VideoFormat::I420.to_str(),
++                        gstreamer_video::VideoFormat::Bgra.to_str(),
++                    ]),
++                )
+                 .field("pixel-aspect-ratio", gstreamer::Fraction::from((1, 1)))
+                 .build();
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/source.rs b/servo-media-gstreamer/source.rs
 --- a/servo-media-gstreamer/source.rs
 +++ b/servo-media-gstreamer/source.rs
