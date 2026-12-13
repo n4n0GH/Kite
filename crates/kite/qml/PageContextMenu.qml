@@ -19,6 +19,8 @@ QQC2.Menu {
     readonly property bool linkOpenable: !!linkUrl && !!tab && ContextMenu.linkOpenable(linkUrl, tab.url)
     readonly property bool imageOpenable: !!mediaUrl && !!tab && ContextMenu.imageOpenable(mediaUrl, tab.url)
     property int mediaType: 0
+    // What the media element under the pointer does now (ContextMenuRequest.MediaLoop, …).
+    property int mediaFlags: 0
     property string selection: ""
     // The selected text, if it is an address without being a link on the page.
     property string selectionLink: ""
@@ -34,6 +36,10 @@ QQC2.Menu {
         linkUrl = request.linkUrl.toString()
         mediaUrl = request.mediaUrl.toString()
         mediaType = request.mediaType
+        mediaFlags = request.mediaFlags || 0
+        // (Set here: toggling a checkable item ends a binding to its checked.)
+        loopItem.checked = (mediaFlags & ContextMenuRequest.MediaLoop) !== 0
+        controlsItem.checked = (mediaFlags & ContextMenuRequest.MediaControls) !== 0
         // (Triple-clicking takes the line's end along.)
         selection = request.selectedText.trim()
         selectionLink = !linkUrl && selection ? Browser.selectionUrl(selection) : ""
@@ -89,7 +95,8 @@ QQC2.Menu {
 
     // Media
     QQC2.MenuItem {
-        visible: menu.mediaType === ContextMenuRequest.MediaTypeVideo && menu.tab.app.pipAvailable; height: visible ? implicitHeight : 0
+        // (Not in a page kweb shows: picture-in-picture is QtWebEngine's alone, docs/kweb.md.)
+        visible: menu.mediaType === ContextMenuRequest.MediaTypeVideo && menu.tab.app.pipAvailable && !menu.tab.shownByKweb; height: visible ? implicitHeight : 0
         text: menu.tab && menu.tab.inPip ? "Back from Picture-in-Picture" : "Picture-in-Picture"; icon.name: "kite-pip"
         // The video under the pointer (request position is in view pixels).
         onTriggered: { const z = menu.tab.view.zoomFactor || 1; menu.tab.app.startPip(menu.tab, menu.req.position.x / z, menu.req.position.y / z) }
@@ -102,7 +109,8 @@ QQC2.Menu {
     QQC2.MenuItem { visible: menu.mediaType === ContextMenuRequest.MediaTypeVideo || menu.mediaType === ContextMenuRequest.MediaTypeAudio; height: visible ? implicitHeight : 0; text: "Save Media As…"; icon.name: "document-save"; onTriggered: menu.saveAs(WebEngineView.DownloadMediaToDisk) }
     QQC2.MenuItem { visible: menu.mediaType === ContextMenuRequest.MediaTypeVideo || menu.mediaType === ContextMenuRequest.MediaTypeAudio; height: visible ? implicitHeight : 0; text: "Copy Media Address"; icon.name: "edit-copy"; onTriggered: menu.act(WebEngineView.CopyMediaUrlToClipboard) }
     QQC2.MenuItem { visible: menu.mediaType === ContextMenuRequest.MediaTypeVideo || menu.mediaType === ContextMenuRequest.MediaTypeAudio; height: visible ? implicitHeight : 0; text: "Play / Pause"; icon.name: "media-playback-start"; onTriggered: menu.act(WebEngineView.ToggleMediaPlayPause) }
-    QQC2.MenuItem { visible: menu.mediaType === ContextMenuRequest.MediaTypeVideo; height: visible ? implicitHeight : 0; text: "Show Controls"; checkable: true; onTriggered: menu.act(WebEngineView.ToggleMediaControls) }
+    QQC2.MenuItem { id: loopItem; visible: menu.mediaType === ContextMenuRequest.MediaTypeVideo || menu.mediaType === ContextMenuRequest.MediaTypeAudio; height: visible ? implicitHeight : 0; text: "Loop"; checkable: true; onTriggered: menu.act(WebEngineView.ToggleMediaLoop) }
+    QQC2.MenuItem { id: controlsItem; visible: menu.mediaType === ContextMenuRequest.MediaTypeVideo; height: visible ? implicitHeight : 0; text: "Show Controls"; checkable: true; onTriggered: menu.act(WebEngineView.ToggleMediaControls) }
 
     // Selected text that is an address
     QQC2.MenuItem { visible: !!menu.selectionLink; height: visible ? implicitHeight : 0; text: "Open Link"; icon.name: "go-jump"; onTriggered: menu.tab.load(menu.selectionLink) }

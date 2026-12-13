@@ -278,6 +278,20 @@ pub struct MenuRequest {
     pub editable: bool,
     /// Selected text is under the pointer.
     pub selection: bool,
+    /// The `<video>` or `<audio>` under the pointer, if there is one.
+    pub media: Option<MenuMedia>,
+}
+
+/// The media element a context menu is for.
+#[derive(Clone, Debug)]
+pub struct MenuMedia {
+    /// A video, else audio.
+    pub video: bool,
+    /// Its address, if it has one.
+    pub url: Option<String>,
+    /// Whether it loops, and whether it shows its controls.
+    pub looping: bool,
+    pub controls: bool,
 }
 
 /// What only the engine can do for a context menu's entry. The rest (opening a link in
@@ -288,6 +302,10 @@ pub enum MenuAction {
     Copy,
     Paste,
     SelectAll,
+    /// Of the media element the menu is for.
+    MediaPlayPause,
+    MediaLoop,
+    MediaControls,
 }
 
 /// A drop-down list (`<select>`) was opened: what it offers, and where the element is.

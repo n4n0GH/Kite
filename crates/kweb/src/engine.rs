@@ -743,6 +743,9 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                     Some(MenuAction::Copy) => menu.select(ContextMenuAction::Copy),
                     Some(MenuAction::Paste) => menu.select(ContextMenuAction::Paste),
                     Some(MenuAction::SelectAll) => menu.select(ContextMenuAction::SelectAll),
+                    Some(MenuAction::MediaPlayPause) => menu.select(ContextMenuAction::ToggleMediaPlayPause),
+                    Some(MenuAction::MediaLoop) => menu.select(ContextMenuAction::ToggleMediaLoop),
+                    Some(MenuAction::MediaControls) => menu.select(ContextMenuAction::ToggleMediaControls),
                     None => menu.dismiss(),
                 }
             }
@@ -1144,6 +1147,15 @@ impl WebViewDelegate for Delegate {
                     image: info.image_url.as_ref().map(|url| url.to_string()),
                     editable: info.flags.contains(ContextMenuElementInformationFlags::EditableText),
                     selection: info.flags.contains(ContextMenuElementInformationFlags::Selection),
+                    media: info
+                        .flags
+                        .intersects(ContextMenuElementInformationFlags::Video | ContextMenuElementInformationFlags::Audio)
+                        .then(|| crate::MenuMedia {
+                            video: info.flags.contains(ContextMenuElementInformationFlags::Video),
+                            url: info.media_url.as_ref().map(|url| url.to_string()),
+                            looping: info.flags.contains(ContextMenuElementInformationFlags::MediaLoop),
+                            controls: info.flags.contains(ContextMenuElementInformationFlags::MediaControls),
+                        }),
                 })
             },
             EmbedderControl::SelectElement(select) => {

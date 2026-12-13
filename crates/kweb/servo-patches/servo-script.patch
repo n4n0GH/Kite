@@ -12245,7 +12245,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document_embedder_controls.rs b/servo-script/dom/document/document_embedder_controls.rs
 --- a/servo-script/dom/document/document_embedder_controls.rs
 +++ b/servo-script/dom/document/document_embedder_controls.rs
-@@ -99,6 +99,60 @@
+@@ -19,6 +19,7 @@
+ use script_bindings::cell::DomRefCell;
+ use script_bindings::codegen::GenericBindings::HTMLAnchorElementBinding::HTMLAnchorElementMethods;
+ use script_bindings::codegen::GenericBindings::HTMLImageElementBinding::HTMLImageElementMethods;
++use script_bindings::codegen::GenericBindings::HTMLMediaElementBinding::HTMLMediaElementMethods;
+ use script_bindings::codegen::GenericBindings::HistoryBinding::HistoryMethods;
+ use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
+ use script_bindings::inheritance::Castable;
+@@ -99,6 +100,60 @@
      }
  
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
@@ -12306,7 +12314,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn show_embedder_control(
          &self,
          cx: &mut JSContext,
-@@ -107,23 +161,36 @@
+@@ -107,23 +162,36 @@
          point: Option<DevicePoint>,
      ) -> EmbedderControlId {
          let id = self.next_control_id();
@@ -12353,7 +12361,76 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              });
  
          self.visible_elements
-@@ -455,7 +522,11 @@
+@@ -266,6 +334,8 @@
+ 
+         let mut anchor_element = None;
+         let mut image_element = None;
++        // (kweb) And the `<video>` or `<audio>`, for the menu's media entries.
++        let mut media_element = None;
+         for node in hit_test_result
+             .node
+             .inclusive_ancestors(ShadowIncluding::Yes)
+@@ -282,6 +352,13 @@
+             {
+                 image_element = Some(DomRoot::from_ref(candidate_image_element))
+             }
++
++            if media_element.is_none() &&
++                let Some(candidate_media_element) =
++                    node.downcast::<crate::dom::html::htmlmediaelement::HTMLMediaElement>()
++            {
++                media_element = Some(DomRoot::from_ref(candidate_media_element))
++            }
+         }
+ 
+         let mut info = ContextMenuElementInformation::default();
+@@ -328,6 +405,28 @@
+             ]);
+         }
+ 
++        if let Some(media_element) = media_element.as_ref() {
++            let is_video = media_element
++                .is::<crate::dom::types::HTMLVideoElement>();
++            info.flags.insert(if is_video {
++                ContextMenuElementInformationFlags::Video
++            } else {
++                ContextMenuElementInformationFlags::Audio
++            });
++            if media_element.Loop() {
++                info.flags.insert(ContextMenuElementInformationFlags::MediaLoop);
++            }
++            if media_element.Controls() {
++                info.flags
++                    .insert(ContextMenuElementInformationFlags::MediaControls);
++            }
++            let source = String::from(media_element.CurrentSrc());
++            info.media_url = ServoUrl::parse(&source)
++                .ok()
++                .filter(|url| !url.as_str().is_empty())
++                .map(ServoUrl::into_url);
++        }
++
+         let document = self.window.Document();
+         let editing_context = document.editing_context(cx.no_gc(), &hit_test_result.node);
+ 
+@@ -392,6 +491,7 @@
+                 node: hit_test_result.node.as_traced(),
+                 anchor_element: anchor_element.map(|element| element.as_traced()),
+                 image_element: image_element.map(|element| element.as_traced()),
++                media_element: media_element.map(|element| element.as_traced()),
+             }),
+             EmbedderControlRequest::ContextMenu(ContextMenuRequest {
+                 element_info: info,
+@@ -411,6 +511,8 @@
+     anchor_element: Option<Dom<HTMLAnchorElement>>,
+     /// The first inclusive ancestor of this node that is an `<img>` if one exists.
+     image_element: Option<Dom<HTMLImageElement>>,
++    /// (kweb) The first inclusive ancestor that is a `<video>` or `<audio>`, if one exists.
++    media_element: Option<Dom<crate::dom::html::htmlmediaelement::HTMLMediaElement>>,
+ }
+ 
+ impl ContextMenuNodes {
+@@ -455,7 +557,11 @@
                      return;
                  };
                  if let Some(url) = anchor_element.full_href_url_for_user_interface() {
@@ -12366,7 +12443,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  };
              },
              ContextMenuAction::CopyImageLink => {
-@@ -474,7 +545,11 @@
+@@ -474,7 +580,11 @@
                      return;
                  };
                  if let Some(url) = image_element.full_image_url_for_user_interface() {
@@ -12379,6 +12456,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
              },
              ContextMenuAction::Cut => {
+@@ -493,6 +603,35 @@
+                 let editing_context = document.editing_context(cx.no_gc(), &self.node);
+                 editing_context.select_all(cx);
+             },
++            ContextMenuAction::ToggleMediaPlayPause => {
++                let Some(media_element) = &self.media_element else {
++                    return;
++                };
++                let media_element = DomRoot::from_ref(&**media_element);
++                if media_element.Paused() {
++                    let mut realm = crate::realms::enter_auto_realm(cx, &*media_element);
++                    let mut realm = realm.current_realm();
++                    let _ = media_element.Play(&mut realm);
++                } else {
++                    media_element.Pause(cx);
++                }
++            },
++            ContextMenuAction::ToggleMediaLoop => {
++                let Some(media_element) = &self.media_element else {
++                    return;
++                };
++                let media_element = DomRoot::from_ref(&**media_element);
++                let looping = media_element.Loop();
++                media_element.SetLoop(cx, !looping);
++            },
++            ContextMenuAction::ToggleMediaControls => {
++                let Some(media_element) = &self.media_element else {
++                    return;
++                };
++                let media_element = DomRoot::from_ref(&**media_element);
++                let shown = media_element.Controls();
++                media_element.SetControls(cx, !shown);
++            },
+         }
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document_event_handler.rs b/servo-script/dom/document/document_event_handler.rs
 --- a/servo-script/dom/document/document_event_handler.rs
 +++ b/servo-script/dom/document/document_event_handler.rs

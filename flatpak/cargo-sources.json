@@ -8764,19 +8764,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/servo-embedder-traits/servo-embedder-traits-0.8.0.crate",
-    "sha256": "76d97f10b2d5979cd0ff330ab257a69addcf08e853811f6f97ff12db5f7468af",
-    "dest": "cargo/vendor/servo-embedder-traits-0.8.0"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"76d97f10b2d5979cd0ff330ab257a69addcf08e853811f6f97ff12db5f7468af\", \"files\": {}}",
-    "dest": "cargo/vendor/servo-embedder-traits-0.8.0",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/servo-geometry/servo-geometry-0.8.0.crate",
     "sha256": "eaad18acb7ae7a0b1329eb287a0a085af72302e3d51de7540eb77ad202d932d7",
     "dest": "cargo/vendor/servo-geometry-0.8.0"

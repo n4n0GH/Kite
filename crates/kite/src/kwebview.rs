@@ -697,7 +697,11 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                 json!({"t": "download", "id": id.to_string(), "url": url, "name": file_name, "mime": mime, "total": total.map_or(-1, |t| t as i64)})
             }
             kweb::Event::ContextMenu(m) => json!({"t": "menu", "id": m.id.to_string(), "x": m.x, "y": m.y, "link": m.link.unwrap_or_default(),
-                "image": m.image.unwrap_or_default(), "editable": m.editable, "selection": m.selection}),
+                "image": m.image.unwrap_or_default(), "editable": m.editable, "selection": m.selection,
+                "media": m.media.as_ref().map_or("", |media| if media.video { "video" } else { "audio" }),
+                "mediaUrl": m.media.as_ref().and_then(|media| media.url.clone()).unwrap_or_default(),
+                "mediaLoop": m.media.as_ref().is_some_and(|media| media.looping),
+                "mediaControls": m.media.as_ref().is_some_and(|media| media.controls)}),
             kweb::Event::Select(s) => json!({"t": "select", "id": s.id.to_string(), "x": s.x, "y": s.y, "width": s.width, "height": s.height, "multiple": s.multiple,
                 "rows": s.rows.iter().map(|r| json!({"label": r.label, "option": r.option.map_or(-1, |o| o as i64), "disabled": r.disabled, "selected": r.selected, "grouped": r.grouped})).collect::<Vec<_>>()}),
             kweb::Event::Files(f) => json!({"t": "files", "id": f.id.to_string(), "multiple": f.multiple,
@@ -919,6 +923,9 @@ pub unsafe extern "C" fn kweb_view_answer_menu(h: *mut KwebHandle, id: u64, acti
         2 => Some(kweb::MenuAction::Copy),
         3 => Some(kweb::MenuAction::Paste),
         4 => Some(kweb::MenuAction::SelectAll),
+        5 => Some(kweb::MenuAction::MediaPlayPause),
+        6 => Some(kweb::MenuAction::MediaLoop),
+        7 => Some(kweb::MenuAction::MediaControls),
         _ => None,
     };
     (*h).view.answer_menu(id, action)

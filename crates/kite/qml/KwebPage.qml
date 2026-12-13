@@ -212,7 +212,12 @@ KwebView {
         case WebEngineView.CopyImageUrlToClipboard: if (_menu) Browser.copyText(_menu.image); break
         // (Save … As: PageContextMenu.saveAs asked to be asked where, before.)
         case WebEngineView.DownloadLinkToDisk: if (_menu) saveUrl(_menu.link, "", false); break
-        case WebEngineView.DownloadImageToDisk: case WebEngineView.DownloadMediaToDisk: if (_menu) saveUrl(_menu.image || _menu.link, "", false); break
+        case WebEngineView.DownloadImageToDisk: if (_menu) saveUrl(_menu.image || _menu.link, "", false); break
+        case WebEngineView.DownloadMediaToDisk: if (_menu) saveUrl(_menu.mediaUrl || _menu.image || _menu.link, "", false); break
+        case WebEngineView.CopyMediaUrlToClipboard: if (_menu && _menu.mediaUrl) Browser.copyText(_menu.mediaUrl); break
+        case WebEngineView.ToggleMediaPlayPause: engineAction("mediaPlayPause"); break
+        case WebEngineView.ToggleMediaLoop: engineAction("mediaLoop"); break
+        case WebEngineView.ToggleMediaControls: engineAction("mediaControls"); break
         case WebEngineView.CopyImageToClipboard: if (_menu && _menu.image) copyPicture(_menu.image); break
         default: notYet("do that")
         }
@@ -246,7 +251,11 @@ KwebView {
         const show = text => {
             // (By its number: what a property hands back is not the object put into it.)
             if (!_menu || _menu.id !== request.id) return
-            wt.pageContextMenu().show({linkUrl: request.link, mediaUrl: request.image, mediaType: request.image ? ContextMenuRequest.MediaTypeImage : ContextMenuRequest.MediaTypeNone,
+            // (A picture inside a video's poster or controls is the video's.)
+            const media = request.media === "video" ? ContextMenuRequest.MediaTypeVideo : request.media === "audio" ? ContextMenuRequest.MediaTypeAudio
+                        : request.image ? ContextMenuRequest.MediaTypeImage : ContextMenuRequest.MediaTypeNone
+            const flags = (request.mediaLoop ? ContextMenuRequest.MediaLoop : 0) | (request.mediaControls ? ContextMenuRequest.MediaControls : 0)
+            wt.pageContextMenu().show({linkUrl: request.link, mediaUrl: request.media ? request.mediaUrl : request.image, mediaType: media, mediaFlags: flags,
                                        selectedText: text || "", isContentEditable: request.editable, linkText: "", position: Qt.point(request.x, request.y)})
         }
         // (The engine only says that text is selected there. The text is the page's to tell.)

@@ -1,0 +1,41 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-embedder-traits/embedder_controls.rs b/servo-embedder-traits/embedder_controls.rs
+--- a/servo-embedder-traits/embedder_controls.rs
++++ b/servo-embedder-traits/embedder_controls.rs
+@@ -104,6 +104,13 @@
+     Copy,
+     Paste,
+     SelectAll,
++
++    /// (kweb) Plays or pauses the `<video>` or `<audio>` the menu is for.
++    ToggleMediaPlayPause,
++    /// (kweb) Turns the media element's `loop` on or off.
++    ToggleMediaLoop,
++    /// (kweb) Shows or hides the media element's controls (its `controls` attribute).
++    ToggleMediaControls,
+ }
+ 
+ bitflags! {
+@@ -119,6 +126,14 @@
+         /// Whether or not the element this context menu was activated for was covered by
+         /// a selection.
+         const Selection = 1 << 4;
++        /// (kweb) The element is, or is inside, a `<video>`.
++        const Video = 1 << 5;
++        /// (kweb) The element is, or is inside, an `<audio>`.
++        const Audio = 1 << 6;
++        /// (kweb) That media element loops.
++        const MediaLoop = 1 << 7;
++        /// (kweb) That media element shows its controls.
++        const MediaControls = 1 << 0;
+     }
+ }
+ 
+@@ -132,6 +147,8 @@
+     pub flags: ContextMenuElementInformationFlags,
+     pub link_url: Option<Url>,
+     pub image_url: Option<Url>,
++    /// (kweb) The address of the `<video>` or `<audio>` the menu is for, if it has one.
++    pub media_url: Option<Url>,
+ }
+ 
+ /// Request to present an IME to the user when an editable element is focused. If `type` is

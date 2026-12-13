@@ -554,7 +554,8 @@ void KwebView::refuse(const QString &token) { kweb_view_refuse(token.toULongLong
 void KwebView::answerContextMenu(const QString &id, const QString &action)
 {
     if (!m_view) return;
-    static const QHash<QString, int> actions = {{QStringLiteral("cut"), 1}, {QStringLiteral("copy"), 2}, {QStringLiteral("paste"), 3}, {QStringLiteral("selectAll"), 4}};
+    static const QHash<QString, int> actions = {{QStringLiteral("cut"), 1}, {QStringLiteral("copy"), 2}, {QStringLiteral("paste"), 3}, {QStringLiteral("selectAll"), 4},
+                                                {QStringLiteral("mediaPlayPause"), 5}, {QStringLiteral("mediaLoop"), 6}, {QStringLiteral("mediaControls"), 7}};
     kweb_view_answer_menu(m_view, id.toULongLong(), actions.value(action, 0));
 }
 
