@@ -39,6 +39,7 @@ servo-layout-api = { path = "third_party/servo/servo-layout-api" }
 servo-media-gstreamer = { path = "third_party/servo/servo-media-gstreamer" }
 servo-media-player = { path = "third_party/servo/servo-media-player" }
 servo-media-audio = { path = "third_party/servo/servo-media-audio" }
+taffy = { path = "third_party/servo/taffy" }
 servo-net = { path = "third_party/servo/servo-net" }
 servo-paint = { path = "third_party/servo/servo-paint" }
 servo-paint-api = { path = "third_party/servo/servo-paint-api" }

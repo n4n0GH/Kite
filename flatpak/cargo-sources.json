@@ -9882,19 +9882,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/taffy/taffy-0.15.1.crate",
-    "sha256": "31f7bd2d97198df05186f93a3a3c306845f40e8b3c22bf9279cdd7e5cf5fea7d",
-    "dest": "cargo/vendor/taffy-0.15.1"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"31f7bd2d97198df05186f93a3a3c306845f40e8b3c22bf9279cdd7e5cf5fea7d\", \"files\": {}}",
-    "dest": "cargo/vendor/taffy-0.15.1",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/tar/tar-0.4.46.crate",
     "sha256": "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840",
     "dest": "cargo/vendor/tar-0.4.46"

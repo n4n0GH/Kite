@@ -11200,7 +11200,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  
-@@ -451,6 +521,37 @@
+@@ -430,6 +500,14 @@
+         )
+     }
+ 
++    /// (kweb) The grid container, for a grid.
++    pub(crate) fn as_grid(&self) -> Option<&TaffyContainer> {
++        match &self.contents {
++            IndependentFormattingContextContents::Grid(container) => Some(container),
++            _ => None,
++        }
++    }
++
+     #[inline]
+     pub(crate) fn is_grid(&self) -> bool {
+         matches!(
+@@ -451,6 +529,37 @@
          preferred_aspect_ratio: Option<AspectRatio>,
          lazy_block_size: &LazySize,
      ) -> IndependentFormattingContextLayoutResult {
@@ -11238,7 +11253,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          match &self.contents {
              IndependentFormattingContextContents::Replaced(replaced, widget) => {
                  let mut replaced_layout = replaced.layout(
-@@ -510,6 +611,16 @@
+@@ -510,6 +619,16 @@
                  containing_block_for_children,
                  containing_block,
              ),
@@ -11255,7 +11270,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  
-@@ -618,6 +729,8 @@
+@@ -618,6 +737,8 @@
              IndependentFormattingContextContents::Flex(fc) => fc.layout_style(),
              IndependentFormattingContextContents::Grid(fc) => fc.layout_style(),
              IndependentFormattingContextContents::Table(fc) => fc.layout_style(None),
@@ -11264,7 +11279,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  
-@@ -630,8 +743,12 @@
+@@ -630,8 +751,12 @@
              IndependentFormattingContextContents::Replaced(replaced, _) => {
                  replaced.preferred_aspect_ratio(self.style(), padding_border_sums)
              },
@@ -11279,7 +11294,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  
-@@ -654,6 +771,12 @@
+@@ -654,6 +779,12 @@
              IndependentFormattingContextContents::Table(contents) => {
                  contents.attached_to_tree(layout_box)
              },
@@ -11292,7 +11307,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  
-@@ -704,6 +827,8 @@
+@@ -704,6 +835,8 @@
              Self::Table(inner) => {
                  inner.compute_inline_content_sizes(layout_context, constraint_space)
              },
@@ -12121,7 +12136,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/layout_box_base.rs b/servo-layout/layout_box_base.rs
 --- a/servo-layout/layout_box_base.rs
 +++ b/servo-layout/layout_box_base.rs
-@@ -368,6 +368,27 @@
+@@ -198,6 +198,13 @@
+         self.invalidate_caches(damage_set)
+     }
+ 
++    /// (kweb) Forget the cached layout and inline content sizes: what they were made from has
++    /// changed in a way the caches do not see (a subgrid's handed-down tracks).
++    pub(crate) fn clear_layout_cache(&self) {
++        *self.cached_layout_result.borrow_mut() = None;
++        *self.cached_inline_content_size.borrow_mut() = None;
++    }
++
+     pub(crate) fn cached_content_block_size_under_default_constraint_if_applicable(
+         &self,
+         inline_size: Au,
+@@ -368,6 +375,27 @@
              if let Some(base) = fragment.base() {
                  base.set_status(FragmentStatus::OnlyDescendantsChanged);
              }
@@ -18867,7 +18896,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      // We call process_resolved_style_request after performing a whole-document
-@@ -507,33 +729,74 @@
+@@ -502,38 +724,102 @@
+         // > serialized as the subgrid keyword followed by a list representing each of its lines as a
+         // > line name set of all the line’s names explicitly defined on the subgrid (not including those
+         // > adopted from the parent grid), without using the repeat() notation.
+-        // TODO: implement subgrid
+-        GenericGridTemplateComponent::Subgrid(_) => None,
++        // (kweb) As Firefox: "subgrid [] [] []", a line-name set for each line.
++        GenericGridTemplateComponent::Subgrid(list) => {
++            let names: Vec<String> = list
++                .line_names
++                .iter()
++                .filter_map(|value| match value {
++                    style::values::generics::grid::LineNameListValue::LineNames(idents) => Some(
++                        idents
++                            .iter()
++                            .map(|ident| ident.0.to_string())
++                            .collect::<Vec<_>>()
++                            .join(" "),
++                    ),
++                    // (`repeat()` in a line-name list is not expanded here.)
++                    style::values::generics::grid::LineNameListValue::Repeat(_) => None,
++                })
++                .collect();
++            let mut result = String::from("subgrid");
++            for line in 0..track_info.positions.len() + 1 {
++                result.push_str(" [");
++                result.push_str(names.get(line).map(String::as_str).unwrap_or(""));
++                result.push(']');
++            }
++            Some(result)
++        },
      }
  }
  
@@ -18956,7 +19015,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      let longhand_id = match *property {
          PropertyId::NonCustom(id) => match id.longhand_or_shorthand() {
              Ok(longhand_id) => longhand_id,
-@@ -661,7 +924,7 @@
+@@ -661,7 +947,7 @@
  #[inline]
  pub fn process_offset_parent_query(
      layout_thread: &LayoutThread,
@@ -18965,7 +19024,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      node: ServoLayoutNode<'_>,
  ) -> Option<OffsetParentResponse> {
      // Only consider the first fragment of the node found as per a
-@@ -683,10 +946,15 @@
+@@ -683,10 +969,15 @@
      let fragment = node.fragments_for_pseudo(None).first().cloned()?;
      let mut border_box =
          fragment.cumulative_box_area_rect(BoxAreaType::Border, layout_thread.into())?;
@@ -18985,7 +19044,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              scroll_tree
                  .cumulative_sticky_offsets(node_id)
                  .map(Au::from_f32_px)
-@@ -748,8 +1016,8 @@
+@@ -748,8 +1039,8 @@
      }
      .translate(
          cumulative_sticky_offsets
@@ -18996,7 +19055,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  scroll_tree
                      .cumulative_sticky_offsets(node_id)
                      .map(Au::from_f32_px)
-@@ -1536,12 +1804,71 @@
+@@ -1536,12 +1827,71 @@
  ) -> Option<Rect<f32, LayoutPixel>> {
      match transform {
          FastLayoutTransform::Offset(offset) => Some(rect_to_transform.translate(offset)),
@@ -19071,7 +19130,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub(crate) fn process_effective_overflow_query(node: ServoLayoutNode<'_>) -> Option<AxesOverflow> {
      let fragments = node.fragments_for_pseudo(None);
      let box_fragment = fragments.first()?.retrieve_box_fragment()?;
-@@ -1671,3 +1998,178 @@
+@@ -1671,3 +2021,178 @@
          AuOrAuto::LengthPercentage(sides.left),
      )
  }
@@ -22480,6 +22539,383 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                                  propagated_data,
                              ),
                              colspan,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/taffy/layout.rs b/servo-layout/taffy/layout.rs
+--- a/servo-layout/taffy/layout.rs
++++ b/servo-layout/taffy/layout.rs
+@@ -3,7 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use app_units::Au;
+-use atomic_refcell::{AtomicRef, AtomicRefCell};
++use atomic_refcell::AtomicRefCell;
+ use style::logical_geometry::LogicalAxis;
+ use style::properties::ComputedValues;
+ use style::values::computed::CSSPixelLength;
+@@ -76,17 +76,121 @@
+ 
+     /// Temporary location for children specific info, which will be moved into child fragments
+     child_specific_layout_infos: Vec<Option<SpecificLayoutInfo>>,
++
++    /// (kweb) For a subgrid: the tracks its parent grid handed down to it
++    subgrid_tracks: Option<taffy::SubgridTracks>,
++}
++
++// (kweb) Node ids. The container being laid out is `DUMMY_NODE_ID`; its children are their
++// indexes. The children of a child that is a grid (a subgrid, whose items the container sizes
++// its tracks with) and theirs are paths: index | (index₂ + 1) << 20 | (index₃ + 1) << 40.
++const PATH_BITS: u32 = 20;
++const PATH_MASK: u64 = (1 << PATH_BITS) - 1;
++const PATH_DEPTH: usize = 3;
++
++/// The indexes of the path a node id stands for (empty for the container)
++fn node_path(node_id: taffy::NodeId) -> ([usize; PATH_DEPTH], usize) {
++    let mut path = [0; PATH_DEPTH];
++    let id = u64::from(node_id);
++    if node_id == DUMMY_NODE_ID {
++        return (path, 0);
++    }
++    path[0] = (id & PATH_MASK) as usize;
++    let mut depth = 1;
++    while depth < PATH_DEPTH {
++        let part = (id >> (PATH_BITS * depth as u32)) & PATH_MASK;
++        if part == 0 {
++            break;
++        }
++        path[depth] = part as usize - 1;
++        depth += 1;
++    }
++    (path, depth)
++}
++
++/// The node id of a node's child
++fn child_node_id(parent: taffy::NodeId, index: usize) -> Option<taffy::NodeId> {
++    let (_, depth) = node_path(parent);
++    if depth == 0 {
++        return Some(taffy::NodeId::from(index));
++    }
++    if depth >= PATH_DEPTH || index as u64 >= PATH_MASK {
++        return None;
++    }
++    Some(taffy::NodeId::from(u64::from(parent) | ((index as u64 + 1) << (PATH_BITS * depth as u32))))
++}
++
++/// The grid container of an item, if it is a grid
++fn item_grid(item: &TaffyItemBox) -> Option<&TaffyContainer> {
++    match &item.taffy_level_box {
++        TaffyItemBoxInner::InFlowBox(context) => context.as_grid(),
++        TaffyItemBoxInner::OutOfFlowAbsolutelyPositionedBox(_) => None,
++    }
++}
++
++/// Call `callback` with the item at the end of `path` (which must not be empty)
++fn with_item_at<R>(
++    nodes: &[ArcRefCell<TaffyItemBox>],
++    path: &[usize],
++    callback: impl FnOnce(&ArcRefCell<TaffyItemBox>) -> R,
++) -> Option<R> {
++    let cell = nodes.get(path[0])?;
++    if path.len() == 1 {
++        return Some(callback(cell));
++    }
++    let item = (**cell).borrow();
++    with_item_at(&item_grid(&item)?.children, &path[1..], callback)
++}
++
++/// A style the context hands Taffy: its own, or one of an item (perhaps deep down)
++pub(crate) enum StyleHandle<'a> {
++    Borrowed(&'a ComputedValues),
++    Owned(servo_arc::Arc<ComputedValues>),
++}
++
++impl std::ops::Deref for StyleHandle<'_> {
++    type Target = ComputedValues;
++    fn deref(&self) -> &ComputedValues {
++        match self {
++            StyleHandle::Borrowed(style) => style,
++            StyleHandle::Owned(style) => style,
++        }
++    }
++}
++
++impl TaffyContainerContext<'_> {
++    fn with_item<R>(&self, node_id: taffy::NodeId, callback: impl FnOnce(&ArcRefCell<TaffyItemBox>) -> R) -> Option<R> {
++        let (path, depth) = node_path(node_id);
++        if depth == 0 {
++            return None;
++        }
++        with_item_at(self.source_child_nodes, &path[..depth], callback)
++    }
++
++    /// The style of an item, perhaps deep down, with its fragment flags
++    fn item_style(&self, node_id: taffy::NodeId) -> TaffyStyloStyle<StyleHandle<'_>> {
++        self.with_item(node_id, |cell| {
++            let child = (**cell).borrow();
++            let flags = child.with_base(|base| base.base_fragment_info.flags);
++            TaffyStyloStyle::new(StyleHandle::Owned(child.style.clone()), flags)
++        })
++        .unwrap_or_else(|| TaffyStyloStyle::new(StyleHandle::Borrowed(self.style), self.fragment_flags))
++    }
+ }
+ 
+-struct ChildIter(std::ops::Range<usize>);
++struct ChildIter {
++    parent: taffy::NodeId,
++    range: std::ops::Range<usize>,
++}
+ impl Iterator for ChildIter {
+     type Item = taffy::NodeId;
+     fn next(&mut self) -> Option<Self::Item> {
+-        self.0.next().map(taffy::NodeId::from)
++        let index = self.range.next()?;
++        child_node_id(self.parent, index)
+     }
+ 
+     fn size_hint(&self) -> (usize, Option<usize>) {
+-        (self.0.len(), Some(self.0.len()))
++        (self.range.len(), Some(self.range.len()))
+     }
+ }
+ 
+@@ -96,16 +200,26 @@
+     where
+         Self: 'a;
+ 
+-    fn child_ids(&self, _node_id: taffy::NodeId) -> Self::ChildIter<'_> {
+-        ChildIter(0..self.source_child_nodes.len())
++    fn child_ids(&self, node_id: taffy::NodeId) -> Self::ChildIter<'_> {
++        ChildIter {
++            parent: node_id,
++            range: 0..self.child_count(node_id),
++        }
+     }
+ 
+-    fn child_count(&self, _node_id: taffy::NodeId) -> usize {
+-        self.source_child_nodes.len()
++    fn child_count(&self, node_id: taffy::NodeId) -> usize {
++        if node_id == DUMMY_NODE_ID {
++            return self.source_child_nodes.len();
++        }
++        if node_path(node_id).1 >= PATH_DEPTH {
++            return 0;
++        }
++        self.with_item(node_id, |cell| item_grid(&(**cell).borrow()).map_or(0, |grid| grid.children.len()))
++            .unwrap_or(0)
+     }
+ 
+-    fn get_child_id(&self, _node_id: taffy::NodeId, index: usize) -> taffy::NodeId {
+-        taffy::NodeId::from(index)
++    fn get_child_id(&self, node_id: taffy::NodeId, index: usize) -> taffy::NodeId {
++        child_node_id(node_id, index).unwrap_or(DUMMY_NODE_ID)
+     }
+ }
+ 
+@@ -122,8 +236,10 @@
+     }
+ 
+     fn set_unrounded_layout(&mut self, node_id: taffy::NodeId, layout: &taffy::Layout) {
+-        let id = usize::from(node_id);
+-        (*self.source_child_nodes[id]).borrow_mut().taffy_layout = *layout;
++        // (Taffy positions only the container's own children.)
++        if let Some(child) = self.source_child_nodes.get(usize::from(node_id)) {
++            (**child).borrow_mut().taffy_layout = *layout;
++        }
+     }
+ 
+     #[expect(unsafe_code)]
+@@ -144,14 +260,34 @@
+         node_id: taffy::NodeId,
+         inputs: taffy::LayoutInput,
+     ) -> taffy::LayoutOutput {
+-        let mut child = (*self.source_child_nodes[usize::from(node_id)]).borrow_mut();
+-        let child = &mut *child;
++        let layout_context = self.layout_context;
++        let content_box_size_override = self.content_box_size_override;
++        let (output, specific_layout_info) = self
++            .with_item(node_id, |cell| {
++                compute_item_layout(&mut (**cell).borrow_mut(), layout_context, content_box_size_override, inputs)
++            })
++            .unwrap_or((taffy::LayoutOutput::DEFAULT, None));
++        // (Only for the container's own children: the items of a subgrid are only measured here.)
++        if let Some(slot) = self.child_specific_layout_infos.get_mut(usize::from(node_id)) {
++            *slot = specific_layout_info;
++        }
++        output
++    }
++}
+ 
++/// Lay out or measure an item for Taffy.
++fn compute_item_layout(
++    child: &mut TaffyItemBox,
++    layout_context: &LayoutContext,
++    content_box_size_override: &ContainingBlock,
++    inputs: taffy::LayoutInput,
++) -> (taffy::LayoutOutput, Option<SpecificLayoutInfo>) {
++    let mut specific_layout_info = None;
+         let output = with_independent_formatting_context(
+             &mut child.taffy_level_box,
+             |independent_context| -> taffy::LayoutOutput {
+                 // TODO: re-evaluate sizing constraint conversions in light of recent layout changes
+-                let containing_block = self.content_box_size_override;
++                let containing_block = content_box_size_override;
+                 let style = independent_context.style();
+ 
+                 let child_containing_block = IndefiniteContainingBlock {
+@@ -200,7 +336,7 @@
+ 
+                     // TODO: pass min- and max- size
+                     let result = independent_context
+-                        .inline_content_sizes(self.layout_context, &constraint_space);
++                        .inline_content_sizes(layout_context, &constraint_space);
+                     let adjusted_available_space = inputs
+                         .available_space
+                         .width
+@@ -258,7 +394,7 @@
+                     // This is slow, but correct.
+                     let content_block_size = independent_context
+                         .content_block_size_under_default_constraint(
+-                            self.layout_context,
++                            layout_context,
+                             &mut PositioningContext::default(),
+                             Au::from_f32_px(inline_size),
+                             containing_block,
+@@ -282,7 +418,7 @@
+ 
+                 child.positioning_context = PositioningContext::default();
+                 let layout = independent_context.layout(
+-                    self.layout_context,
++                    layout_context,
+                     &mut child.positioning_context,
+                     &content_box_size_override,
+                     containing_block,
+@@ -291,8 +427,7 @@
+                 );
+ 
+                 child.child_fragments = layout.fragments;
+-                self.child_specific_layout_infos[usize::from(node_id)] =
+-                    layout.specific_layout_info;
++                specific_layout_info = layout.specific_layout_info;
+ 
+                 let block_size = lazy_block_size
+                     .resolve(|| layout.content_block_size)
+@@ -321,37 +456,36 @@
+             },
+         );
+         child.taffy_baselines = output.baselines;
+-        output
+-    }
++    (output, specific_layout_info)
+ }
+ 
+ impl taffy::LayoutGridContainer for TaffyContainerContext<'_> {
+     type GridContainerStyle<'a>
+-        = TaffyStyloStyle<&'a ComputedValues>
++        = TaffyStyloStyle<StyleHandle<'a>>
+     where
+         Self: 'a;
+ 
+     type GridItemStyle<'a>
+-        = TaffyStyloStyle<AtomicRef<'a, ComputedValues>>
++        = TaffyStyloStyle<StyleHandle<'a>>
+     where
+         Self: 'a;
+ 
+     fn get_grid_container_style(
+         &self,
+-        _node_id: taffy::prelude::NodeId,
++        node_id: taffy::prelude::NodeId,
+     ) -> Self::GridContainerStyle<'_> {
+-        TaffyStyloStyle::new(self.style, self.fragment_flags)
++        // (kweb) Also of a child that is a subgrid.
++        if node_id == DUMMY_NODE_ID {
++            return TaffyStyloStyle::new(StyleHandle::Borrowed(self.style), self.fragment_flags);
++        }
++        self.item_style(node_id)
+     }
+ 
+     fn get_grid_child_style(
+         &self,
+         child_node_id: taffy::prelude::NodeId,
+     ) -> Self::GridItemStyle<'_> {
+-        let id = usize::from(child_node_id);
+-        let child = (*self.source_child_nodes[id]).borrow();
+-        let fragment_flags = child.with_base(|base| base.base_fragment_info.flags);
+-        let stylo_style = AtomicRef::map(child, |c| &*c.style);
+-        TaffyStyloStyle::new(stylo_style, fragment_flags)
++        self.item_style(child_node_id)
+     }
+ 
+     fn set_detailed_grid_info(
+@@ -363,6 +497,32 @@
+             SpecificTaffyGridInfo::from_detailed_grid_layout(specific_layout_info),
+         )));
+     }
++
++    fn get_subgrid_tracks(&self, node_id: taffy::NodeId) -> Option<taffy::SubgridTracks> {
++        if node_id == DUMMY_NODE_ID {
++            self.subgrid_tracks.clone()
++        } else {
++            None
++        }
++    }
++
++    fn set_subgrid_tracks(&mut self, child_node_id: taffy::NodeId, tracks: taffy::SubgridTracks) {
++        self.with_item(child_node_id, |cell| {
++            let child = (**cell).borrow();
++            let TaffyItemBoxInner::InFlowBox(context) = &child.taffy_level_box else {
++                return;
++            };
++            let Some(grid) = context.as_grid() else {
++                return;
++            };
++            let mut stored = grid.subgrid_tracks.borrow_mut();
++            if stored.as_ref() != Some(&tracks) {
++                *stored = Some(tracks);
++                // Its layouts were made with other tracks.
++                context.base.clear_layout_cache();
++            }
++        });
++    }
+ }
+ 
+ impl ComputeInlineContentSizes for TaffyContainer {
+@@ -410,6 +570,7 @@
+             source_child_nodes: &self.children,
+             specific_layout_info: None,
+             child_specific_layout_infos: vec![None; self.children.len()],
++            subgrid_tracks: self.subgrid_tracks.borrow().clone(),
+         };
+ 
+         let (max_content_output, min_content_output) = match style.get_display().inside() {
+@@ -467,6 +628,7 @@
+             source_child_nodes: &self.children,
+             specific_layout_info: None,
+             child_specific_layout_infos: vec![None; self.children.len()],
++            subgrid_tracks: self.subgrid_tracks.borrow().clone(),
+         };
+ 
+         let container_style = &content_box_size_override.style;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/taffy/mod.rs b/servo-layout/taffy/mod.rs
+--- a/servo-layout/taffy/mod.rs
++++ b/servo-layout/taffy/mod.rs
+@@ -32,6 +32,10 @@
+     children: Vec<ArcRefCell<TaffyItemBox>>,
+     style: Arc<ComputedValues>,
+     fragment_flags: FragmentFlags,
++    /// (kweb) For a subgrid: the tracks its parent grid handed down to it in the axes it
++    /// subgrids, for its next layout (`taffy::LayoutGridContainer::set_subgrid_tracks`).
++    #[ignore_malloc_size_of = "a few numbers"]
++    subgrid_tracks: atomic_refcell::AtomicRefCell<Option<taffy::SubgridTracks>>,
+ }
+ 
+ impl TaffyContainer {
+@@ -78,6 +82,7 @@
+             children,
+             style: info.style.clone(),
+             fragment_flags,
++            subgrid_tracks: Default::default(),
+         }
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/taffy/stylo_taffy/convert.rs b/servo-layout/taffy/stylo_taffy/convert.rs
 --- a/servo-layout/taffy/stylo_taffy/convert.rs
 +++ b/servo-layout/taffy/stylo_taffy/convert.rs
@@ -22568,6 +23004,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          stylo::AlignFlags::BASELINE => taffy::AlignItemsKeyword::Baseline,
          // Should never be hit. But no real reason to panic here.
          _ => return None,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/taffy/stylo_taffy/wrapper.rs b/servo-layout/taffy/stylo_taffy/wrapper.rs
+--- a/servo-layout/taffy/stylo_taffy/wrapper.rs
++++ b/servo-layout/taffy/stylo_taffy/wrapper.rs
+@@ -35,6 +35,19 @@
+ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> {
+     type CustomIdent = Atom;
+ 
++    /// (kweb) A grid container whose `grid-template-columns` or `grid-template-rows` is `subgrid`.
++    #[inline]
++    fn subgrid_axes(&self) -> taffy::Size<bool> {
++        if self.style.get_box().display.inside() != stylo::DisplayInside::Grid {
++            return taffy::Size { width: false, height: false };
++        }
++        let position = self.style.get_position();
++        taffy::Size {
++            width: matches!(position.grid_template_columns, stylo::GenericGridTemplateComponent::Subgrid(_)),
++            height: matches!(position.grid_template_rows, stylo::GenericGridTemplateComponent::Subgrid(_)),
++        }
++    }
++
+     #[inline]
+     fn box_generation_mode(&self) -> taffy::BoxGenerationMode {
+         convert::box_generation_mode(self.style.get_box().display)
+@@ -288,7 +301,7 @@
+                 }))
+             },
+ 
+-            // TODO: Implement subgrid
++            // (kweb) A subgridded axis takes its parent's tracks: `subgrid_axes`.
+             stylo::GenericGridTemplateComponent::Subgrid(_) => None,
+         }
+     }
+@@ -308,7 +321,7 @@
+                 }))
+             },
+ 
+-            // TODO: Implement subgrid
++            // (kweb) A subgridded axis takes its parent's tracks: `subgrid_axes`.
+             stylo::GenericGridTemplateComponent::Subgrid(_) => None,
+         }
+     }
+@@ -368,7 +381,7 @@
+             stylo::GenericGridTemplateComponent::TrackList(list) => {
+                 Some(StyloLineNameIter::new(&list.line_names))
+             },
+-            // TODO: Implement subgrid
++            // (kweb) A subgridded axis takes its parent's tracks: `subgrid_axes`.
+             stylo::GenericGridTemplateComponent::Subgrid(_) => None,
+         }
+     }
+@@ -379,7 +392,7 @@
+             stylo::GenericGridTemplateComponent::TrackList(list) => {
+                 Some(StyloLineNameIter::new(&list.line_names))
+             },
+-            // TODO: Implement subgrid
++            // (kweb) A subgridded axis takes its parent's tracks: `subgrid_axes`.
+             stylo::GenericGridTemplateComponent::Subgrid(_) => None,
+         }
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/tests/floats.rs b/servo-layout/tests/floats.rs
 --- a/servo-layout/tests/floats.rs
 +++ b/servo-layout/tests/floats.rs

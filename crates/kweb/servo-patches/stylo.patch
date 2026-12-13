@@ -9316,6 +9316,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
          serialize_atom_identifier(&self.0, dest)
      }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/grid.rs b/stylo/values/specified/grid.rs
+--- a/stylo/values/specified/grid.rs
++++ b/stylo/values/specified/grid.rs
+@@ -268,9 +268,10 @@
+ 
+ #[inline]
+ fn allow_grid_template_subgrids() -> bool {
++    // (kweb) Laid out in kweb (its Taffy has subgrids), so on.
+     crate::pref!(
+         "layout.css.grid-template-subgrid-value.enabled",
+-        gecko = true
++        servo = true
+     )
+ }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/length.rs b/stylo/values/specified/length.rs
 --- a/stylo/values/specified/length.rs
 +++ b/stylo/values/specified/length.rs
