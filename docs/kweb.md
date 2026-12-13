@@ -1662,6 +1662,21 @@ out: in the Complex-DOM tests such a query's reflow is styling (58 %), building 
 done at the next frame anyway): at most 1.5 % of the test. What makes those tests slow
 is styling a large page: each step restyles some hundreds of elements.
 
+Ninth round, 2026-12-13 (work.txt: watch the user run it, find the bottlenecks). The
+user's run in a Kite window (`target/kite-test/perf/speedwatch.sh`) scored 14.8, the same
+build without a window 14.9: Kite's window, page scripts and blocker add nothing. Against
+QtWebEngine (21.6 on the test display, `perf/qtspeed.py`) the gap is in the vanilla
+TodoMVCs (ES6-Webpack-Complex-DOM 3.3×, jQuery 2.8×, ES5 2.5×) and the small Complex-DOM
+frameworks (1.7–2.1×); the framework-heavy suites are within 10 % and Chart.js is
+faster. Their time is `innerHTML` and `querySelector`, and what each costs is spread over
+many small per-node steps; a `querySelector` walk takes 7 ns an element against Chromium's
+3.6, bound by memory (an element is 296 bytes and its fields lie on several cache lines),
+where a per-element filter of attribute names changed nothing (measured, not kept). Done:
+no custom element lookups for inserted elements until one is defined, the node type cached
+in the reflector (not read from the JS object), one copy fewer of a text field's value, a
+gone page's trees dropped when it goes (not by the collector inside the next test). jQuery
+alone 344 → 321 ms; full runs 15.2 and 15.7 against 14.9 and 15.1 before.
+
 ### Processor time on pages that move
 
 Asked on 2026-12-13 (work.txt: "are we using webrender for gpu rendering, kite appears

@@ -24046,6 +24046,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub fn modify_selection_or_edit_point(
          &mut self,
          amount: isize,
+@@ -711,7 +754,15 @@
+     /// Newline stripping only happens for incremental updates to the [`Rope`] as `<input>`
+     /// elements currently need to store unsanitized values while being created.
+     pub fn set_content(&mut self, content: DOMString) {
+-        self.rope = Rope::new(content.str().replace("\r\n", "\n").replace("\r", "\n"));
++        // (kweb) A value without a carriage return (most: a text field's one line) goes
++        // in as it is; the two replacements copied it twice for every input that
++        // `innerHTML` made (a to-do list's hidden edit fields).
++        let content = content.str();
++        self.rope = if content.contains('\r') {
++            Rope::new(content.replace("\r\n", "\n").replace("\r", "\n"))
++        } else {
++            Rope::new(String::from(&*content))
++        };
+         self.was_last_change_by_set_content = true;
+ 
+         self.edit_point = self.rope.normalize_index(self.edit_point());
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/grouping_content/htmldlistelement.rs b/servo-script/dom/html/grouping_content/htmldlistelement.rs
 --- a/servo-script/dom/html/grouping_content/htmldlistelement.rs
 +++ b/servo-script/dom/html/grouping_content/htmldlistelement.rs
@@ -29109,6 +29126,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.mime_types.iter().map(|m| DOMString::from(m.mime_type())).collect()
      }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/customelementregistry.rs b/servo-script/dom/node/customelementregistry.rs
+--- a/servo-script/dom/node/customelementregistry.rs
++++ b/servo-script/dom/node/customelementregistry.rs
+@@ -599,6 +599,7 @@
+         self.definitions
+             .borrow_mut()
+             .insert(name.clone(), definition.clone());
++        ANY_DEFINITION.set(true);
+ 
+         // Step 17: If this's is scoped is true, then for each document of
+         // this's scoped document set: upgrade particular elements within a
+@@ -1210,7 +1211,18 @@
+ }
+ 
+ /// <https://html.spec.whatwg.org/multipage/#concept-try-upgrade>
++thread_local! {
++    /// (kweb) A custom element has been defined in a registry of this thread. Until one
++    /// is, no element can be upgraded, and `try_upgrade_element` (run for every element
++    /// that is inserted, twice: a page that builds its lists with `innerHTML` paid for a
++    /// lookup in the registry per element) returns at once.
++    static ANY_DEFINITION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++}
++
+ pub(crate) fn try_upgrade_element(cx: &JSContext, element: &Element) {
++    if !ANY_DEFINITION.get() {
++        return;
++    }
+     // Step 1. Let definition be the result of looking up a custom element
+     // definition given element's custom element registry, element's namespace,
+     // element's local name, and element's is value.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/focus.rs b/servo-script/dom/node/focus.rs
 --- a/servo-script/dom/node/focus.rs
 +++ b/servo-script/dom/node/focus.rs

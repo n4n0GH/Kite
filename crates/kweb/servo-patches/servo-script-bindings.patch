@@ -545,6 +545,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ret += 'true\n'
          return CGGeneric(ret)
  
+@@ -9779,12 +9823,12 @@
+     impl {type_line} {{
+         #[allow(dead_code)]
+         pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
+-            unsafe {{
+-                &get_dom_class(self.reflector().get_jsobject().get())
+-                    .unwrap()
+-                    .type_id
+-                    .{base.lower()}
+-            }}
++            // (kweb) The class cached when the object was made (`Reflector::dom_class`).
++            let class = match self.reflector().dom_class() {{
++                Some(class) => class,
++                None => unsafe {{ get_dom_class(self.reflector().get_jsobject().get()).unwrap() }},
++            }};
++            unsafe {{ &class.type_id.{base.lower()} }}
+         }}
+     }}
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/run.py b/servo-script-bindings/codegen/run.py
 --- a/servo-script-bindings/codegen/run.py
 +++ b/servo-script-bindings/codegen/run.py
@@ -731,6 +750,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  pub trait HasOrigin {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/reflector.rs b/servo-script-bindings/reflector.rs
+--- a/servo-script-bindings/reflector.rs
++++ b/servo-script-bindings/reflector.rs
+@@ -49,6 +49,11 @@
+     size: T,
+     /// Cached prototype ID for fast type checks.
+     proto_id: Cell<u16>,
++    /// (kweb) The DOM class of the JS object, cached when it is made (`wrap`): the
++    /// generated `type_id()` (what kind of node it is, which `vtable_for` and many a
++    /// check ask at every node) read it from the JS object, its shape and class.
++    #[ignore_malloc_size_of = "a static"]
++    dom_class: Cell<Option<&'static crate::utils::DOMClass>>,
+ }
+ 
+ unsafe impl<T> js::gc::Traceable for Reflector<T> {
+@@ -85,6 +90,18 @@
+         self.proto_id.set(id);
+     }
+ 
++    /// (kweb) The cached DOM class, if the object was made by `wrap`.
++    #[inline]
++    pub fn dom_class(&self) -> Option<&'static crate::utils::DOMClass> {
++        self.dom_class.get()
++    }
++
++    /// (kweb) Caches the DOM class (see the field).
++    #[inline]
++    pub fn set_dom_class(&self, class: &'static crate::utils::DOMClass) {
++        self.dom_class.set(Some(class));
++    }
++
+     /// Initialize the reflector. (May be called only once.)
+     ///
+     /// # Safety
+@@ -112,6 +129,7 @@
+         Reflector {
+             object: Heap::default(),
+             proto_id: Cell::new(u16::MAX),
++            dom_class: Cell::new(None),
+             size: T::default(),
+         }
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/root.rs b/servo-script-bindings/root.rs
 --- a/servo-script-bindings/root.rs
 +++ b/servo-script-bindings/root.rs
@@ -4830,7 +4891,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use js::jsval::{PrivateValue, UndefinedValue};
  use js::rust::wrappers2::{
      JS_InitializePropertiesFromCompatibleNativeObject, JS_WrapObject, NewProxyObject,
-@@ -62,6 +66,23 @@
+@@ -58,10 +62,31 @@
+         );
+         let root = raw.reflect_with(obj.get());
+         root.reflector().set_proto_id(config.prototype_id as u16);
++        // (kweb) See `Reflector::dom_class`.
++        if let Ok(class) = crate::conversions::get_dom_class(obj.get()) {
++            root.reflector().set_dom_class(class);
++        }
+         root
      }
  }
  
@@ -4854,7 +4923,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  // `wrap` is instantiated many times, so we move most of the code into this non-generic helper.
  unsafe fn wrap_object(
      cx: &mut JSContext,
-@@ -93,12 +114,18 @@
+@@ -93,12 +118,18 @@
                      true,
                  ));
              } else {
