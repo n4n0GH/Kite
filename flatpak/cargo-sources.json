@@ -8829,19 +8829,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/servo-media-audio/servo-media-audio-0.8.0.crate",
-    "sha256": "1c5259d5cda2eebcc304df305de145170b1495f8bbeb63cbd113ecfb47118dc1",
-    "dest": "cargo/vendor/servo-media-audio-0.8.0"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"1c5259d5cda2eebcc304df305de145170b1495f8bbeb63cbd113ecfb47118dc1\", \"files\": {}}",
-    "dest": "cargo/vendor/servo-media-audio-0.8.0",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/servo-media-derive/servo-media-derive-0.8.0.crate",
     "sha256": "88439ae2e527ce8d7922e8d916879e7f05b58a48d7fac2cadc7a0e6a57ae945a",
     "dest": "cargo/vendor/servo-media-derive-0.8.0"

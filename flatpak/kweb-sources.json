@@ -163,6 +163,12 @@
   },
   {
     "type": "file",
+    "url": "https://static.crates.io/crates/servo-media-audio/servo-media-audio-0.8.0.crate",
+    "sha256": "1c5259d5cda2eebcc304df305de145170b1495f8bbeb63cbd113ecfb47118dc1",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
     "url": "https://github.com/mozilla/pdf.js/releases/download/v6.5.438/pdfjs-6.5.438-dist.zip",
     "sha256": "fcbe9ba21d9911843e3502adc178a7f549a524a4055f887bedc942e5490c6ba1",
     "dest": "kweb-sources"

@@ -1,0 +1,595 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/audio_node.rs b/servo-media-audio/audio_node.rs
+--- a/servo-media-audio/audio_node.rs
++++ b/servo-media-audio/audio_node.rs
+@@ -17,6 +17,7 @@
+ use crate::constant_source_node::ConstantSourceNodeOptions;
+ use crate::convolver_node::{ConvolverNodeMessage, ConvolverNodeOptions};
+ use crate::delay_node::DelayNodeOptions;
++use crate::dynamics_compressor_node::DynamicsCompressorNodeOptions;
+ use crate::gain_node::GainNodeOptions;
+ use crate::iir_filter_node::IIRFilterNodeOptions;
+ use crate::media_element_source_node::MediaElementSourceNodeMessage;
+@@ -38,7 +39,7 @@
+     ConstantSourceNode(ConstantSourceNodeOptions),
+     ConvolverNode(ConvolverNodeOptions),
+     DelayNode(DelayNodeOptions),
+-    DynamicsCompressionNode,
++    DynamicsCompressionNode(DynamicsCompressorNodeOptions),
+     GainNode(GainNodeOptions),
+     IIRFilterNode(IIRFilterNodeOptions),
+     MediaElementSourceNode,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/dynamics_compressor_node.rs b/servo-media-audio/dynamics_compressor_node.rs
+--- a/servo-media-audio/dynamics_compressor_node.rs
++++ b/servo-media-audio/dynamics_compressor_node.rs
+@@ -0,0 +1,523 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) DynamicsCompressorNode: <https://webaudio.github.io/web-audio-api/#DynamicsCompressorNode>
++//!
++//! The compressor of WebKit and Blink that Firefox uses (pre-emphasis, a look-ahead kernel
++//! with a knee and adaptive release, de-emphasis), in the same order of operations and the
++//! same single-precision arithmetic, so that a page's output matches Firefox's sample for
++//! sample. (Pages take an "audio fingerprint" with exactly this node; an engine that has an
++//! AudioContext and no compressor is a state no browser is in.)
++
++use std::f64::consts::PI;
++use std::sync::Arc;
++use std::sync::atomic::{AtomicU32, Ordering};
++
++use malloc_size_of_derive::MallocSizeOf;
++
++use crate::audio_node::{AudioNodeEngine, AudioNodeType, BlockInfo, ChannelInfo};
++use crate::block::{Block, Chunk, FRAMES_PER_BLOCK_USIZE, Tick};
++use crate::param::{Param, ParamType};
++
++#[derive(Clone, Debug, MallocSizeOf)]
++pub struct DynamicsCompressorNodeOptions {
++    pub threshold: f32,
++    pub knee: f32,
++    pub ratio: f32,
++    pub attack: f32,
++    pub release: f32,
++    /// Where the node says its `reduction` (in dB, an `f32`'s bits), for the page to read.
++    #[ignore_malloc_size_of = "Arc"]
++    pub reduction: Arc<AtomicU32>,
++}
++
++impl Default for DynamicsCompressorNodeOptions {
++    fn default() -> Self {
++        DynamicsCompressorNodeOptions {
++            threshold: -24.,
++            knee: 30.,
++            ratio: 12.,
++            attack: 0.003,
++            release: 0.25,
++            reduction: Arc::new(AtomicU32::new(0f32.to_bits())),
++        }
++    }
++}
++
++#[derive(AudioNodeCommon)]
++pub(crate) struct DynamicsCompressorNode {
++    channel_info: ChannelInfo,
++    threshold: Param,
++    knee: Param,
++    ratio: Param,
++    attack: Param,
++    release: Param,
++    reduction: Arc<AtomicU32>,
++    sample_rate: f32,
++    compressor: Option<Compressor>,
++}
++
++impl DynamicsCompressorNode {
++    pub fn new(options: DynamicsCompressorNodeOptions, channel_info: ChannelInfo, sample_rate: f32) -> Self {
++        Self {
++            channel_info,
++            threshold: Param::new_krate(options.threshold),
++            knee: Param::new_krate(options.knee),
++            ratio: Param::new_krate(options.ratio),
++            attack: Param::new_krate(options.attack),
++            release: Param::new_krate(options.release),
++            reduction: options.reduction,
++            sample_rate,
++            compressor: None,
++        }
++    }
++}
++
++impl AudioNodeEngine for DynamicsCompressorNode {
++    fn node_type(&self) -> AudioNodeType {
++        AudioNodeType::DynamicsCompressionNode
++    }
++
++    fn process(&mut self, mut inputs: Chunk, info: &BlockInfo) -> Chunk {
++        debug_assert!(inputs.len() == 1);
++        // (Firefox: no input, silence out, and the compressor does not move on; what is in
++        // its look-ahead is not played. A source that has ended gives Firefox no input and
++        // gives this graph blocks of zeros, so those count as none.)
++        let block = &inputs.blocks[0];
++        if block.is_silence() || (0..block.chan_count()).all(|c| block.data_chan(c).iter().all(|s| *s == 0.)) {
++            inputs.blocks[0] = Block::default();
++            return inputs;
++        }
++        // The parameters are k-rate: their values at the block's start.
++        for param in [&mut self.threshold, &mut self.knee, &mut self.ratio, &mut self.attack, &mut self.release] {
++            param.update(info, Tick(0));
++        }
++        let channels = inputs.blocks[0].chan_count() as usize;
++        // (Firefox makes a new compressor when the number of channels changes.)
++        if self.compressor.as_ref().is_none_or(|c| c.channels() != channels) {
++            self.compressor = Some(Compressor::new(self.sample_rate, channels));
++        }
++        let compressor = self.compressor.as_mut().unwrap();
++        let input = &mut inputs.blocks[0];
++        input.explicit_repeat();
++        let mut output = Block::for_channels_explicit(channels as u8);
++        {
++            let sources: Vec<&[f32]> = (0..channels).map(|c| input.data_chan(c as u8)).collect();
++            let mut destinations: Vec<Vec<f32>> = vec![vec![0.; FRAMES_PER_BLOCK_USIZE]; channels];
++            compressor.process(
++                &sources,
++                &mut destinations,
++                self.threshold.value(),
++                self.knee.value(),
++                self.ratio.value(),
++                self.attack.value(),
++                self.release.value(),
++            );
++            for (c, data) in destinations.iter().enumerate() {
++                output.data_chan_mut(c as u8).copy_from_slice(data);
++            }
++        }
++        self.reduction.store(compressor.kernel.metering_gain.to_bits(), Ordering::Relaxed);
++        inputs.blocks[0] = output;
++        inputs
++    }
++
++    fn get_param(&mut self, id: ParamType) -> &mut Param {
++        match id {
++            ParamType::Threshold => &mut self.threshold,
++            ParamType::Knee => &mut self.knee,
++            ParamType::Ratio => &mut self.ratio,
++            ParamType::Attack => &mut self.attack,
++            ParamType::Release => &mut self.release,
++            _ => panic!("Unknown param {:?} for DynamicsCompressorNode", id),
++        }
++    }
++}
++
++// What Firefox's WebAudioUtils does.
++fn linear_to_db(linear: f32, min_db: f32) -> f32 {
++    if linear != 0. { 20. * linear.log10() } else { min_db }
++}
++
++fn db_to_linear(db: f32) -> f32 {
++    10f32.powf(0.05 * db)
++}
++
++fn flush_denormal(value: f32) -> f32 {
++    if value.abs() < f32::MIN_POSITIVE { 0. } else { value }
++}
++
++/// A one-zero, one-pole filter with its gain made 0 dB at 0 Hz.
++#[derive(Clone, Copy, Default)]
++struct ZeroPole {
++    zero: f32,
++    pole: f32,
++    last_x: f32,
++    last_y: f32,
++}
++
++impl ZeroPole {
++    fn process(&mut self, data: &mut [f32]) {
++        let k1 = 1. / (1. - self.zero);
++        let k2 = 1. - self.pole;
++        let (mut last_x, mut last_y) = (self.last_x, self.last_y);
++        for sample in data.iter_mut() {
++            let input = *sample;
++            let output1 = k1 * (input - self.zero * last_x);
++            last_x = input;
++            let output2 = k2 * output1 + self.pole * last_y;
++            last_y = output2;
++            *sample = output2;
++        }
++        self.last_x = flush_denormal(last_x);
++        self.last_y = flush_denormal(last_y);
++    }
++}
++
++// The fixed parameters of the compressor that the node does not show.
++const PRE_DELAY: f32 = 0.006;
++const RELEASE_ZONES: [f32; 4] = [0.09, 0.16, 0.42, 0.98];
++const FILTER_STAGE_GAIN: f32 = 4.4;
++const FILTER_STAGE_RATIO: f32 = 2.;
++const POST_GAIN: f32 = 0.;
++const EFFECT_BLEND: f32 = 1.;
++
++struct Compressor {
++    pre_filters: Vec<[ZeroPole; 4]>,
++    post_filters: Vec<[ZeroPole; 4]>,
++    emphasis_set: bool,
++    anchor: f32,
++    kernel: Kernel,
++}
++
++impl Compressor {
++    fn new(sample_rate: f32, channels: usize) -> Self {
++        Compressor {
++            pre_filters: vec![[ZeroPole::default(); 4]; channels],
++            post_filters: vec![[ZeroPole::default(); 4]; channels],
++            emphasis_set: false,
++            anchor: 15000. / (0.5 * sample_rate),
++            kernel: Kernel::new(sample_rate, channels),
++        }
++    }
++
++    fn channels(&self) -> usize {
++        self.pre_filters.len()
++    }
++
++    fn set_emphasis_stage(&mut self, stage: usize, gain: f32, normalized_frequency: f32) {
++        let gk = 1. - gain / 20.;
++        let f1 = normalized_frequency * gk;
++        let f2 = normalized_frequency / gk;
++        let r1 = (-f1 * std::f32::consts::PI).exp();
++        let r2 = (-f2 * std::f32::consts::PI).exp();
++        for (pre, post) in self.pre_filters.iter_mut().zip(self.post_filters.iter_mut()) {
++            pre[stage].zero = r1;
++            pre[stage].pole = r2;
++            post[stage].zero = r2;
++            post[stage].pole = r1;
++        }
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    fn process(
++        &mut self,
++        sources: &[&[f32]],
++        destinations: &mut [Vec<f32>],
++        threshold: f32,
++        knee: f32,
++        ratio: f32,
++        attack: f32,
++        release: f32,
++    ) {
++        if !self.emphasis_set {
++            self.emphasis_set = true;
++            let (gain, anchor, r) = (FILTER_STAGE_GAIN, self.anchor, FILTER_STAGE_RATIO);
++            self.set_emphasis_stage(0, gain, anchor);
++            self.set_emphasis_stage(1, gain, anchor / r);
++            self.set_emphasis_stage(2, gain, anchor / (r * r));
++            self.set_emphasis_stage(3, gain, anchor / (r * r * r));
++        }
++        for (c, destination) in destinations.iter_mut().enumerate() {
++            destination.copy_from_slice(sources[c]);
++            for filter in self.pre_filters[c].iter_mut() {
++                filter.process(destination);
++            }
++        }
++        // The kernel works in place.
++        let frames = destinations[0].len();
++        self.kernel.process(destinations, frames, threshold, knee, ratio, attack, release);
++        for (c, destination) in destinations.iter_mut().enumerate() {
++            for filter in self.post_filters[c].iter_mut() {
++                filter.process(destination);
++            }
++        }
++    }
++}
++
++const DEFAULT_PRE_DELAY_FRAMES: usize = 256;
++const MAX_PRE_DELAY_FRAMES: usize = 1024;
++const MAX_PRE_DELAY_FRAMES_MASK: usize = MAX_PRE_DELAY_FRAMES - 1;
++const METERING_RELEASE_TIME_CONSTANT: f64 = 0.325;
++const UNINITIALIZED: f32 = -1.;
++
++struct Kernel {
++    sample_rate: f32,
++    pre_delay_buffers: Vec<Vec<f32>>,
++    last_pre_delay_frames: usize,
++    pre_delay_read_index: usize,
++    pre_delay_write_index: usize,
++    detector_average: f32,
++    compressor_gain: f32,
++    max_attack_compression_diff_db: f32,
++    metering_gain: f32,
++    metering_release_k: f32,
++    // The static curve, worked out again when its parameters change.
++    ratio: f32,
++    slope: f32,
++    linear_threshold: f32,
++    db_threshold: f32,
++    db_knee: f32,
++    knee_threshold: f32,
++    knee_threshold_db: f32,
++    yknee_threshold_db: f32,
++    k: f32,
++}
++
++impl Kernel {
++    fn new(sample_rate: f32, channels: usize) -> Self {
++        Kernel {
++            sample_rate,
++            pre_delay_buffers: vec![vec![0.; MAX_PRE_DELAY_FRAMES]; channels],
++            last_pre_delay_frames: DEFAULT_PRE_DELAY_FRAMES,
++            pre_delay_read_index: 0,
++            pre_delay_write_index: DEFAULT_PRE_DELAY_FRAMES,
++            detector_average: 0.,
++            compressor_gain: 1.,
++            max_attack_compression_diff_db: -1.,
++            metering_gain: 1.,
++            metering_release_k: (1. - (-1. / (sample_rate as f64 * METERING_RELEASE_TIME_CONSTANT)).exp()) as f32,
++            ratio: UNINITIALIZED,
++            slope: UNINITIALIZED,
++            linear_threshold: UNINITIALIZED,
++            db_threshold: UNINITIALIZED,
++            db_knee: UNINITIALIZED,
++            knee_threshold: UNINITIALIZED,
++            knee_threshold_db: UNINITIALIZED,
++            yknee_threshold_db: UNINITIALIZED,
++            k: UNINITIALIZED,
++        }
++    }
++
++    fn set_pre_delay_time(&mut self, time: f32) {
++        let frames = ((time * self.sample_rate) as usize).min(MAX_PRE_DELAY_FRAMES - 1);
++        if self.last_pre_delay_frames != frames {
++            self.last_pre_delay_frames = frames;
++            for buffer in self.pre_delay_buffers.iter_mut() {
++                buffer.fill(0.);
++            }
++            self.pre_delay_read_index = 0;
++            self.pre_delay_write_index = frames;
++        }
++    }
++
++    /// Exponential curve for the knee, its first derivative matched at the linear threshold.
++    fn knee_curve(&self, x: f32, k: f32) -> f32 {
++        if x < self.linear_threshold {
++            return x;
++        }
++        self.linear_threshold + (1. - (-k * (x - self.linear_threshold)).exp()) / k
++    }
++
++    /// The whole curve: the knee, then a constant ratio.
++    fn saturate(&self, x: f32, k: f32) -> f32 {
++        if x < self.knee_threshold {
++            self.knee_curve(x, k)
++        } else {
++            let x_db = linear_to_db(x, -1000.);
++            let y_db = self.yknee_threshold_db + self.slope * (x_db - self.knee_threshold_db);
++            db_to_linear(y_db)
++        }
++    }
++
++    /// The curve's slope in dB, about.
++    fn slope_at(&self, x: f32, k: f32) -> f32 {
++        if x < self.linear_threshold {
++            return 1.;
++        }
++        let x2 = (x as f64 * 1.001) as f32;
++        let x_db = linear_to_db(x, -1000.);
++        let x2_db = linear_to_db(x2, -1000.);
++        let y_db = linear_to_db(self.knee_curve(x, k), -1000.);
++        let y2_db = linear_to_db(self.knee_curve(x2, k), -1000.);
++        (y2_db - y_db) / (x2_db - x_db)
++    }
++
++    fn k_at_slope(&self, desired_slope: f32) -> f32 {
++        let x = db_to_linear(self.db_threshold + self.db_knee);
++        let (mut min_k, mut max_k, mut k) = (0.1f32, 10000f32, 5f32);
++        for _ in 0..15 {
++            if self.slope_at(x, k) < desired_slope {
++                max_k = k;
++            } else {
++                min_k = k;
++            }
++            k = (min_k * max_k).sqrt();
++        }
++        k
++    }
++
++    fn update_static_curve(&mut self, db_threshold: f32, db_knee: f32, ratio: f32) -> f32 {
++        if db_threshold != self.db_threshold || db_knee != self.db_knee || ratio != self.ratio {
++            self.db_threshold = db_threshold;
++            self.linear_threshold = db_to_linear(db_threshold);
++            self.db_knee = db_knee;
++            self.ratio = ratio;
++            self.slope = 1. / ratio;
++            let k = self.k_at_slope(1. / ratio);
++            self.knee_threshold_db = db_threshold + db_knee;
++            self.knee_threshold = db_to_linear(self.knee_threshold_db);
++            self.yknee_threshold_db = linear_to_db(self.knee_curve(self.knee_threshold, k), -1000.);
++            self.k = k;
++        }
++        self.k
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    fn process(
++        &mut self,
++        channels: &mut [Vec<f32>],
++        frames: usize,
++        db_threshold: f32,
++        db_knee: f32,
++        ratio: f32,
++        attack_time: f32,
++        release_time: f32,
++    ) {
++        let sample_rate = self.sample_rate;
++        let dry_mix = 1. - EFFECT_BLEND;
++        let wet_mix = EFFECT_BLEND;
++        let k = self.update_static_curve(db_threshold, db_knee, ratio);
++
++        // Makeup gain, tuned by ear.
++        let full_range_gain = self.saturate(1., k);
++        let full_range_makeup_gain = (1. / full_range_gain).powf(0.6);
++        let master_linear_gain = db_to_linear(POST_GAIN) * full_range_makeup_gain;
++
++        let attack_frames = attack_time.max(0.001) * sample_rate;
++        let release_frames = sample_rate * release_time;
++        let sat_release_frames = 0.0025f32 * sample_rate;
++
++        // A fourth-order polynomial through the four release zones.
++        let [y1, y2, y3, y4] = RELEASE_ZONES.map(|zone| release_frames * zone);
++        let ka = 0.999_999_999_999_999_8_f32 * y1 + 1.843_221_968_432_392_3e-16_f32 * y2 - 1.937_339_435_167_642_3e-16_f32 * y3 +
++            8.824_516_011_816_245e-18_f32 * y4;
++        let kb = -1.578_832_035_284_588_8_f32 * y1 + 2.330_583_703_207_428_6_f32 * y2 - 0.914_119_420_484_042_9_f32 * y3 +
++            0.162_367_752_561_203_2_f32 * y4;
++        let kc = 0.533_414_286_910_642_4_f32 * y1 - 1.272_736_789_213_631_f32 * y2 + 0.925_885_604_220_751_2_f32 * y3 -
++            0.186_563_101_917_762_26_f32 * y4;
++        let kd = 0.087_834_631_382_072_34_f32 * y1 - 0.169_416_296_792_562_2_f32 * y2 + 0.085_880_579_515_952_72_f32 * y3 -
++            0.004_298_914_105_462_83_f32 * y4;
++        let ke = -0.042_416_883_008_123_074_f32 * y1 + 0.111_569_382_798_760_2_f32 * y2 - 0.097_646_763_252_658_72_f32 * y3 +
++            0.028_494_263_462_021_576_f32 * y4;
++
++        self.set_pre_delay_time(PRE_DELAY);
++
++        const DIVISION_FRAMES: usize = 32;
++        let mut frame = 0;
++        for _ in 0..frames / DIVISION_FRAMES {
++            if self.detector_average.is_nan() || self.detector_average.is_infinite() {
++                self.detector_average = 1.;
++            }
++            let desired_gain = self.detector_average;
++            // Pre-warped, to come out as the desired gain after the sine below.
++            let scaled_desired_gain = (desired_gain.asin() as f64 / (0.5f32 as f64 * PI)) as f32;
++
++            // How fast the gain moves to the desired one, attacking or releasing.
++            let is_releasing = scaled_desired_gain > self.compressor_gain;
++            let mut compression_diff_db = linear_to_db(self.compressor_gain / scaled_desired_gain, -1000.);
++            let envelope_rate = if is_releasing {
++                self.max_attack_compression_diff_db = -1.;
++                if compression_diff_db.is_nan() || compression_diff_db.is_infinite() {
++                    compression_diff_db = -1.;
++                }
++                // Adaptive release: more compression releases faster.
++                let x = 0.25 * (compression_diff_db.max(-12.).min(0.) + 12.);
++                let x2 = x * x;
++                let x3 = x2 * x;
++                let x4 = x2 * x2;
++                let release_frames = ka + kb * x + kc * x2 + kd * x3 + ke * x4;
++                let db_per_frame = 5. / release_frames;
++                db_to_linear(db_per_frame)
++            } else {
++                if compression_diff_db.is_nan() || compression_diff_db.is_infinite() {
++                    compression_diff_db = 1.;
++                }
++                if self.max_attack_compression_diff_db == -1. || self.max_attack_compression_diff_db < compression_diff_db {
++                    self.max_attack_compression_diff_db = compression_diff_db;
++                }
++                let eff_atten_diff_db = self.max_attack_compression_diff_db.max(0.5);
++                let x = 0.25 / eff_atten_diff_db;
++                1. - x.powf(1. / attack_frames)
++            };
++
++            let mut read_index = self.pre_delay_read_index;
++            let mut write_index = self.pre_delay_write_index;
++            let mut detector_average = self.detector_average;
++            let mut compressor_gain = self.compressor_gain;
++            for _ in 0..DIVISION_FRAMES {
++                // Delayed, with the compression worked out from what is not delayed yet.
++                let mut compressor_input = 0f32;
++                for (c, data) in channels.iter().enumerate() {
++                    let undelayed = data[frame];
++                    self.pre_delay_buffers[c][write_index] = undelayed;
++                    let abs = if undelayed > 0. { undelayed } else { -undelayed };
++                    if compressor_input < abs {
++                        compressor_input = abs;
++                    }
++                }
++                let abs_input = if compressor_input > 0. { compressor_input } else { -compressor_input };
++                let shaped_input = self.saturate(abs_input, k);
++                let attenuation = if abs_input <= 0.0001 { 1. } else { shaped_input / abs_input };
++                let attenuation_db = (-linear_to_db(attenuation, -1000.)).max(2.);
++                let db_per_frame = attenuation_db / sat_release_frames;
++                let sat_release_rate = db_to_linear(db_per_frame) - 1.;
++                let rate = if attenuation > detector_average { sat_release_rate } else { 1. };
++                detector_average += (attenuation - detector_average) * rate;
++                detector_average = detector_average.min(1.);
++                if detector_average.is_nan() || detector_average.is_infinite() {
++                    detector_average = 1.;
++                }
++
++                if envelope_rate < 1. {
++                    compressor_gain += (scaled_desired_gain - compressor_gain) * envelope_rate;
++                } else {
++                    compressor_gain *= envelope_rate;
++                    compressor_gain = compressor_gain.min(1.);
++                }
++
++                let post_warp_compressor_gain = ((0.5f32 as f64 * PI * compressor_gain as f64) as f32).sin();
++                let total_gain = dry_mix + wet_mix * master_linear_gain * post_warp_compressor_gain;
++
++                let db_real_gain = 20. * post_warp_compressor_gain.log10();
++                if db_real_gain < self.metering_gain {
++                    self.metering_gain = db_real_gain;
++                } else {
++                    self.metering_gain += (db_real_gain - self.metering_gain) * self.metering_release_k;
++                }
++
++                for (c, data) in channels.iter_mut().enumerate() {
++                    data[frame] = self.pre_delay_buffers[c][read_index] * total_gain;
++                }
++                frame += 1;
++                read_index = (read_index + 1) & MAX_PRE_DELAY_FRAMES_MASK;
++                write_index = (write_index + 1) & MAX_PRE_DELAY_FRAMES_MASK;
++            }
++            self.pre_delay_read_index = read_index;
++            self.pre_delay_write_index = write_index;
++            self.detector_average = flush_denormal(detector_average);
++            self.compressor_gain = flush_denormal(compressor_gain);
++        }
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/lib.rs b/servo-media-audio/lib.rs
+--- a/servo-media-audio/lib.rs
++++ b/servo-media-audio/lib.rs
+@@ -32,6 +32,7 @@
+ pub mod decoder;
+ pub mod delay_node;
+ pub mod destination_node;
++pub mod dynamics_compressor_node;
+ pub mod gain_node;
+ pub mod graph;
+ pub mod iir_filter_node;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/param.rs b/servo-media-audio/param.rs
+--- a/servo-media-audio/param.rs
++++ b/servo-media-audio/param.rs
+@@ -23,6 +23,12 @@
+     Up(ParamDir),
+     Orientation(ParamDir),
+     Offset,
++    // (kweb) DynamicsCompressorNode's.
++    Threshold,
++    Knee,
++    Ratio,
++    Attack,
++    Release,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, MallocSizeOf)]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/render_thread.rs b/servo-media-audio/render_thread.rs
+--- a/servo-media-audio/render_thread.rs
++++ b/servo-media-audio/render_thread.rs
+@@ -17,6 +17,7 @@
+ use crate::context::{AudioContextOptions, ProcessingState, StateChangeResult};
+ use crate::convolver_node::ConvolverNode;
+ use crate::delay_node::DelayNode;
++use crate::dynamics_compressor_node::DynamicsCompressorNode;
+ use crate::gain_node::GainNode;
+ use crate::graph::{AudioGraph, InputPort, NodeId, OutputPort, PortId};
+ use crate::iir_filter_node::IIRFilterNode;
+@@ -251,6 +252,9 @@
+             AudioNodeInit::WaveShaperNode(options) => Box::new(WaveShaperNode::new(options, ch)),
+             AudioNodeInit::MediaElementSourceNode => Box::new(MediaElementSourceNode::new(ch)),
+             AudioNodeInit::IIRFilterNode(options) => Box::new(IIRFilterNode::new(options, ch)),
++            AudioNodeInit::DynamicsCompressionNode(options) => {
++                Box::new(DynamicsCompressorNode::new(options, ch, self.sample_rate))
++            },
+             _ => unimplemented!(),
+         };
+         let id = self.graph.add_node(node);

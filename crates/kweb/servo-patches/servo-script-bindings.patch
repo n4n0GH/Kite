@@ -1,6 +1,15 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/Bindings.conf b/servo-script-bindings/codegen/Bindings.conf
 --- a/servo-script-bindings/codegen/Bindings.conf
 +++ b/servo-script-bindings/codegen/Bindings.conf
+@@ -53,7 +53,7 @@
+ },
+ 
+ 'BaseAudioContext': {
+-    'cx': ['CreateBuffer', 'CreateConvolver', 'CreateDelay', 'CreateGain', 'CreateOscillator', 'CreatePanner', 'CreatePeriodicWave', 'CreateStereoPanner', 'CreateBiquadFilter', 'CreateIIRFilter', 'CreateAnalyser', 'CreateConstantSource', 'CreateChannelMerger', 'CreateChannelSplitter', 'CreateBufferSource', 'Destination', 'Listener'],
++    'cx': ['CreateBuffer', 'CreateConvolver', 'CreateDelay', 'CreateGain', 'CreateOscillator', 'CreatePanner', 'CreatePeriodicWave', 'CreateStereoPanner', 'CreateBiquadFilter', 'CreateIIRFilter', 'CreateAnalyser', 'CreateConstantSource', 'CreateChannelMerger', 'CreateChannelSplitter', 'CreateBufferSource', 'CreateDynamicsCompressor', 'Destination', 'Listener'],
+     'realm': ['DecodeAudioData', 'Resume'],
+ },
+ 
 @@ -128,7 +128,7 @@
  },
  
@@ -360,7 +369,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,6 +1257,18 @@
+@@ -1048,12 +1257,24 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -379,6 +388,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'PerformancePaintTiming': {
      'cx': ['PaintTime', 'GetPresentationTime'],
  },
+ 
+ 'PerformanceResourceTiming': {
+-    'cx': ['DomainLookupStart', 'DomainLookupEnd', 'SecureConnectionStart', 'RequestStart', 'RedirectStart', 'RedirectEnd', 'ResponseStart', 'FetchStart', 'ConnectStart', 'ConnectEnd', 'ResponseEnd'],
++    'cx': ['DomainLookupStart', 'DomainLookupEnd', 'SecureConnectionStart', 'RequestStart', 'RedirectStart', 'RedirectEnd', 'ResponseStart', 'FetchStart', 'ConnectStart', 'ConnectEnd', 'ResponseEnd', 'FinalResponseHeadersStart', 'ServerTiming'],
+ },
+ 
+ 'Permissions': {
 @@ -1071,6 +1292,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
@@ -445,11 +461,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              CGSwitch("argcount",
                       argCountCases,
 -                     CGGeneric(f"throw_type_error(cx, c\"Not enough arguments to {methodName}.\");\n"
-+                     CGGeneric(f"{tooFewArguments(methodName, min(requiredArgCount(s) for s in signatures))}\n"
++                     CGGeneric(f"{invalidOverloadArgCount(methodName)}\n"
                                 "return false;")))
          # XXXjdm Avoid unreachable statement warnings
          # overloadCGThings.append(
-@@ -762,6 +762,20 @@
+@@ -762,6 +762,32 @@
  
  # Unfortunately, .capitalize() on a string will lowercase things inside the
  # string, which we do not want.
@@ -467,8 +483,66 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            f'but only {{}} passed", argc));')
 +
 +
++def invalidOverloadArgCount(methodName: str) -> str:
++    """(kweb) The statement that throws for a call of an overloaded operation with an
++    argument count none of its overloads takes, in Firefox's words (Gecko's
++    MSG_INVALID_OVERLOAD_ARGCOUNT): "Window.postMessage: 0 is not a valid argument count
++    for any overload." Cloudflare's check calls postMessage() to read it."""
++    name = methodName.replace('\\"', "").replace('"', "")
++    if name.endswith(".constructor"):
++        name = name[:-len(".constructor")] + " constructor"
++    return (f'throw_type_error(cx, &crate::cformat!("{name}: {{}} is not a valid argument count '
++            f'for any overload.", argc));')
++
++
  def firstCap(string: str) -> str:
      return f"{string[0].upper()}{string[1:]}"
+ 
+@@ -3828,17 +3854,34 @@
+               """
+         interface = self.descriptor.interface
+         for m in interface.members:
+-            if m.isAttr() and not m.isStatic() and m.type.isJSONType():
++            # (kweb) serverTiming is a FrozenArray of JSON-able objects, typed `any` here
++            # for want of FrozenArray: in toJSON too, as the standard and Firefox have it.
++            if m.isAttr() and not m.isStatic() and (m.type.isJSONType() or (
++                    m.type.isAny() and m.identifier.name == "serverTiming")):
+                 name = m.identifier.name
+                 conditions = MemberCondition(None, None, m.exposureSet, None)
+                 ret_conditions = f'&[{", ".join(conditions)}]'
++                # (kweb) And the member's own Pref and Func, all of them: an attribute that
++                # is not there for the page was still in toJSON's object.
++                own = []
++                if m.getExtendedAttribute("Pref"):
++                    own += MemberCondition(m.getExtendedAttribute("Pref")[0], None, None, None)
++                if m.getExtendedAttribute("Func"):
++                    own += MemberCondition(None, m.getExtendedAttribute("Func")[0], None, None)
++                own_conditions = f'&[{", ".join(own)}]'
+                 ret += fill(
+                     """
+                     let conditions = ${conditions};
++                    let own_conditions: &[Condition] = ${own_conditions};
+                     let is_satisfied = conditions.iter().any(|c|
+                          c.is_satisfied::<D>(
+                            cx,
+                            HandleObject::from_raw(obj),
++                           global.handle())) &&
++                      own_conditions.iter().all(|c|
++                         c.is_satisfied::<D>(
++                           cx,
++                           HandleObject::from_raw(obj),
+                            global.handle()));
+                     if is_satisfied {
+                       rooted!(&in(cx) let mut temp = UndefinedValue());
+@@ -3850,7 +3893,8 @@
+                       }
+                     }
+                     """,
+-                    name=name, nameAsArray=str_to_cstr(name), conditions=ret_conditions)
++                    name=name, nameAsArray=str_to_cstr(name), conditions=ret_conditions,
++                    own_conditions=own_conditions)
+         ret += 'true\n'
+         return CGGeneric(ret)
  
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/run.py b/servo-script-bindings/codegen/run.py
 --- a/servo-script-bindings/codegen/run.py
@@ -855,6 +929,56 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +enum AnimationPlayState { "idle", "running", "paused", "finished" };
 +enum AnimationReplaceState { "active", "removed", "persisted" };
 +
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AudioListener.webidl b/servo-script-bindings/webidls/AudioListener.webidl
+--- a/servo-script-bindings/webidls/AudioListener.webidl
++++ b/servo-script-bindings/webidls/AudioListener.webidl
+@@ -8,15 +8,17 @@
+ 
+ [Exposed=Window]
+ interface AudioListener {
+-  readonly attribute AudioParam positionX;
+-  readonly attribute AudioParam positionY;
+-  readonly attribute AudioParam positionZ;
+-  readonly attribute AudioParam forwardX;
+-  readonly attribute AudioParam forwardY;
+-  readonly attribute AudioParam forwardZ;
+-  readonly attribute AudioParam upX;
+-  readonly attribute AudioParam upY;
+-  readonly attribute AudioParam upZ;
++  // (kweb) Not under the Firefox identity: Firefox has only setPosition and setOrientation.
++  // (kweb) Not under the Firefox identity: Firefox has only setPosition and setOrientation.
++  [Func="Window::not_under_firefox_identity"] readonly attribute AudioParam positionX;
++  [Func="Window::not_under_firefox_identity"] readonly attribute AudioParam positionY;
++  [Func="Window::not_under_firefox_identity"] readonly attribute AudioParam positionZ;
++  [Func="Window::not_under_firefox_identity"] readonly attribute AudioParam forwardX;
++  [Func="Window::not_under_firefox_identity"] readonly attribute AudioParam forwardY;
++  [Func="Window::not_under_firefox_identity"] readonly attribute AudioParam forwardZ;
++  [Func="Window::not_under_firefox_identity"] readonly attribute AudioParam upX;
++  [Func="Window::not_under_firefox_identity"] readonly attribute AudioParam upY;
++  [Func="Window::not_under_firefox_identity"] readonly attribute AudioParam upZ;
+   [Throws] AudioListener setPosition (float x, float y, float z);
+   [Throws] AudioListener setOrientation (float x, float y, float z, float xUp, float yUp, float zUp);
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AudioParam.webidl b/servo-script-bindings/webidls/AudioParam.webidl
+--- a/servo-script-bindings/webidls/AudioParam.webidl
++++ b/servo-script-bindings/webidls/AudioParam.webidl
+@@ -14,7 +14,8 @@
+ [Exposed=Window]
+ interface AudioParam {
+              attribute float value;
+-             [SetterThrows] attribute AutomationRate automationRate;
++             // (kweb) Not under the Firefox identity: Firefox has none.
++             [SetterThrows, Func="Window::not_under_firefox_identity"] attribute AutomationRate automationRate;
+     readonly attribute float defaultValue;
+     readonly attribute float minValue;
+     readonly attribute float maxValue;
+@@ -28,5 +29,5 @@
+                                    double startTime,
+                                    double duration);
+     [Throws] AudioParam cancelScheduledValues(double cancelTime);
+-    [Throws] AudioParam cancelAndHoldAtTime(double cancelTime);
++    [Throws, Func="Window::not_under_firefox_identity"] AudioParam cancelAndHoldAtTime(double cancelTime);
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AudioTrackList.webidl b/servo-script-bindings/webidls/AudioTrackList.webidl
 --- a/servo-script-bindings/webidls/AudioTrackList.webidl
 +++ b/servo-script-bindings/webidls/AudioTrackList.webidl
@@ -879,6 +1003,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  interface AudioTrack {
    readonly attribute DOMString id;
    readonly attribute DOMString kind;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/BaseAudioContext.webidl b/servo-script-bindings/webidls/BaseAudioContext.webidl
+--- a/servo-script-bindings/webidls/BaseAudioContext.webidl
++++ b/servo-script-bindings/webidls/BaseAudioContext.webidl
+@@ -47,7 +47,7 @@
+   [Throws] ConvolverNode createConvolver();
+   [Throws] ChannelSplitterNode createChannelSplitter(optional unsigned long numberOfOutputs = 6);
+   [Throws] ChannelMergerNode createChannelMerger(optional unsigned long numberOfInputs = 6);
+-  // DynamicsCompressorNode createDynamicsCompressor();
++  [Throws] DynamicsCompressorNode createDynamicsCompressor();
+   [Throws] OscillatorNode createOscillator();
+   [Throws] PeriodicWave createPeriodicWave(sequence<float> real,
+                                    sequence<float> imag,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Blob.webidl b/servo-script-bindings/webidls/Blob.webidl
 --- a/servo-script-bindings/webidls/Blob.webidl
 +++ b/servo-script-bindings/webidls/Blob.webidl
@@ -1978,6 +2114,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +dictionary DragEventInit : MouseEventInit {
 +  DataTransfer? dataTransfer = null;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/DynamicsCompressorNode.webidl b/servo-script-bindings/webidls/DynamicsCompressorNode.webidl
+--- a/servo-script-bindings/webidls/DynamicsCompressorNode.webidl
++++ b/servo-script-bindings/webidls/DynamicsCompressorNode.webidl
+@@ -0,0 +1,27 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++/*
++ * The origin of this IDL file is
++ * https://webaudio.github.io/web-audio-api/#DynamicsCompressorNode
++ * (kweb)
++ */
++
++dictionary DynamicsCompressorOptions : AudioNodeOptions {
++  float attack = 0.003;
++  float knee = 30;
++  float ratio = 12;
++  float release = 0.25;
++  float threshold = -24;
++};
++
++[Exposed=Window]
++interface DynamicsCompressorNode : AudioNode {
++  [Throws] constructor(BaseAudioContext context, optional DynamicsCompressorOptions options = {});
++  readonly attribute AudioParam threshold;
++  readonly attribute AudioParam knee;
++  readonly attribute AudioParam ratio;
++  readonly attribute float reduction;
++  readonly attribute AudioParam attack;
++  readonly attribute AudioParam release;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ElementCSSInlineStyle.webidl b/servo-script-bindings/webidls/ElementCSSInlineStyle.webidl
 --- a/servo-script-bindings/webidls/ElementCSSInlineStyle.webidl
@@ -3549,6 +3716,59 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  callback PerformanceObserverCallback = undefined (PerformanceObserverEntryList entries, PerformanceObserver observer);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PerformanceResourceTiming.webidl b/servo-script-bindings/webidls/PerformanceResourceTiming.webidl
+--- a/servo-script-bindings/webidls/PerformanceResourceTiming.webidl
++++ b/servo-script-bindings/webidls/PerformanceResourceTiming.webidl
+@@ -9,9 +9,11 @@
+ // https://w3c.github.io/resource-timing/#sec-performanceresourcetiming
+ [Exposed=(Window,Worker)]
+ interface PerformanceResourceTiming : PerformanceEntry {
++    // (kweb) In Firefox's order, with what Firefox 161 has.
+     readonly attribute DOMString           initiatorType;
++    readonly attribute DOMString           deliveryType;
+     readonly attribute DOMString           nextHopProtocol;
+-    // readonly attribute DOMHighResTimeStamp workerStart;
++    readonly attribute DOMHighResTimeStamp workerStart;
+     readonly attribute DOMHighResTimeStamp redirectStart;
+     readonly attribute DOMHighResTimeStamp redirectEnd;
+     readonly attribute DOMHighResTimeStamp fetchStart;
+@@ -21,10 +23,16 @@
+     readonly attribute DOMHighResTimeStamp connectEnd;
+     readonly attribute DOMHighResTimeStamp secureConnectionStart;
+     readonly attribute DOMHighResTimeStamp requestStart;
++    readonly attribute DOMHighResTimeStamp finalResponseHeadersStart;
++    readonly attribute DOMHighResTimeStamp firstInterimResponseStart;
+     readonly attribute DOMHighResTimeStamp responseStart;
+     readonly attribute DOMHighResTimeStamp responseEnd;
+     readonly attribute unsigned long long  transferSize;
+     readonly attribute unsigned long long  encodedBodySize;
+     readonly attribute unsigned long long  decodedBodySize;
++    readonly attribute unsigned short      responseStatus;
++    readonly attribute DOMString           contentType;
++    // FrozenArray<PerformanceServerTiming>
++    [SecureContext] readonly attribute any serverTiming;
+     [Default] object toJSON();
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PerformanceServerTiming.webidl b/servo-script-bindings/webidls/PerformanceServerTiming.webidl
+--- a/servo-script-bindings/webidls/PerformanceServerTiming.webidl
++++ b/servo-script-bindings/webidls/PerformanceServerTiming.webidl
+@@ -0,0 +1,16 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++/*
++ * The origin of this IDL file is
++ * https://w3c.github.io/server-timing/#the-performanceservertiming-interface
++ * (kweb)
++ */
++
++[Exposed=(Window,Worker), SecureContext]
++interface PerformanceServerTiming {
++    readonly attribute DOMString           name;
++    readonly attribute DOMHighResTimeStamp duration;
++    readonly attribute DOMString           description;
++    [Default] object toJSON();
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Permissions.webidl b/servo-script-bindings/webidls/Permissions.webidl
 --- a/servo-script-bindings/webidls/Permissions.webidl
 +++ b/servo-script-bindings/webidls/Permissions.webidl

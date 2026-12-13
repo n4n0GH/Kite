@@ -2846,6 +2846,243 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.offset(cx, true)
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/audio/audionode.rs b/servo-script/dom/audio/audionode.rs
+--- a/servo-script/dom/audio/audionode.rs
++++ b/servo-script/dom/audio/audionode.rs
+@@ -322,6 +322,12 @@
+                     "StereoPannerNode channel count cannot be greater than 2".into(),
+                 )));
+             },
++            // (kweb; the words are Firefox's.)
++            EventTargetTypeId::AudioNode(AudioNodeTypeId::DynamicsCompressorNode) if value > 2 => {
++                return Err(Error::NotSupported(Some(format!(
++                    "AudioNode.channelCount setter: {value} is greater than 2"
++                ))));
++            },
+             EventTargetTypeId::AudioNode(AudioNodeTypeId::ChannelMergerNode) => {
+                 return Err(Error::InvalidState(Some(
+                     "Cannot change channel count of a ChannelMergerNode".into(),
+@@ -383,6 +389,14 @@
+                     "StereoPannerNode channel count mode cannot be \"max\"".into(),
+                 )));
+             },
++            // (kweb; the words are Firefox's.)
++            EventTargetTypeId::AudioNode(AudioNodeTypeId::DynamicsCompressorNode)
++                if value == ChannelCountMode::Max =>
++            {
++                return Err(Error::NotSupported(Some(
++                    "AudioNode.channelCountMode setter: Cannot set channel count mode to \"max\"".into(),
++                )));
++            },
+             EventTargetTypeId::AudioNode(AudioNodeTypeId::ChannelMergerNode) => {
+                 return Err(Error::InvalidState(Some(
+                     "Cannot change channel count mode of a ChannelMergerNode".into(),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/audio/baseaudiocontext.rs b/servo-script/dom/audio/baseaudiocontext.rs
+--- a/servo-script/dom/audio/baseaudiocontext.rs
++++ b/servo-script/dom/audio/baseaudiocontext.rs
+@@ -53,6 +53,7 @@
+ use crate::dom::audio::constantsourcenode::ConstantSourceNode;
+ use crate::dom::audio::convolvernode::ConvolverNode;
+ use crate::dom::audio::delaynode::DelayNode;
++use crate::dom::audio::dynamicscompressornode::DynamicsCompressorNode;
+ use crate::dom::audio::gainnode::GainNode;
+ use crate::dom::audio::iirfilternode::IIRFilterNode;
+ use crate::dom::audio::oscillatornode::OscillatorNode;
+@@ -73,6 +74,9 @@
+ use crate::dom::bindings::codegen::Bindings::ChannelMergerNodeBinding::ChannelMergerOptions;
+ use crate::dom::bindings::codegen::Bindings::ChannelSplitterNodeBinding::ChannelSplitterOptions;
+ use crate::dom::bindings::codegen::Bindings::ConstantSourceNodeBinding::ConstantSourceOptions;
++use crate::dom::bindings::codegen::Bindings::DynamicsCompressorNodeBinding::{
++    DynamicsCompressorNodeMethods, DynamicsCompressorOptions,
++};
+ use crate::dom::bindings::codegen::Bindings::GainNodeBinding::GainOptions;
+ use crate::dom::bindings::codegen::Bindings::IIRFilterNodeBinding::IIRFilterOptions;
+ use crate::dom::bindings::codegen::Bindings::OscillatorNodeBinding::OscillatorOptions;
+@@ -402,6 +406,20 @@
+         )
+     }
+ 
++    /// (kweb) <https://webaudio.github.io/web-audio-api/#dom-baseaudiocontext-createdynamicscompressor>
++    fn CreateDynamicsCompressor(
++        &self,
++        cx: &mut JSContext,
++    ) -> Fallible<DomRoot<DynamicsCompressorNode>> {
++        DynamicsCompressorNode::Constructor(
++            cx,
++            self.global().as_window(),
++            None,
++            self,
++            &DynamicsCompressorOptions::empty(),
++        )
++    }
++
+     /// <https://webaudio.github.io/web-audio-api/#dom-baseaudiocontext-createdelay>
+     fn CreateDelay(
+         &self,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/audio/dynamicscompressornode.rs b/servo-script/dom/audio/dynamicscompressornode.rs
+--- a/servo-script/dom/audio/dynamicscompressornode.rs
++++ b/servo-script/dom/audio/dynamicscompressornode.rs
+@@ -0,0 +1,149 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) <https://webaudio.github.io/web-audio-api/#DynamicsCompressorNode>
++
++use std::sync::Arc;
++use std::sync::atomic::{AtomicU32, Ordering};
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++use servo_media::audio::audio_node::{AudioNodeInit, AudioNodeType};
++use servo_media::audio::dynamics_compressor_node::DynamicsCompressorNodeOptions;
++use servo_media::audio::param::ParamType;
++
++use crate::dom::audio::audionode::{AudioNode, AudioNodeOptionsHelper};
++use crate::dom::audio::audioparam::AudioParam;
++use crate::dom::audio::baseaudiocontext::BaseAudioContext;
++use crate::dom::bindings::codegen::Bindings::AudioNodeBinding::{
++    ChannelCountMode, ChannelInterpretation,
++};
++use crate::dom::bindings::codegen::Bindings::AudioParamBinding::AutomationRate;
++use crate::dom::bindings::codegen::Bindings::DynamicsCompressorNodeBinding::{
++    DynamicsCompressorNodeMethods, DynamicsCompressorOptions,
++};
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::num::Finite;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::window::Window;
++
++#[dom_struct]
++pub(crate) struct DynamicsCompressorNode {
++    node: AudioNode,
++    threshold: Dom<AudioParam>,
++    knee: Dom<AudioParam>,
++    ratio: Dom<AudioParam>,
++    attack: Dom<AudioParam>,
++    release: Dom<AudioParam>,
++    /// What the rendering says its reduction is, in dB (an `f32`'s bits).
++    #[ignore_malloc_size_of = "Arc"]
++    #[no_trace]
++    reduction: Arc<AtomicU32>,
++}
++
++impl DynamicsCompressorNodeMethods<crate::DomTypeHolder> for DynamicsCompressorNode {
++    /// <https://webaudio.github.io/web-audio-api/#dom-dynamicscompressornode-dynamicscompressornode>
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        context: &BaseAudioContext,
++        options: &DynamicsCompressorOptions,
++    ) -> Fallible<DomRoot<DynamicsCompressorNode>> {
++        let node_options = options.parent.unwrap_or(
++            2,
++            ChannelCountMode::Clamped_max,
++            ChannelInterpretation::Speakers,
++        );
++        // (The words are Firefox's.)
++        if node_options.count > 2 {
++            return Err(Error::NotSupported(Some(format!(
++                "DynamicsCompressorNode constructor: {} is greater than 2",
++                node_options.count
++            ))));
++        }
++        if node_options.mode == ChannelCountMode::Max {
++            return Err(Error::NotSupported(Some(
++                "DynamicsCompressorNode constructor: Cannot set channel count mode to \"max\"".into(),
++            )));
++        }
++        let reduction = Arc::new(AtomicU32::new(0f32.to_bits()));
++        let init = DynamicsCompressorNodeOptions {
++            threshold: *options.threshold,
++            knee: *options.knee,
++            ratio: *options.ratio,
++            attack: *options.attack,
++            release: *options.release,
++            reduction: reduction.clone(),
++        };
++        let node_id = AudioNode::generate_audio_node_id(
++            cx,
++            &node_options,
++            AudioNodeInit::DynamicsCompressionNode(init),
++            context,
++        );
++        let mut param = |kind: ParamType, value: f32, min: f32, max: f32| {
++            AudioParam::new(
++                cx,
++                window,
++                context,
++                node_id,
++                AudioNodeType::DynamicsCompressionNode,
++                kind,
++                AutomationRate::K_rate,
++                value,
++                min,
++                max,
++            )
++        };
++        let threshold = param(ParamType::Threshold, *options.threshold, -100., 0.);
++        let knee = param(ParamType::Knee, *options.knee, 0., 40.);
++        let ratio = param(ParamType::Ratio, *options.ratio, 1., 20.);
++        let attack = param(ParamType::Attack, *options.attack, 0., 1.);
++        let release = param(ParamType::Release, *options.release, 0., 1.);
++        let node = DynamicsCompressorNode {
++            node: AudioNode::new_inherited(node_id, context, node_options, 1, 1),
++            threshold: Dom::from_ref(&threshold),
++            knee: Dom::from_ref(&knee),
++            ratio: Dom::from_ref(&ratio),
++            attack: Dom::from_ref(&attack),
++            release: Dom::from_ref(&release),
++            reduction,
++        };
++        Ok(reflect_dom_object_with_proto(cx, Box::new(node), window, proto))
++    }
++
++    /// <https://webaudio.github.io/web-audio-api/#dom-dynamicscompressornode-threshold>
++    fn Threshold(&self) -> DomRoot<AudioParam> {
++        DomRoot::from_ref(&self.threshold)
++    }
++
++    /// <https://webaudio.github.io/web-audio-api/#dom-dynamicscompressornode-knee>
++    fn Knee(&self) -> DomRoot<AudioParam> {
++        DomRoot::from_ref(&self.knee)
++    }
++
++    /// <https://webaudio.github.io/web-audio-api/#dom-dynamicscompressornode-ratio>
++    fn Ratio(&self) -> DomRoot<AudioParam> {
++        DomRoot::from_ref(&self.ratio)
++    }
++
++    /// <https://webaudio.github.io/web-audio-api/#dom-dynamicscompressornode-attack>
++    fn Attack(&self) -> DomRoot<AudioParam> {
++        DomRoot::from_ref(&self.attack)
++    }
++
++    /// <https://webaudio.github.io/web-audio-api/#dom-dynamicscompressornode-release>
++    fn Release(&self) -> DomRoot<AudioParam> {
++        DomRoot::from_ref(&self.release)
++    }
++
++    /// <https://webaudio.github.io/web-audio-api/#dom-dynamicscompressornode-reduction>
++    fn Reduction(&self) -> Finite<f32> {
++        let value = f32::from_bits(self.reduction.load(Ordering::Relaxed));
++        Finite::wrap(if value.is_finite() { value } else { 0. })
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/audio/mod.rs b/servo-script/dom/audio/mod.rs
+--- a/servo-script/dom/audio/mod.rs
++++ b/servo-script/dom/audio/mod.rs
+@@ -20,6 +20,7 @@
+ pub(crate) mod constantsourcenode;
+ pub(crate) mod convolvernode;
+ pub(crate) mod delaynode;
++pub(crate) mod dynamicscompressornode;
+ pub(crate) mod gainnode;
+ pub(crate) mod iirfilternode;
+ pub(crate) mod mediaelementaudiosourcenode;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/bindings/domname.rs b/servo-script/dom/bindings/domname.rs
 --- a/servo-script/dom/bindings/domname.rs
 +++ b/servo-script/dom/bindings/domname.rs
@@ -2998,6 +3235,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          js::rust::borrowed_error_report(cx, |cx, report| {
              let success = unsafe { JS_ErrorFromException(cx, object, report) };
              if !success {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/bindings/frozenarray.rs b/servo-script/dom/bindings/frozenarray.rs
+--- a/servo-script/dom/bindings/frozenarray.rs
++++ b/servo-script/dom/bindings/frozenarray.rs
+@@ -24,6 +24,11 @@
+         }
+     }
+ 
++    /// (kweb) Whether the array was made already.
++    pub(crate) fn is_set(&self) -> bool {
++        self.frozen_value.borrow().is_some()
++    }
++
+     pub(crate) fn get_or_init<F: FnOnce() -> Vec<T>, T: ToJSValConvertible>(
+         &self,
+         cx: &mut JSContext,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/bindings/structuredclone.rs b/servo-script/dom/bindings/structuredclone.rs
 --- a/servo-script/dom/bindings/structuredclone.rs
 +++ b/servo-script/dom/bindings/structuredclone.rs
@@ -28713,9 +28965,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod performancemark;
  pub(crate) mod performancemeasure;
  pub(crate) mod performancenavigation;
-@@ -16,6 +19,7 @@
+@@ -15,7 +18,9 @@
+ pub(crate) mod performanceobserverentrylist;
  pub(crate) mod performancepainttiming;
  pub(crate) mod performanceresourcetiming;
++pub(crate) mod performanceservertiming;
  pub(crate) mod performancetiming;
 +pub(crate) mod taskattributiontiming;
  pub(crate) use self::performance::Performance;
@@ -29313,6 +29567,128 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            threshold.max(MIN_DURATION_MS)
 +        })
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/performanceresourcetiming.rs b/servo-script/dom/performance/performanceresourcetiming.rs
+--- a/servo-script/dom/performance/performanceresourcetiming.rs
++++ b/servo-script/dom/performance/performanceresourcetiming.rs
+@@ -4,7 +4,8 @@
+ 
+ use dom_struct::dom_struct;
+ use js::context::JSContext;
+-use net_traits::ResourceFetchTiming;
++use js::rust::MutableHandleValue;
++use net_traits::{ResourceFetchTiming, ServerTimingMetric};
+ use script_bindings::domstring::TracedDOMString;
+ use script_bindings::reflector::reflect_dom_object;
+ use servo_base::cross_process_instant::CrossProcessInstant;
+@@ -16,7 +17,10 @@
+ use crate::dom::bindings::codegen::Bindings::PerformanceBinding::DOMHighResTimeStamp;
+ use crate::dom::bindings::codegen::Bindings::PerformanceResourceTimingBinding::PerformanceResourceTimingMethods;
+ use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::frozenarray::CachedFrozenArray;
++use crate::dom::bindings::num::Finite;
+ use crate::dom::bindings::root::DomRoot;
++use crate::dom::performance::performanceservertiming::PerformanceServerTiming;
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::globalscope::GlobalScope;
+ // TODO UA may choose to limit how many resources are included as PerformanceResourceTiming objects
+@@ -71,6 +75,13 @@
+     transfer_size: u64,     // size in octets
+     encoded_body_size: u64, // size in octets
+     decoded_body_size: u64, // size in octets
++    // (kweb)
++    response_status: u16,
++    content_type: String,
++    #[no_trace]
++    server_timing: Vec<ServerTimingMetric>,
++    #[ignore_malloc_size_of = "mozjs"]
++    server_timing_array: CachedFrozenArray,
+ }
+ 
+ // TODO(#21269): next_hop
+@@ -95,7 +106,8 @@
+                 Duration::ZERO, // duration is calculated dynamically in PerformanceEntry::Duration
+             ),
+             initiator_type,
+-            next_hop: None,
++            // (kweb) From the fetch's timing info: nothing when the timing check failed.
++            next_hop: resource_timing.next_hop_protocol.clone().map(|p| TracedDOMString::from(p)),
+             worker_start: None,
+             redirect_start: resource_timing.redirect_start,
+             redirect_end: resource_timing.redirect_end,
+@@ -108,9 +120,19 @@
+             request_start: resource_timing.request_start,
+             response_start: resource_timing.response_start,
+             response_end: resource_timing.response_end,
+-            transfer_size: 0,
+-            encoded_body_size: 0,
+-            decoded_body_size: 0,
++            // (kweb) As Firefox counts it: the body as it came and 300 for the headers,
++            // for what came over the network and passed the timing check.
++            transfer_size: if resource_timing.next_hop_protocol.is_some() {
++                resource_timing.encoded_body_size + 300
++            } else {
++                0
++            },
++            encoded_body_size: resource_timing.encoded_body_size,
++            decoded_body_size: resource_timing.decoded_body_size,
++            response_status: resource_timing.response_status,
++            content_type: resource_timing.content_type.clone(),
++            server_timing: resource_timing.server_timing.clone(),
++            server_timing_array: CachedFrozenArray::new(),
+         }
+     }
+ 
+@@ -162,6 +184,50 @@
+         }
+     }
+ 
++    /// (kweb) <https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-deliverytype>
++    fn DeliveryType(&self) -> DOMString {
++        DOMString::new()
++    }
++
++    /// (kweb) No service workers: 0.
++    fn WorkerStart(&self) -> DOMHighResTimeStamp {
++        Finite::wrap(0.)
++    }
++
++    /// (kweb) No interim (1xx) answers are told: 0, as Firefox gives without them.
++    fn FirstInterimResponseStart(&self) -> DOMHighResTimeStamp {
++        Finite::wrap(0.)
++    }
++
++    /// (kweb) <https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-finalresponseheadersstart>
++    fn FinalResponseHeadersStart(&self, cx: &mut JSContext) -> DOMHighResTimeStamp {
++        self.to_dom_high_res_time_stamp(cx, self.response_start)
++    }
++
++    /// (kweb) <https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-responsestatus>
++    fn ResponseStatus(&self) -> u16 {
++        self.response_status
++    }
++
++    /// (kweb) <https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-contenttype>
++    fn ContentType(&self) -> DOMString {
++        DOMString::from(self.content_type.clone())
++    }
++
++    /// (kweb) <https://w3c.github.io/server-timing/#servertiming-attribute>
++    fn ServerTiming(&self, cx: &mut JSContext, retval: MutableHandleValue) {
++        let objects: Vec<DomRoot<PerformanceServerTiming>> = if self.server_timing_array.is_set() {
++            Vec::new()
++        } else {
++            let global = self.global();
++            self.server_timing
++                .iter()
++                .map(|metric| PerformanceServerTiming::new(cx, &global, metric.clone()))
++                .collect()
++        };
++        self.server_timing_array.get_or_init(cx, move || objects, retval);
++    }
++
+     // https://w3c.github.io/resource-timing/#dom-performanceresourcetiming-nexthopprotocol
+     // returns the ALPN protocol ID of the network protocol used to fetch the resource
+     // when a proxy is configured
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/performance.rs b/servo-script/dom/performance/performance.rs
 --- a/servo-script/dom/performance/performance.rs
 +++ b/servo-script/dom/performance/performance.rs
@@ -29717,6 +30093,54 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    entry
 +        .downcast::<PerformanceEventTiming>()
 +        .is_none_or(|event| event.duration().as_seconds_f64() * 1000. >= threshold_ms)
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/performanceservertiming.rs b/servo-script/dom/performance/performanceservertiming.rs
+--- a/servo-script/dom/performance/performanceservertiming.rs
++++ b/servo-script/dom/performance/performanceservertiming.rs
+@@ -0,0 +1,44 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) <https://w3c.github.io/server-timing/#the-performanceservertiming-interface>
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use net_traits::ServerTimingMetric;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::PerformanceBinding::DOMHighResTimeStamp;
++use crate::dom::bindings::codegen::Bindings::PerformanceServerTimingBinding::PerformanceServerTimingMethods;
++use crate::dom::bindings::num::Finite;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::globalscope::GlobalScope;
++
++#[dom_struct]
++pub(crate) struct PerformanceServerTiming {
++    reflector_: Reflector,
++    #[no_trace]
++    metric: ServerTimingMetric,
++}
++
++impl PerformanceServerTiming {
++    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope, metric: ServerTimingMetric) -> DomRoot<Self> {
++        reflect_dom_object(cx, Box::new(PerformanceServerTiming { reflector_: Reflector::new(), metric }), global)
++    }
++}
++
++impl PerformanceServerTimingMethods<crate::DomTypeHolder> for PerformanceServerTiming {
++    fn Name(&self) -> DOMString {
++        DOMString::from(self.metric.name.clone())
++    }
++
++    fn Duration(&self) -> DOMHighResTimeStamp {
++        Finite::wrap(self.metric.duration)
++    }
++
++    fn Description(&self) -> DOMString {
++        DOMString::from(self.metric.description.clone())
++    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/performancetiming.rs b/servo-script/dom/performance/performancetiming.rs
 --- a/servo-script/dom/performance/performancetiming.rs

@@ -95,6 +95,17 @@ fn main() {
     if std::env::var_os("KWEB_DNT").is_some() {
         kweb::set_privacy_signals(true, true);
     }
+    // (KWEB_COOKIES=<file>: cookies put into the jar before the page is asked for, a line
+    // each: the address it is set from, a tab, and the `Set-Cookie` line.)
+    if let Ok(file) = std::env::var("KWEB_COOKIES") {
+        let lines = std::fs::read_to_string(&file).expect("KWEB_COOKIES file");
+        let cookies = lines
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .map(|(url, cookie)| (url.trim().to_owned(), cookie.trim().to_owned()))
+            .collect();
+        engine.set_cookies(cookies);
+    }
     // (KWEB_PRIVATE=1: a private view.)
     // (KWEB_CONTAINER=name: a view of that container.)
     let container = std::env::var("KWEB_CONTAINER").ok();
