@@ -77,7 +77,8 @@ ManagerWindow {
         property bool settled: false
         spacing: Kirigami.Units.largeSpacing
         opacity: settled ? 1 : 0
-        Component.onCompleted: Qt.callLater(() => Qt.callLater(() => pageColumn.settled = true))
+        // (The page may be gone by then: one opened and left at once, from a search.)
+        Component.onCompleted: Qt.callLater(() => Qt.callLater(() => { if (pageColumn) pageColumn.settled = true }))
     }
     // (Plugins' settings pages use these too: SettingsSectionHeader.qml and the others.)
     component SectionHeader: SettingsSectionHeader {}
@@ -167,14 +168,120 @@ ManagerWindow {
     onVisibleChanged: if (!visible) Browser.parentalLock()
     Component { id: parentalPage; ParentalPage { prefs: w } }
 
+    // ---- searching the pages (the field above the sidebar, as Discover's) ----
+    // What the pages say (kite_core::settings_index, read from their QML), and their
+    // titles. The command palette searches the same.
+    readonly property var searchIndex: JSON.parse(Browser.settingsIndex()).concat(pages.map(p => ({page: p.key, text: p.title, kind: "page", anchor: ""})))
+    property string searchText: ""
+    readonly property var searchWords: searchText.toLowerCase().split(/\s+/).filter(word => word.length > 0)
+    function searchMatches(entry) {
+        const text = entry.text.toLowerCase()
+        return searchWords.length > 0 && searchWords.every(word => text.includes(word))
+    }
+    // How many matches each page has, while searching.
+    readonly property var searchCounts: {
+        const counts = {}
+        if (searchWords.length) for (const e of searchIndex) if (searchMatches(e)) counts[e.page] = (counts[e.page] || 0) + 1
+        return counts
+    }
+    // A page opened from a search shows its first match (or, from the command palette,
+    // a given text): it is scrolled to and marked for a moment once the page is there.
+    property string highlightQuery: ""
+    function showHighlightOnLoad(query) {
+        highlightQuery = query
+        if (pageLoader.status === Loader.Ready) Qt.callLater(highlightNow)
+    }
+    function openFromSearch(key) {
+        const query = searchText
+        if (w.page === key) showHighlightOnLoad(query)
+        else { highlightQuery = query; w.page = key }
+    }
+    // Opens a page showing a text of it (Main.showPreferences, the command palette).
+    function showSetting(key, text) {
+        highlightQuery = text
+        if (w.page === key && pageLoader.status === Loader.Ready) Qt.callLater(highlightNow)
+        else w.page = key
+    }
+    function highlightNow() {
+        const query = highlightQuery
+        highlightQuery = ""
+        if (!query || !pageLoader.item) return
+        const words = query.toLowerCase().split(/\s+/).filter(word => word.length > 0)
+        // The anchors of this page's matches, in the index's order (the page's).
+        const anchors = searchIndex.filter(e => e.page === w.page && e.kind !== "page" && words.every(word => e.text.toLowerCase().includes(word)))
+            .map(e => (e.anchor || e.text).toLowerCase())
+        const norm = t => String(t).replace(/&/g, "").trim().replace(/:$/, "").toLowerCase()
+        const wanted = t => anchors.length ? anchors.includes(norm(t)) : words.every(word => norm(t).includes(word))
+        let found = null
+        const walk = item => {
+            if (found || !item || !item.visible) return
+            if (typeof item.text === "string" && item.text && wanted(item.text)) { found = item; return }
+            for (const child of item.children) walk(child)
+        }
+        walk(pageLoader.item)
+        if (!found) return
+        const flick = sp.flickable
+        const at = found.mapToItem(flick.contentItem, 0, 0)
+        flick.contentY = Math.max(0, Math.min(at.y - flick.height / 4, flick.contentHeight - flick.height))
+        searchFlash.parent = flick.contentItem
+        searchFlash.x = at.x - Kirigami.Units.smallSpacing
+        searchFlash.y = at.y - Kirigami.Units.smallSpacing
+        searchFlash.width = found.width + 2 * Kirigami.Units.smallSpacing
+        searchFlash.height = found.height + 2 * Kirigami.Units.smallSpacing
+        searchFlashFade.restart()
+    }
+    Rectangle {
+        id: searchFlash
+        color: Kirigami.Theme.highlightColor
+        radius: Kirigami.Units.cornerRadius
+        opacity: 0
+        z: -1
+        SequentialAnimation on opacity {
+            id: searchFlashFade
+            running: false
+            NumberAnimation { to: 0.35; duration: 150 }
+            PauseAnimation { duration: 900 }
+            NumberAnimation { to: 0; duration: 600 }
+        }
+    }
+    Shortcut { sequences: [StandardKey.Find]; onActivated: { searchField.forceActiveFocus(); searchField.selectAll() } }
+
     globalDrawer: Kirigami.GlobalDrawer {
         modal: false
         width: Kirigami.Units.gridUnit * 12
-        actions: w.pages.map(p => pageAction.createObject(w, {text: p.title, iconName: p.icon, key: p.key}))
+        header: Kirigami.SearchField {
+            id: searchField
+            placeholderText: "Search settings…"
+            // (Only Enter opens a page: not a pause in typing, which changed the page
+            // under the user's hands.)
+            autoAccept: false
+            onTextChanged: w.searchText = text
+            // Enter: the first page with matches.
+            onAccepted: {
+                const first = w.pages.find(p => w.searchCounts[p.key])
+                if (first) w.openFromSearch(first.key)
+            }
+            Keys.onEscapePressed: event => { if (text) { clear(); event.accepted = true } else event.accepted = false }
+        }
+        actions: w.pages.map(p => pageAction.createObject(w, {title: p.title, iconName: p.icon, key: p.key}))
     }
     // (Content Blocking is listed while blocking is on, as set on the Browsing page,
-    // or while it's the page shown.)
-    Component { id: pageAction; Kirigami.Action { property string key; property string iconName; icon.name: w.pageLocked(key) ? "object-locked" : iconName; checked: w.page === key; visible: key !== "adblock" || !!w.get("adblock.enabled") || w.page === key; onTriggered: w.page = key } }
+    // or while it's the page shown, or has matches of a search. While searching, the
+    // pages without matches are not listed, and those with them say how many.)
+    Component {
+        id: pageAction
+        Kirigami.Action {
+            property string key
+            property string title
+            property string iconName
+            readonly property int matches: w.searchCounts[key] || 0
+            text: w.searchWords.length && matches ? title + " (" + matches + ")" : title
+            icon.name: w.pageLocked(key) ? "object-locked" : iconName
+            checked: w.page === key
+            visible: w.searchWords.length ? matches > 0 : (key !== "adblock" || !!w.get("adblock.enabled") || w.page === key)
+            onTriggered: w.searchWords.length ? w.openFromSearch(key) : (w.page = key)
+        }
+    }
 
     // Submenus (a start page file, a site's settings) are pages pushed on
     // the stack: they slide in, one at a time, with a back arrow in the
@@ -226,6 +333,8 @@ ManagerWindow {
             id: pageLoader
             width: w.columnWidthIn(sp)
             x: w.columnXIn(sp)
+            // (A page opened from a search: its match is shown once it is laid out.)
+            onLoaded: if (w.highlightQuery) Qt.callLater(w.highlightNow)
             enabled: !w.pageLocked(w.page)
             sourceComponent: {
                 switch (w.page) {

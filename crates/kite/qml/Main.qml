@@ -1853,7 +1853,12 @@ QtObject {
         const m = u.match(/^https:\/\/(?:[^\/?#@]*@)?(\[[^\]]+\]|[^:\/?#]+)(?::(\d+))?/i)
         return "kite:certificate?host=" + encodeURIComponent(m ? m[1].replace(/^\[|\]$/g, "") : "") + (m && m[2] ? "&port=" + m[2] : "")
     }
-    function showPreferences(page) { return showSingleton("preferences", preferencesComponent, {page: page || "general"}) }
+    // `text`: a text of the page to scroll to and mark (the command palette's settings).
+    function showPreferences(page, text) {
+        const w = showSingleton("preferences", preferencesComponent, text ? {} : {page: page || "general"})
+        if (text) w.showSetting(page || "general", text)
+        return w
+    }
     function showPluginSettings(plugin) { showPreferences("extensions").openPluginSettings(plugin) }
     function showAddons(page) { return showSingleton("addons", addonsComponent, {page: page || "installed"}) }
 

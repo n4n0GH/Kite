@@ -74,8 +74,17 @@ CommandBar {
         }
         for (const c of Palette.CHOICES) {
             if (!pageOpen(c.page)) continue
-            const page = c.page
-            out.push({prefix: "Settings: " + Palette.PAGE_TITLES[c.page], title: c.text, weight: settingWeight, icon: "configure", run: () => app.showPreferences(page)})
+            const page = c.page, text = c.text
+            out.push({prefix: "Settings: " + Palette.PAGE_TITLES[c.page], title: c.text, weight: settingWeight, icon: "configure", run: () => app.showPreferences(page, text)})
+        }
+        // What else the pages say (kite_core::settings_index, as Settings' search field
+        // finds it): their settings and sections, opening the page at them.
+        const listed = new Set(Palette.TOGGLES.map(t => t.text).concat(Palette.CHOICES.map(c => c.text)))
+        for (const e of JSON.parse(Browser.settingsIndex())) {
+            if ((e.kind !== "setting" && e.kind !== "section") || listed.has(e.text) || !pageOpen(e.page) || !Palette.PAGE_TITLES[e.page]) continue
+            listed.add(e.text)
+            const page = e.page, text = e.text
+            out.push({prefix: "Settings: " + Palette.PAGE_TITLES[e.page], title: e.text, weight: settingWeight, icon: "configure", run: () => app.showPreferences(page, text)})
         }
         return out.sort((a, b) => (a.weight === undefined ? 0 : 1) - (b.weight === undefined ? 0 : 1) || (a.prefix + a.title).localeCompare(b.prefix + b.title))
     }

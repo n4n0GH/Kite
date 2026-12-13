@@ -8,7 +8,7 @@ All paths are under `crates/kite/qml/`, except for plugins. QML files are compil
 | Window | File | Opened by |
 |---|---|---|
 | Browser window | `BrowserWindow.qml` | `Main.newWindow` |
-| Settings | `PreferencesWindow.qml` | `Main.showPreferences(page)` |
+| Settings | `PreferencesWindow.qml` | `Main.showPreferences(page, text)` |
 | Extensions | `AddonsWindow.qml` | `Main.showAddons` |
 | Library (history, bookmarks and downloads) | `LibraryWindow.qml` | `Main.showLibrary(page)` |
 | Page Info (a tab's page: what it is made of, its pictures and media, all its site's permissions, its connection and what Kite keeps of the site), laid out like the Library | `PageInfoWindow.qml` | `Main.showPageInfo(tab, section)` |
@@ -170,6 +170,15 @@ left, a line after it) for each group, a `Form` (a `FormLayout` lining up its la
 other forms) under it, `Hint` for the text under a setting, `Check` for a setting's checkbox,
 `ListRow` and `RowButton` for the rows of a list, and `UserAgentField`. Changes wait in `pending`
 until the `ApplyBar` at the bottom applies them; a page's own buttons can go on the bar's left.
+
+A search field above the sidebar (Ctrl+F) finds what the pages say: their settings, choices,
+section titles and the hints under settings, also those of plugins' settings pages (on Plugins &
+Extensions) and of Parental Controls. While it has text the sidebar lists only the pages with
+matches, each with how many; Enter or a click opens one, scrolled to its first match, which is
+marked for a moment. What it searches is read from the pages' QML as Kite has it
+(`kite_core::settings_index`, `Browser.settingsIndex`; a test checks it finds every page), and
+the command palette offers the same settings, opening the page at them
+(`Main.showPreferences(page, text)`).
 
 Submenus are pages pushed on top of them. Most are in the same file, such as a site's settings, a
 start page file, a plugin's settings and, with `kite --debug`, Dangerous Sites' lists. Two have

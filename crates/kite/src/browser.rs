@@ -853,6 +853,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "pluginsDisabled"]
         fn plugins_disabled(self: &Browser) -> bool;
+        /// What the Settings window's pages say, for searching it: a JSON list of
+        /// {page, text, kind, anchor} (kite_core::settings_index).
+        #[qinvokable]
+        #[cxx_name = "settingsIndex"]
+        fn settings_index(self: &Browser) -> QString;
         /// What a plugin file is: {plugin, update} or {error}. Nothing of it runs.
         #[qinvokable]
         #[cxx_name = "inspectPlugin"]
@@ -2668,6 +2673,10 @@ impl qobject::Browser {
         q(std::mem::take(&mut *crate::state::STARTUP_NOTICE.lock().unwrap_or_else(|e| e.into_inner())))
     }
 
+    fn settings_index(&self) -> QString {
+        static INDEX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        QString::from(INDEX.get_or_init(|| serde_json::to_string(&settings_index_entries()).unwrap_or_else(|_| "[]".into())).as_str())
+    }
     fn plugins_disabled(&self) -> bool {
         crate::state::NO_PLUGINS.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -3275,6 +3284,30 @@ fn all_plugins() -> Vec<kite_core::plugins::Plugin> {
     all
 }
 
+/// The plugins' settings pages, by plugin name, for the Settings window's search (a test
+/// below checks that every built-in plugin with one is here).
+const PLUGIN_SETTINGS_PAGES: &[(&str, &str, &str)] = &[
+    ("gestures", "Mouse Gestures", include_str!("../plugins/gestures/GesturesSettings.qml")),
+    ("vim-keys", "Vim Keys", include_str!("../plugins/vim-keys/VimKeysSettings.qml")),
+    ("pip", "Picture-in-Picture", include_str!("../plugins/pip/PipSettings.qml")),
+    ("plasma-integration", "Plasma Integration", include_str!("../plugins/plasma-integration/PlasmaSettings.qml")),
+    ("reader-view", "Reader View", include_str!("../plugins/reader-view/ReaderViewSettings.qml")),
+    ("youtube-download", "YouTube Download", include_str!("../plugins/youtube-download/YouTubeDownloadSettings.qml")),
+    ("translate", "Translate", include_str!("../plugins/translate/TranslateSettings.qml")),
+];
+
+/// What the Settings window's pages say (kite_core::settings_index), from their QML as
+/// Kite has it.
+fn settings_index_entries() -> Vec<kite_core::settings_index::Entry> {
+    let plugins: Vec<(&str, &str)> = PLUGIN_SETTINGS_PAGES.iter().map(|(_, name, qml)| (*name, *qml)).collect();
+    kite_core::settings_index::build(
+        include_str!("../qml/PreferencesWindow.qml"),
+        &[],
+        &[("parental", include_str!("../qml/ParentalPage.qml"))],
+        &plugins,
+    )
+}
+
 /// Each plugin of crates/kite/plugins/. They are checked by a test below, so a
 /// mistake can't get this far.
 fn builtin_plugins() -> Vec<kite_core::plugins::Plugin> {
@@ -3315,6 +3348,27 @@ const PLUGIN_FILES: &[(&str, &str)] = &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_settings_search_knows_the_pages() {
+        let index = super::settings_index_entries();
+        if std::env::var_os("KITE_DUMP_SETTINGS_INDEX").is_some() {
+            println!("{}", serde_json::to_string(&index).unwrap());
+        }
+        let on = |page: &str, text: &str| index.iter().any(|e| e.page == page && e.text == text);
+        assert!(on("browsing", "In kweb, decode video with the graphics card"), "a check box");
+        assert!(on("general", "General") || index.iter().any(|e| e.page == "general"), "the general page");
+        for page in ["general", "appearance", "tabs", "browsing", "search", "privacy", "passwords", "adblock", "downloads", "sites", "extensions", "shortcuts", "parental"] {
+            assert!(index.iter().any(|e| e.page == page), "nothing found on {page}");
+        }
+        // Every built-in plugin with a settings page is in the search.
+        for p in super::builtin_plugins() {
+            if p.settings_page.is_some() {
+                assert!(super::PLUGIN_SETTINGS_PAGES.iter().any(|(id, name, _)| *id == p.id && *name == p.name), "{} is not in PLUGIN_SETTINGS_PAGES", p.id);
+            }
+        }
+        assert!(index.iter().any(|e| e.page == "extensions" && e.anchor == "Vim Keys"), "a plugin's settings");
+    }
+
     #[test]
     fn a_plugin_is_known_by_its_own_secret() {
         use super::{plugin_of_secret, plugin_secret, FRAME_SECRET, PLUGIN_SECRET_LENGTH, PLUGIN_SECRET_START};

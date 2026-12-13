@@ -42,6 +42,7 @@ pub mod sealed;
 pub mod search;
 pub mod session;
 pub mod settings;
+pub mod settings_index;
 pub mod shared;
 pub mod sitesettings;
 pub mod standin;
