@@ -1,7 +1,17 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/Cargo.toml b/servo-script/Cargo.toml
 --- a/servo-script/Cargo.toml
 +++ b/servo-script/Cargo.toml
-@@ -221,6 +221,9 @@
+@@ -198,6 +198,9 @@
+ [dependencies.icu_locale_core]
+ version = "2.1.0"
+ 
++[dependencies.icu_normalizer]
++version = "2.1.1"
++
+ [dependencies.indexmap]
+ version = "2.14.0"
+ features = ["std"]
+@@ -221,6 +224,9 @@
  version = "=0.8.0"
  package = "servo-jstraceable-derive"
  
@@ -11,7 +21,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  [dependencies.keyboard-types]
  version = "0.8.3"
  features = [
-@@ -443,6 +446,9 @@
+@@ -443,6 +449,9 @@
  [dependencies.unicode-script]
  version = "0.5"
  
@@ -17255,6 +17265,466 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  mapped_value_of_command(command),
              );
              let event = event.upcast::<Event>();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/findinpage.rs b/servo-script/dom/findinpage.rs
+--- a/servo-script/dom/findinpage.rs
++++ b/servo-script/dom/findinpage.rs
+@@ -0,0 +1,456 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Find in page: the text of a document as it is shown is searched for what
++//! the embedder's find bar was given, and what is found is marked, as Chromium marks
++//! it: every match yellow, the one the bar is at orange, the text in them black.
++//!
++//! The search goes through the flat tree (shadow trees as they are shown, slotted
++//! nodes where their slots are), leaves out what is not shown (`display: none`,
++//! `content-visibility: hidden`, `visibility` other than visible) and the insides of
++//! form controls and media, and does not go into frames: the embedder's script asks
++//! each of a page's frames that it can reach. Text is searched block by block, so a
++//! match may run over inline elements (`foo <b>bar</b>`) but not from one block into
++//! the next. White space is collapsed, as it is shown. Without "match case", case and
++//! diacritics are not told apart ("cafe" finds "Café"), as in Chromium and Firefox.
++//!
++//! The marks are drawn with those of the CSS Custom Highlight API, over them
++//! (`Window::update_highlights`). The page sees none of it: no ranges in
++//! `CSS.highlights`, no change of the selection.
++//!
++//! Called from the embedder's script world (`dom/worlds.rs`): `__kwebFind`,
++//! `__kwebFindActivate` and `__kwebFindClear`.
++
++use std::cell::Cell;
++
++use html5ever::ns;
++use icu_normalizer::DecomposingNormalizerBorrowed;
++use js::context::JSContext;
++use layout_api::QueryMsg;
++use script_bindings::cell::DomRefCell;
++use script_bindings::inheritance::Castable;
++use style::color::AbsoluteColor;
++use style::computed_values::visibility::T as Visibility;
++use style::values::computed::ContentVisibility;
++
++use crate::dom::bindings::codegen::Bindings::CharacterDataBinding::CharacterDataMethods;
++use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::characterdata::CharacterData;
++use crate::dom::element::Element;
++use crate::dom::html::htmlslotelement::HTMLSlotElement;
++use crate::dom::node::{Node, NodeTraits};
++use crate::dom::range::Range;
++use crate::dom::text::Text;
++use crate::dom::window::Window;
++
++/// No more matches than this are kept (and marked).
++const MAX_MATCHES: usize = 10_000;
++
++/// A match: where it starts and ends (a text node, by its place in `FindState::nodes`,
++/// and an offset in it in UTF-16 code units, as a DOM range has it), and the stretches
++/// of text nodes it marks (in characters, as the layout counts).
++#[derive(JSTraceable, MallocSizeOf)]
++struct FindMatch {
++    start: (u32, u32),
++    end: (u32, u32),
++    segments: Vec<(u32, u32, u32)>,
++}
++
++/// What the last search of a window's document found.
++#[derive(Default, JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++pub(crate) struct FindState {
++    /// The text nodes the matches are in.
++    nodes: DomRefCell<Vec<Dom<Node>>>,
++    matches: DomRefCell<Vec<FindMatch>>,
++    /// The match the find bar is at.
++    active: Cell<Option<usize>>,
++}
++
++impl FindState {
++    pub(crate) fn has_marks(&self) -> bool {
++        !self.matches.borrow().is_empty()
++    }
++
++    /// The marks, for `Window::update_highlights`: by text node, from this character
++    /// of it to that, with their colours.
++    pub(crate) fn marks(&self) -> Vec<(DomRoot<Node>, u32, u32, layout_api::HighlightColors)> {
++        let black = AbsoluteColor::srgb_legacy(0, 0, 0, 1.0);
++        let passive = layout_api::HighlightColors {
++            background: AbsoluteColor::srgb_legacy(255, 255, 0, 1.0),
++            text: Some(black),
++        };
++        let active = layout_api::HighlightColors {
++            background: AbsoluteColor::srgb_legacy(255, 150, 50, 1.0),
++            text: Some(black),
++        };
++        let nodes = self.nodes.borrow();
++        let mut marks = Vec::new();
++        for (index, found) in self.matches.borrow().iter().enumerate() {
++            let colors = if self.active.get() == Some(index) {
++                active
++            } else {
++                passive
++            };
++            for &(node, start, end) in &found.segments {
++                if let Some(node) = nodes.get(node as usize) {
++                    marks.push((node.as_rooted(), start, end, colors));
++                }
++            }
++        }
++        marks
++    }
++}
++
++/// Folds a character for a search that tells neither case nor diacritics apart: the
++/// letter without its marks, in lower case. `None` for a mark on its own (text that
++/// came decomposed), which is left out.
++fn fold(character: char, normalizer: &DecomposingNormalizerBorrowed<'_>) -> Option<char> {
++    if is_combining_mark(character) {
++        return None;
++    }
++    let mut base = character;
++    if !character.is_ascii() {
++        let mut buffer = [0u8; 4];
++        let decomposed = normalizer.normalize(character.encode_utf8(&mut buffer));
++        let mut parts = decomposed.chars();
++        if let Some(first) = parts.next() &&
++            parts.all(is_combining_mark)
++        {
++            base = first;
++        }
++    }
++    let mut lower = base.to_lowercase();
++    match (lower.next(), lower.next()) {
++        (Some(single), None) => Some(single),
++        _ => Some(base),
++    }
++}
++
++fn is_combining_mark(character: char) -> bool {
++    matches!(character,
++        '\u{0300}'..='\u{036F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' |
++        '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}')
++}
++
++fn is_space(character: char) -> bool {
++    matches!(character, ' ' | '\t' | '\n' | '\r' | '\u{c}' | '\u{a0}')
++}
++
++/// A character of a block's text as it is searched, and where it came from.
++struct Piece {
++    character: char,
++    node: u32,
++    utf16_start: u32,
++    utf16_end: u32,
++    index: u32,
++}
++
++/// Goes through a document, block by block, and searches each.
++struct Search<'a> {
++    needle: Vec<char>,
++    match_case: bool,
++    normalizer: DecomposingNormalizerBorrowed<'a>,
++    nodes: Vec<Dom<Node>>,
++    matches: Vec<FindMatch>,
++    block: Vec<Piece>,
++    /// A place to find the first match at or after: a text node and an offset in it
++    /// (UTF-16 code units).
++    anchor: Option<(DomRoot<Node>, u32)>,
++    /// Where the anchor is in the block being gathered.
++    anchor_in_block: Option<usize>,
++    /// The first match at or after the anchor (`matches.len()` for none after it).
++    anchor_match: Option<usize>,
++}
++
++impl Search<'_> {
++    fn prepare(&self, character: char) -> Option<char> {
++        if is_space(character) {
++            Some(' ')
++        } else if self.match_case {
++            Some(character)
++        } else {
++            fold(character, &self.normalizer)
++        }
++    }
++
++    fn walk(&mut self, node: &Node, visible: bool) {
++        if self.matches.len() >= MAX_MATCHES {
++            return;
++        }
++        if let Some(text) = node.downcast::<Text>() {
++            if visible {
++                self.add_text(text);
++            }
++            return;
++        }
++        let Some(element) = node.downcast::<Element>() else {
++            for child in node.children() {
++                self.walk(&child, visible);
++            }
++            return;
++        };
++        // Not styled: not shown (in a subtree that is `display: none`).
++        let Some(style) = element.style_without_reflow() else {
++            return;
++        };
++        let display = style.get_box().display;
++        if display.is_none() {
++            return;
++        }
++        let visible = style.get_inherited_box().visibility == Visibility::Visible;
++        let inline = display.is_inline_flow() || display.is_contents();
++        if !inline {
++            self.end_block();
++        }
++        if style.get_box().content_visibility == ContentVisibility::Hidden {
++            self.end_block();
++            return;
++        }
++        let name = &**element.local_name();
++        let html = *element.namespace() == ns!(html);
++        if html && matches!(name, "br" | "wbr") {
++            if name == "br" {
++                self.end_block();
++            }
++            return;
++        }
++        if html && matches!(name, "select" | "input" | "textarea" | "iframe" | "frame" |
++            "object" | "embed" | "video" | "audio" | "canvas" | "img" | "meter" | "progress")
++        {
++            self.end_block();
++            return;
++        }
++        let shadow_root = element.shadow_root().filter(|root| !root.is_user_agent_widget());
++        if let Some(shadow_root) = shadow_root {
++            for child in shadow_root.upcast::<Node>().children() {
++                self.walk(&child, visible);
++            }
++        } else if let Some(slot) = element.downcast::<HTMLSlotElement>() &&
++            slot.has_assigned_nodes()
++        {
++            let assigned: Vec<DomRoot<Node>> =
++                slot.assigned_nodes().iter().map(|slottable| slottable.0.as_rooted()).collect();
++            for child in assigned {
++                self.walk(&child, visible);
++            }
++        } else {
++            for child in node.children() {
++                self.walk(&child, visible);
++            }
++        }
++        if !inline {
++            self.end_block();
++        }
++    }
++
++    fn add_text(&mut self, text: &Text) {
++        let data = text.upcast::<CharacterData>().data();
++        if data.is_empty() {
++            return;
++        }
++        let node = self.nodes.len() as u32;
++        let anchor = self
++            .anchor
++            .as_ref()
++            .filter(|(anchor, _)| **anchor == *text.upcast::<Node>())
++            .map(|(_, offset)| *offset);
++        let mut used = false;
++        let mut utf16 = 0u32;
++        for (index, character) in data.chars().enumerate() {
++            let utf16_start = utf16;
++            utf16 += character.len_utf16() as u32;
++            if anchor.is_some_and(|offset| utf16_start >= offset) && self.anchor_in_block.is_none() {
++                self.anchor_in_block = Some(self.block.len());
++            }
++            let Some(prepared) = self.prepare(character) else {
++                continue;
++            };
++            // Collapsed: no space at the start of a block, nor after another.
++            if prepared == ' ' && self.block.last().is_none_or(|piece| piece.character == ' ') {
++                continue;
++            }
++            self.block.push(Piece {
++                character: prepared,
++                node,
++                utf16_start,
++                utf16_end: utf16,
++                index: index as u32,
++            });
++            used = true;
++        }
++        drop(data);
++        if anchor.is_some() && self.anchor_in_block.is_none() {
++            self.anchor_in_block = Some(self.block.len());
++        }
++        if used {
++            self.nodes.push(Dom::from_ref(text.upcast::<Node>()));
++        }
++    }
++
++    fn end_block(&mut self) {
++        let block = std::mem::take(&mut self.block);
++        let anchor = self.anchor_in_block.take();
++        let first_in_block = self.matches.len();
++        let mut starts = Vec::new();
++        self.search_block(&block, &mut starts);
++        if let Some(anchor) = anchor {
++            self.anchor_match = Some(
++                starts
++                    .iter()
++                    .position(|start| *start >= anchor)
++                    .map_or(self.matches.len(), |position| first_in_block + position),
++            );
++        }
++    }
++
++    /// Searches a block's text; `starts` is given where in it each match starts.
++    fn search_block(&mut self, block: &[Piece], starts: &mut Vec<usize>) {
++        let length = self.needle.len();
++        if length == 0 || block.len() < length {
++            return;
++        }
++        let mut at = 0;
++        while at + length <= block.len() && self.matches.len() < MAX_MATCHES {
++            if block[at..at + length]
++                .iter()
++                .zip(&self.needle)
++                .all(|(piece, wanted)| piece.character == *wanted)
++            {
++                let found = &block[at..at + length];
++                let mut segments: Vec<(u32, u32, u32)> = Vec::new();
++                for piece in found {
++                    match segments.last_mut() {
++                        Some(last) if last.0 == piece.node => last.2 = piece.index + 1,
++                        _ => segments.push((piece.node, piece.index, piece.index + 1)),
++                    }
++                }
++                let (first, last) = (&found[0], &found[length - 1]);
++                self.matches.push(FindMatch {
++                    start: (first.node, first.utf16_start),
++                    end: (last.node, last.utf16_end),
++                    segments,
++                });
++                starts.push(at);
++                at += length;
++            } else {
++                at += 1;
++            }
++        }
++    }
++}
++
++impl Window {
++    /// Searches this window's document for `query`, marks every match (none the
++    /// active one yet), and returns how many there are, and which is the first at or
++    /// after `anchor` (a text node and an offset in it) if that was passed by.
++    pub(crate) fn find_in_page(
++        &self,
++        query: &str,
++        match_case: bool,
++        anchor: Option<(DomRoot<Node>, u32)>,
++    ) -> (usize, Option<usize>) {
++        let state = self.find_state();
++        let normalizer = DecomposingNormalizerBorrowed::new_nfd();
++        let mut search = Search {
++            needle: Vec::new(),
++            match_case,
++            normalizer,
++            nodes: Vec::new(),
++            matches: Vec::new(),
++            block: Vec::new(),
++            anchor,
++            anchor_in_block: None,
++            anchor_match: None,
++        };
++        let mut needle = Vec::new();
++        for character in query.chars() {
++            if let Some(prepared) = search.prepare(character) &&
++                !(prepared == ' ' && needle.last() == Some(&' '))
++            {
++                needle.push(prepared);
++            }
++        }
++        search.needle = needle;
++        if !search.needle.is_empty() {
++            // The styles as they are now, once; then read as they are.
++            self.layout_reflow_deprecated(QueryMsg::StyleQuery);
++            let document = self.Document();
++            search.walk(document.upcast::<Node>(), true);
++            search.end_block();
++        }
++        // Only the nodes that a match is in are kept.
++        let mut kept: Vec<Option<u32>> = vec![None; search.nodes.len()];
++        let mut nodes = Vec::new();
++        let mut renumber = |node: u32| -> u32 {
++            *kept[node as usize].get_or_insert_with(|| {
++                nodes.push(search.nodes[node as usize].clone());
++                nodes.len() as u32 - 1
++            })
++        };
++        for found in &mut search.matches {
++            found.start.0 = renumber(found.start.0);
++            found.end.0 = renumber(found.end.0);
++            for segment in &mut found.segments {
++                segment.0 = renumber(segment.0);
++            }
++        }
++        let count = search.matches.len();
++        let anchor_match = search.anchor_match;
++        let had_marks = state.has_marks();
++        *state.nodes.borrow_mut() = nodes;
++        *state.matches.borrow_mut() = search.matches;
++        state.active.set(None);
++        if had_marks || count > 0 {
++            self.set_find_highlights_stale();
++        }
++        (count, anchor_match)
++    }
++
++    /// Makes match `index` the active one (none for an index there is no match at),
++    /// and returns a range of it.
++    pub(crate) fn find_activate(&self, cx: &mut JSContext, index: Option<usize>) -> Option<DomRoot<Range>> {
++        let state = self.find_state();
++        let index = index.filter(|index| *index < state.matches.borrow().len());
++        if state.active.replace(index) != index {
++            self.set_find_highlights_stale();
++        }
++        let index = index?;
++        let (start, end) = {
++            let matches = state.matches.borrow();
++            (matches[index].start, matches[index].end)
++        };
++        let (start_node, end_node) = {
++            let nodes = state.nodes.borrow();
++            (nodes[start.0 as usize].as_rooted(), nodes[end.0 as usize].as_rooted())
++        };
++        // (The text may have changed since: within what there is now.)
++        let length = |node: &Node| node.downcast::<CharacterData>().map_or(0, |data| data.Length());
++        if !start_node.is_connected() || !end_node.is_connected() {
++            return None;
++        }
++        let document = start_node.owner_document();
++        Some(Range::new(
++            cx,
++            &document,
++            &start_node,
++            start.1.min(length(&start_node)),
++            &end_node,
++            end.1.min(length(&end_node)),
++        ))
++    }
++
++    /// Takes the marks away.
++    pub(crate) fn find_clear(&self) {
++        let state = self.find_state();
++        let had_marks = state.has_marks();
++        state.nodes.borrow_mut().clear();
++        state.matches.borrow_mut().clear();
++        state.active.set(None);
++        if had_marks {
++            self.set_find_highlights_stale();
++        }
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/form/validitystate.rs b/servo-script/dom/form/validitystate.rs
 --- a/servo-script/dom/form/validitystate.rs
 +++ b/servo-script/dom/form/validitystate.rs
@@ -17876,7 +18346,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/highlight.rs b/servo-script/dom/highlight.rs
 --- a/servo-script/dom/highlight.rs
 +++ b/servo-script/dom/highlight.rs
-@@ -0,0 +1,418 @@
+@@ -0,0 +1,458 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -18244,19 +18714,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +
++    /// (kweb) What find in page marks has changed (`dom/findinpage.rs`).
++    pub(crate) fn set_find_highlights_stale(&self) {
++        if !self.highlights_stale().replace(true) {
++            self.Document().add_rendering_update_reason(
++                crate::dom::document::RenderingUpdateReason::HighlightsStale,
++            );
++        }
++    }
++
 +    /// Tells the layout what text is marked by the registered highlights and in what
 +    /// colours, if that may be another now. Returns whether it is: the page is to be
 +    /// drawn anew then.
 +    pub(crate) fn update_highlights(&self, laid_out: bool) -> bool {
-+        let Some(registry) = self.highlight_registry().get() else {
++        let registry = self.highlight_registry().get();
++        let found = self.find_state().has_marks();
++        if registry.is_none() && !found && !self.highlights_shown().get() {
 +            return false;
-+        };
++        }
 +        let stale = self.highlights_stale().replace(false);
 +        if !stale && !laid_out {
 +            return false;
 +        }
 +        // (Nothing registered now and nothing before: done.)
-+        if registry.highlights.borrow().is_empty() && !self.highlights_shown().get() {
++        if registry
++            .as_ref()
++            .is_none_or(|registry| registry.highlights.borrow().is_empty()) &&
++            !found &&
++            !self.highlights_shown().get()
++        {
 +            return false;
 +        }
 +        let document = self.Document();
@@ -18268,7 +18754,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let mut colours: FxHashMap<(usize, Atom), Option<layout_api::HighlightColors>> =
 +            FxHashMap::default();
 +        let mut segments = Vec::new();
-+        for (node, start, end, name) in registry.marked_text() {
++        let marked = registry.as_ref().map(|registry| registry.marked_text()).unwrap_or_default();
++        for (node, start, end, name) in marked {
 +            let Some(parent) = node.GetParentElement() else {
 +                continue;
 +            };
@@ -18290,6 +18777,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                end,
 +                colors: colours,
 +            });
++        }
++        // (kweb) Find in page's marks, over the page's own. (Within the text there
++        // is now: it may have changed since the search.)
++        if found {
++            let mut lengths: FxHashMap<usize, u32> = FxHashMap::default();
++            for (node, start, end, colors) in self.find_state().marks() {
++                if !node.is_connected() {
++                    continue;
++                }
++                let length = *lengths.entry(&*node as *const Node as usize).or_insert_with(|| {
++                    node.downcast::<CharacterData>()
++                        .map_or(0, |data| data.data().chars().count() as u32)
++                });
++                let end = end.min(length);
++                if start < end {
++                    segments.push(HighlightSegment {
++                        node: node.to_opaque(),
++                        start,
++                        end,
++                        colors,
++                    });
++                }
++            }
 +        }
 +        self.highlights_shown().set(!segments.is_empty());
 +        layout.set_highlights(segments)
@@ -25871,17 +26381,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod navigator;
  pub(crate) use self::navigator::*;
  pub(crate) mod node;
-@@ -309,6 +311,9 @@
+@@ -309,6 +311,10 @@
  pub(crate) use self::resizeobserver::*;
  pub(crate) mod security;
  pub(crate) use self::security::*;
 +pub(crate) mod caretposition;
++pub(crate) mod findinpage;
 +pub(crate) mod highlight;
 +pub(crate) mod highlightregistry;
  pub(crate) mod selection;
  pub(crate) mod selection_range;
  pub(crate) mod serviceworker;
-@@ -335,6 +340,7 @@
+@@ -335,6 +341,7 @@
  pub(crate) mod url;
  pub(crate) use self::url::*;
  pub(crate) mod userscripts;
@@ -25889,7 +26400,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod values;
  pub(crate) mod visualviewport;
  pub(crate) mod wakelock;
-@@ -361,6 +367,8 @@
+@@ -361,6 +368,8 @@
  pub(crate) use self::webrtc::*;
  pub(crate) mod webvtt;
  pub(crate) use self::webvtt::*;
@@ -46519,7 +47030,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -440,6 +582,14 @@
+@@ -440,6 +582,16 @@
      /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
      paint_worklet: MutNullableDom<Worklet>,
  
@@ -46530,11 +47041,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    highlights_stale: Cell<bool>,
 +    /// (kweb) The layout was last told of marked text.
 +    highlights_shown: Cell<bool>,
++    /// (kweb) What find in page found and marks (`dom/findinpage.rs`).
++    find_state: crate::dom::findinpage::FindState,
 +
      /// Flag to identify whether mutation observers are present(true)/absent(false)
      exists_mut_observer: Cell<bool>,
  
-@@ -453,6 +603,16 @@
+@@ -453,6 +605,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -46551,7 +47064,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -462,6 +622,11 @@
+@@ -462,6 +624,11 @@
      /// no longer active or when the `WebView` that contains them is hidden.
      throttled: Cell<bool>,
  
@@ -46563,7 +47076,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A shared marker for the validity of any cached layout values. A value of true
      /// indicates that any such values remain valid; any new layout that invalidates
      /// those values will cause the marker to be set to false.
-@@ -492,6 +657,9 @@
+@@ -492,6 +659,9 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -46573,7 +47086,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -524,6 +692,11 @@
+@@ -524,6 +694,11 @@
  }
  
  impl Window {
@@ -46585,7 +47098,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
          Weak::upgrade(&self.weak_script_thread)
              .expect("Weak reference should always be upgradable when a ScriptThread is running")
-@@ -533,6 +706,11 @@
+@@ -533,6 +708,11 @@
          self.webview_state.id
      }
  
@@ -46597,7 +47110,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn webview_state(&self) -> Rc<WebViewState> {
          self.webview_state.clone()
      }
-@@ -571,6 +749,10 @@
+@@ -571,6 +751,10 @@
          self.stop_geolocation_watches();
          self.as_global_scope()
              .remove_web_messaging_and_dedicated_workers_infra();
@@ -46608,7 +47121,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.current_state.set(WindowState::Zombie);
          self.as_global_scope()
              .task_manager()
-@@ -818,6 +1000,14 @@
+@@ -818,6 +1002,14 @@
          no_gc: &NoGC,
          response: RasterizationCompleteResponse,
      ) {
@@ -46623,7 +47136,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut images = self.pending_images_for_rasterization.borrow_mut();
          let nodes = images.entry((response.image_id, response.requested_size));
          let nodes = match nodes {
-@@ -830,6 +1020,30 @@
+@@ -830,6 +1022,30 @@
          nodes.remove();
      }
  
@@ -46654,7 +47167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn pending_image_notification(
          &self,
          response: PendingImageResponse,
-@@ -863,6 +1077,23 @@
+@@ -863,6 +1079,23 @@
          &self.paint_api
      }
  
@@ -46678,7 +47191,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -904,6 +1135,11 @@
+@@ -904,6 +1137,11 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#nav-stop>
@@ -46690,7 +47203,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn stop_loading(&self, cx: &mut JSContext) {
          // 1. Let document be navigable's active document.
          let document = self.Document();
-@@ -1579,6 +1815,11 @@
+@@ -1579,6 +1817,11 @@
          self.Document().history(cx)
      }
  
@@ -46702,7 +47215,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1692,7 +1933,15 @@
+@@ -1692,7 +1935,15 @@
              return None;
          }
          // Step 7.
@@ -46719,7 +47232,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1897,6 +2146,12 @@
+@@ -1897,6 +2148,12 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -46732,7 +47245,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2288,61 @@
+@@ -2033,10 +2290,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -46794,7 +47307,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2350,14 @@
+@@ -2044,6 +2352,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -46809,7 +47322,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2495,10 @@
+@@ -2181,7 +2497,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -46821,7 +47334,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2250,6 +2567,15 @@
+@@ -2250,6 +2569,15 @@
          self.client_window().min.x
      }
  
@@ -46837,7 +47350,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#ref-for-dom-window-screenleft>
      fn ScreenLeft(&self) -> i32 {
          self.client_window().min.x
-@@ -2367,6 +2693,19 @@
+@@ -2367,6 +2695,19 @@
          self.as_global_scope().is_secure_context()
      }
  
@@ -46857,7 +47370,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
      fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
          if name.is_empty() {
-@@ -2534,6 +2873,21 @@
+@@ -2534,6 +2875,25 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -46876,10 +47389,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        &self.highlights_shown
 +    }
 +
++    pub(crate) fn find_state(&self) -> &crate::dom::findinpage::FindState {
++        &self.find_state
++    }
++
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +2985,488 @@
+@@ -2631,11 +2991,488 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -47370,7 +47887,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3492,8 @@
+@@ -2661,6 +3498,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -47379,7 +47896,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2800,7 +3633,7 @@
+@@ -2800,7 +3639,7 @@
          // layout runs, so that the map can gather their elements in DOM order.
          document.id_map().resolve_all(cx.no_gc(), document.upcast());
  
@@ -47388,7 +47905,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let should_update_accessibility_tree = matches!(
              reflow_goal,
              ReflowGoal::UpdateTheRendering | ReflowGoal::LayoutQuery(QueryMsg::AccessKitNodeQuery)
-@@ -2827,6 +3660,7 @@
+@@ -2827,6 +3666,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -47396,7 +47913,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2840,6 +3674,9 @@
+@@ -2840,6 +3680,9 @@
              highlighted_dom_node: document.highlighted_dom_node().map(|node| node.to_opaque()),
              frame_focused: self.webview_state().has_system_focus.get() &&
                  document.focus_handler().has_focus(),
@@ -47406,7 +47923,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              halt_lcp: self.has_dispatched_scroll_event.get() ||
                  self.has_dispatched_input_event.get(),
              paint_timing_eligible: document.paint_timing_eligible(),
-@@ -2848,7 +3685,27 @@
+@@ -2848,7 +3691,27 @@
              accessibility,
          };
  
@@ -47435,7 +47952,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +3720,35 @@
+@@ -2863,11 +3726,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -47473,7 +47990,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +3769,51 @@
+@@ -2888,6 +3775,51 @@
  
          document.update_animations_post_reflow();
  
@@ -47525,7 +48042,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3993,28 @@
+@@ -3067,6 +3999,28 @@
          );
      }
  
@@ -47554,7 +48071,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +4072,26 @@
+@@ -3124,14 +4078,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -47582,7 +48099,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +4122,41 @@
+@@ -3162,6 +4128,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -47624,7 +48141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3252,6 +4247,9 @@
+@@ -3252,6 +4253,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -47634,7 +48151,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3663,6 +4661,25 @@
+@@ -3663,6 +4667,25 @@
          self.parent_info.is_none()
      }
  
@@ -47660,7 +48177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +4795,28 @@
+@@ -3778,6 +4801,28 @@
          self.throttled.get()
      }
  
@@ -47689,7 +48206,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3924,10 +4963,8 @@
+@@ -3924,10 +4969,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -47700,7 +48217,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,14 +5026,114 @@
+@@ -3989,14 +5032,114 @@
              }
          }
  
@@ -47820,7 +48337,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[expect(unsafe_code)]
      fn handle_accessibility_actions(
          &self,
-@@ -4150,8 +5287,10 @@
+@@ -4150,8 +5293,10 @@
              script_chan: control_chan,
          };
  
@@ -47831,7 +48348,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5325,7 @@
+@@ -4186,6 +5331,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -47839,7 +48356,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4211,8 +5351,33 @@
+@@ -4211,8 +5357,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -47873,13 +48390,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5386,18 @@
+@@ -4221,11 +5392,19 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
 +            highlight_registry: Default::default(),
 +            highlights_stale: Cell::new(false),
 +            highlights_shown: Cell::new(false),
++            find_state: Default::default(),
              exists_mut_observer: Cell::new(false),
              paint_api,
              user_scripts,
@@ -47892,7 +48410,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5407,7 @@
+@@ -4235,6 +5414,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -47900,7 +48418,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +5680,43 @@
+@@ -4507,6 +5687,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -48327,7 +48845,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worlds.rs b/servo-script/dom/worlds.rs
 --- a/servo-script/dom/worlds.rs
 +++ b/servo-script/dom/worlds.rs
-@@ -0,0 +1,542 @@
+@@ -0,0 +1,657 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -48631,6 +49149,118 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    true
 +}
 +
++/// The window that a find function works on: that of the document (or node) given
++/// as `args.get(index)`, or the world's own. (A document a world's script can reach
++/// is one of a frame of the same origin, run on this thread.)
++#[expect(unsafe_code)]
++fn find_window(cx: &mut JSContext, callee: *mut JSObject, args: &CallArgs, index: u32) -> Option<DomRoot<Window>> {
++    use js::rust::HandleValue;
++    use script_bindings::conversions::root_from_handlevalue;
++
++    use crate::dom::node::{Node, NodeTraits};
++
++    let own = window_of_world_function(callee)?;
++    if args.argc_ > index && args.get(index).is_object() {
++        let node = root_from_handlevalue::<Node>(cx, unsafe { HandleValue::from_raw(args.get(index)) }).ok()?;
++        return Some(node.owner_window());
++    }
++    Some(own)
++}
++
++/// `__kwebFind(query, matchCase, document, anchor)` in a world: find in page
++/// (`dom/findinpage.rs`) searches the document (the world's own if none is given) and
++/// marks what it found; `[the number of matches, the first at or after the start of
++/// the range anchor (if it starts in a text node of that document; else -1)]`.
++#[expect(unsafe_code)]
++unsafe extern "C" fn find(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) -> bool {
++    use js::jsval::NullValue;
++    use js::rust::HandleValue;
++    use script_bindings::conversions::root_from_handlevalue;
++
++    use crate::dom::abstractrange::AbstractRange;
++    use crate::dom::node::Node;
++    use crate::dom::text::Text;
++
++    let args = unsafe { CallArgs::from_vp(vp, argc) };
++    let callee = args.callee();
++    args.rval().set(NullValue());
++    let Some(cx) = NonNull::new(cx) else {
++        return true;
++    };
++    let mut cx = unsafe { JSContext::from_ptr(cx) };
++    if argc < 1 || !args.get(0).is_string() {
++        return true;
++    }
++    let Some(query) = NonNull::new(args.get(0).to_string()) else {
++        return true;
++    };
++    let query = unsafe { jsstr_to_string(&cx, query) };
++    let match_case = argc > 1 && args.get(1).is_boolean() && args.get(1).to_boolean();
++    let Some(window) = find_window(&mut cx, callee, &args, 2) else {
++        return true;
++    };
++    let anchor = (argc > 3 && args.get(3).is_object())
++        .then(|| {
++            root_from_handlevalue::<AbstractRange>(&mut cx, unsafe { HandleValue::from_raw(args.get(3)) }).ok()
++        })
++        .flatten()
++        .and_then(|range| {
++            let node: DomRoot<Node> = range.start().node().get();
++            node.is::<Text>().then(|| (node, range.start().offset().0))
++        });
++    let (count, anchor_match) = window.find_in_page(&query, match_case, anchor);
++    let answer = vec![count as i32, anchor_match.map_or(-1, |index| index as i32)];
++    rooted!(&in(&mut cx) let mut value = UndefinedValue());
++    answer.to_jsval(&mut cx, value.handle_mut());
++    args.rval().set(value.get());
++    true
++}
++
++/// `__kwebFindActivate(index, document)` in a world: makes match `index` of the last
++/// search the one the find bar is at (none for -1), and returns a range of it (null
++/// if there is none).
++#[expect(unsafe_code)]
++unsafe extern "C" fn find_activate(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) -> bool {
++    use js::jsval::NullValue;
++
++    let args = unsafe { CallArgs::from_vp(vp, argc) };
++    let callee = args.callee();
++    args.rval().set(NullValue());
++    let Some(cx) = NonNull::new(cx) else {
++        return true;
++    };
++    let mut cx = unsafe { JSContext::from_ptr(cx) };
++    let index = (argc > 0 && args.get(0).is_number())
++        .then(|| args.get(0).to_number())
++        .filter(|index| *index >= 0. && index.fract() == 0.)
++        .map(|index| index as usize);
++    let Some(window) = find_window(&mut cx, callee, &args, 1) else {
++        return true;
++    };
++    if let Some(range) = window.find_activate(&mut cx, index) {
++        rooted!(&in(&mut cx) let mut value = UndefinedValue());
++        range.to_jsval(&mut cx, value.handle_mut());
++        args.rval().set(value.get());
++    }
++    true
++}
++
++/// `__kwebFindClear(document)` in a world: find in page's marks are taken away.
++#[expect(unsafe_code)]
++unsafe extern "C" fn find_clear(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) -> bool {
++    let args = unsafe { CallArgs::from_vp(vp, argc) };
++    let callee = args.callee();
++    args.rval().set(UndefinedValue());
++    let Some(cx) = NonNull::new(cx) else {
++        return true;
++    };
++    let mut cx = unsafe { JSContext::from_ptr(cx) };
++    if let Some(window) = find_window(&mut cx, callee, &args, 0) {
++        window.find_clear();
++    }
++    true
++}
++
 +/// `__kwebPerformance()` in a world: for the embedder's developer tools, what the
 +/// page's script thread is and holds, as a JSON string: `thread` (its id in the
 +/// system, for its processor time in /proc), `page` (the bytes the page's own
@@ -48729,6 +49359,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebAskToSave".as_ptr(), Some(ask_to_save), 2, 0);
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebGlide".as_ptr(), Some(glide), 4, 0);
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebPerformance".as_ptr(), Some(performance), 0, 0);
++        JS_DefineFunction(&mut realm, object.handle(), c"__kwebFind".as_ptr(), Some(find), 3, 0);
++        JS_DefineFunction(&mut realm, object.handle(), c"__kwebFindActivate".as_ptr(), Some(find_activate), 2, 0);
++        JS_DefineFunction(&mut realm, object.handle(), c"__kwebFindClear".as_ptr(), Some(find_clear), 1, 0);
 +        JS_DefineProperty(&mut realm, object.handle(), c"__kwebWindow".as_ptr(), window_value.handle(), 0);
 +    }
 +    let _ = window.as_global_scope().evaluate_js_on_global(

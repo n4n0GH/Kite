@@ -101,7 +101,147 @@ KwebView {
         readonly property size size: Qt.size(page.width, page.height)
         function runJavaScript(code, a, b) { page.runJavaScript(code, a, b) }
     }
-    function findText(text) { if (text) notYet("find text in a page") }
+    // Find in page (FindBar.qml): kweb searches the page's text as it is shown and marks
+    // what it found, as Chromium does (dom/findinpage.rs in servo-script); _findScript,
+    // in Kite's own world, goes through the page's frames of its origin, picks the match
+    // the bar is at and brings it into view. `flags` are QtWebEngine's: 1 backward, 2
+    // match case. Text "" closes: the match the bar was at is left selected.
+    function findText(text, flags, then) {
+        const f = typeof flags === "number" ? flags : 0
+        const done = typeof flags === "function" ? flags : then
+        page.runJavaScript(_findScript + "(" + JSON.stringify(text || "") + ", " + !!(f & 2) + ", " + !!(f & 1) + ")", 1, json => {
+            let r = {count: 0, active: 0}
+            try { r = JSON.parse(json) } catch (e) {}
+            if (wt.window) wt.window.findResult(r.count, r.active)
+            if (typeof done === "function") done({numberOfMatches: r.count, activeMatch: r.active})
+        })
+    }
+    readonly property string _findScript: `(function (text, matchCase, backward) {
+  const st = globalThis.__kiteFind || (globalThis.__kiteFind = {query: null, matchCase: false, docs: [], counts: [], at: -1, range: null});
+  const answer = (count, active) => JSON.stringify({count, active});
+  const clear = () => {
+    for (const d of st.docs) { try { __kwebFindClear(d); } catch (e) {} }
+    st.docs = []; st.counts = [];
+  };
+  if (!text) {
+    const r = st.range;
+    clear(); st.query = null; st.at = -1; st.range = null;
+    // As Chromium: the match the bar was at stays selected, and a link it is in
+    // has the focus (Enter follows it).
+    if (r && !r.collapsed && r.startContainer.isConnected) {
+      try {
+        const sel = r.startContainer.ownerDocument.defaultView.getSelection();
+        sel.removeAllRanges(); sel.addRange(r);
+        const p = r.startContainer.parentElement;
+        const a = p && p.closest('a[href]');
+        if (a) a.focus({preventScroll: true});
+      } catch (e) {}
+    }
+    return answer(0, 0);
+  }
+  // The documents searched: the page's and those of its frames that are of its origin.
+  const docs = [];
+  const gather = d => {
+    docs.push(d);
+    for (const f of d.querySelectorAll('iframe, frame')) {
+      let c = null;
+      try { c = f.contentDocument; } catch (e) {}
+      if (c && c.documentElement && !docs.includes(c)) gather(c);
+    }
+  };
+  gather(document);
+  const same = st.query === text && st.matchCase === matchCase;
+  // Where to go on from: the match the bar was at, or else what is selected.
+  let anchor = st.range && st.range.startContainer.isConnected ? st.range : null;
+  if (!anchor && !same) {
+    const sel = getSelection();
+    if (sel.rangeCount && !sel.isCollapsed) anchor = sel.getRangeAt(0);
+  }
+  const anchorDoc = anchor ? anchor.startContainer.ownerDocument : null;
+  clear();
+  let total = 0, from = -1;
+  st.counts = docs.map(d => {
+    const [count, after] = __kwebFind(text, matchCase, d, d === anchorDoc ? anchor : null);
+    if (d === anchorDoc && after >= 0) from = total + after;
+    total += count;
+    return count;
+  });
+  st.docs = docs; st.query = text; st.matchCase = matchCase;
+  if (!total) { st.at = -1; st.range = null; return answer(0, 0); }
+  const place = i => {
+    for (let d = 0; d < docs.length; d++) {
+      if (i < st.counts[d]) return [d, i];
+      i -= st.counts[d];
+    }
+    return [0, 0];
+  };
+  // Marks match i as the one the bar is at (and no other), and a range of it.
+  const activate = i => {
+    const [d, k] = place(i);
+    docs.forEach((doc, n) => { if (n !== d && st.counts[n]) __kwebFindActivate(-1, doc); });
+    return __kwebFindActivate(k, docs[d]);
+  };
+  let at;
+  if (same && st.at >= 0) {
+    // Next or previous, from where the bar was (the page may have changed: as near
+    // as there is).
+    const base = from >= 0 ? from : Math.min(st.at, total - 1);
+    const on = from >= 0 && anchor && (() => {
+      const r = activate(from);
+      return r && r.startContainer === anchor.startContainer && r.startOffset === anchor.startOffset;
+    })();
+    at = backward ? base - 1 : (on || from < 0 ? base + 1 : base);
+  } else if (from >= 0) {
+    // Typed on, or a new search: the first match from where the bar was (or the
+    // selection), the one before it going backward.
+    at = backward ? from - 1 : from;
+  } else {
+    // The first match in view or after it, in the page's own document.
+    const view = st.counts[0] ? [0, st.counts[0]] : null;
+    at = 0;
+    if (view) {
+      let lo = 0, hi = view[1];
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        const r = __kwebFindActivate(mid, docs[0]);
+        const rect = r && r.getBoundingClientRect();
+        if (rect && rect.bottom < 0) lo = mid + 1; else hi = mid;
+      }
+      at = lo < view[1] ? lo : 0;
+    }
+    if (backward) at -= 1;
+  }
+  at = ((at % total) + total) % total;
+  const r = activate(at);
+  st.at = at; st.range = r;
+  if (r) {
+    // Into view, as Chromium brings it: in the middle of each box that scrolls it
+    // is in, and of the window, where it was out of them.
+    const doc = r.startContainer.ownerDocument, view = doc.defaultView;
+    const up = n => n.parentElement || (n.parentNode && n.parentNode.host) || null;
+    for (let el = up(r.startContainer); el; el = up(el)) {
+      if (el === doc.body || el === doc.documentElement) break;
+      if (el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth) continue;
+      const cs = view.getComputedStyle(el);
+      if (!/auto|scroll|hidden/.test(cs.overflowX + cs.overflowY)) continue;
+      const b = r.getBoundingClientRect(), e = el.getBoundingClientRect();
+      const top = e.top + el.clientTop, left = e.left + el.clientLeft;
+      let dy = 0, dx = 0;
+      if (b.top < top || b.bottom > top + el.clientHeight) dy = b.top + b.height / 2 - (top + el.clientHeight / 2);
+      if (b.left < left || b.right > left + el.clientWidth) dx = b.left + b.width / 2 - (left + el.clientWidth / 2);
+      if (dx || dy) el.scrollTo({top: el.scrollTop + dy, left: el.scrollLeft + dx, behavior: 'instant'});
+    }
+    const b = r.getBoundingClientRect();
+    if (b.top < 0 || b.bottom > view.innerHeight || b.left < 0 || b.right > view.innerWidth)
+      view.scrollBy({top: b.top < 0 || b.bottom > view.innerHeight ? b.top + b.height / 2 - view.innerHeight / 2 : 0,
+                     left: b.left < 0 || b.right > view.innerWidth ? b.left + b.width / 2 - view.innerWidth / 2 : 0, behavior: 'instant'});
+    if (view.frameElement && view.frameElement.scrollIntoView) {
+      const fb = view.frameElement.getBoundingClientRect(), pv = view.frameElement.ownerDocument.defaultView;
+      if (fb.top < 0 || fb.bottom > pv.innerHeight) view.frameElement.scrollIntoView({block: 'center', behavior: 'instant'});
+    }
+  }
+  return answer(total, at + 1);
+})`
     // ---- saving ----
     // Save Page As (BrowserWindow.savePage): "HTML only" is the page's file as the site
     // sent it, a download of kweb's to `path`; "complete" and MHTML are the page as it is

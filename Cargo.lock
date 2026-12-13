@@ -8189,6 +8189,7 @@ dependencies = [
  "http",
  "httparse",
  "icu_locale_core",
+ "icu_normalizer",
  "indexmap 2.14.2",
  "ipc-channel",
  "itertools 0.15.0",
