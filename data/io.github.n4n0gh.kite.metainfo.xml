@@ -35,6 +35,12 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.9" date="2026-12-13">
+      <description>
+        <p>In kweb: pasting into comment boxes such as Reddit's works and shows a caret, Stop and Reload work while a page is still loading, comments by Disqus no longer vanish, videos that play through hls.js start, and a PDF in a page shows again (a fault of 1.0.8).</p>
+        <p>kweb's memory no longer grows each time a page with a frame from another site is reloaded, and links to other programs (mail, network shares, FTP) ask before they open them.</p>
+      </description>
+    </release>
     <release version="1.0.8" date="2026-12-12">
       <description>
         <p>In kweb: picking a file to upload no longer ends the tab on sites that clear their file field by script, and the developer tools have a Performance part with the tab's processor use, memory and frames per second.</p>
