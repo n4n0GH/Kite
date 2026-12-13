@@ -4782,7 +4782,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/media_features.rs b/stylo/servo/media_features.rs
 --- a/stylo/servo/media_features.rs
 +++ b/stylo/servo/media_features.rs
-@@ -159,8 +159,29 @@
+@@ -5,6 +5,7 @@
+ //! Servo's media feature list and evaluator.
+ 
+ use crate::derives::*;
++use crate::media_queries::MediaType;
+ use crate::queries::feature::{AllowsRanges, Evaluator, FeatureFlags, QueryFeatureDescription};
+ use crate::queries::values::{Orientation, PrefersColorScheme};
+ use crate::values::computed::{CSSPixelLength, Context, Ratio, Resolution};
+@@ -159,8 +160,201 @@
      Ratio::new(size.width.0 as f32, size.height.0 as f32)
  }
  
@@ -4807,13 +4815,185 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +    0
 +}
 +
++/// <https://drafts.csswg.org/mediaqueries-4/#device-aspect-ratio>
++fn eval_device_aspect_ratio(context: &Context) -> Ratio {
++    let size = context.device().device_size();
++    Ratio::new(size.width, size.height)
++}
++
++// (kweb) The media features below are those Firefox answers and Servo did not know:
++// asked for either value, a feature Servo did not know matched neither, which no browser
++// does ("(prefers-reduced-motion: reduce)" and "(prefers-reduced-motion: no-preference)"
++// both false), and pages, bot checks among them, read that. Each answers as Firefox does
++// on a screen (Gecko's evaluators, `gecko/media_features.rs`): the preferences of an
++// ordinary desktop, and print where Gecko asks the media type.
++
++fn scrolling(context: &Context) -> bool {
++    context.device().media_type() != MediaType::print()
++}
++
++/// <https://drafts.csswg.org/mediaqueries-4/#grid>: not a grid device (a tty).
++fn eval_grid(_: &Context) -> bool {
++    false
++}
++
++/// <https://compat.spec.whatwg.org/#css-media-queries-webkit-transform-3d>
++fn eval_transform_3d(_: &Context) -> bool {
++    true
++}
++
++#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
++#[repr(u8)]
++enum DisplayMode {
++    Browser = 0,
++    MinimalUi,
++    Standalone,
++    Fullscreen,
++}
++
++/// <https://w3c.github.io/manifest/#the-display-mode-media-feature>
++fn eval_display_mode(_: &Context, query_value: Option<DisplayMode>) -> bool {
++    query_value.is_none_or(|value| value == DisplayMode::Browser)
++}
++
++#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, PartialOrd, ToCss)]
++#[repr(u8)]
++enum ColorGamut {
++    Srgb,
++    P3,
++    Rec2020,
++}
++
++/// <https://drafts.csswg.org/mediaqueries-4/#color-gamut>: Servo paints sRGB.
++fn eval_color_gamut(_: &Context, query_value: Option<ColorGamut>) -> bool {
++    query_value.is_some_and(|value| value <= ColorGamut::Srgb)
++}
++
++#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, PartialOrd, ToCss)]
++#[repr(u8)]
++enum DynamicRange {
++    Standard,
++    High,
++}
++
++/// <https://drafts.csswg.org/mediaqueries-5/#dynamic-range>, and `video-dynamic-range`.
++fn eval_dynamic_range(_: &Context, query_value: Option<DynamicRange>) -> bool {
++    query_value.is_some_and(|value| value <= DynamicRange::Standard)
++}
++
++#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
++#[repr(u8)]
++enum PrefersReducedMotion {
++    NoPreference,
++    Reduce,
++}
++
++/// <https://drafts.csswg.org/mediaqueries-5/#prefers-reduced-motion>
++fn eval_prefers_reduced_motion(_: &Context, query_value: Option<PrefersReducedMotion>) -> bool {
++    query_value == Some(PrefersReducedMotion::NoPreference)
++}
++
++#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
++#[repr(u8)]
++enum PrefersContrast {
++    More,
++    Less,
++    Custom,
++    NoPreference,
++}
++
++/// <https://drafts.csswg.org/mediaqueries-5/#prefers-contrast>
++fn eval_prefers_contrast(_: &Context, query_value: Option<PrefersContrast>) -> bool {
++    query_value == Some(PrefersContrast::NoPreference)
++}
++
++#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
++#[repr(u8)]
++enum ForcedColors {
++    None,
++    Active,
++}
++
++/// <https://drafts.csswg.org/mediaqueries-5/#forced-colors>
++fn eval_forced_colors(_: &Context, query_value: Option<ForcedColors>) -> bool {
++    query_value == Some(ForcedColors::None)
++}
++
++#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
++#[repr(u8)]
++enum OverflowBlock {
++    None,
++    Scroll,
++    Paged,
++}
++
++/// <https://drafts.csswg.org/mediaqueries-4/#mf-overflow-block>
++fn eval_overflow_block(context: &Context, query_value: Option<OverflowBlock>) -> bool {
++    let scrolling = scrolling(context);
++    match query_value {
++        None => true,
++        Some(OverflowBlock::None) => false,
++        Some(OverflowBlock::Scroll) => scrolling,
++        Some(OverflowBlock::Paged) => !scrolling,
++    }
++}
++
++#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
++#[repr(u8)]
++enum OverflowInline {
++    None,
++    Scroll,
++}
++
++/// <https://drafts.csswg.org/mediaqueries-4/#mf-overflow-inline>
++fn eval_overflow_inline(context: &Context, query_value: Option<OverflowInline>) -> bool {
++    let scrolling = scrolling(context);
++    match query_value {
++        None => scrolling,
++        Some(OverflowInline::None) => !scrolling,
++        Some(OverflowInline::Scroll) => scrolling,
++    }
++}
++
++#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
++#[repr(u8)]
++enum Update {
++    None,
++    Slow,
++    Fast,
++}
++
++/// <https://drafts.csswg.org/mediaqueries-4/#update>
++fn eval_update(context: &Context, query_value: Option<Update>) -> bool {
++    let can_update = scrolling(context);
++    match query_value {
++        None => can_update,
++        Some(Update::None) => !can_update,
++        Some(Update::Slow) => false,
++        Some(Update::Fast) => can_update,
++    }
++}
++
++#[derive(Clone, Copy, Debug, FromPrimitive, Parse, PartialEq, ToCss)]
++#[repr(u8)]
++enum Scripting {
++    None,
++    InitialOnly,
++    Enabled,
++}
++
++/// <https://drafts.csswg.org/mediaqueries-5/#scripting>
++fn eval_scripting(_: &Context, query_value: Option<Scripting>) -> bool {
++    query_value.is_none_or(|value| value == Scripting::Enabled)
++}
++
  /// A list with all the media features that Servo supports.
 -pub static MEDIA_FEATURES: [QueryFeatureDescription; 15] = [
-+pub static MEDIA_FEATURES: [QueryFeatureDescription; 18] = [
++pub static MEDIA_FEATURES: [QueryFeatureDescription; 32] = [
      feature!(
          atom!("width"),
          AllowsRanges::Yes,
-@@ -246,6 +267,24 @@
+@@ -246,9 +440,111 @@
          FeatureFlags::empty(),
      ),
      feature!(
@@ -4838,6 +5018,93 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          atom!("prefers-color-scheme"),
          AllowsRanges::No,
          keyword_evaluator!(eval_prefers_color_scheme, PrefersColorScheme),
+         FeatureFlags::empty(),
+     ),
++    feature!(
++        atom!("device-aspect-ratio"),
++        AllowsRanges::Yes,
++        Evaluator::NumberRatio(eval_device_aspect_ratio),
++        FeatureFlags::empty(),
++    ),
++    feature!(
++        atom!("transform-3d"),
++        AllowsRanges::No,
++        Evaluator::BoolInteger(eval_transform_3d),
++        FeatureFlags::WEBKIT_PREFIX,
++    ),
++    feature!(
++        atom!("grid"),
++        AllowsRanges::No,
++        Evaluator::BoolInteger(eval_grid),
++        FeatureFlags::empty(),
++    ),
++    feature!(
++        atom!("display-mode"),
++        AllowsRanges::No,
++        keyword_evaluator!(eval_display_mode, DisplayMode),
++        FeatureFlags::empty(),
++    ),
++    feature!(
++        atom!("color-gamut"),
++        AllowsRanges::No,
++        keyword_evaluator!(eval_color_gamut, ColorGamut),
++        FeatureFlags::empty(),
++    ),
++    feature!(
++        atom!("prefers-reduced-motion"),
++        AllowsRanges::No,
++        keyword_evaluator!(eval_prefers_reduced_motion, PrefersReducedMotion),
++        FeatureFlags::empty(),
++    ),
++    feature!(
++        atom!("prefers-contrast"),
++        AllowsRanges::No,
++        keyword_evaluator!(eval_prefers_contrast, PrefersContrast),
++        FeatureFlags::empty(),
++    ),
++    feature!(
++        atom!("forced-colors"),
++        AllowsRanges::No,
++        keyword_evaluator!(eval_forced_colors, ForcedColors),
++        FeatureFlags::empty(),
++    ),
++    feature!(
++        atom!("overflow-block"),
++        AllowsRanges::No,
++        keyword_evaluator!(eval_overflow_block, OverflowBlock),
++        FeatureFlags::empty(),
++    ),
++    feature!(
++        atom!("overflow-inline"),
++        AllowsRanges::No,
++        keyword_evaluator!(eval_overflow_inline, OverflowInline),
++        FeatureFlags::empty(),
++    ),
++    feature!(
++        atom!("update"),
++        AllowsRanges::No,
++        keyword_evaluator!(eval_update, Update),
++        FeatureFlags::empty(),
++    ),
++    feature!(
++        atom!("dynamic-range"),
++        AllowsRanges::No,
++        keyword_evaluator!(eval_dynamic_range, DynamicRange),
++        FeatureFlags::empty(),
++    ),
++    feature!(
++        atom!("video-dynamic-range"),
++        AllowsRanges::No,
++        keyword_evaluator!(eval_dynamic_range, DynamicRange),
++        FeatureFlags::empty(),
++    ),
++    feature!(
++        atom!("scripting"),
++        AllowsRanges::No,
++        keyword_evaluator!(eval_scripting, Scripting),
++        FeatureFlags::empty(),
++    ),
+ ];
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/mod.rs b/stylo/servo/mod.rs
 --- a/stylo/servo/mod.rs
 +++ b/stylo/servo/mod.rs

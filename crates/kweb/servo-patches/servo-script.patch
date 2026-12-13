@@ -30639,7 +30639,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  // TODO(#21269): next_hop
-@@ -95,7 +106,8 @@
+@@ -95,22 +106,38 @@
                  Duration::ZERO, // duration is calculated dynamically in PerformanceEntry::Duration
              ),
              initiator_type,
@@ -30649,7 +30649,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              worker_start: None,
              redirect_start: resource_timing.redirect_start,
              redirect_end: resource_timing.redirect_end,
-@@ -108,9 +120,19 @@
+             fetch_start: resource_timing.fetch_start,
+             domain_lookup_start: resource_timing.domain_lookup_start,
+-            domain_lookup_end: None,
++            // (kweb) Not measured: over when the connection is begun, as the document's
++            // `performance.timing` has it. It was always 0, so the lookup ended before
++            // it began, which no browser says.
++            domain_lookup_end: resource_timing
++                .connect_start
++                .or(resource_timing.domain_lookup_start),
+             connect_start: resource_timing.connect_start,
+             connect_end: resource_timing.connect_end,
+             secure_connection_start: resource_timing.secure_connection_start,
              request_start: resource_timing.request_start,
              response_start: resource_timing.response_start,
              response_end: resource_timing.response_end,
@@ -30672,7 +30683,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -162,6 +184,50 @@
+@@ -162,6 +189,50 @@
          }
      }
  
@@ -31187,7 +31198,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use std::rc::Rc;
  
  use dom_struct::dom_struct;
-@@ -22,45 +21,12 @@
+@@ -13,6 +12,7 @@
+ use script_bindings::root::DomRoot;
+ use servo_base::cross_process_instant::CrossProcessInstant;
+ 
++use crate::dom::bindings::codegen::Bindings::PerformanceBinding::PerformanceMethods;
+ use crate::dom::bindings::codegen::Bindings::PerformanceTimingBinding::PerformanceTimingMethods;
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::document::document::NavigationTiming;
+@@ -22,45 +22,12 @@
  #[dom_struct]
  pub(crate) struct PerformanceTiming {
      reflector_: Reflector,
@@ -31233,14 +31252,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -76,6 +42,22 @@
-         (instant - epoch).whole_milliseconds() as u64
+@@ -68,12 +35,43 @@
+         reflect_dom_object(cx, Box::new(PerformanceTiming::new_inherited()), global)
      }
  
+-    fn instant_to_millis(instant: Option<CrossProcessInstant>) -> u64 {
++    fn instant_to_millis(&self, instant: Option<CrossProcessInstant>) -> u64 {
+         // From <https://www.w3.org/TR/navigation-timing/#terminology>:
+         // Throughout this work, time is measured in milliseconds since midnight of January 1, 1970 (UTC).
+-        let instant = instant.unwrap_or(CrossProcessInstant::epoch());
+-        let epoch = CrossProcessInstant::epoch();
+-        (instant - epoch).whole_milliseconds() as u64
++        // (kweb: this was the time since the monotonic clock's zero, the machine's uptime,
++        // so a page saw its navigation start in January 1970. Now through the Unix time
++        // of the time origin, as `performance.timeOrigin` gives it: `navigationStart` is
++        // that, and the others are as far from it as on the monotonic clock. 0 for a
++        // time that did not happen, as before.)
++        let Some(instant) = instant else {
++            return 0;
++        };
++        let performance = self
++            .global()
++            .downcast::<Window>()
++            .and_then(|window| window.performance_if_made());
++        let Some(performance) = performance else {
++            return 0;
++        };
++        let origin = *performance.TimeOrigin();
++        let since = (instant - performance.time_origin()).whole_microseconds() as f64 / 1000.;
++        (origin + since).floor().max(0.) as u64
++    }
++
 +    /// (kweb) A time of the document's fetch, as `performance.measure()` reads it: these
 +    /// were 0, kept in fields that nothing set.
 +    fn fetch_timing(&self, name: &str) -> u64 {
-+        Self::instant_to_millis(
++        self.instant_to_millis(
 +            self.global()
 +                .downcast::<Window>()
 +                .and_then(|window| {
@@ -31251,17 +31297,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                        .flatten()
 +                }),
 +        )
-+    }
-+
+     }
+ 
      fn navigation_timing(&self) -> Option<Rc<NavigationTiming>> {
-         self.global()
-             .downcast::<Window>()
-@@ -86,9 +68,15 @@
+@@ -86,15 +84,21 @@
  impl PerformanceTimingMethods<crate::DomTypeHolder> for PerformanceTiming {
      /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-navigationstart>
      fn NavigationStart(&self) -> u64 {
+-        Self::instant_to_millis(
 +        // (kweb: or the window's, as the document's is not set: this was 0.)
-         Self::instant_to_millis(
++        self.instant_to_millis(
              self.navigation_timing()
 -                .and_then(|timing| timing.navigation_start.get()),
 +                .and_then(|timing| timing.navigation_start.get())
@@ -31273,7 +31318,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          )
      }
  
-@@ -110,57 +98,57 @@
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-unloadeventstart
+     fn UnloadEventStart(&self) -> u64 {
+-        Self::instant_to_millis(
++        self.instant_to_millis(
+             self.navigation_timing()
+                 .and_then(|timing| timing.unload_event_start.get()),
+         )
+@@ -102,7 +106,7 @@
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-unloadeventend>
+     fn UnloadEventEnd(&self) -> u64 {
+-        Self::instant_to_millis(
++        self.instant_to_millis(
+             self.navigation_timing()
+                 .and_then(|timing| timing.unload_event_end.get()),
+         )
+@@ -110,62 +114,62 @@
  
      /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-redirectstart>
      fn RedirectStart(&self) -> u64 {
@@ -31342,6 +31403,66 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-domloading>
+     fn DomLoading(&self) -> u64 {
+-        Self::instant_to_millis(
++        self.instant_to_millis(
+             self.navigation_timing()
+                 .and_then(|timing| timing.dom_loading.get()),
+         )
+@@ -173,7 +177,7 @@
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-dominteractive>
+     fn DomInteractive(&self) -> u64 {
+-        Self::instant_to_millis(
++        self.instant_to_millis(
+             self.navigation_timing()
+                 .and_then(|timing| timing.dom_interactive.get()),
+         )
+@@ -181,7 +185,7 @@
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-domcontentloadedeventstart>
+     fn DomContentLoadedEventStart(&self) -> u64 {
+-        Self::instant_to_millis(
++        self.instant_to_millis(
+             self.navigation_timing()
+                 .and_then(|timing| timing.dom_content_loaded_event_start.get()),
+         )
+@@ -189,7 +193,7 @@
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-domcontentloadedeventend>
+     fn DomContentLoadedEventEnd(&self) -> u64 {
+-        Self::instant_to_millis(
++        self.instant_to_millis(
+             self.navigation_timing()
+                 .and_then(|timing| timing.dom_content_loaded_event_end.get()),
+         )
+@@ -197,7 +201,7 @@
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-domcomplete>
+     fn DomComplete(&self) -> u64 {
+-        Self::instant_to_millis(
++        self.instant_to_millis(
+             self.navigation_timing()
+                 .and_then(|timing| timing.dom_complete.get()),
+         )
+@@ -205,7 +209,7 @@
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-loadeventstart>
+     fn LoadEventStart(&self) -> u64 {
+-        Self::instant_to_millis(
++        self.instant_to_millis(
+             self.navigation_timing()
+                 .and_then(|timing| timing.load_event_start.get()),
+         )
+@@ -213,7 +217,7 @@
+ 
+     /// <https://w3c.github.io/navigation-timing/#dom-performancetiming-loadeventend>
+     fn LoadEventEnd(&self) -> u64 {
+-        Self::instant_to_millis(
++        self.instant_to_millis(
+             self.navigation_timing()
+                 .and_then(|timing| timing.load_event_end.get()),
+         )
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/taskattributiontiming.rs b/servo-script/dom/performance/taskattributiontiming.rs
 --- a/servo-script/dom/performance/taskattributiontiming.rs
 +++ b/servo-script/dom/performance/taskattributiontiming.rs
@@ -45539,7 +45660,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/mod.rs b/servo-script/dom/window/mod.rs
 --- a/servo-script/dom/window/mod.rs
 +++ b/servo-script/dom/window/mod.rs
-@@ -5,11 +5,15 @@
+@@ -5,11 +5,16 @@
  pub(crate) use self::window::*;
  pub(crate) mod dissimilaroriginwindow;
  pub(crate) mod history;
@@ -45547,6 +45668,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub(crate) mod layout_image; // (kweb: for the pictures in an <svg>)
  pub(crate) mod location;
  pub(crate) mod screen;
++pub(crate) mod screenorientation;
 +pub(crate) mod scroll_snap;
 +pub(crate) mod scroll_markers;
 +mod scroll_state;
@@ -45556,6 +45678,177 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[allow(clippy::module_inception, reason = "The interface name is Window")]
  pub(crate) mod window;
  pub(crate) mod windowproxy;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/screenorientation.rs b/servo-script/dom/window/screenorientation.rs
+--- a/servo-script/dom/window/screenorientation.rs
++++ b/servo-script/dom/window/screenorientation.rs
+@@ -0,0 +1,76 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `screen.orientation`, as a desktop browser has it: the type follows the screen's
++//! shape, the angle is 0, and a lock is refused as insecure, as Firefox refuses it outside
++//! full screen. Servo had no `screen.orientation` at all.
++
++use dom_struct::dom_struct;
++use embedder_traits::ScreenMetrics;
++use js::context::JSContext;
++use script_bindings::reflector::reflect_dom_object;
++
++use crate::dom::bindings::codegen::Bindings::ScreenOrientationBinding::{
++    OrientationLockType, OrientationType, ScreenOrientationMethods,
++};
++use crate::dom::bindings::error::Error;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::promise::{Promise, RootedPromise};
++use crate::dom::window::Window;
++use crate::dom::window::screen::Screen;
++
++#[dom_struct]
++pub(crate) struct ScreenOrientation {
++    eventtarget: EventTarget,
++    screen: Dom<Screen>,
++}
++
++impl ScreenOrientation {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window, screen: &Screen) -> DomRoot<Self> {
++        reflect_dom_object(
++            cx,
++            Box::new(ScreenOrientation {
++                eventtarget: EventTarget::new_inherited(),
++                screen: Dom::from_ref(screen),
++            }),
++            window,
++        )
++    }
++
++    /// Landscape when the screen is at least as wide as it is high, as browsers say.
++    pub(crate) fn type_of(metrics: &ScreenMetrics) -> OrientationType {
++        if metrics.screen_size.width >= metrics.screen_size.height {
++            OrientationType::Landscape_primary
++        } else {
++            OrientationType::Portrait_primary
++        }
++    }
++}
++
++impl ScreenOrientationMethods<crate::DomTypeHolder> for ScreenOrientation {
++    /// <https://w3c.github.io/screen-orientation/#dom-screenorientation-lock>
++    fn Lock(&self, cx: &mut JSContext, _orientation: OrientationLockType) -> RootedPromise {
++        let promise = Promise::new(cx, &self.global());
++        // (As Firefox: outside full screen, which a desktop needs for it, insecure.)
++        promise.reject_error(cx, Error::Security(None));
++        promise
++    }
++
++    /// <https://w3c.github.io/screen-orientation/#dom-screenorientation-unlock>
++    fn Unlock(&self) {}
++
++    /// <https://w3c.github.io/screen-orientation/#dom-screenorientation-type>
++    fn Type(&self) -> OrientationType {
++        Self::type_of(&self.screen.screen_metrics())
++    }
++
++    /// <https://w3c.github.io/screen-orientation/#dom-screenorientation-angle>
++    fn Angle(&self) -> u16 {
++        0
++    }
++
++    event_handler!(change, GetOnchange, SetOnchange);
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/screen.rs b/servo-script/dom/window/screen.rs
+--- a/servo-script/dom/window/screen.rs
++++ b/servo-script/dom/window/screen.rs
+@@ -5,25 +5,31 @@
+ use dom_struct::dom_struct;
+ use embedder_traits::{EmbedderMsg, ScreenMetrics};
+ use js::context::JSContext;
+-use script_bindings::reflector::{Reflector, reflect_dom_object};
++use script_bindings::reflector::reflect_dom_object;
+ use servo_base::generic_channel;
+ 
+ use crate::dom::bindings::codegen::Bindings::ScreenBinding::ScreenMethods;
++use crate::dom::bindings::codegen::UnionTypes::StringOrStringSequence;
+ use crate::dom::bindings::num::Finite;
+-use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::eventtarget::EventTarget;
+ use crate::dom::window::Window;
++use crate::dom::window::screenorientation::ScreenOrientation;
+ 
+ #[dom_struct]
+ pub(crate) struct Screen {
+-    reflector_: Reflector,
++    eventtarget: EventTarget,
+     window: Dom<Window>,
++    orientation: MutNullableDom<ScreenOrientation>,
+ }
+ 
+ impl Screen {
+     fn new_inherited(window: &Window) -> Screen {
+         Screen {
+-            reflector_: Reflector::new(),
++            eventtarget: EventTarget::new_inherited(),
+             window: Dom::from_ref(window),
++            orientation: Default::default(),
+         }
+     }
+ 
+@@ -32,7 +38,7 @@
+     }
+ 
+     /// Retrives [`ScreenMetrics`] from the embedder.
+-    fn screen_metrics(&self) -> ScreenMetrics {
++    pub(crate) fn screen_metrics(&self) -> ScreenMetrics {
+         let (sender, receiver) = generic_channel::channel().expect("Failed to create IPC channel!");
+ 
+         self.window.send_to_embedder(EmbedderMsg::GetScreenMetrics(
+@@ -74,4 +80,42 @@
+     fn PixelDepth(&self) -> u32 {
+         24
+     }
++
++    /// (kweb) The screen's place among the desktop's screens: Kite does not tell it, so
++    /// the first screen's, as Firefox says on Wayland, which does not tell it either.
++    fn Top(&self) -> i32 {
++        0
++    }
++
++    fn Left(&self) -> i32 {
++        0
++    }
++
++    fn AvailTop(&self) -> i32 {
++        0
++    }
++
++    fn AvailLeft(&self) -> i32 {
++        0
++    }
++
++    /// <https://w3c.github.io/screen-orientation/#dom-screen-orientation>
++    fn Orientation(&self, cx: &mut JSContext) -> DomRoot<ScreenOrientation> {
++        self.orientation
++            .or_init(|| ScreenOrientation::new(cx, &self.window, self))
++    }
++
++    /// (kweb) Firefox's: the orientation's type.
++    fn MozOrientation(&self) -> DOMString {
++        ScreenOrientation::type_of(&self.screen_metrics()).as_str().into()
++    }
++
++    /// (kweb) Firefox's: a desktop screen cannot be locked.
++    fn MozLockOrientation(&self, _orientation: StringOrStringSequence) -> bool {
++        false
++    }
++
++    fn MozUnlockOrientation(&self) {}
++
++    event_handler!(mozorientationchange, GetOnmozorientationchange, SetOnmozorientationchange);
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/scrolling_box.rs b/servo-script/dom/window/scrolling_box.rs
 --- a/servo-script/dom/window/scrolling_box.rs
 +++ b/servo-script/dom/window/scrolling_box.rs
@@ -48774,7 +49067,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3924,10 +4969,8 @@
+@@ -3794,6 +4839,11 @@
+         self.navigation_start.get()
+     }
+ 
++    /// (kweb) The window's `performance`, if a script has asked for it.
++    pub(crate) fn performance_if_made(&self) -> Option<DomRoot<Performance>> {
++        self.performance.get()
++    }
++
+     pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
+         self.last_activation_timestamp.set(time);
+     }
+@@ -3924,10 +4974,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -48785,7 +49090,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,14 +5032,114 @@
+@@ -3989,14 +5037,114 @@
              }
          }
  
@@ -48905,7 +49210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[expect(unsafe_code)]
      fn handle_accessibility_actions(
          &self,
-@@ -4150,8 +5293,10 @@
+@@ -4150,8 +5298,10 @@
              script_chan: control_chan,
          };
  
@@ -48916,7 +49221,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5331,7 @@
+@@ -4186,6 +5336,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -48924,7 +49229,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4211,8 +5357,33 @@
+@@ -4211,8 +5362,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -48958,7 +49263,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5392,19 @@
+@@ -4221,11 +5397,19 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -48978,7 +49283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5414,7 @@
+@@ -4235,6 +5419,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -48986,7 +49291,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +5687,43 @@
+@@ -4507,6 +5692,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }

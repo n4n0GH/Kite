@@ -25,9 +25,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  pageshow
  password
  pause
-@@ -217,3 +220,5 @@
+@@ -217,3 +220,19 @@
  webkitTransitionRun
  week
  width
 +finish
 +remove
++prefers-reduced-motion
++prefers-contrast
++forced-colors
++display-mode
++color-gamut
++dynamic-range
++video-dynamic-range
++scripting
++update
++overflow-block
++overflow-inline
++grid
++device-aspect-ratio
++transform-3d

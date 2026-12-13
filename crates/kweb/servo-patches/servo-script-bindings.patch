@@ -370,7 +370,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,12 +1258,24 @@
+@@ -1048,12 +1258,32 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -393,10 +393,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'PerformanceResourceTiming': {
 -    'cx': ['DomainLookupStart', 'DomainLookupEnd', 'SecureConnectionStart', 'RequestStart', 'RedirectStart', 'RedirectEnd', 'ResponseStart', 'FetchStart', 'ConnectStart', 'ConnectEnd', 'ResponseEnd'],
 +    'cx': ['DomainLookupStart', 'DomainLookupEnd', 'SecureConnectionStart', 'RequestStart', 'RedirectStart', 'RedirectEnd', 'ResponseStart', 'FetchStart', 'ConnectStart', 'ConnectEnd', 'ResponseEnd', 'FinalResponseHeadersStart', 'ServerTiming'],
++},
++
++'Screen': {
++    'cx': ['Orientation'],
++},
++
++'ScreenOrientation': {
++    'cx': ['Lock'],
  },
  
  'Permissions': {
-@@ -1071,6 +1293,10 @@
+@@ -1071,6 +1301,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -407,7 +415,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1128,6 +1354,7 @@
+@@ -1128,6 +1362,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -415,7 +423,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1204,8 +1431,12 @@
+@@ -1204,8 +1439,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -429,7 +437,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1458,6 +1689,7 @@
+@@ -1458,6 +1697,7 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -437,7 +445,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1704,7 @@
+@@ -1472,6 +1712,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -457,7 +465,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      "    return false;\n"
                      "}")
                  self.cgRoot.prepend(
-@@ -712,7 +712,7 @@
+@@ -569,7 +569,8 @@
+             # possibleSignatures[0]
+             caseBody: list[CGThing] = [
+                 CGArgumentConverter(possibleSignatures[0][1][i],
+-                                    i, "args", "argc", descriptor)
++                                    i, "args", "argc", descriptor,
++                                    methodName=errorContextName(methodName))
+                 for i in range(0, distinguishingIndex)]
+ 
+             # Select the right overload from our set.
+@@ -712,7 +713,7 @@
          overloadCGThings.append(
              CGSwitch("argcount",
                       argCountCases,
@@ -466,7 +484,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                 "return false;")))
          # XXXjdm Avoid unreachable statement warnings
          # overloadCGThings.append(
-@@ -762,6 +762,32 @@
+@@ -762,6 +763,41 @@
  
  # Unfortunately, .capitalize() on a string will lowercase things inside the
  # string, which we do not want.
@@ -484,6 +502,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            f'but only {{}} passed", argc));')
 +
 +
++def errorContextName(methodName: str) -> str:
++    """(kweb) How Firefox names an operation in a TypeError: "Document.createElement",
++    "Event constructor"."""
++    name = methodName.replace('\\"', "").replace('"', "")
++    if name.endswith(".constructor"):
++        name = name[:-len(".constructor")] + " constructor"
++    return name
++
++
 +def invalidOverloadArgCount(methodName: str) -> str:
 +    """(kweb) The statement that throws for a call of an overloaded operation with an
 +    argument count none of its overloads takes, in Firefox's words (Gecko's
@@ -499,7 +526,56 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  def firstCap(string: str) -> str:
      return f"{string[0].upper()}{string[1:]}"
  
-@@ -3828,17 +3854,34 @@
+@@ -799,7 +835,8 @@
+                                 defaultValue: IDLValue | None = None,
+                                 exceptionCode: str | None = None,
+                                 allowTreatNonObjectAsNull: bool = False,
+-                                sourceDescription: str = "value") -> JSToNativeConversionInfo:
++                                sourceDescription: str = "value",
++                                enumErrorContext: tuple[str, int] | None = None) -> JSToNativeConversionInfo:
+     """
+     Get a template for converting a JS value to a native object based on the
+     given type and descriptor.  If failureCode is given, then we're actually
+@@ -1236,7 +1273,18 @@
+                             "yet")
+         # pyrefly: ignore  # missing-attribute
+         enum = type.inner.identifier.name
+-        if invalidEnumValueFatal:
++        if invalidEnumValueFatal and enumErrorContext and not failureCode:
++            # (kweb) An argument's, in Firefox's words: "ScreenOrientation.lock: 'bogus'
++            # (value of argument 1) is not a valid value for enumeration
++            # OrientationLockType." (Servo said "'bogus' is not a valid enum value for
++            # enumeration 'OrientationLockType'.")
++            context, position = enumErrorContext
++            handleInvalidEnumValueCode = (
++                "{ let message = error.to_string_lossy(); "
++                "let value = message.split(\" is not a valid value for enumeration \").next().unwrap_or(\"\"); "
++                f"throw_type_error(cx, &crate::cformat!(\"{context}: {{}} (value of argument {position}) "
++                f"is not a valid value for enumeration {enum}.\", value)); }} {exceptionCode}")
++        elif invalidEnumValueFatal:
+             handleInvalidEnumValueCode = failureCode or f"throw_type_error(cx, error.as_ref()); {exceptionCode}"
+         else:
+             handleInvalidEnumValueCode = "return true;"
+@@ -1486,7 +1534,7 @@
+     """
+     converter: CGThing
+     def __init__(self, argument: IDLArgument | FakeArgument, index: int, args: str, argc: str, descriptorProvider: DescriptorProvider,
+-                 invalidEnumValueFatal: bool=True) -> None:
++                 invalidEnumValueFatal: bool=True, methodName: str | None = None) -> None:
+         CGThing.__init__(self)
+         assert not argument.defaultValue or argument.optional
+ 
+@@ -1501,7 +1549,8 @@
+             defaultValue=argument.defaultValue,
+             isMember="Variadic" if argument.variadic else False,
+             isAutoRooted=type_needs_auto_root(argument.type),
+-            allowTreatNonObjectAsNull=argument.allowTreatNonCallableAsNull())
++            allowTreatNonObjectAsNull=argument.allowTreatNonCallableAsNull(),
++            enumErrorContext=(methodName, index + 1) if methodName else None)
+         template = info.template
+         default = info.default
+         declType = info.declType
+@@ -3828,17 +3877,34 @@
                """
          interface = self.descriptor.interface
          for m in interface.members:
@@ -535,7 +611,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                             global.handle()));
                      if is_satisfied {
                        rooted!(&in(cx) let mut temp = UndefinedValue());
-@@ -3850,7 +3893,8 @@
+@@ -3850,7 +3916,8 @@
                        }
                      }
                      """,
@@ -545,7 +621,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ret += 'true\n'
          return CGGeneric(ret)
  
-@@ -9779,12 +9823,12 @@
+@@ -4478,9 +4545,12 @@
+         self.arguments = arguments
+         self.argCount = len(arguments)
+         cgThings: list[CGThing] = []
++        memberName = idlNode.identifier.name if idlNode.identifier else ""
+         cgThings.extend([CGArgumentConverter(arguments[i], i, self.getArgs(),
+                                              self.getArgc(), self.descriptor,
+-                                             invalidEnumValueFatal=not setter) for
++                                             invalidEnumValueFatal=not setter,
++                                             methodName=errorContextName(
++                                                 f"{descriptor.interface.identifier.name}.{memberName}")) for
+                          i in range(argConversionStartsAt, self.argCount)])
+ 
+         errorResult = None
+@@ -5784,7 +5854,7 @@
+             Err(_) => Err(()),
+             Ok((None, search)) => {{
+                 Ok(ConversionResult::Failure(
+-                    cformat!("'{{}}' is not a valid enum value for enumeration '{ident}'.", search).into()
++                    cformat!("'{{}}' is not a valid value for enumeration {ident}.", search).into()
+                 ))
+             }}
+             Ok((Some(&value), _)) => Ok(ConversionResult::Success(value)),
+@@ -9779,12 +9849,12 @@
      impl {type_line} {{
          #[allow(dead_code)]
          pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
@@ -3938,6 +4037,71 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [NewObject] static Response error();
    [NewObject, Throws] static Response redirect(USVString url, optional unsigned short status = 302);
    [NewObject, Throws, BinaryName="createFromJson"] static Response json(any data, optional ResponseInit init = {});
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ScreenOrientation.webidl b/servo-script-bindings/webidls/ScreenOrientation.webidl
+--- a/servo-script-bindings/webidls/ScreenOrientation.webidl
++++ b/servo-script-bindings/webidls/ScreenOrientation.webidl
+@@ -0,0 +1,32 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/screen-orientation/#screenorientation-interface
++// (kweb) A desktop screen's: it turns with the window's shape, and cannot be locked.
++[Exposed=Window]
++interface ScreenOrientation : EventTarget {
++  Promise<undefined> lock(OrientationLockType orientation);
++  undefined unlock();
++  readonly attribute OrientationType type;
++  readonly attribute unsigned short angle;
++  attribute EventHandler onchange;
++};
++
++enum OrientationLockType {
++  "any",
++  "natural",
++  "landscape",
++  "portrait",
++  "portrait-primary",
++  "portrait-secondary",
++  "landscape-primary",
++  "landscape-secondary"
++};
++
++enum OrientationType {
++  "portrait-primary",
++  "portrait-secondary",
++  "landscape-primary",
++  "landscape-secondary"
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Screen.webidl b/servo-script-bindings/webidls/Screen.webidl
+--- a/servo-script-bindings/webidls/Screen.webidl
++++ b/servo-script-bindings/webidls/Screen.webidl
+@@ -3,12 +3,24 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // http://dev.w3.org/csswg/cssom-view/#the-screen-interface
++// (kweb) An EventTarget, with its place, as in Firefox and Chrome (Servo's had only the
++// sizes, and `screen instanceof EventTarget` was false); Firefox's own members under its
++// identity, in its order.
+ [Exposed=Window]
+-interface Screen {
++interface Screen : EventTarget {
++  [Func="Window::under_firefox_identity"] boolean mozLockOrientation((DOMString or sequence<DOMString>) orientation);
++  [Func="Window::under_firefox_identity"] undefined mozUnlockOrientation();
+   readonly attribute double availWidth;
+   readonly attribute double availHeight;
+   readonly attribute double width;
+   readonly attribute double height;
+   readonly attribute unsigned long colorDepth;
+   readonly attribute unsigned long pixelDepth;
++  readonly attribute long top;
++  readonly attribute long left;
++  readonly attribute long availTop;
++  readonly attribute long availLeft;
++  [Func="Window::under_firefox_identity"] readonly attribute DOMString mozOrientation;
++  [Func="Window::under_firefox_identity"] attribute EventHandler onmozorientationchange;
++  [SameObject] readonly attribute ScreenOrientation orientation;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ScrollTimeline.webidl b/servo-script-bindings/webidls/ScrollTimeline.webidl
 --- a/servo-script-bindings/webidls/ScrollTimeline.webidl
 +++ b/servo-script-bindings/webidls/ScrollTimeline.webidl
