@@ -558,6 +558,17 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   the tab; `navigation.activation` is not there; `focusReset` and `scroll` options
   are taken as their defaults (a push or replace scrolls to the top or to the fragment
   when its handlers are done; a traversal does not restore the scroll position).
+  A document loaded again for one of the entries an earlier document made with
+  `pushState()` (it had been let go of from the pages kept for Back, or was
+  reloaded) has those entries too, as in the spec where they share the document
+  state, and gets back its entry's `history.state` (2026-12-13, work.txt: on GitHub,
+  logged in, and now and then on Reddit, Back changed the address and not the page).
+  Before, Back from there to another of those entries fired nothing in the document:
+  the app's router, listening for `navigate`, never heard of it. The document asks the
+  constellation for them (`SameDocumentEntries`). `popstate` is now fired whenever a
+  traversal changes the entry, as the spec says, not only when the state differs.
+  `kwebt/spaback.py` (an app routed with the Navigation API: in-page step, two full
+  loads, Back three times; `qt` for QtWebEngine, which does the same).
 - Navigation Timing (2026-12-04): `performance.measure()` from a mark named after a
   time of `performance.timing` threw "fetchStart hasn't been implemented" for
   `fetchStart`, `domainLookupStart`/`End`, `connectStart`/`End`, `requestStart`,

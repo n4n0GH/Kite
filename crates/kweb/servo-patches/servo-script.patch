@@ -27329,7 +27329,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigationapi/navigationhistoryentry.rs b/servo-script/dom/navigationapi/navigationhistoryentry.rs
 --- a/servo-script/dom/navigationapi/navigationhistoryentry.rs
 +++ b/servo-script/dom/navigationapi/navigationhistoryentry.rs
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,149 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -27413,6 +27413,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.state_id.get()
 +    }
 +
++    /// (kweb) The history state an entry of a document loaded again turns out to have
++    /// (`Navigation::sync_with_session_history`).
++    pub(crate) fn set_state_id(&self, state_id: Option<HistoryStateId>) {
++        self.state_id.set(state_id);
++    }
++
 +    pub(crate) fn state(&self) -> Option<Vec<u8>> {
 +        self.state.borrow().clone()
 +    }
@@ -27476,7 +27482,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigationapi/navigation.rs b/servo-script/dom/navigationapi/navigation.rs
 --- a/servo-script/dom/navigationapi/navigation.rs
 +++ b/servo-script/dom/navigationapi/navigation.rs
-@@ -0,0 +1,928 @@
+@@ -0,0 +1,1004 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -27516,6 +27522,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
 +use crate::dom::bindings::error::{Error, Fallible};
 +use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::reflector::DomGlobal;
 +use crate::dom::bindings::refcounted::Trusted;
 +use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
 +use crate::dom::bindings::str::{DOMString, USVString};
@@ -27637,7 +27644,82 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            None,
 +        );
 +        navigation.entries.borrow_mut().push(Dom::from_ref(&*entry));
++        navigation.sync_with_session_history(cx);
 +        navigation
++    }
++
++    /// (kweb) The entries this document shares with the session history's others: a
++    /// document loaded again for one of the entries that an earlier document made with
++    /// `pushState()` (it had been let go of, or was reloaded) has those entries too, as
++    /// in the spec, where they share the document state. Without them a traversal to
++    /// one of them fired nothing here: an app that routes with the Navigation API
++    /// (Reddit, GitHub) was not told of Back, and the address changed with nothing
++    /// else. Asked of the constellation when the document has only the entry it was
++    /// loaded into: when the object is made, and when a traversal comes for an entry
++    /// it does not know. Restores the history state of the entry it is at, if it had
++    /// one and the document does not know it.
++    pub(crate) fn sync_with_session_history(&self, cx: &mut JSContext) -> bool {
++        if self.entries.borrow().len() != 1 || self.has_entries_and_events_disabled() {
++            return false;
++        }
++        let Some((sender, receiver)) =
++            profile_traits::generic_channel::channel(self.global().time_profiler_chan().clone())
++        else {
++            return false;
++        };
++        let message = servo_constellation_traits::ScriptToConstellationMessage::SameDocumentEntries(sender);
++        if self.window.as_global_scope().script_to_constellation_chan().send(message).is_err() {
++            return false;
++        }
++        let Ok(found) = receiver.recv() else {
++            return false;
++        };
++        let Some(current) = found.current else {
++            return false;
++        };
++        if found.before.is_empty() && found.after.is_empty() {
++            return false;
++        }
++        let list: Vec<(ServoUrl, Option<HistoryStateId>)> = found
++            .before
++            .into_iter()
++            .chain(std::iter::once(current))
++            .chain(found.after)
++            .collect();
++        let own = self.entries.borrow()[0].as_rooted();
++        // This document's entry in the list: the same URL and state, or the same URL
++        // where the document does not know its state (it was loaded again); of those
++        // the nearest to where the history is.
++        let exact = list
++            .iter()
++            .position(|(url, state_id)| url == own.url() && *state_id == own.state_id());
++        let by_url = || {
++            (own.state_id().is_none())
++                .then(|| list.iter().position(|(url, _)| url == own.url()))
++                .flatten()
++        };
++        let Some(index) = exact.or_else(by_url) else {
++            return false;
++        };
++        let restored = list[index].1;
++        let entries: Vec<Dom<NavigationHistoryEntry>> = list
++            .into_iter()
++            .enumerate()
++            .map(|(position, (url, state_id))| {
++                if position == index {
++                    return Dom::from_ref(&*own);
++                }
++                let entry = NavigationHistoryEntry::new(cx, &self.window, self, new_key(), url, state_id, None);
++                Dom::from_ref(&*entry)
++            })
++            .collect();
++        *self.entries.borrow_mut() = entries;
++        self.current.set(index);
++        if own.state_id().is_none() && restored.is_some() {
++            own.set_state_id(restored);
++            self.window.History(cx).restore_state(cx, restored);
++        }
++        true
 +    }
 +
 +    pub(crate) fn index_of(&self, entry: &NavigationHistoryEntry) -> i64 {
@@ -45014,7 +45096,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn traverse_history(&self, direction: TraversalDirection) -> ErrorResult {
          if !self.window.Document().is_fully_active() {
              return Err(Error::Security(Some("Document is not fully active".into())));
-@@ -96,6 +150,13 @@
+@@ -96,6 +150,18 @@
          state_id: Option<HistoryStateId>,
          url: ServoUrl,
      ) {
@@ -45022,13 +45104,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // before it is applied, moves the current entry after, and runs what a
 +        // listener intercepted it with once `popstate` has been fired.
 +        let navigation = self.window.Navigation(cx);
-+        let target = navigation.traversal_target(state_id, &url);
++        let mut target = navigation.traversal_target(state_id, &url);
++        // (kweb) An entry this document shares with others it does not know of yet
++        // (`Navigation::sync_with_session_history`).
++        if target.is_none() && navigation.sync_with_session_history(cx) {
++            target = navigation.traversal_target(state_id, &url);
++        }
 +        let outcome = target.map(|target| navigation.fire_traverse_navigate_event(cx, target));
 +
          // Steps 5
          let document = self.window.Document();
          let old_url = document.url();
-@@ -150,6 +211,11 @@
+@@ -110,7 +176,11 @@
+         }
+ 
+         // Step 11
+-        let state_changed = state_id != self.state_id.get();
++        // (kweb) `popstate` whenever the entry is another, as the spec has it ("if
++        // documentIsNew is false"), not only when its state is: a document loaded again
++        // in place of the one that made its entries knows no state for the entry it was
++        // loaded into, and going from there to an entry without one fired nothing.
++        let state_changed = state_id != self.state_id.get() || old_url != url;
+         self.state_id.set(state_id);
+         let serialized_data = match state_id {
+             Some(state_id) => {
+@@ -150,6 +220,11 @@
              },
          }
  
@@ -45040,7 +45140,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: Queue events on DOM Manipulation task source if non-blocking flag is set.
          // Step 16.1
          if state_changed {
-@@ -176,6 +242,10 @@
+@@ -176,6 +251,37 @@
                  .upcast::<Event>()
                  .fire(cx, self.window.upcast::<EventTarget>());
          }
@@ -45048,10 +45148,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if let Some(outcome) = outcome {
 +            navigation.same_document_navigation_committed(cx, outcome);
 +        }
++    }
++
++    /// (kweb) The history state of the entry this document is at, which it did not
++    /// know (it was loaded again for that entry): `history.state` is that entry's from
++    /// now on. Fires nothing.
++    pub(crate) fn restore_state(&self, cx: &mut JSContext, state_id: Option<HistoryStateId>) {
++        let Some(state_id) = state_id else {
++            return;
++        };
++        self.state_id.set(Some(state_id));
++        let (tx, rx) = generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
++        let _ = self
++            .window
++            .as_global_scope()
++            .resource_threads()
++            .send(CoreResourceMsg::GetHistoryState(state_id, tx));
++        let Ok(Some(serialized)) = rx.recv() else {
++            return;
++        };
++        let data = StructuredSerializedData {
++            serialized,
++            ..Default::default()
++        };
++        rooted!(&in(cx) let mut state = UndefinedValue());
++        if structuredclone::read(cx, self.window.as_global_scope(), data, state.handle_mut()).is_ok() {
++            self.state.set(state.get());
++        }
      }
  
      pub(crate) fn remove_states(&self, states: Vec<HistoryStateId>) {
-@@ -207,6 +277,10 @@
+@@ -207,6 +313,10 @@
          // TODO: Step 3 Optionally abort these steps
          // https://github.com/servo/servo/issues/19159
  
@@ -45062,7 +45189,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 4. Let serializedData be StructuredSerializeForStorage(data). Rethrow any exceptions.
          let serialized_data = structuredclone::write(cx, data, None)?;
  
-@@ -226,8 +300,14 @@
+@@ -226,8 +336,14 @@
                  // Step 6.3 If document cannot have its URL rewritten to newURL,
                  // then throw a "SecurityError" DOMException.
                  if !Self::can_have_url_rewritten(&document_url, &url) {
@@ -45078,7 +45205,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      )));
                  }
  
-@@ -236,6 +316,47 @@
+@@ -236,6 +352,47 @@
              None => document.url(),
          };
  
@@ -45126,7 +45253,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 8
          let state_id = match push_or_replace {
              PushOrReplace::Push => {
-@@ -277,7 +398,7 @@
+@@ -277,7 +434,7 @@
          // https://github.com/servo/servo/issues/19156
  
          // Step 10
@@ -45135,7 +45262,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 11
          rooted!(&in(cx) let mut state = UndefinedValue());
-@@ -295,15 +416,22 @@
+@@ -295,15 +452,22 @@
          // Step 12
          self.state.set(state.get());
  
@@ -45161,7 +45288,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 2. If targetURL and documentURL differ in their scheme, username,
          // password, host, or port components, then return false.
          if target_url.scheme() != document_url.scheme() ||
-@@ -339,6 +467,21 @@
+@@ -339,6 +503,21 @@
  }
  
  impl HistoryMethods<crate::DomTypeHolder> for History {

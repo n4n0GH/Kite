@@ -1,3 +1,33 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/from_script_message.rs b/servo-constellation-traits/from_script_message.rs
+--- a/servo-constellation-traits/from_script_message.rs
++++ b/servo-constellation-traits/from_script_message.rs
+@@ -811,6 +811,9 @@
+     ReplaceHistoryState(HistoryStateId, ServoUrl),
+     /// Gets the length of the joint session history from the constellation.
+     JointSessionHistoryLength(GenericSender<u32>),
++    /// (kweb) The entries of the joint session history that belong to the sending
++    /// document, and its own entry's history state: see [`SameDocumentEntries`].
++    SameDocumentEntries(GenericSender<SameDocumentEntries>),
+     /// Notification that this iframe should be removed.
+     /// Returns a list of pipelines which were closed.
+     RemoveIFrame(BrowsingContextId, GenericSender<Vec<PipelineId>>),
+@@ -920,3 +923,16 @@
+     /// [`BrowsingContextId`] as the starting point and in the given direction.
+     Sequential(SequentialFocusDirection, Option<BrowsingContextId>),
+ }
++
++/// (kweb) The session history entries a document shares with the one it is at: those
++/// made by `pushState()` and fragment navigations in it, and in a document it was
++/// loaded again in place of (the spec's shared document state: a document that was
++/// let go of and is loaded again for one of its entries has them all again). Each is
++/// its URL and history state; the nearest last in `before`, first in `after`.
++#[derive(Clone, Debug, Default, Deserialize, Serialize)]
++pub struct SameDocumentEntries {
++    pub before: Vec<(ServoUrl, Option<HistoryStateId>)>,
++    /// The entry the joint session history is at (None: not one of this document's).
++    pub current: Option<(ServoUrl, Option<HistoryStateId>)>,
++    pub after: Vec<(ServoUrl, Option<HistoryStateId>)>,
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/lib.rs b/servo-constellation-traits/lib.rs
 --- a/servo-constellation-traits/lib.rs
 +++ b/servo-constellation-traits/lib.rs

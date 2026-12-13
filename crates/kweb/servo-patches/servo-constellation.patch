@@ -171,7 +171,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              EmbedderToConstellationMessage::LogEntry(event_loop_id, thread_name, entry) => {
                  self.handle_log_entry(event_loop_id, thread_name, entry);
              },
-@@ -2875,6 +2940,37 @@
+@@ -1795,6 +1860,10 @@
+             ScriptToConstellationMessage::JointSessionHistoryLength(response_sender) => {
+                 self.handle_joint_session_history_length(webview_id, response_sender);
+             },
++            // (kweb)
++            ScriptToConstellationMessage::SameDocumentEntries(response_sender) => {
++                self.handle_same_document_entries(webview_id, source_pipeline_id, response_sender);
++            },
+             // Notification that the new document is ready to become active
+             ScriptToConstellationMessage::ActivateDocument => {
+                 self.handle_activate_document_msg(webview_id, source_pipeline_id);
+@@ -2875,6 +2944,37 @@
              warn!("Exit private web storage thread failed ({})", e);
          }
  
@@ -209,7 +220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          #[cfg(feature = "bluetooth")]
          {
              debug!("Exiting bluetooth thread.");
-@@ -3085,6 +3181,8 @@
+@@ -3085,6 +3185,8 @@
          };
          let viewport_details = browsing_context.viewport_details;
          let pipeline_id = browsing_context.pipeline_id;
@@ -218,7 +229,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
              return warn!("failed pipeline is missing");
-@@ -3121,7 +3219,7 @@
+@@ -3121,7 +3223,7 @@
              ..old_load_data.clone()
          };
  
@@ -227,7 +238,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          self.new_pipeline(
              new_pipeline_id,
              browsing_context_id,
-@@ -3366,7 +3464,8 @@
+@@ -3366,7 +3468,8 @@
          let pipeline_id = PipelineId::new();
          let browsing_context_id = BrowsingContextId::from(webview_id);
          let load_data = LoadData::new_for_new_unrelated_webview(url);
@@ -237,7 +248,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          // Register this new top-level browsing context id as a webview and set
          // its focused browsing context to be itself.
-@@ -3411,6 +3510,8 @@
+@@ -3411,6 +3514,8 @@
      #[servo_tracing::instrument(skip_all)]
      /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
      fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
@@ -246,7 +257,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          debug!("{webview_id}: Closing");
  
          // Step 1. Let browsingContext be traversable's active browsing context.
-@@ -4137,11 +4238,17 @@
+@@ -4137,11 +4242,17 @@
              self.handle_allow_navigation_response(source_id, true);
          } else {
              // Allow the embedder to handle the url itself
@@ -264,7 +275,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  ),
              );
          }
-@@ -4353,14 +4460,50 @@
+@@ -4353,14 +4464,50 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -318,7 +329,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          }
  
          self.close_pipeline(
-@@ -4740,6 +4883,8 @@
+@@ -4740,6 +4887,8 @@
                      None => None,
                  };
                  let new_pipeline_id = PipelineId::new();
@@ -327,7 +338,74 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  self.new_pipeline(
                      new_pipeline_id,
                      browsing_context_id,
-@@ -5714,6 +5859,115 @@
+@@ -4856,6 +5005,66 @@
+         self.send_message_to_pipeline(pipeline_id, msg, "History state updated after closure");
+     }
+ 
++    /// (kweb) See [`servo_constellation_traits::SameDocumentEntries`]: the diffs next to the
++    /// current point of the joint session history that move within this pipeline's
++    /// document (a reloaded document's included: `replace_reloader` gave it theirs).
++    fn handle_same_document_entries(
++        &self,
++        webview_id: WebViewId,
++        pipeline_id: PipelineId,
++        response_sender: GenericSender<servo_constellation_traits::SameDocumentEntries>,
++    ) {
++        let mut entries = servo_constellation_traits::SameDocumentEntries::default();
++        if let Some(webview) = self.webviews.get(&webview_id) {
++            let of_this = |reloader: &NeedsToReload| *reloader == NeedsToReload::No(pipeline_id);
++            // Back from here: the last diff of the past is the nearest; the first of
++            // them says where the history is now.
++            let mut first = true;
++            for diff in webview.session_history.past.iter().rev() {
++                match diff {
++                    SessionHistoryDiff::Pipeline { pipeline_reloader, old_history_state_id, old_url, new_history_state_id, new_url }
++                        if of_this(pipeline_reloader) =>
++                    {
++                        if first {
++                            entries.current = Some((new_url.clone(), Some(*new_history_state_id)));
++                        }
++                        entries.before.push((old_url.clone(), *old_history_state_id));
++                    },
++                    SessionHistoryDiff::Hash { pipeline_reloader, old_url, new_url } if of_this(pipeline_reloader) => {
++                        if first {
++                            entries.current = Some((new_url.clone(), None));
++                        }
++                        entries.before.push((old_url.clone(), None));
++                    },
++                    _ => break,
++                }
++                first = false;
++            }
++            entries.before.reverse();
++            // Forward from here: the future's last diff is the nearest.
++            for diff in webview.session_history.future.iter().rev() {
++                match diff {
++                    SessionHistoryDiff::Pipeline { pipeline_reloader, new_history_state_id, new_url, old_url, old_history_state_id }
++                        if of_this(pipeline_reloader) =>
++                    {
++                        if entries.current.is_none() {
++                            entries.current = Some((old_url.clone(), *old_history_state_id));
++                        }
++                        entries.after.push((new_url.clone(), Some(*new_history_state_id)));
++                    },
++                    SessionHistoryDiff::Hash { pipeline_reloader, new_url, old_url } if of_this(pipeline_reloader) => {
++                        if entries.current.is_none() {
++                            entries.current = Some((old_url.clone(), None));
++                        }
++                        entries.after.push((new_url.clone(), None));
++                    },
++                    _ => break,
++                }
++            }
++        }
++        let _ = response_sender.send(entries);
++    }
++
+     #[servo_tracing::instrument(skip_all)]
+     fn handle_joint_session_history_length(
+         &self,
+@@ -5714,6 +5923,115 @@
                      .replace_reloader(NeedsToReload::No(alive_id), dead);
              }
          };
@@ -560,3 +638,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  Self::LogEntry(..) => target!("LogEntry"),
                  Self::NewWebView(..) => target!("NewWebView"),
                  Self::CloseWebView(..) => target!("CloseWebView"),
+@@ -178,6 +179,7 @@
+                 Self::PushHistoryState(..) => target!("PushHistoryState"),
+                 Self::ReplaceHistoryState(..) => target!("ReplaceHistoryState"),
+                 Self::JointSessionHistoryLength(..) => target!("JointSessionHistoryLength"),
++                Self::SameDocumentEntries(..) => target!("SameDocumentEntries"),
+                 Self::RemoveIFrame(..) => target!("RemoveIFrame"),
+                 Self::ScriptLoadedURLInIFrame(..) => target!("ScriptLoadedURLInIFrame"),
+                 Self::ScriptNewIFrame(..) => target!("ScriptNewIFrame"),
