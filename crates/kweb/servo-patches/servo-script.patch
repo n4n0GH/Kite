@@ -15285,7 +15285,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn GetClientRects(&self, cx: &mut JSContext) -> DomRoot<DOMRectList> {
          let win = self.owner_window();
          let raw_rects = self.upcast::<Node>().border_boxes(cx);
-@@ -3386,10 +3603,10 @@
+@@ -3386,28 +3603,87 @@
                  DOMRect::new(
                      cx,
                      win.upcast(),
@@ -15300,7 +15300,61 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  )
              })
              .collect();
-@@ -3399,15 +3616,22 @@
+         DOMRectList::new(cx, &win, rects)
+     }
+ 
++    /// <https://drafts.csswg.org/cssom-view/#dom-element-checkvisibility> (kweb)
++    fn CheckVisibility(
++        &self,
++        cx: &mut JSContext,
++        options: &crate::dom::bindings::codegen::Bindings::ElementBinding::CheckVisibilityOptions,
++    ) -> bool {
++        use style::computed_values::visibility::T as Visibility;
++        use style::values::computed::ContentVisibility;
++
++        // > If this does not have an associated box, return false.
++        // (The styles brought up to date once; an element below one that is not shown
++        // is not styled.)
++        let Some(style) = self.style() else {
++            return false;
++        };
++        let display = style.get_box().display;
++        if display.is_none() || display.is_contents() {
++            return false;
++        }
++        let check_opacity = options.checkOpacity || options.opacityProperty;
++        let check_visibility = options.checkVisibilityCSS || options.visibilityProperty;
++        // > If checkOpacity / opacityProperty is true, and this, or an ancestor in the
++        // > flat tree, has a computed opacity value of 0, return false.
++        if check_opacity && style.get_effects().opacity == 0. {
++            return false;
++        }
++        // > If checkVisibilityCSS / visibilityProperty is true, and this is invisible,
++        // > return false.
++        if check_visibility && style.get_inherited_box().visibility != Visibility::Visible {
++            return false;
++        }
++        for ancestor in self.upcast::<Node>().ancestors_in_flat_tree_unrooted(cx.no_gc()) {
++            let Some(element) = ancestor.downcast::<Element>() else {
++                continue;
++            };
++            let Some(style) = element.style_without_reflow() else {
++                return false;
++            };
++            let box_style = style.get_box();
++            // > If an ancestor of this in the flat tree has content-visibility: hidden,
++            // > return false.
++            if box_style.display.is_none() || box_style.content_visibility == ContentVisibility::Hidden {
++                return false;
++            }
++            if check_opacity && style.get_effects().opacity == 0. {
++                return false;
++            }
++        }
++        // (`contentVisibilityAuto`: kweb skips nothing under content-visibility: auto.)
++        true
++    }
++
      /// <https://drafts.csswg.org/cssom-view/#dom-element-getboundingclientrect>
      fn GetBoundingClientRect(&self, cx: &mut JSContext) -> DomRoot<DOMRect> {
          let win = self.owner_window();
@@ -15327,7 +15381,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          )
      }
  
-@@ -3441,19 +3665,26 @@
+@@ -3441,19 +3717,26 @@
          let delta_top = options.top.unwrap_or(0.0f64);
          let left = self.ScrollLeft();
          let top = self.ScrollTop();
@@ -15354,7 +15408,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-scrolltop>
-@@ -4745,6 +4976,21 @@
+@@ -4745,6 +5028,21 @@
          part
      }
  
@@ -15376,7 +15430,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4780,11 +5026,19 @@
+@@ -4780,11 +5078,19 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -15396,7 +15450,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent)
              },
          };
-@@ -4802,14 +5056,53 @@
+@@ -4802,14 +5108,53 @@
              Some(Some(&timeline)),
          );
  
@@ -15452,7 +15506,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +5131,23 @@
+@@ -4838,6 +5183,23 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -15476,7 +15530,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -4889,14 +5199,14 @@
+@@ -4889,14 +5251,14 @@
                              if let Some(old_value) = old_value {
                                  let old_value = old_value.as_atom();
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -15494,7 +15548,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  } else {
                                      document.register_element_id(cx, self, &value);
                                  }
-@@ -4905,9 +5215,9 @@
+@@ -4905,9 +5267,9 @@
                          AttributeMutation::Removed => {
                              if value != atom!("") {
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -15506,7 +15560,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  }
                              }
                          },
-@@ -4933,15 +5243,15 @@
+@@ -4933,15 +5295,15 @@
                      match mutation {
                          AttributeMutation::Set(old_value) => {
                              if let Some(old_value) = old_value {
@@ -15525,7 +15579,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              }
                          },
                      }
-@@ -5075,17 +5385,71 @@
+@@ -5075,17 +5437,71 @@
              s.children_changed(cx, mutation);
          }
  
@@ -15598,7 +15652,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5457,9 @@
+@@ -5093,6 +5509,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -15608,7 +15662,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +5575,11 @@
+@@ -5208,6 +5627,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -15620,7 +15674,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +5692,9 @@
+@@ -5320,6 +5744,9 @@
              return;
          }
  
@@ -15630,7 +15684,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Add a pending restyle for this node which captures a snapshot of the state
          // before the change.
          {
-@@ -5648,3 +6023,25 @@
+@@ -5648,3 +6075,25 @@
          Some(NodeTraits::owner_window(self))
      }
  }
