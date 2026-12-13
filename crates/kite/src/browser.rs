@@ -1171,6 +1171,8 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         "tabs.releaseIdleVideos" => kweb::set_idle_video_release(v.as_bool().unwrap_or(true).then_some(15)),
         #[cfg(feature = "kweb")]
         "engine.kwebReleaseLeftSites" | "engine.kwebLeftSiteSeconds" => crate::kwebview::left_site_release_changed(),
+        #[cfg(feature = "kweb")]
+        "engine.kwebFrameRate60" => crate::kwebview::frame_rate_cap_changed(),
         "engine.kwebCrossOriginIsolation" => crate::kwebview::cross_origin_isolation_changed(),
         k if k.starts_with("privacy.") => a.privacy.apply(k, v),
         _ => {}

@@ -56,6 +56,7 @@ void kweb_view_load(KwebHandle *view, const char *url);
 void kweb_view_do(KwebHandle *view, int what);
 void kweb_view_resize(KwebHandle *view, quint32 width, quint32 height, float scale);
 void kweb_view_set_screen(KwebHandle *view, const qint32 *screen, const qint32 *window);
+void kweb_view_set_frame_rate(KwebHandle *view, double hz);
 void kweb_view_set_device(KwebHandle *view, const char *userAgent, int touch);
 int kweb_download_accept(quint64 id, const char *path);
 void kweb_download_cancel(quint64 id);
@@ -638,6 +639,8 @@ void KwebView::tellScreen()
     if (!m_view || !w) return;
     QScreen *screen = w->screen();
     if (!screen) return;
+    // The page's animations go at the screen's rate (kweb's frame clock).
+    kweb_view_set_frame_rate(m_view, screen->refreshRate());
     const qreal s = scale();
     if (m_emulatedScreen.width() >= 1 && m_emulatedScreen.height() >= 1) {
         // A device's screen, which the page fills.

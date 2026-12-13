@@ -111,6 +111,13 @@ pub(crate) fn languages_changed() {
 
 /// Whether, and how long after, a tab that has gone to another site lets go of the pages
 /// it kept of the site it left (Settings → Browsing; `kweb::set_left_site_release`).
+/// At most 60 frames a second in kweb's pages, whatever the screen's rate (Settings →
+/// Browsing; `kweb::set_frame_rate_cap`).
+pub(crate) fn frame_rate_cap_changed() {
+    let capped = app().shared.settings().get_bool("engine.kwebFrameRate60");
+    kweb::set_frame_rate_cap(capped.then_some(60.));
+}
+
 pub(crate) fn left_site_release_changed() {
     let after = {
         let settings = app().shared.settings();
@@ -348,6 +355,7 @@ fn engine() -> &'static kweb::Engine {
         kweb::set_scripts_enabled(a.shared.settings().get_bool("web.javascript"));
         kweb::set_idle_video_release(a.shared.settings().get_bool("tabs.releaseIdleVideos").then_some(15));
         left_site_release_changed();
+        frame_rate_cap_changed();
         cross_origin_isolation_changed();
         // Sites whose cookies were deleted before it ran, and those kept "until Kite
         // closes" (left over from a session that didn't end normally, as for QtWebEngine).
@@ -816,6 +824,12 @@ pub unsafe extern "C" fn kweb_download_state(id: u64, received: *mut i64, total:
 #[no_mangle]
 pub extern "C" fn kweb_download_forget(id: u64) {
     kweb::downloads::forget(id)
+}
+
+/// The refresh rate of the screen the view is on, in hertz: its frame clock's.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_set_frame_rate(h: *mut KwebHandle, hz: f64) {
+    (*h).view.set_frame_rate(hz);
 }
 
 /// The screen the view is on and its window with the frame, in device pixels: `screen`

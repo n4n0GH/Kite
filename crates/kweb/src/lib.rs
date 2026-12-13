@@ -42,6 +42,7 @@ pub fn engine_versions() -> (&'static str, &'static str, &'static str) {
     (env!("KWEB_SERVO_VERSION"), env!("KWEB_SPIDERMONKEY_VERSION"), pdf::version())
 }
 pub mod downloads;
+mod clock;
 mod gpu;
 mod private_storage;
 pub use gpu::{QtShare, SharedFrame};
@@ -435,6 +436,9 @@ pub(crate) struct Shared {
     /// a Reload then loads it afresh (Servo's reload is of the page shown, and is not
     /// heard while a navigation waits).
     pub navigating: Mutex<Option<String>>,
+    /// (kweb) The refresh rate of the screen the view is shown on, in thousandths of a
+    /// hertz (`View::set_frame_rate`; 0: not told), for its frame clock (`clock.rs`).
+    pub frame_rate: std::sync::atomic::AtomicU32,
 }
 
 /// (kweb) The screen a view is shown on and the window it is in, in device pixels: what
@@ -471,6 +475,7 @@ impl Shared {
             gpu: Mutex::new(None),
             screen: Mutex::new(None),
             navigating: Mutex::new(None),
+            frame_rate: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -657,6 +662,14 @@ pub fn set_idle_video_release(after_secs: Option<u64>) {
     servo_media_gstreamer::player::set_idle_release_secs(after_secs.unwrap_or(0));
     #[cfg(not(feature = "media"))]
     let _ = after_secs;
+}
+
+/// The most frames a second a view has, whatever its screen's rate (None, as at the
+/// start: its screen's); see `View::set_frame_rate`. Fewer save the processor's work on
+/// pages that move, at the cost of smoothness. Can be called at any time, from any
+/// thread.
+pub fn set_frame_rate_cap(hz: Option<f64>) {
+    clock::set_cap(hz);
 }
 
 /// After how many seconds a view lets go of the pages it keeps for Back and Forward that
@@ -933,6 +946,13 @@ impl View {
     pub fn resize(&self, width: u32, height: u32, scale: f32) {
         self.send(ViewCmd::Resize(width.max(1), height.max(1), scale))
     }
+    /// The refresh rate of the screen the view is shown on: its animations, the scrolls
+    /// the renderer does and `requestAnimationFrame` go at that rate (within
+    /// [`set_frame_rate_cap`]); 60 a second until this is called.
+    pub fn set_frame_rate(&self, hz: f64) {
+        self.shared.frame_rate.store(clock::millihertz(hz), std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// The screen the view is shown on and the window it is in (see [`Screen`]).
     pub fn set_screen(&self, screen: Screen) {
         *self.shared.screen.lock().unwrap() = Some(screen);

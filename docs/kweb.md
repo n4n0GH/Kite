@@ -1650,6 +1650,49 @@ out: in the Complex-DOM tests such a query's reflow is styling (58 %), building 
 done at the next frame anyway): at most 1.5 % of the test. What makes those tests slow
 is styling a large page: each step restyles some hundreds of elements.
 
+### Processor time on pages that move
+
+Asked on 2026-12-13 (work.txt: "are we using webrender for gpu rendering, kite appears
+to be very cpu heavy"). WebRender does draw on the graphics card: on Wayland kweb paints
+on it and hands the window the textures (`kweb: painting on AMD Radeon RX 7900 XTX …,
+shared with the window` in the log); on X11 it paints there and copies each picture.
+What costs the processor is the work before drawing, at every frame of something that
+moves: the element restyled, the page's display list built again, WebRender's scene
+built from it and its frame prepared.
+
+Measured with `target/kite-test/wl/cpubench.sh` (Kite on a headless KWin, with the
+graphics card; the processor time of Kite's whole process tree over 8 s, QtWebEngine's
+helper processes included; the pages are `site/cpu/*.html`, an article with one thing
+that moves), release build:
+
+| Page | kweb before | kweb now | QtWebEngine |
+|---|---|---|---|
+| The article, nothing moving | 0.0 % | | 0.0 % |
+| A clock that changes once a second | 0.1 % | | 0.4 % |
+| A spinner (CSS `transform` animation) | 15.0 % | 9.8 % | 6.2 % |
+| A box fading in and out (`opacity`) | 16.9 % | 7.4 % | 4.8 % |
+| Twelve skeleton bars (`background-position`) | 15.0 % | 8.9 % | 10.8 % |
+| A box moved by `requestAnimationFrame` | 13.0 % | 8.0 % | 9.4 % |
+| An animated GIF of 800×600, 150 frames | 7.8 % | 7.6 % | 2.9 % |
+| A 1080p H.264 video | 24.1 % | 25.5 % | 16.1 % |
+
+The most of it was the frame clock: Servo's ticks 120 times a second, whatever the
+screen, so on the 60 Hz screen every frame was worked out and drawn twice. kweb now
+gives each view a clock at its screen's refresh rate (`crates/kweb/src/clock.rs`,
+`View::set_frame_rate`, told by Kite's window from `QScreen::refreshRate`), as
+Chromium and Firefox go; its ticks are counted from one start, so frames come evenly
+however long one took. On a screen faster than 60 Hz that is more frames than before
+(144 on a 144 Hz screen, where it was 120): Settings → Browsing, "In kweb, move pages
+at most 60 frames a second" (`engine.kwebFrameRate60`, off by default) caps it.
+
+What is left: a spinner and a fade still cost kweb about half again what they cost
+Chromium, which moves `transform` and `opacity` animations on its compositor without
+the page's thread; WebRender could do the same with property bindings, and kweb does
+not yet. The GIF is decoded frame by frame as it plays (`ImageFrames`), the price of
+not keeping its 290 MB of decoded frames (above). A video's frames are converted to
+RGB on the processor (`vqueue`) and uploaded as pictures, where Chromium uploads YUV
+and converts on the graphics card.
+
 ## CSS and HTML against the standards' tests
 
 kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 with

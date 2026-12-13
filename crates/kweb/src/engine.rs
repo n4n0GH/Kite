@@ -538,6 +538,7 @@ impl Core {
             shared.push(Event::Crashed("kweb could not make a surface to paint on".into()));
             return;
         };
+        let context = crate::clock::Clocked::wrap(context, shared.clone());
         *shared.gpu.lock().unwrap() = handoff.clone();
         let controls = Controls::default();
         let delegate = Rc::new(Delegate { core: self.clone(), shared: shared.clone(), context: context.clone(), handoff, wanted: Cell::new(true), controls: controls.clone() });
@@ -1030,6 +1031,9 @@ impl WebViewDelegate for Delegate {
         let size = parent.rendering_context().size();
         let Some((context, handoff)) = new_context(size.width, size.height, self.core.config.painting) else { return };
         let shared = Shared::new();
+        // (At its opener's screen's rate until its own window says.)
+        shared.frame_rate.store(self.shared.frame_rate.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
+        let context = crate::clock::Clocked::wrap(context, shared.clone());
         *shared.gpu.lock().unwrap() = handoff.clone();
         let controls = Controls::default();
         let delegate = Rc::new(Delegate { core: self.core.clone(), shared: shared.clone(), context: context.clone(), handoff, wanted: Cell::new(true), controls: controls.clone() });
