@@ -634,7 +634,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ret += 'true\n'
          return CGGeneric(ret)
  
-@@ -4478,9 +4545,12 @@
+@@ -3981,6 +4048,18 @@
+                     rooted!(&in(cx) let mut prototype = ptr::null_mut::<JSObject>());
+                     prototype.set(create_interface::<D>(cx, init, global, cache));
+                     """)]
++        if self.descriptor.isGlobal():
++            # (kweb) A global's members are on the global object, so its prototype gets
++            # none of them; but browsers give it its Symbol.toStringTag
++            # (Window.prototype[Symbol.toStringTag] is "Window", and in a worker
++            # "DedicatedWorkerGlobalScope"), which was missing.
++            code.append(CGGeneric(f"""
++rooted!(&in(cx) let mut tag_id: jsid);
++RUST_SYMBOL_TO_JSID(GetWellKnownSymbol(cx, SymbolCode::toStringTag), tag_id.handle_mut());
++rooted!(&in(cx) let mut tag_value = UndefinedValue());
++"{self.descriptor.interface.getClassName()}".to_jsval(cx, tag_value.handle_mut());
++assert!(JS_DefinePropertyById2(cx, prototype.handle(), tag_id.handle(), tag_value.handle(), JSPROP_READONLY as u32));
++"""))
+         if self.descriptor.hasNamedPropertiesObject():
+                  assert not self.haveUnscopables
+ 
+@@ -4478,9 +4557,12 @@
          self.arguments = arguments
          self.argCount = len(arguments)
          cgThings: list[CGThing] = []
@@ -648,7 +667,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                           i in range(argConversionStartsAt, self.argCount)])
  
          errorResult = None
-@@ -5784,7 +5854,7 @@
+@@ -5784,7 +5866,7 @@
              Err(_) => Err(()),
              Ok((None, search)) => {{
                  Ok(ConversionResult::Failure(
@@ -657,7 +676,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ))
              }}
              Ok((Some(&value), _)) => Ok(ConversionResult::Success(value)),
-@@ -9779,12 +9849,12 @@
+@@ -9779,12 +9861,12 @@
      impl {type_line} {{
          #[allow(dead_code)]
          pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
