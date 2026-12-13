@@ -3421,10 +3421,119 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if !result {
              let error = if JS_IsExceptionPending(cx) {
                  Error::JSFailed
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/canvas/2d/canvasrenderingcontext2d.rs b/servo-script/dom/canvas/2d/canvasrenderingcontext2d.rs
+--- a/servo-script/dom/canvas/2d/canvasrenderingcontext2d.rs
++++ b/servo-script/dom/canvas/2d/canvasrenderingcontext2d.rs
+@@ -574,6 +574,14 @@
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-imagesmoothingenabled>
++    fn Filter(&self) -> DOMString {
++        self.canvas_state.filter().into()
++    }
++
++    fn SetFilter(&self, value: DOMString) {
++        self.canvas_state.set_filter(&value.str())
++    }
++
+     fn ImageSmoothingEnabled(&self) -> bool {
+         self.canvas_state.image_smoothing_enabled()
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/canvas/2d/canvas_state.rs b/servo-script/dom/canvas/2d/canvas_state.rs
 --- a/servo-script/dom/canvas/2d/canvas_state.rs
 +++ b/servo-script/dom/canvas/2d/canvas_state.rs
-@@ -1638,8 +1638,9 @@
+@@ -113,6 +113,8 @@
+     #[no_trace]
+     global_composition: CompositionOrBlending,
+     image_smoothing_enabled: bool,
++    /// (kweb) `filter`, kept as set but not drawn with.
++    filter: String,
+     fill_style: CanvasFillOrStrokeStyle,
+     stroke_style: CanvasFillOrStrokeStyle,
+     line_width: f64,
+@@ -141,6 +143,52 @@
+     clips_pushed: usize,
+ }
+ 
++/// (kweb) Whether a value reads as `none` or a list of CSS filter functions, as the
++/// `filter` setter takes (what does not is ignored): names known to CSS, each with its
++/// arguments in balanced parentheses.
++fn is_filter_list(value: &str) -> bool {
++    const FUNCTIONS: [&str; 11] = [
++        "blur", "brightness", "contrast", "drop-shadow", "grayscale", "hue-rotate", "invert",
++        "opacity", "saturate", "sepia", "url",
++    ];
++    let value = value.trim();
++    if value.eq_ignore_ascii_case("none") {
++        return true;
++    }
++    let mut rest = value;
++    let mut any = false;
++    while !rest.is_empty() {
++        let Some(open) = rest.find('(') else {
++            return false;
++        };
++        let name = rest[..open].trim();
++        if !FUNCTIONS.iter().any(|known| known.eq_ignore_ascii_case(name)) {
++            return false;
++        }
++        let mut depth = 0;
++        let mut close = None;
++        for (index, character) in rest[open..].char_indices() {
++            match character {
++                '(' => depth += 1,
++                ')' => {
++                    depth -= 1;
++                    if depth == 0 {
++                        close = Some(open + index);
++                        break;
++                    }
++                },
++                _ => {},
++            }
++        }
++        let Some(close) = close else {
++            return false;
++        };
++        any = true;
++        rest = rest[close + 1..].trim_start();
++    }
++    any
++}
++
+ impl CanvasContextState {
+     const DEFAULT_FONT_STYLE: &'static str = "10px sans-serif";
+ 
+@@ -149,6 +197,7 @@
+             global_alpha: 1.0,
+             global_composition: CompositionOrBlending::default(),
+             image_smoothing_enabled: true,
++            filter: "none".to_owned(),
+             fill_style: CanvasFillOrStrokeStyle::Color(AbsoluteColor::BLACK),
+             stroke_style: CanvasFillOrStrokeStyle::Color(AbsoluteColor::BLACK),
+             line_width: 1.0,
+@@ -1516,6 +1565,20 @@
+         self.state.borrow_mut().image_smoothing_enabled = value;
+     }
+ 
++    /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-filter>
++    pub(super) fn filter(&self) -> String {
++        self.state.borrow().filter.clone()
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-filter>: an empty value is
++    /// ignored. (kweb: it is kept, saved and restored as the others, but not yet drawn
++    /// with; every browser has it, and Cloudflare's check reads it.)
++    pub(super) fn set_filter(&self, value: &str) {
++        if is_filter_list(value) {
++            self.state.borrow_mut().filter = value.to_owned();
++        }
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-filltext>
+     #[expect(clippy::too_many_arguments)]
+     pub(super) fn fill_text(
+@@ -1638,8 +1701,9 @@
              warn!("Could not measure canvas text, because there was no first font.");
              return TextMetrics::new(global, cx, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.);
          };
@@ -3436,7 +3545,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let runs = self.build_unshaped_text_runs(font_context, &text, &font_group);
  
          let mut total_advance = 0.0;
-@@ -1683,16 +1684,21 @@
+@@ -1683,16 +1747,21 @@
              CanvasTextBaseline::Bottom => -descent,
          };
  
@@ -3460,7 +3569,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              ascent - anchor_y,
              descent + anchor_y,
              hanging_baseline - anchor_y,
-@@ -1708,12 +1714,30 @@
+@@ -1708,12 +1777,30 @@
          canvas: Option<&HTMLCanvasElement>,
          value: DOMString,
      ) {
@@ -3496,7 +3605,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let Some(resolved_font_style) =
              window.resolved_font_style_query(cx, node, String::from(value))
-@@ -2516,56 +2540,11 @@
+@@ -2516,56 +2603,11 @@
          text: &'text str,
          font_group: &FontGroup,
      ) -> Vec<UnshapedTextRun<'text>> {
@@ -3554,7 +3663,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Find the *anchor_point* for the given parameters of a line of text.
-@@ -2621,6 +2600,87 @@
+@@ -2621,6 +2663,87 @@
      }
  }
  
@@ -3642,7 +3751,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  struct UnshapedTextRun<'a> {
      font: Option<FontRef>,
      script: Script,
-@@ -2681,9 +2741,15 @@
+@@ -2681,9 +2804,15 @@
                      point: Point2D::new(previous_advance + advance, glyph_offset.y.to_f32_px()),
                  };
  
@@ -3661,7 +3770,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  bounds = Some(bounds.get_or_insert(glyph_bounds).union(&glyph_bounds));
  
                  advance += glyph.advance().to_f32_px();
-@@ -2721,6 +2787,21 @@
+@@ -2721,6 +2850,21 @@
      string: &DOMString,
  ) -> Result<AbsoluteColor, ()> {
      let string = string.str();
@@ -3683,7 +3792,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      let mut parser = Parser::new(&string);
      let context = parser_context_for_anonymous_content(
          CssRuleType::Style,
-@@ -2738,6 +2819,13 @@
+@@ -2738,6 +2882,13 @@
          //
          // Fast path: if the parsed color is already absolute we can return immediately.
          if let ComputedColor::Absolute(color) = color {
@@ -3708,6 +3817,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod canvasgradient;
  pub(crate) mod canvaspattern;
  pub(crate) mod canvasrenderingcontext2d;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/canvas/2d/offscreencanvasrenderingcontext2d.rs b/servo-script/dom/canvas/2d/offscreencanvasrenderingcontext2d.rs
+--- a/servo-script/dom/canvas/2d/offscreencanvasrenderingcontext2d.rs
++++ b/servo-script/dom/canvas/2d/offscreencanvasrenderingcontext2d.rs
+@@ -275,6 +275,16 @@
+         self.context.SetGlobalCompositeOperation(op_str)
+     }
+ 
++    /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-filter>
++    fn Filter(&self) -> DOMString {
++        self.context.Filter()
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-filter>
++    fn SetFilter(&self, value: DOMString) {
++        self.context.SetFilter(value)
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-imagesmoothingenabled>
+     fn ImageSmoothingEnabled(&self) -> bool {
+         self.context.ImageSmoothingEnabled()
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/caretposition.rs b/servo-script/dom/caretposition.rs
 --- a/servo-script/dom/caretposition.rs
 +++ b/servo-script/dom/caretposition.rs
@@ -24381,6 +24510,79 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // 2. Run the focusing steps for this.
          if !self
              .upcast::<Node>()
+@@ -768,6 +795,72 @@
+         );
+     }
+ 
++    /// <https://html.spec.whatwg.org/multipage/#dom-draggable>
++    /// (kweb) The attribute's "true" or "false", else draggable by default: pictures and
++    /// links with an address.
++    fn Draggable(&self) -> bool {
++        let element = self.as_element();
++        let name = html5ever::local_name!("draggable");
++        let value = element
++            .has_attribute(&name)
++            .then(|| element.get_string_attribute(&name).str().to_ascii_lowercase());
++        match value.as_deref() {
++            Some("true") => true,
++            Some("false") => false,
++            _ => {
++                let name = element.local_name();
++                *name == html5ever::local_name!("img") ||
++                    (*name == html5ever::local_name!("a") &&
++                        element.has_attribute(&html5ever::local_name!("href")))
++            },
++        }
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-draggable>
++    fn SetDraggable(&self, cx: &mut JSContext, yesno: bool) {
++        self.as_element().set_string_attribute(
++            cx,
++            &html5ever::local_name!("draggable"),
++            DOMString::from_static(if yesno { "true" } else { "false" }),
++        );
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-spellcheck>
++    /// (kweb) As Firefox answers: the nearest "spellcheck" attribute of the element or an
++    /// ancestor that is "true" or "false" (exactly: "" or "TRUE" are passed over); else on for what is edited as text (a
++    /// textarea, an editing host or what is in one), off for the rest (Firefox does not
++    /// check one-line fields by default).
++    fn Spellcheck(&self) -> bool {
++        for node in self.upcast::<Node>().inclusive_ancestors(ShadowIncluding::No) {
++            let Some(element) = node.downcast::<HTMLElement>() else {
++                continue;
++            };
++            let element = element.as_element();
++            let name = html5ever::local_name!("spellcheck");
++            if element.has_attribute(&name) {
++                match &*element.get_string_attribute(&name).str() {
++                    "true" => return true,
++                    "false" => return false,
++                    _ => {},
++                }
++            }
++        }
++        let node = self.upcast::<Node>();
++        if node.is_editable_or_editing_host() {
++            return true;
++        }
++        *self.as_element().local_name() == html5ever::local_name!("textarea")
++    }
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-spellcheck>
++    fn SetSpellcheck(&self, cx: &mut JSContext, yesno: bool) {
++        self.as_element().set_string_attribute(
++            cx,
++            &html5ever::local_name!("spellcheck"),
++            DOMString::from_static(if yesno { "true" } else { "false" }),
++        );
++    }
++
+     // https://html.spec.whatwg.org/multipage/#dom-contenteditable
+     make_enumerated_getter!(
+         ContentEditable,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/links/mod.rs b/servo-script/dom/html/links/mod.rs
 --- a/servo-script/dom/html/links/mod.rs
 +++ b/servo-script/dom/html/links/mod.rs
@@ -25499,6 +25701,198 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-noncedelement-nonce>
      fn Nonce(&self) -> DOMString {
          self.as_element().nonce_value().into()
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediacapabilities.rs b/servo-script/dom/media/mediacapabilities.rs
+--- a/servo-script/dom/media/mediacapabilities.rs
++++ b/servo-script/dom/media/mediacapabilities.rs
+@@ -0,0 +1,188 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `navigator.mediaCapabilities`, which Servo did not have: whether a format can be
++//! decoded is the media backend's `canPlayType`; smooth up to 4K at 60 frames, and power
++//! efficient where the graphics card can decode it (H.264, VP9, AV1, HEVC) or for sound.
++//! Recording is not supported.
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++use servo_media::{ServoMedia, SupportsMediaType};
++
++use crate::dom::bindings::codegen::Bindings::MediaCapabilitiesBinding::{
++    AudioConfiguration, MediaCapabilitiesDecodingInfo, MediaCapabilitiesEncodingInfo,
++    MediaCapabilitiesInfo, MediaCapabilitiesMethods, MediaDecodingConfiguration,
++    MediaDecodingType, MediaEncodingConfiguration, MediaEncodingType, VideoConfiguration,
++};
++use crate::dom::bindings::error::Error;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::promise::{Promise, RootedPromise};
++
++#[dom_struct]
++pub(crate) struct MediaCapabilities {
++    reflector_: Reflector,
++}
++
++impl MediaCapabilities {
++    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope) -> DomRoot<Self> {
++        reflect_dom_object(
++            cx,
++            Box::new(MediaCapabilities {
++                reflector_: Reflector::new(),
++            }),
++            global,
++        )
++    }
++}
++
++/// The MIME type's essence and its codecs, or None if it is not a MIME type.
++fn parse(content_type: &str) -> Option<(String, Vec<String>)> {
++    let mut parts = content_type.split(';');
++    let essence = parts.next()?.trim().to_ascii_lowercase();
++    let (kind, subtype) = essence.split_once('/')?;
++    if kind.is_empty() || subtype.is_empty() || essence.contains(char::is_whitespace) {
++        return None;
++    }
++    let mut codecs = Vec::new();
++    for parameter in parts {
++        let (name, value) = parameter.split_once('=')?;
++        if name.trim().eq_ignore_ascii_case("codecs") {
++            codecs = value
++                .trim()
++                .trim_matches('"')
++                .split(',')
++                .map(|codec| codec.trim().to_owned())
++                .filter(|codec| !codec.is_empty())
++                .collect();
++        }
++    }
++    Some((essence, codecs))
++}
++
++/// <https://w3c.github.io/media-capabilities/#valid-audio-mime-type> and the video one:
++/// of the kind, with exactly one codec (Firefox rejects "audio/mpeg" without one too). For
++/// WebRTC an RTP type ("video/VP8") is valid as it is.
++fn valid_mime(content_type: &str, kind: &str, webrtc: bool) -> bool {
++    let Some((essence, codecs)) = parse(content_type) else {
++        return false;
++    };
++    essence.starts_with(kind) && (codecs.len() == 1 || (webrtc && codecs.is_empty()))
++}
++
++fn valid_video(video: &VideoConfiguration, webrtc: bool) -> bool {
++    valid_mime(&video.contentType.str(), "video/", webrtc) &&
++        video.framerate.is_finite() &&
++        *video.framerate > 0.
++}
++
++fn valid_audio(audio: &AudioConfiguration, webrtc: bool) -> bool {
++    valid_mime(&audio.contentType.str(), "audio/", webrtc)
++}
++
++fn plays(content_type: &str) -> bool {
++    !matches!(ServoMedia::get().can_play_type(content_type), SupportsMediaType::No)
++}
++
++fn hardware_codec(content_type: &str) -> bool {
++    parse(content_type).is_some_and(|(_, codecs)| {
++        codecs.iter().any(|codec| {
++            ["avc1", "avc3", "vp09", "vp9", "av01", "hev1", "hvc1"]
++                .iter()
++                .any(|prefix| codec.starts_with(prefix))
++        })
++    })
++}
++
++fn decoding_info(
++    video: Option<&VideoConfiguration>,
++    audio: Option<&AudioConfiguration>,
++) -> MediaCapabilitiesInfo {
++    let supported = video.is_none_or(|video| plays(&video.contentType.str())) &&
++        audio.is_none_or(|audio| plays(&audio.contentType.str()));
++    let smooth = supported &&
++        video.is_none_or(|video| {
++            (video.width as f64) * (video.height as f64) * *video.framerate <=
++                3840. * 2160. * 60.
++        });
++    let power_efficient = supported &&
++        video.is_none_or(|video| video.height <= 2160 && hardware_codec(&video.contentType.str()));
++    MediaCapabilitiesInfo {
++        supported,
++        smooth,
++        powerEfficient: power_efficient,
++    }
++}
++
++impl MediaCapabilitiesMethods<crate::DomTypeHolder> for MediaCapabilities {
++    /// <https://w3c.github.io/media-capabilities/#dom-mediacapabilities-decodinginfo>
++    fn DecodingInfo(
++        &self,
++        cx: &mut JSContext,
++        configuration: &MediaDecodingConfiguration,
++    ) -> RootedPromise {
++        let promise = Promise::new(cx, &self.global());
++        let video = configuration.parent.video.as_ref();
++        let audio = configuration.parent.audio.as_ref();
++        if video.is_none() && audio.is_none() {
++            promise.reject_error(
++                cx,
++                Error::Type(c"MediaCapabilities.decodingInfo: The configuration has neither audio nor video.".to_owned()),
++            );
++            return promise;
++        }
++        let webrtc = configuration.type_ == MediaDecodingType::Webrtc;
++        if video.is_some_and(|video| !valid_video(video, webrtc)) ||
++            audio.is_some_and(|audio| !valid_audio(audio, webrtc))
++        {
++            promise.reject_error(
++                cx,
++                Error::Type(c"MediaCapabilities.decodingInfo: The configuration's content type is not valid.".to_owned()),
++            );
++            return promise;
++        }
++        let mut info = decoding_info(video, audio);
++        // (No WebRTC in kweb.)
++        if webrtc {
++            info = MediaCapabilitiesInfo {
++                supported: false,
++                smooth: false,
++                powerEfficient: false,
++            };
++        }
++        promise.resolve_native(cx, &MediaCapabilitiesDecodingInfo { parent: info, keySystemAccess: None });
++        promise
++    }
++
++    /// <https://w3c.github.io/media-capabilities/#dom-mediacapabilities-encodinginfo>
++    fn EncodingInfo(
++        &self,
++        cx: &mut JSContext,
++        configuration: &MediaEncodingConfiguration,
++    ) -> RootedPromise {
++        let promise = Promise::new(cx, &self.global());
++        let video = configuration.parent.video.as_ref();
++        let audio = configuration.parent.audio.as_ref();
++        if (video.is_none() && audio.is_none()) ||
++            video.is_some_and(|video| !valid_video(video, configuration.type_ == MediaEncodingType::Webrtc)) ||
++            audio.is_some_and(|audio| !valid_audio(audio, configuration.type_ == MediaEncodingType::Webrtc))
++        {
++            promise.reject_error(
++                cx,
++                Error::Type(c"MediaCapabilities.encodingInfo: The configuration is not valid.".to_owned()),
++            );
++            return promise;
++        }
++        let info = MediaCapabilitiesInfo {
++            supported: false,
++            smooth: false,
++            powerEfficient: false,
++        };
++        promise.resolve_native(cx, &MediaCapabilitiesEncodingInfo { parent: info });
++        promise
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediametadata.rs b/servo-script/dom/media/mediametadata.rs
 --- a/servo-script/dom/media/mediametadata.rs
 +++ b/servo-script/dom/media/mediametadata.rs
@@ -25762,7 +26156,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediasource.rs b/servo-script/dom/media/mediasource.rs
 --- a/servo-script/dom/media/mediasource.rs
 +++ b/servo-script/dom/media/mediasource.rs
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,387 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -26130,7 +26524,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// <https://w3c.github.io/media-source/#dom-mediasource-istypesupported>
 +    fn IsTypeSupported(_window: &Window, type_: DOMString) -> bool {
-+        servo_media::player::source_type_supported(&type_.str())
++        // (kweb) Only MP4 and WebM, as Firefox and Chrome take: the library takes Ogg,
++        // FLAC, MP3, WAV, Matroska and MPEG-TS apart too, and said yes to them, which no
++        // browser does for a media source (and players then chose them).
++        let type_ = type_.str();
++        let essence = type_.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
++        matches!(
++            essence.as_str(),
++            "video/mp4" | "audio/mp4" | "video/webm" | "audio/webm"
++        ) && servo_media::player::source_type_supported(&type_)
 +    }
 +
 +    // <https://w3c.github.io/media-source/#dom-mediasource-onsourceopen>
@@ -26145,7 +26547,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mod.rs b/servo-script/dom/media/mod.rs
 --- a/servo-script/dom/media/mod.rs
 +++ b/servo-script/dom/media/mod.rs
-@@ -11,7 +11,10 @@
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ pub(crate) mod mediadeviceinfo;
++pub(crate) mod mediacapabilities;
+ pub(crate) mod mediadevices;
+ pub(crate) mod mediaerror;
+ pub(crate) mod mediafragmentparser;
+@@ -11,7 +12,10 @@
  pub(crate) mod mediaquerylist;
  pub(crate) mod mediaquerylistevent;
  pub(crate) mod mediasession;
@@ -28753,7 +29163,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigator/navigator.rs b/servo-script/dom/navigator/navigator.rs
 --- a/servo-script/dom/navigator/navigator.rs
 +++ b/servo-script/dom/navigator/navigator.rs
-@@ -305,6 +305,45 @@
+@@ -51,6 +51,7 @@
+ use crate::dom::globalscope::GlobalScope;
+ use crate::dom::mediadevices::MediaDevices;
+ use crate::dom::mediasession::MediaSession;
++use crate::dom::media::mediacapabilities::MediaCapabilities;
+ use crate::dom::mimetypearray::MimeTypeArray;
+ use crate::dom::navigatorinfo;
+ use crate::dom::performance::performanceresourcetiming::InitiatorType;
+@@ -132,6 +133,7 @@
+     gamepads: DomRefCell<Vec<MutNullableDom<Gamepad>>>,
+     permissions: MutNullableDom<Permissions>,
+     mediasession: MutNullableDom<MediaSession>,
++    media_capabilities: MutNullableDom<MediaCapabilities>,
+     clipboard: MutNullableDom<Clipboard>,
+     storage: MutNullableDom<StorageManager>,
+     #[cfg(feature = "webgpu")]
+@@ -162,6 +164,7 @@
+             gamepads: Default::default(),
+             permissions: Default::default(),
+             mediasession: Default::default(),
++            media_capabilities: Default::default(),
+             clipboard: Default::default(),
+             storage: Default::default(),
+             #[cfg(feature = "webgpu")]
+@@ -305,6 +308,45 @@
      }
  }
  
@@ -28799,7 +29233,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-product>
      fn Product(&self) -> DOMString {
-@@ -313,12 +352,12 @@
+@@ -313,12 +355,12 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-productsub>
      fn ProductSub(&self) -> DOMString {
@@ -28814,7 +29248,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-vendorsub>
-@@ -348,12 +387,12 @@
+@@ -348,12 +390,12 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-useragent>
      fn UserAgent(&self) -> DOMString {
@@ -28829,7 +29263,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      // https://webbluetoothcg.github.io/web-bluetooth/#dom-navigator-bluetooth
-@@ -382,7 +421,7 @@
+@@ -382,7 +424,7 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-languages>
      fn Languages(&self, cx: &mut js::context::JSContext, retval: MutableHandleValue) {
@@ -28838,7 +29272,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-online>
-@@ -392,14 +431,14 @@
+@@ -392,14 +434,14 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-plugins>
      fn Plugins(&self, cx: &mut JSContext) -> DomRoot<PluginArray> {
@@ -28857,7 +29291,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-javaenabled>
-@@ -409,7 +448,8 @@
+@@ -409,7 +451,8 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-pdfviewerenabled>
      fn PdfViewerEnabled(&self) -> bool {
@@ -28867,7 +29301,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://w3c.github.io/ServiceWorker/#navigator-service-worker-attribute>
-@@ -520,6 +560,39 @@
+@@ -493,6 +536,12 @@
+             .or_init(|| MediaDevices::new(cx, &self.global()))
+     }
+ 
++    /// <https://w3c.github.io/media-capabilities/#dom-navigator-mediacapabilities>
++    fn MediaCapabilities(&self, cx: &mut JSContext) -> DomRoot<MediaCapabilities> {
++        self.media_capabilities
++            .or_init(|| MediaCapabilities::new(cx, &self.global()))
++    }
++
+     /// <https://w3c.github.io/mediasession/#dom-navigator-mediasession>
+     fn MediaSession(&self, cx: &mut JSContext) -> DomRoot<MediaSession> {
+         self.mediasession.or_init(|| {
+@@ -520,6 +569,39 @@
          hardware_concurrency()
      }
  
@@ -28907,7 +29354,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/clipboard-apis/#h-navigator-clipboard>
      fn Clipboard(&self, cx: &mut js::context::JSContext) -> DomRoot<Clipboard> {
          self.clipboard
-@@ -604,6 +677,7 @@
+@@ -604,6 +686,7 @@
          )
          .mode(cors_mode)
          .destination(Destination::None)
@@ -31527,6 +31974,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        DOMString::new()
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/permission/permissionstatus.rs b/servo-script/dom/permission/permissionstatus.rs
+--- a/servo-script/dom/permission/permissionstatus.rs
++++ b/servo-script/dom/permission/permissionstatus.rs
+@@ -12,6 +12,7 @@
+     PermissionDescriptor, PermissionName, PermissionState, PermissionStatusMethods,
+ };
+ use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
+ use crate::dom::eventtarget::EventTarget;
+ use crate::dom::globalscope::GlobalScope;
+ 
+@@ -55,7 +56,12 @@
+ 
+ impl PermissionStatusMethods<crate::DomTypeHolder> for PermissionStatus {
+     /// <https://w3c.github.io/permissions/#dom-permissionstatus-state>
+-    fn State(&self) -> PermissionState {
++    /// <https://w3c.github.io/permissions/#dom-permissionstatus-name>
++    fn Name(&self) -> DOMString {
++        self.query.get().as_str().into()
++    }
++
++        fn State(&self) -> PermissionState {
+         self.state.get()
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/range/range.rs b/servo-script/dom/range/range.rs
 --- a/servo-script/dom/range/range.rs
 +++ b/servo-script/dom/range/range.rs
@@ -33349,7 +33821,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/geometry.rs b/servo-script/dom/svg/geometry.rs
 --- a/servo-script/dom/svg/geometry.rs
 +++ b/servo-script/dom/svg/geometry.rs
-@@ -0,0 +1,771 @@
+@@ -0,0 +1,826 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -34070,6 +34542,61 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            at += units.len();
 +        }
 +        (from < total).then_some(length)
++    }
++
++    /// (kweb) The cell of the character at a UTF-16 index, as `getExtentOfChar` gives it:
++    /// from the pen's place before it to after its advance, and from the font's ascent
++    /// above the baseline to its descent below (Firefox's cell); with the baseline's y.
++    /// None past the text. A surrogate pair is one character, at either half.
++    pub(crate) fn char_cell(&self, element: &Element, index: usize) -> Option<(Rect, f64)> {
++        let fonts = element.owner_global().font_context();
++        let mut at = 0;
++        for run in self.runs_in(element) {
++            let units: Vec<u16> = run.text.encode_utf16().collect();
++            if index < at + units.len() {
++                let mut start = index - at;
++                if start > 0 && (0xDC00..0xE000).contains(&units[start]) {
++                    start -= 1;
++                }
++                let end = if (0xD800..0xDC00).contains(&units[start]) { start + 2 } else { start + 1 }.min(units.len());
++                let before = crate::dom::canvas::measure_plain_text(
++                    &fonts,
++                    run.font.clone(),
++                    &String::from_utf16_lossy(&units[..start]),
++                )
++                .0;
++                let width = crate::dom::canvas::measure_plain_text(
++                    &fonts,
++                    run.font.clone(),
++                    &String::from_utf16_lossy(&units[start..end]),
++                )
++                .0;
++                let x = run.x + before;
++                return Some((
++                    Rect::new(x, run.y - run.ascent, x + width, run.y + run.descent),
++                    run.y,
++                ));
++            }
++            at += units.len();
++        }
++        None
++    }
++
++    /// (kweb) The UTF-16 index of the character whose cell holds a point, as
++    /// `getCharNumAtPosition` gives it; -1 for none.
++    pub(crate) fn char_at(&self, element: &Element, x: f64, y: f64) -> i32 {
++        let count: usize = self
++            .runs_in(element)
++            .iter()
++            .map(|run| run.text.encode_utf16().count())
++            .sum();
++        (0..count)
++            .find(|index| {
++                self.char_cell(element, *index).is_some_and(|(cell, _)| {
++                    x >= cell.x0 && x < cell.x1 && y >= cell.y0 && y < cell.y1
++                })
++            })
++            .map_or(-1, |index| index as i32)
 +    }
 +}
 +
@@ -37133,7 +37660,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/svgtextcontentelement.rs b/servo-script/dom/svg/svgtextcontentelement.rs
 --- a/servo-script/dom/svg/svgtextcontentelement.rs
 +++ b/servo-script/dom/svg/svgtextcontentelement.rs
-@@ -4,10 +4,18 @@
+@@ -4,10 +4,23 @@
  
  use dom_struct::dom_struct;
  use html5ever::{LocalName, Prefix};
@@ -37142,7 +37669,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
 +use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
 +use crate::dom::bindings::codegen::Bindings::SVGTextContentElementBinding::SVGTextContentElementMethods;
-+use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::codegen::Bindings::DOMPointBinding::DOMPointInit;
++use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::geometry::dompoint::DOMPoint;
++use crate::dom::geometry::domrect::DOMRect;
  use crate::dom::bindings::inheritance::Castable;
 +use crate::dom::bindings::num::Finite;
  use crate::dom::document::Document;
@@ -37152,7 +37684,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::node::virtualmethods::VirtualMethods;
  use crate::dom::svg::svggraphicselement::SVGGraphicsElement;
  
-@@ -49,3 +57,33 @@
+@@ -49,3 +62,79 @@
          Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
      }
  }
@@ -37184,6 +37716,52 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .substring_length(element, charnum as usize, nchars as usize)
 +            .ok_or(Error::IndexSize(None))?;
 +        Ok(Finite::new(length as f32).unwrap_or(Finite::wrap(0.)))
++    }
++
++    /// <https://svgwg.org/svg2-draft/text.html#__svg__SVGTextContentElement__getStartPositionOfChar>
++    /// (kweb, as the rest below: Servo had none of these; Cloudflare's check reads them.)
++    fn GetStartPositionOfChar(&self, cx: &mut JSContext, charnum: u32) -> Fallible<DomRoot<DOMPoint>> {
++        let (cell, baseline) = self.cell(cx, charnum)?;
++        Ok(DOMPoint::new(cx, &self.global(), cell.x0, baseline, 0., 1.))
++    }
++
++    /// <https://svgwg.org/svg2-draft/text.html#__svg__SVGTextContentElement__getEndPositionOfChar>
++    fn GetEndPositionOfChar(&self, cx: &mut JSContext, charnum: u32) -> Fallible<DomRoot<DOMPoint>> {
++        let (cell, baseline) = self.cell(cx, charnum)?;
++        Ok(DOMPoint::new(cx, &self.global(), cell.x1, baseline, 0., 1.))
++    }
++
++    /// <https://svgwg.org/svg2-draft/text.html#__svg__SVGTextContentElement__getExtentOfChar>
++    fn GetExtentOfChar(&self, cx: &mut JSContext, charnum: u32) -> Fallible<DomRoot<DOMRect>> {
++        let (cell, _) = self.cell(cx, charnum)?;
++        Ok(DOMRect::new(cx, &self.global(), cell.x0, cell.y0, cell.width(), cell.height()))
++    }
++
++    /// <https://svgwg.org/svg2-draft/text.html#__svg__SVGTextContentElement__getRotationOfChar>
++    fn GetRotationOfChar(&self, cx: &mut JSContext, charnum: u32) -> Fallible<Finite<f32>> {
++        self.cell(cx, charnum)?;
++        Ok(Finite::wrap(0.))
++    }
++
++    /// <https://svgwg.org/svg2-draft/text.html#__svg__SVGTextContentElement__getCharNumAtPosition>
++    fn GetCharNumAtPosition(&self, cx: &mut JSContext, point: &DOMPointInit) -> i32 {
++        let element = self.upcast::<Element>();
++        geometry::Measures::of(cx, element).char_at(element, point.x, point.y)
++    }
++
++    /// <https://svgwg.org/svg2-draft/text.html#__svg__SVGTextContentElement__selectSubString>
++    /// (Deprecated; Firefox's selects nothing either.)
++    fn SelectSubString(&self, cx: &mut JSContext, charnum: u32, _nchars: u32) -> ErrorResult {
++        self.cell(cx, charnum).map(|_| ())
++    }
++}
++
++impl SVGTextContentElement {
++    fn cell(&self, cx: &mut JSContext, charnum: u32) -> Fallible<(kurbo::Rect, f64)> {
++        let element = self.upcast::<Element>();
++        geometry::Measures::of(cx, element)
++            .char_cell(element, charnum as usize)
++            .ok_or(Error::IndexSize(None))
 +    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/url/url.rs b/servo-script/dom/url/url.rs

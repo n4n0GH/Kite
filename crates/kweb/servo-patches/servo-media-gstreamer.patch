@@ -1536,6 +1536,56 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let (tx_ack, rx_ack) = mpsc::channel();
          let _ = self
              .backend_chan
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/registry_scanner.rs b/servo-media-gstreamer/registry_scanner.rs
+--- a/servo-media-gstreamer/registry_scanner.rs
++++ b/servo-media-gstreamer/registry_scanner.rs
+@@ -112,6 +112,9 @@
+                 self.supported_codecs.insert("vp9");
+                 self.supported_codecs.insert("x-vp9");
+                 self.supported_codecs.insert("vp9.0");
++                // (kweb) VP9 as RFC 6381 writes it, "vp09.00.10.08", as sites ask for it
++                // (YouTube); Firefox and Chrome know it.
++                self.supported_codecs.insert("vp09*");
+             }
+ 
+             if is_opus_supported {
+@@ -133,6 +136,14 @@
+             self.supported_codecs.insert("mp4v*");
+         }
+ 
++        // (kweb) HEVC, where there is a decoder for it, as Firefox answers for it then.
++        if has_element_for_media_type(&video_decoder_factories, "video/x-h265") &&
++            has_element_for_media_type(&video_parser_factories, "video/x-h265")
++        {
++            self.supported_codecs.insert("hev1*");
++            self.supported_codecs.insert("hvc1*");
++        }
++
+         if has_element_for_media_type(&audio_decoder_factories, "audio/midi") {
+             self.supported_mime_types.insert("audio/midi");
+             self.supported_mime_types.insert("audio/riff-midi");
+@@ -145,6 +156,9 @@
+         if has_element_for_media_type(&audio_decoder_factories, "audio/x-flac") {
+             self.supported_mime_types.insert("audio/flac");
+             self.supported_mime_types.insert("audio/x-flac");
++            // (kweb) And as a codec, in MP4 and Ogg, as Firefox has it.
++            self.supported_codecs.insert("flac");
++            self.supported_codecs.insert("fLaC");
+         }
+ 
+         if has_element_for_media_type(&audio_decoder_factories, "audio/x-speex") {
+@@ -188,6 +202,11 @@
+             self.supported_codecs.insert("1");
+         }
+ 
++        // (kweb) QuickTime movies, which the MP4 demuxer reads; Firefox says "maybe".
++        if has_element_for_media_type(&demux_factories, "video/quicktime") {
++            self.supported_mime_types.insert("video/quicktime");
++        }
++
+         if has_element_for_media_type(&demux_factories, "video/quicktime, variant=(string)3gpp") {
+             self.supported_mime_types.insert("video/3gpp");
+         }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/render.rs b/servo-media-gstreamer/render.rs
 --- a/servo-media-gstreamer/render.rs
 +++ b/servo-media-gstreamer/render.rs

@@ -317,6 +317,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
+@@ -977,7 +1142,7 @@
+ 
+ 'Navigator': {
+     'cx': ['Bluetooth', 'Credentials', 'Clipboard', 'Geolocation', 'Gpu', 'MimeTypes', 'Languages', 'SendBeacon', 'ServiceWorker', 'Servo',
+-        'Storage', 'Plugins', 'UserActivation', 'WakeLock', 'Xr', 'MediaDevices', 'MediaSession', 'Permissions', 'GetGamepads'],
++        'Storage', 'Plugins', 'UserActivation', 'WakeLock', 'Xr', 'MediaDevices', 'MediaSession', 'Permissions', 'GetGamepads', 'MediaCapabilities'],
+ },
+ 
+ 'WakeLock': {
 @@ -989,7 +1154,52 @@
      'no_gc': ['CompareDocumentPosition'],
  },
@@ -354,7 +363,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +},
 +
 +'SVGTextContentElement': {
-+    'cx': ['GetComputedTextLength', 'GetSubStringLength'],
++    'cx': ['GetComputedTextLength', 'GetSubStringLength', 'GetStartPositionOfChar', 'GetEndPositionOfChar', 'GetExtentOfChar', 'GetRotationOfChar', 'GetCharNumAtPosition', 'SelectSubString'],
 +},
 +
 +'SVGLength': {
@@ -370,7 +379,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,12 +1258,32 @@
+@@ -1048,12 +1258,36 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -395,6 +404,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    'cx': ['DomainLookupStart', 'DomainLookupEnd', 'SecureConnectionStart', 'RequestStart', 'RedirectStart', 'RedirectEnd', 'ResponseStart', 'FetchStart', 'ConnectStart', 'ConnectEnd', 'ResponseEnd', 'FinalResponseHeadersStart', 'ServerTiming'],
 +},
 +
++'MediaCapabilities': {
++    'cx': ['DecodingInfo', 'EncodingInfo'],
++},
++
 +'Screen': {
 +    'cx': ['Orientation'],
 +},
@@ -404,7 +417,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Permissions': {
-@@ -1071,6 +1301,10 @@
+@@ -1071,6 +1305,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -415,7 +428,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1128,6 +1362,7 @@
+@@ -1128,6 +1366,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -423,7 +436,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1204,8 +1439,12 @@
+@@ -1204,8 +1443,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -437,7 +450,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1458,6 +1697,7 @@
+@@ -1458,6 +1701,7 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -445,7 +458,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1712,7 @@
+@@ -1472,6 +1716,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -1229,6 +1242,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  interface mixin CanvasState {
+@@ -123,7 +126,7 @@
+ 
+ interface mixin CanvasFilters {
+   // filters
+-  //attribute DOMString filter; // (default "none")
++  attribute DOMString filter; // (default "none")
+ };
+ 
+ interface mixin CanvasRect {
 @@ -296,8 +299,9 @@
    readonly attribute unsigned long width;
    readonly attribute unsigned long height;
@@ -2806,7 +2828,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLElement.webidl b/servo-script-bindings/webidls/HTMLElement.webidl
 --- a/servo-script-bindings/webidls/HTMLElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLElement.webidl
-@@ -57,7 +57,7 @@
+@@ -25,8 +25,9 @@
+   undefined click();
+   [CEReactions] attribute DOMString accessKey;
+   readonly attribute DOMString accessKeyLabel;
+-  // [CEReactions] attribute boolean draggable;
+-  // [CEReactions] attribute boolean spellcheck;
++  // (kweb) As every browser has them; Cloudflare's check reads them.
++  [CEReactions] attribute boolean draggable;
++  [CEReactions] attribute boolean spellcheck;
+   // [CEReactions, ReflectSetter] attribute DOMString writingSuggestions;
+   // [CEReactions, ReflectSetter] attribute DOMString autocapitalize;
+   // [CEReactions] attribute boolean autocorrect;
+@@ -57,7 +58,7 @@
  // http://dev.w3.org/csswg/cssom-view/#extensions-to-the-htmlelement-interface
  partial interface HTMLElement {
    // CSSOM things are not [Pure] because they can flush
@@ -3431,6 +3465,85 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  MathMLElement includes HTMLOrSVGOrMathMLElement;
 +// (kweb) <https://w3c.github.io/mathml-core/#dom-and-javascript>: `element.style`.
 +MathMLElement includes ElementCSSInlineStyle;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaCapabilities.webidl b/servo-script-bindings/webidls/MediaCapabilities.webidl
+--- a/servo-script-bindings/webidls/MediaCapabilities.webidl
++++ b/servo-script-bindings/webidls/MediaCapabilities.webidl
+@@ -0,0 +1,75 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/media-capabilities/
++// (kweb) Every browser has it, and Cloudflare's check reads it; answered from the media
++// backend's canPlayType.
++
++[Exposed=Window]
++interface MediaCapabilities {
++  [NewObject] Promise<MediaCapabilitiesDecodingInfo> decodingInfo(MediaDecodingConfiguration configuration);
++  [NewObject] Promise<MediaCapabilitiesEncodingInfo> encodingInfo(MediaEncodingConfiguration configuration);
++};
++
++partial interface Navigator {
++  [SameObject] readonly attribute MediaCapabilities mediaCapabilities;
++};
++
++dictionary MediaConfiguration {
++  VideoConfiguration video;
++  AudioConfiguration audio;
++};
++
++dictionary MediaDecodingConfiguration : MediaConfiguration {
++  required MediaDecodingType type;
++};
++
++dictionary MediaEncodingConfiguration : MediaConfiguration {
++  required MediaEncodingType type;
++};
++
++enum MediaDecodingType {
++  "file",
++  "media-source",
++  "webrtc"
++};
++
++enum MediaEncodingType {
++  "record",
++  "webrtc"
++};
++
++dictionary VideoConfiguration {
++  required DOMString contentType;
++  required unsigned long width;
++  required unsigned long height;
++  required unsigned long long bitrate;
++  required double framerate;
++  boolean hasAlphaChannel;
++  DOMString scalabilityMode;
++  boolean spatialScalability;
++};
++
++dictionary AudioConfiguration {
++  required DOMString contentType;
++  DOMString channels;
++  unsigned long long bitrate;
++  unsigned long samplerate;
++  boolean spatialRendering;
++};
++
++dictionary MediaCapabilitiesInfo {
++  required boolean supported;
++  required boolean smooth;
++  required boolean powerEfficient;
++};
++
++dictionary MediaCapabilitiesDecodingInfo : MediaCapabilitiesInfo {
++  // (A MediaKeySystemAccess, which kweb has not: always null, as for a configuration
++  // without keySystemConfiguration in every browser. Typed so only to be null.)
++  DOMString? keySystemAccess = null;
++};
++
++dictionary MediaCapabilitiesEncodingInfo : MediaCapabilitiesInfo {
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaMetadata.webidl b/servo-script-bindings/webidls/MediaMetadata.webidl
 --- a/servo-script-bindings/webidls/MediaMetadata.webidl
 +++ b/servo-script-bindings/webidls/MediaMetadata.webidl
@@ -3958,6 +4071,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    readonly attribute DOMString           description;
 +    [Default] object toJSON();
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PermissionStatus.webidl b/servo-script-bindings/webidls/PermissionStatus.webidl
+--- a/servo-script-bindings/webidls/PermissionStatus.webidl
++++ b/servo-script-bindings/webidls/PermissionStatus.webidl
+@@ -32,6 +32,8 @@
+ 
+ [Pref="dom_permissions_enabled", Exposed=(Window,Worker)]
+ interface PermissionStatus : EventTarget {
++  // (kweb) As every browser has it; Cloudflare's check reads it.
++  readonly attribute DOMString name;
+   readonly attribute PermissionState state;
+   attribute EventHandler onchange;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Permissions.webidl b/servo-script-bindings/webidls/Permissions.webidl
 --- a/servo-script-bindings/webidls/Permissions.webidl
 +++ b/servo-script-bindings/webidls/Permissions.webidl
@@ -4525,19 +4650,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGTextContentElement.webidl b/servo-script-bindings/webidls/SVGTextContentElement.webidl
 --- a/servo-script-bindings/webidls/SVGTextContentElement.webidl
 +++ b/servo-script-bindings/webidls/SVGTextContentElement.webidl
-@@ -12,9 +12,9 @@
+@@ -12,13 +12,13 @@
    // [SameObject] readonly attribute SVGAnimatedLength textLength;
    // [SameObject] readonly attribute SVGAnimatedEnumeration lengthAdjust;
  
 -  // long getNumberOfChars();
 -  // float getComputedTextLength();
 -  // float getSubStringLength(unsigned long charnum, unsigned long nchars);
+-  // DOMPoint getStartPositionOfChar(unsigned long charnum);
+-  // DOMPoint getEndPositionOfChar(unsigned long charnum);
+-  // DOMRect getExtentOfChar(unsigned long charnum);
+-  // float getRotationOfChar(unsigned long charnum);
+-  // long getCharNumAtPosition(optional DOMPointInit point = {});
+-  // undefined selectSubString(unsigned long charnum, unsigned long nchars);
 +  long getNumberOfChars();
 +  float getComputedTextLength();
 +  [Throws] float getSubStringLength(unsigned long charnum, unsigned long nchars);
-   // DOMPoint getStartPositionOfChar(unsigned long charnum);
-   // DOMPoint getEndPositionOfChar(unsigned long charnum);
-   // DOMRect getExtentOfChar(unsigned long charnum);
++  [Throws] DOMPoint getStartPositionOfChar(unsigned long charnum);
++  [Throws] DOMPoint getEndPositionOfChar(unsigned long charnum);
++  [Throws] DOMRect getExtentOfChar(unsigned long charnum);
++  [Throws] float getRotationOfChar(unsigned long charnum);
++  long getCharNumAtPosition(optional DOMPointInit point = {});
++  [Throws] undefined selectSubString(unsigned long charnum, unsigned long nchars);
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/TaskAttributionTiming.webidl b/servo-script-bindings/webidls/TaskAttributionTiming.webidl
 --- a/servo-script-bindings/webidls/TaskAttributionTiming.webidl
 +++ b/servo-script-bindings/webidls/TaskAttributionTiming.webidl
