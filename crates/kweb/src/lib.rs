@@ -664,6 +664,16 @@ pub fn set_idle_video_release(after_secs: Option<u64>) {
     let _ = after_secs;
 }
 
+/// Whether video is decoded on the graphics card where it can be (VA-API, through
+/// GStreamer's `va` decoders); off: on the processor, as Servo has it. On at the start.
+/// Holds for videos started from then on; can be called at any time, from any thread.
+pub fn set_hardware_video_decoding(on: bool) {
+    #[cfg(feature = "media")]
+    servo_media_gstreamer::set_hardware_video_decoding(on);
+    #[cfg(not(feature = "media"))]
+    let _ = on;
+}
+
 /// The most frames a second a view has, whatever its screen's rate (None, as at the
 /// start: its screen's); see `View::set_frame_rate`. Fewer save the processor's work on
 /// pages that move, at the cost of smoothness. Can be called at any time, from any

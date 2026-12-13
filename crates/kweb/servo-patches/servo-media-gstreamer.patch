@@ -25,6 +25,67 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          // GStreamer between 1.19.1 and 1.22.7 will not send messages like "end of stream"
          // to GstPlayer unless there is a GLib main loop running somewhere. We should remove
          // this workaround when we raise of required version of GStreamer.
+@@ -94,13 +97,13 @@
+         {
+             // Remove the va plugins that have some issues on certain platforms.
+             // When the driver is fixed we will remove this.
++            // (kweb) Only the old `vaapi`: the `va` plugin's decoders decode video on the
++            // graphics card where the user lets them (`set_hardware_video_decoding`).
+             let registry = gstreamer::Registry::get();
+-            if let Some(plugin) = registry.find_plugin("va") {
+-                registry.remove_plugin(&plugin);
+-            }
+             if let Some(plugin) = registry.find_plugin("vaapi") {
+                 registry.remove_plugin(&plugin);
+             }
++            apply_hardware_video_decoding();
+         }
+ 
+         // This is a workaround for a race condition in GStreamer. Real fix is
+@@ -388,3 +391,43 @@
+         }
+     }
+ }
++
++/// (kweb) Whether video is decoded on the graphics card where it can be (GStreamer's
++/// `va` decoders): Servo removed them for driver trouble on some systems, so every video
++/// was decoded on the processor (a 1080p AV1 video took 11 % of a core with libaom, the
++/// only AV1 decoder of some systems). On: the decoders keep their own rank, which puts
++/// them first; off: they rank none and are never picked. Holds for videos started from
++/// then on. Can be called at any time, from any thread.
++static HARDWARE_VIDEO_DECODING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
++
++pub fn set_hardware_video_decoding(on: bool) {
++    HARDWARE_VIDEO_DECODING.store(on, std::sync::atomic::Ordering::Relaxed);
++    if gstreamer::INITIALIZED.load(std::sync::atomic::Ordering::Relaxed) {
++        apply_hardware_video_decoding();
++    }
++}
++
++fn apply_hardware_video_decoding() {
++    use gstreamer::prelude::*;
++    // The ranks the decoders came with, by name, to give back.
++    static RANKS: std::sync::Mutex<Option<std::collections::HashMap<String, gstreamer::Rank>>> =
++        std::sync::Mutex::new(None);
++    let on = HARDWARE_VIDEO_DECODING.load(std::sync::atomic::Ordering::Relaxed);
++    let mut ranks = RANKS.lock().unwrap();
++    let ranks = ranks.get_or_insert_with(Default::default);
++    let registry = gstreamer::Registry::get();
++    for feature in registry.features_by_plugin("va") {
++        let Ok(factory) = feature.clone().downcast::<gstreamer::ElementFactory>() else {
++            continue;
++        };
++        if !factory
++            .metadata(gstreamer::ELEMENT_METADATA_KLASS)
++            .is_some_and(|klass| klass.contains("Decoder"))
++        {
++            continue;
++        }
++        let name = feature.name().to_string();
++        let original = *ranks.entry(name).or_insert_with(|| feature.rank());
++        feature.set_rank(if on { original } else { gstreamer::Rank::NONE });
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/player.rs b/servo-media-gstreamer/player.rs
 --- a/servo-media-gstreamer/player.rs
 +++ b/servo-media-gstreamer/player.rs
@@ -1488,13 +1549,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
  #[cfg(any(
      target_os = "linux",
-@@ -86,11 +87,60 @@
+@@ -86,11 +87,62 @@
  
  impl Buffer for GStreamerBuffer {
      fn to_vec(&self) -> Option<VideoFrameData> {
 +        // (kweb) A frame in I420 goes on as its planes, turned into colours by the
 +        // renderer on the graphics card (`VideoFrameData::Yuv`).
-+        if self.frame.format() == gstreamer_video::VideoFormat::I420 {
++        if matches!(self.frame.format(), gstreamer_video::VideoFormat::I420 | gstreamer_video::VideoFormat::Nv12) {
 +            return self.yuv_planes().map(|planes| VideoFrameData::Yuv(Arc::new(planes)));
 +        }
          let data = self.frame.plane_data(0).ok()?;
@@ -1503,7 +1564,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
 +impl GStreamerBuffer {
-+    /// (kweb) The three planes of an I420 frame, each without the padding its rows may
++    /// (kweb) The planes of an I420 or NV12 frame, each without the padding its rows may
 +    /// have, with the frame's colour matrix and range.
 +    fn yuv_planes(&self) -> Option<YuvPlanes> {
 +        let info = self.frame.info();
@@ -1532,10 +1593,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            _ if height > 576 => YuvMatrix::Bt709,
 +            _ => YuvMatrix::Bt601,
 +        };
++        let nv12 = self.frame.format() == gstreamer_video::VideoFormat::Nv12;
 +        Some(YuvPlanes {
 +            y: Arc::new(plane(0, width, height)?),
-+            u: Arc::new(plane(1, chroma_width, chroma_height)?),
-+            v: Arc::new(plane(2, chroma_width, chroma_height)?),
++            u: Arc::new(if nv12 { plane(1, chroma_width * 2, chroma_height)? } else { plane(1, chroma_width, chroma_height)? }),
++            v: Arc::new(if nv12 { Vec::new() } else { plane(2, chroma_width, chroma_height)? }),
++            nv12,
 +            width: width as i32,
 +            height: height as i32,
 +            chroma_width: chroma_width as i32,
@@ -1549,7 +1612,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  pub struct GStreamerRender {
      render: Option<platform::Render>,
  }
-@@ -140,8 +190,17 @@
+@@ -140,8 +192,18 @@
          if let Some(render) = self.render.as_ref() {
              render.build_video_sink(appsink.upcast_ref::<gstreamer::Element>(), pipeline)?
          } else {
@@ -1562,6 +1625,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                    "format",
 +                    gstreamer::List::new([
 +                        gstreamer_video::VideoFormat::I420.to_str(),
++                        gstreamer_video::VideoFormat::Nv12.to_str(),
 +                        gstreamer_video::VideoFormat::Bgra.to_str(),
 +                    ]),
 +                )

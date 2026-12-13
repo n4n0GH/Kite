@@ -20945,7 +20945,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              })
          });
      }
-@@ -220,6 +232,76 @@
+@@ -220,6 +232,87 @@
      }
  }
  
@@ -20953,13 +20953,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +fn frame_keys(frame: &MediaFrame) -> Vec<ImageKey> {
 +    let mut keys = vec![frame.image_key];
 +    if let Some(yuv) = frame.yuv {
-+        keys.extend([yuv.u_key, yuv.v_key]);
++        keys.push(yuv.u_key);
++        keys.extend(yuv.v_key);
 +    }
 +    keys
 +}
 +
-+/// (kweb) The pictures of a frame's data: for a frame in YUV its three planes, each of
-+/// one 8-bit channel; else the frame in BGRA (or its GL texture).
++/// (kweb) The pictures of a frame's data: for a frame in YUV its planes (I420: three of
++/// one 8-bit channel; NV12: Y, and U with V in one of two channels); else the frame in
++/// BGRA (or its GL texture).
 +fn frame_pictures(
 +    frame: &VideoFrame,
 +    glplayer_id: Option<u64>,
@@ -20971,6 +20973,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                SerializableImageData::Raw(GenericSharedMemory::from_arc_vec(data.clone())),
 +            )
 +        };
++        if planes.nv12 {
++            return vec![
++                plane(planes.width, planes.height, &planes.y),
++                (
++                    ImageDescriptor::new(planes.chroma_width, planes.chroma_height, ImageFormat::RG8, ImageDescriptorFlags::IS_OPAQUE),
++                    SerializableImageData::Raw(GenericSharedMemory::from_arc_vec(planes.u.clone())),
++                ),
++            ];
++        }
 +        return vec![
 +            plane(planes.width, planes.height, &planes.y),
 +            plane(planes.chroma_width, planes.chroma_height, &planes.u),
@@ -21022,7 +21033,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl VideoFrameRenderer for MediaFrameRenderer {
      fn render(&mut self, frame: VideoFrame) {
          if self.player_id.is_none() ||
-@@ -230,137 +312,75 @@
+@@ -230,137 +323,77 @@
  
          let mut updates = smallvec::smallvec![];
  
@@ -21073,10 +21084,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +        // The same shape as the frame shown (its size, and YUV or not): its pictures are
 +        // given the new frame's data.
++        let nv12 = frame.yuv().is_some_and(|planes| planes.nv12);
 +        let same_shape = self.current_frame.is_some_and(|current| {
 +            current.width == frame.get_width() &&
 +                current.height == frame.get_height() &&
-+                current.yuv.is_some() == colors.is_some()
++                current.yuv.is_some() == colors.is_some() &&
++                current.yuv.is_none_or(|yuv| yuv.v_key.is_none() == nv12)
 +        });
 +        if same_shape {
 +            let current = self.current_frame.as_mut().unwrap();
@@ -21211,7 +21224,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                height: frame.get_height(),
 +                yuv: colors.map(|(color_space, color_range)| MediaFrameYuv {
 +                    u_key: keys[1],
-+                    v_key: keys[2],
++                    v_key: keys.get(2).copied(),
 +                    color_space,
 +                    color_range,
 +                }),

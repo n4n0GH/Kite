@@ -1173,6 +1173,8 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         "engine.kwebReleaseLeftSites" | "engine.kwebLeftSiteSeconds" => crate::kwebview::left_site_release_changed(),
         #[cfg(feature = "kweb")]
         "engine.kwebFrameRate60" => crate::kwebview::frame_rate_cap_changed(),
+        #[cfg(feature = "kweb")]
+        "engine.kwebHardwareVideo" => kweb::set_hardware_video_decoding(v.as_bool().unwrap_or(true)),
         "engine.kwebCrossOriginIsolation" => crate::kwebview::cross_origin_isolation_changed(),
         k if k.starts_with("privacy.") => a.privacy.apply(k, v),
         _ => {}

@@ -34,3 +34,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender
  #if defined(WR_FEATURE_TEXTURE_EXTERNAL) && defined(PLATFORM_ANDROID)
  // On some Mali GPUs we have encountered crashes in glDrawElements when using
  // textureSize(samplerExternalOES) in a vertex shader without potentially
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/texture_cache.rs b/webrender/src/texture_cache.rs
+--- a/webrender/src/texture_cache.rs
++++ b/webrender/src/texture_cache.rs
+@@ -1409,6 +1409,13 @@
+             allowed_in_shared_cache = false;
+         }
+ 
++        // (kweb) The shared textures are of one, two (R16) and four channels: an RG8
++        // image (the UV plane of an NV12 video frame) has a texture of its own. Put in a
++        // shared one, it panicked the render backend ("Unexpected format RG8").
++        if descriptor.format == ImageFormat::RG8 {
++            allowed_in_shared_cache = false;
++        }
++
+         allowed_in_shared_cache
+     }
+ 

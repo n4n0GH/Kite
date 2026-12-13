@@ -40,13 +40,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    pub yuv: Option<MediaFrameYuv>,
 +}
 +
-+/// (kweb) The U and V planes of a video frame in YUV (I420), each a picture of one 8-bit
-+/// channel, and how its samples are turned into colours (by the renderer, on the
-+/// graphics card).
++/// (kweb) The U and V planes of a video frame in YUV, and how its samples are turned into
++/// colours (by the renderer, on the graphics card). I420: a picture of one 8-bit channel
++/// for each. NV12: one picture of two channels, U and V, in `u_key`; `v_key` is None.
 +#[derive(Clone, Copy, Debug, MallocSizeOf, PartialEq)]
 +pub struct MediaFrameYuv {
 +    pub u_key: webrender_api::ImageKey,
-+    pub v_key: webrender_api::ImageKey,
++    pub v_key: Option<webrender_api::ImageKey>,
 +    #[ignore_malloc_size_of = "a plain value"]
 +    pub color_space: webrender_api::YuvColorSpace,
 +    #[ignore_malloc_size_of = "a plain value"]

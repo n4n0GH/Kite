@@ -54,6 +54,7 @@ const TOGGLES = [
     {page: "browsing", prefix: "Engine", text: "In kweb, let go of a site's pages when the tab has gone to another site", key: "engine.kwebReleaseLeftSites"},
     {page: "browsing", prefix: "Engine", text: "In kweb, give pages that ask for it precise clocks and shared memory", key: "engine.kwebCrossOriginIsolation"},
     {page: "browsing", prefix: "Engine", text: "In kweb, move pages at most 60 frames a second", key: "engine.kwebFrameRate60"},
+    {page: "browsing", prefix: "Engine", text: "In kweb, decode video with the graphics card", key: "engine.kwebHardwareVideo"},
     {page: "browsing", text: "Fill in forms with saved addresses", key: "browsing.formFill"},
     {page: "browsing", text: "Offer to save addresses typed into forms", key: "browsing.formFillSave"},
     {page: "privacy", text: "Remember browsing history", key: "privacy.saveHistory"},

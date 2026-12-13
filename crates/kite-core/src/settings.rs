@@ -190,6 +190,9 @@ pub fn defaults() -> Map<String, Value> {
         // kweb's pages move at most 60 frames a second, whatever the screen's rate (off:
         // at the screen's, as Chromium and Firefox; kweb::set_frame_rate_cap).
         "engine.kwebFrameRate60": false,
+        // kweb decodes video on the graphics card where it can (VA-API); off: on the
+        // processor (kweb::set_hardware_video_decoding).
+        "engine.kwebHardwareVideo": true,
         // kweb paints on the graphics card (and, where Kite's window draws with OpenGL on
         // EGL, hands it the pictures without a copy); off: on the CPU, as at first. Read
         // when the engine starts.

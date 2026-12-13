@@ -1686,7 +1686,7 @@ that moves), release build:
 | Twelve skeleton bars (`background-position`) | 15.0 % | 8.9 % | 10.8 % |
 | A box moved by `requestAnimationFrame` | 13.0 % | 8.0 % | 9.4 % |
 | An animated GIF of 800×600, 150 frames | 7.8 % | 7.6 % | 2.9 % |
-| A 1080p H.264 video | 25.5 % | 17.1 % | 15.4 to 17.0 % |
+| A 1080p H.264 video | 25.5 % | 11.8 % (graphics card; 18.6 % on the processor) | 15.4 to 17.0 % |
 
 The most of it was the frame clock: Servo's ticks 120 times a second, whatever the
 screen, so on the 60 Hz screen every frame was worked out and drawn twice. kweb now
@@ -1726,7 +1726,14 @@ does (`kwebt/cursorchange.py`); with the pointer over a page with a spinner the 
 thread went from 2.1–2.4 % to 1.5 %. And video is decoded on the processor: Servo leaves
 out GStreamer's VA-API decoders ("issues on certain platforms"), and where the system has
 no dav1d an AV1 video (what YouTube sends a browser that says it plays AV1) falls to
-libaom, a slow decoder on one thread (11 % of a core at 1080p here). Not changed yet.
+libaom, a slow decoder on one thread (11 % of a core at 1080p here). GStreamer's `va`
+decoders are back now (only the old `vaapi` plugin stays out): video is decoded on the
+graphics card where it can be, its frames come as NV12 (the UV plane drawn from a
+two-channel picture), and Settings → Browsing, "In kweb, decode video with the graphics
+card" (`engine.kwebHardwareVideo`, on by default) turns it off for a driver that
+misbehaves. A 1080p H.264 video went from 18.4–18.8 % to 11.6–11.9 % (QtWebEngine
+15.4–17.0 %), a 1080p AV1 video from 21.1 % to 11.8 %; what is left of it is copying the
+frames out of the graphics card's memory and into the renderer's.
 
 ## CSS and HTML against the standards' tests
 

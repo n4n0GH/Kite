@@ -168,7 +168,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-player/video.rs b/servo-media-player/video.rs
 --- a/servo-media-player/video.rs
 +++ b/servo-media-player/video.rs
-@@ -11,6 +11,78 @@
+@@ -11,6 +11,87 @@
      Raw(#[conditional_malloc_size_of] Arc<Vec<u8>>),
      Texture(u32),
      OESTexture(u32),
@@ -186,8 +186,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    Bt2020,
 +}
 +
-+/// (kweb) A frame as three planes of 8-bit samples, each row after row without gaps:
-+/// Y at the frame's size, U and V at half its width and height (rounded up).
++/// (kweb) A frame as planes of 8-bit samples, each row after row without gaps: Y at the
++/// frame's size, U and V at half its width and height (rounded up). In I420 U and V
++/// are a plane each; in NV12 (what decoders on the graphics card give) `u` holds both,
++/// U and V by turns, and `v` is empty.
 +#[derive(Clone, MallocSizeOf)]
 +pub struct YuvPlanes {
 +    #[conditional_malloc_size_of]
@@ -201,6 +203,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    pub chroma_width: i32,
 +    pub chroma_height: i32,
 +    pub matrix: YuvMatrix,
++    /// U and V interleaved in `u` (NV12).
++    pub nv12: bool,
 +    /// Samples from 0 to 255 (else from 16 to 235, and 240 for U and V, as video is).
 +    pub full_range: bool,
 +}
@@ -232,9 +236,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            let chroma_row = (row / 2) * chroma_width;
 +            for column in 0..width {
 +                let luma = (self.y.get(row * width + column).copied().unwrap_or(0) as f32 - y_offset) * y_scale;
-+                let at = chroma_row + column / 2;
-+                let u = self.u.get(at).copied().unwrap_or(128) as f32 - 128.;
-+                let v = self.v.get(at).copied().unwrap_or(128) as f32 - 128.;
++                let (u, v) = if self.nv12 {
++                    let at = (chroma_row + column / 2) * 2;
++                    (self.u.get(at).copied().unwrap_or(128), self.u.get(at + 1).copied().unwrap_or(128))
++                } else {
++                    let at = chroma_row + column / 2;
++                    (self.u.get(at).copied().unwrap_or(128), self.v.get(at).copied().unwrap_or(128))
++                };
++                let (u, v) = (u as f32 - 128., v as f32 - 128.);
 +                let pixel = (row * width + column) * 4;
 +                out[pixel] = clamp(luma + b_u * u);
 +                out[pixel + 1] = clamp(luma - g_u * u - g_v * v);
@@ -247,7 +256,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  pub trait Buffer: Send + Sync {
-@@ -48,10 +120,20 @@
+@@ -48,10 +129,20 @@
      pub fn get_data(&self) -> Arc<Vec<u8>> {
          match self.data {
              VideoFrameData::Raw(ref data) => data.clone(),

@@ -1034,6 +1034,9 @@ ManagerWindow {
             // ("engine.kwebFrameRate60", kweb::set_frame_rate_cap)
             Check { visible: Browser.kwebAvailable(); text: "In kweb, move pages at most 60 frames a second"; key: "engine.kwebFrameRate60" }
             Hint { visible: Browser.kwebAvailable(); text: "Animations, smooth scrolling and moving pictures go at your screen's refresh rate. On a screen faster than 60 Hz, this saves the processor work on pages that move, and they move less smoothly." }
+            // ("engine.kwebHardwareVideo", kweb::set_hardware_video_decoding)
+            Check { visible: Browser.kwebAvailable(); text: "In kweb, decode video with the graphics card"; key: "engine.kwebHardwareVideo" }
+            Hint { visible: Browser.kwebAvailable(); text: "Videos are decoded by the graphics card where it can (VA-API), which takes far less of the processor. Turn this off if videos show wrong colours, stutter or stay black with your graphics driver. Applies to videos started from now on." }
             Check { text: "In kweb, identify as Firefox"; key: "engine.kwebFirefoxIdentity"; visible: Browser.kwebAvailable() }
             Check { text: "In kweb, draw buttons, fields and check boxes as the desktop does"; key: "engine.kwebDesktopControls"; visible: Browser.kwebAvailable() }
             Check { text: "In kweb, use the desktop's accent colour for them"; key: "engine.kwebDesktopAccent"; visible: Browser.kwebAvailable() }
