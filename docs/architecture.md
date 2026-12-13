@@ -123,6 +123,8 @@ instead (`qml/ExtBridge.qml`).
 | `paths`, `profiles` | Profile folders, the profile list, locks |
 | `shared` | `Shared`: the data both the interface and the extension runtime use |
 | `settings` | Preferences as a flat JSON object. `defaults()` lists every setting |
+| `config` | The `kite:config` page: every setting and its value, to change directly, also those Settings has no control for (like Firefox's about:config) |
+| `welcome` | The first-launch page, `kite:welcome`: importing bookmarks, choosing a search engine and how private Kite should be. A level only sets settings that each stay in Settings |
 | `db` | Opens `browsedata.db` (Falkon's schema) |
 | `history`, `bookmarks`, `favicons`, `downloads` | What their names say. Bookmarks use Falkon's format |
 | `session` | The last session, closed tabs and windows, named sessions |
@@ -131,10 +133,14 @@ instead (`qml/ExtBridge.qml`).
 | `adblock`, `safebrowsing` | The built-in content blocker: filter lists, uBO's scriptlets (`resources/`), and what each page gets (`page_plan`), which `WebTab.prepareAdblock` puts in the view's scripts before the page exists; dangerous-site protection |
 | `parental` | Parental controls: the parent password, child profiles and what each is held to, the site filter and its lists, safe search ([parental-controls.md](parental-controls.md)) |
 | `passwords`, `kwallet`, `formfill` | Saved logins and their backends; saved addresses |
+| `sealed` | Cookies sealed on disk, with a key kept in KDE Wallet ([below](#cookies-sealed-on-disk)) |
 | `certs`, `certview` | Accepted certificate exceptions; the `kite:certificate` page |
 | `reader`, `startpage`, `standin` | Reader view pages (the reader-view plugin extracts the articles); custom start pages; generated stand-in files |
 | `backup`, `browser_import` | The settings file; importing bookmarks from other browsers |
 | `plugins` | Parses and checks plugin manifests; installs, lists and removes plugin files |
+| `translate` | Offline translation for the Translate plugin: Firefox's models, run by the `fxtranslate` engine. Only the list of models and the models a user picks are downloaded, each checked against its hash ([plugins.md](plugins.md)) |
+| `plasma/` | The Plasma Integration plugin's side of the desktop: downloads in the panel's progress (`jobs`), KDE Connect (`kdeconnect`), KRunner finding open tabs (`krunner`), media controls (`mpris`, with `players` choosing which page's media the desktop controls) |
+| `desktopcolors`, `privatecolors` | The desktop's colours inside a Flatpak when they change while Kite runs (the sandbox keeps the `kdeglobals` it started with); the purple of private windows, and the colour scheme that gives their titlebar the same |
 | `midi` | MIDI devices for Web MIDI, through ALSA's sequencer, loaded when needed |
 | `instance` | One Kite to a profile: what's started on an open profile hands its URLs to the Kite that has it, and ends |
 | `kwin`, `screensaver` | KWin scripting (picture-in-picture staying on top); screen inhibition |
@@ -142,6 +148,7 @@ instead (`qml/ExtBridge.qml`).
 | `zmachine` | A Z-machine, version 3, and the story it runs, Zork I (`resources/zork1/`, MIT): the game behind the prompt of a crashed or failed tab's screen |
 | `filemanager` | Show in Folder: asking the file manager (`org.freedesktop.FileManager1`, which the Flatpak may talk to), or the portal from inside a sandbox that doesn't allow that, to open a file's folder with the file selected. With the portal, the connection is kept until the request has ended: xdg-desktop-portal stops answering if the caller leaves while the file manager is still starting. The activation token for its window on Wayland comes from `cpp/activation.cpp` |
 | `net` | Kite's own requests (lists, suggestions, add-ons, what extensions fetch through Kite): whose certificates they accept, how long they wait, and the way out they take. `Route` is that way, from "privacy.proxy": one answer for Chromium's switches, Kite's own client, the certificate lookup and yt-dlp. A proxy that is asked for and can't be used is no way out at all, never the direct one |
+| `util` | Small helpers: timestamps as Falkon stores them, atomic file writes, a URL's host, safe names for files others named, and spelling dictionary names (`resolve_spell_languages`) |
 | `external` | Starting outside programs with Kite's environment and files kept from them: native messaging hosts and an external download manager (arguments split like a shell's, never run through one) |
 
 ### kite-core: the WebExtension platform
