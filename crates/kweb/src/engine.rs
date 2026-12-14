@@ -276,6 +276,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // is cut short ends with an ellipsis.
     stylo_static_prefs::set_pref!("layout.css.text-overflow.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.line-clamp.enabled", true);
+    // `text-indent: hanging` and `each-line`: kweb's patch to the layout indents the
+    // lines they say (`text_indent_for_line`).
+    stylo_static_prefs::set_pref!("layout.css.text-indent-keywords.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.zoom.enabled", true);
     // `text-underline-offset` and `text-underline-position`: kweb's patch to the layout
     // moves the line (`under`, and by a length; `from-font` and `left`/`right` are as

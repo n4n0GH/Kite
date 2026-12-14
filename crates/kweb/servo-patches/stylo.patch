@@ -715,7 +715,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dev
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dom.rs b/stylo/dom.rs
 --- a/stylo/dom.rs
 +++ b/stylo/dom.rs
-@@ -938,6 +938,14 @@
+@@ -491,6 +491,36 @@
+         false
+     }
+ 
++    /// (kweb) Return whether this element is a check box or a radio button.
++    fn is_check_box_or_radio(&self) -> bool {
++        false
++    }
++
++    /// (kweb) Whether a pseudo-class that goes by the absence of a state as well as by
++    /// the kind of element matches with the given state: `:playing`, `:paused` (an audio
++    /// or video element) and `:unchecked` (a check box or radio button). The element's
++    /// own matching and the matching against a snapshot both go through this.
++    #[cfg(feature = "servo")]
++    fn match_state_pseudo_class(
++        &self,
++        pseudo_class: &crate::selector_parser::NonTSPseudoClass,
++        state: ElementState,
++    ) -> bool {
++        use crate::selector_parser::NonTSPseudoClass;
++        match *pseudo_class {
++            NonTSPseudoClass::Paused => {
++                self.is_html_media_element() && state.contains(ElementState::PAUSED)
++            },
++            NonTSPseudoClass::Playing => {
++                self.is_html_media_element() && !state.contains(ElementState::PAUSED)
++            },
++            NonTSPseudoClass::Unchecked => {
++                self.is_check_box_or_radio() && !state.contains(ElementState::CHECKED)
++            },
++            _ => state.intersects(pseudo_class.state_flag()),
++        }
++    }
++
+     /// Return the list of slotted nodes of this node.
+     fn slotted_nodes(&self) -> &[Self::ConcreteNode] {
+         &[]
+@@ -938,6 +968,14 @@
          display: &Display,
      ) -> euclid::default::Size2D<Option<app_units::Au>>;
  
@@ -1071,6 +1108,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/if_
 +        assert!(parse("").is_err());
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/invalidation/element/element_wrapper.rs b/stylo/invalidation/element/element_wrapper.rs
+--- a/stylo/invalidation/element/element_wrapper.rs
++++ b/stylo/invalidation/element/element_wrapper.rs
+@@ -270,6 +270,16 @@
+                         == state.intersects(ElementState::PAUSED);
+             },
+ 
++            // (kweb) In Servo too: `:playing` and `:unchecked` are the absence of a
++            // state, so the snapshot's state is read by the element's own matching.
++            #[cfg(feature = "servo")]
++            NonTSPseudoClass::Paused | NonTSPseudoClass::Playing | NonTSPseudoClass::Unchecked => {
++                if let Some(state) = self.snapshot().and_then(|s| s.state()) {
++                    return self.element.match_state_pseudo_class(pseudo_class, state);
++                }
++                return self.element.match_non_ts_pseudo_class(pseudo_class, context);
++            },
++
+             _ => {},
+         }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/invalidation/stylesheets.rs b/stylo/invalidation/stylesheets.rs
 --- a/stylo/invalidation/stylesheets.rs
 +++ b/stylo/invalidation/stylesheets.rs
@@ -1880,7 +1937,90 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  gecko_pref = "layout.css.scroll-anchoring.enabled"
  spec = "https://drafts.csswg.org/css-scroll-anchoring/#exclusion-api"
  animation_type = "discrete"
-@@ -1636,8 +1713,10 @@
+@@ -1543,11 +1620,80 @@
+ servo_restyle_damage = "rebuild_box"
+ affects = "layout"
+ 
+-[overflow-clip-margin]
++[overflow-clip-margin-top]
+ type = "OverflowClipMargin"
+ initial = "computed::OverflowClipMargin::zero()"
+ struct = "margin"
+-spec = "https://drafts.csswg.org/css-overflow/#propdef-overflow-clip-margin"
++# (kweb) A side of its own (css-overflow-4); `overflow-clip-margin` sets all four.
++logical_group = "overflow-clip-margin"
++spec = "https://drafts.csswg.org/css-overflow-4/#propdef-overflow-clip-margin-top"
++affects = "overflow"
++
++[overflow-clip-margin-right]
++type = "OverflowClipMargin"
++initial = "computed::OverflowClipMargin::zero()"
++struct = "margin"
++# (kweb) A side of its own (css-overflow-4); `overflow-clip-margin` sets all four.
++logical_group = "overflow-clip-margin"
++spec = "https://drafts.csswg.org/css-overflow-4/#propdef-overflow-clip-margin-right"
++affects = "overflow"
++
++[overflow-clip-margin-bottom]
++type = "OverflowClipMargin"
++initial = "computed::OverflowClipMargin::zero()"
++struct = "margin"
++# (kweb) A side of its own (css-overflow-4); `overflow-clip-margin` sets all four.
++logical_group = "overflow-clip-margin"
++spec = "https://drafts.csswg.org/css-overflow-4/#propdef-overflow-clip-margin-bottom"
++affects = "overflow"
++
++[overflow-clip-margin-left]
++type = "OverflowClipMargin"
++initial = "computed::OverflowClipMargin::zero()"
++struct = "margin"
++# (kweb) A side of its own (css-overflow-4); `overflow-clip-margin` sets all four.
++logical_group = "overflow-clip-margin"
++spec = "https://drafts.csswg.org/css-overflow-4/#propdef-overflow-clip-margin-left"
++affects = "overflow"
++
++[overflow-clip-margin-block-start]
++type = "OverflowClipMargin"
++initial = "computed::OverflowClipMargin::zero()"
++struct = "margin"
++# (kweb) A side of its own (css-overflow-4); `overflow-clip-margin` sets all four.
++logical_group = "overflow-clip-margin"
++logical = true
++spec = "https://drafts.csswg.org/css-overflow-4/#propdef-overflow-clip-margin-block-start"
++affects = "overflow"
++
++[overflow-clip-margin-block-end]
++type = "OverflowClipMargin"
++initial = "computed::OverflowClipMargin::zero()"
++struct = "margin"
++# (kweb) A side of its own (css-overflow-4); `overflow-clip-margin` sets all four.
++logical_group = "overflow-clip-margin"
++logical = true
++spec = "https://drafts.csswg.org/css-overflow-4/#propdef-overflow-clip-margin-block-end"
++affects = "overflow"
++
++[overflow-clip-margin-inline-start]
++type = "OverflowClipMargin"
++initial = "computed::OverflowClipMargin::zero()"
++struct = "margin"
++# (kweb) A side of its own (css-overflow-4); `overflow-clip-margin` sets all four.
++logical_group = "overflow-clip-margin"
++logical = true
++spec = "https://drafts.csswg.org/css-overflow-4/#propdef-overflow-clip-margin-inline-start"
++affects = "overflow"
++
++[overflow-clip-margin-inline-end]
++type = "OverflowClipMargin"
++initial = "computed::OverflowClipMargin::zero()"
++struct = "margin"
++# (kweb) A side of its own (css-overflow-4); `overflow-clip-margin` sets all four.
++logical_group = "overflow-clip-margin"
++logical = true
++spec = "https://drafts.csswg.org/css-overflow-4/#propdef-overflow-clip-margin-inline-end"
+ affects = "overflow"
+ 
+ [overflow-inline]
+@@ -1636,8 +1782,10 @@
  [page]
  type = "PageName"
  initial = "computed::PageName::auto()"
@@ -1893,7 +2033,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-page-3/#using-named-pages"
  animation_type = "discrete"
  affects = "layout"
-@@ -1645,8 +1724,10 @@
+@@ -1645,8 +1793,10 @@
  [page-orientation]
  type = "PageOrientation"
  initial = "computed::PageOrientation::Upright"
@@ -1906,7 +2046,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-page-3/#page-orientation-prop"
  animation_type = "none"
  rule_types_allowed = ["page"]
-@@ -1656,7 +1737,7 @@
+@@ -1656,7 +1806,7 @@
  type = "SVGPaintOrder"
  initial = "computed::SVGPaintOrder::normal()"
  struct = "inherited_svg"
@@ -1915,7 +2055,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#PaintOrder"
  affects = "paint"
-@@ -1715,7 +1796,8 @@
+@@ -1715,7 +1865,8 @@
  type = "PositionAnchor"
  initial = "computed::PositionAnchor::normal()"
  struct = "position"
@@ -1925,7 +2065,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  rule_types_allowed = ["style", "keyframe", "scope", "position-try"]
  spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-position-anchor"
-@@ -1744,7 +1826,8 @@
+@@ -1744,7 +1895,8 @@
  type = "PositionTryOrder"
  initial = "computed::PositionTryOrder::normal()"
  struct = "position"
@@ -1935,7 +2075,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-anchor-position-1/#position-try-order-property"
  affects = "layout"
-@@ -1753,7 +1836,8 @@
+@@ -1753,7 +1905,8 @@
  type = "PositionVisibility"
  initial = "computed::PositionVisibility::ANCHORS_VISIBLE"
  struct = "position"
@@ -1945,7 +2085,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-position-visibility"
  affects = "layout"
-@@ -1762,7 +1846,7 @@
+@@ -1762,7 +1915,7 @@
  type = "PrintColorAdjust"
  initial = "computed::PrintColorAdjust::Economy"
  struct = "inherited_box"
@@ -1954,7 +2094,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  aliases = ["color-adjust"]
  spec = "https://drafts.csswg.org/css-color-adjust/#print-color-adjust"
  animation_type = "discrete"
-@@ -1781,11 +1865,13 @@
+@@ -1781,11 +1934,13 @@
  type = "Resize"
  initial = "computed::Resize::None"
  struct = "box"
@@ -1970,7 +2110,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  
  [right]
  type = "Inset"
-@@ -1833,16 +1919,46 @@
+@@ -1833,16 +1988,46 @@
  type = "ScrollSnapAlign"
  initial = "computed::ScrollSnapAlign::none()"
  struct = "box"
@@ -2019,7 +2159,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-stop"
  animation_type = "discrete"
  affects = "paint"
-@@ -1851,7 +1967,7 @@
+@@ -1851,7 +2036,7 @@
  type = "ScrollSnapType"
  initial = "computed::ScrollSnapType::none()"
  struct = "box"
@@ -2028,7 +2168,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-type"
  animation_type = "discrete"
  affects = "paint"
-@@ -1922,7 +2038,7 @@
+@@ -1922,7 +2107,7 @@
  type = "ScrollbarGutter"
  initial = "computed::ScrollbarGutter::AUTO"
  struct = "box"
@@ -2037,7 +2177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-overflow-3/#scrollbar-gutter-property"
  affects = "layout"
-@@ -1931,7 +2047,7 @@
+@@ -1931,7 +2116,7 @@
  type = "Opacity"
  initial = "0.0"
  struct = "box"
@@ -2046,7 +2186,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-shapes/#shape-image-threshold-property"
  affects = "layout"
  
-@@ -1939,7 +2055,7 @@
+@@ -1939,7 +2124,7 @@
  type = "NonNegativeLengthPercentage"
  initial = "computed::NonNegativeLengthPercentage::zero()"
  struct = "box"
@@ -2055,7 +2195,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-shapes/#shape-margin-property"
  affects = "layout"
  
-@@ -1947,15 +2063,17 @@
+@@ -1947,15 +2132,17 @@
  type = "basic_shape::ShapeOutside"
  initial = "generics::basic_shape::ShapeOutside::None"
  struct = "box"
@@ -2076,7 +2216,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-page-3/#page-size-prop"
  animation_type = "none"
  rule_types_allowed = ["page"]
-@@ -1965,7 +2083,7 @@
+@@ -1965,7 +2152,7 @@
  type = "Color"
  initial = "computed::Color::BLACK"
  struct = "svg"
@@ -2085,7 +2225,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/pservers.html#StopColorProperties"
  affects = "paint"
  
-@@ -1973,7 +2091,7 @@
+@@ -1973,7 +2160,7 @@
  type = "Opacity"
  initial = "1.0"
  struct = "svg"
@@ -2094,7 +2234,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/pservers.html#StopOpacityProperty"
  affects = "paint"
  
-@@ -2107,7 +2225,7 @@
+@@ -2107,7 +2294,7 @@
  type = "TransformBox"
  initial = "computed::TransformBox::ViewBox"
  struct = "box"
@@ -2103,7 +2243,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-transforms/#transform-box"
  animation_type = "discrete"
  affects = "overflow"
-@@ -2262,7 +2380,8 @@
+@@ -2262,7 +2449,8 @@
  type = "ScrollAxis"
  initial = "computed::ScrollAxis::default()"
  struct = "ui"
@@ -2113,7 +2253,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2274,7 +2393,8 @@
+@@ -2274,7 +2462,8 @@
  type = "TimelineName"
  initial = "computed::TimelineName::none()"
  struct = "ui"
@@ -2123,7 +2263,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2286,7 +2406,8 @@
+@@ -2286,7 +2475,8 @@
  type = "ScrollAxis"
  initial = "computed::ScrollAxis::default()"
  struct = "ui"
@@ -2133,7 +2273,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2298,7 +2419,8 @@
+@@ -2298,7 +2488,8 @@
  type = "ViewTimelineInset"
  initial = "computed::ViewTimelineInset::default()"
  struct = "ui"
@@ -2143,7 +2283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2310,7 +2432,8 @@
+@@ -2310,7 +2501,8 @@
  type = "TimelineName"
  initial = "computed::TimelineName::none()"
  struct = "ui"
@@ -2153,7 +2293,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2327,6 +2450,17 @@
+@@ -2327,6 +2519,17 @@
  spec = "https://drafts.csswg.org/css-view-transitions-2/#view-transition-class-prop"
  affects = ""
  
@@ -2171,7 +2311,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [view-transition-name]
  type = "ViewTransitionName"
  initial = "computed::ViewTransitionName::none()"
-@@ -2340,7 +2474,7 @@
+@@ -2340,7 +2543,7 @@
  type = "VectorEffect"
  initial = "computed::VectorEffect::none()"
  struct = "svg"
@@ -2180,7 +2320,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/coords.html#VectorEffects"
  affects = "layout"
-@@ -2525,6 +2659,36 @@
+@@ -2525,6 +2728,36 @@
  animation_type = "discrete"
  affects = "overflow"
  
@@ -2217,7 +2357,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [forced-color-adjust]
  type = "ForcedColorAdjust"
  initial = "computed::ForcedColorAdjust::Auto"
-@@ -2547,7 +2711,8 @@
+@@ -2547,7 +2780,8 @@
  type = "HyphenateLimitChars"
  initial = "computed::HyphenateLimitChars::auto()"
  struct = "inherited_text"
@@ -2227,7 +2367,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-text-4/#hyphenate-char-limits"
  affects = "layout"
  boxed = true
-@@ -2615,7 +2780,7 @@
+@@ -2615,7 +2849,7 @@
  type = "TextDecorationSkipInk"
  initial = "computed::TextDecorationSkipInk::Auto"
  struct = "inherited_text"
@@ -2236,7 +2376,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-skip-ink-property"
  affects = "overflow"
-@@ -3374,7 +3539,7 @@
+@@ -3374,7 +3608,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2245,7 +2385,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-top"
-@@ -3384,7 +3549,7 @@
+@@ -3384,7 +3618,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2254,7 +2394,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-right"
-@@ -3394,7 +3559,7 @@
+@@ -3394,7 +3628,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2263,7 +2403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-bottom"
-@@ -3404,7 +3569,7 @@
+@@ -3404,7 +3638,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2272,7 +2412,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-left"
-@@ -3414,7 +3579,7 @@
+@@ -3414,7 +3648,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2281,7 +2421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.4"
-@@ -3425,7 +3590,7 @@
+@@ -3425,7 +3659,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2290,7 +2430,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.5"
-@@ -3436,7 +3601,7 @@
+@@ -3436,7 +3670,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2299,7 +2439,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.6"
-@@ -3447,7 +3612,7 @@
+@@ -3447,7 +3681,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2308,7 +2448,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.7"
-@@ -3548,7 +3713,7 @@
+@@ -3548,7 +3782,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2317,7 +2457,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-top"
-@@ -3558,7 +3723,7 @@
+@@ -3558,7 +3792,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2326,7 +2466,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-right"
-@@ -3568,7 +3733,7 @@
+@@ -3568,7 +3802,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2335,7 +2475,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-bottom"
-@@ -3578,7 +3743,7 @@
+@@ -3578,7 +3812,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2344,7 +2484,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-left"
-@@ -3588,7 +3753,7 @@
+@@ -3588,7 +3822,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2353,7 +2493,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.4"
-@@ -3599,7 +3764,7 @@
+@@ -3599,7 +3833,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2362,7 +2502,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.5"
-@@ -3610,7 +3775,7 @@
+@@ -3610,7 +3844,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2371,7 +2511,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.6"
-@@ -3621,7 +3786,7 @@
+@@ -3621,7 +3855,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2380,7 +2520,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.7"
-@@ -3701,6 +3866,45 @@
+@@ -3701,6 +3935,45 @@
  type = "TopLayer"
  initial = "computed::TopLayer::None"
  
@@ -2426,7 +2566,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [-servo-top-layer]
  struct = "box"
  engine = "servo"
-@@ -3751,7 +3955,9 @@
+@@ -3751,7 +4024,9 @@
  
  [column-fill]
  struct = "column"
@@ -2437,7 +2577,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-multicol/#propdef-column-fill"
  animation_type = "discrete"
  affects = "layout"
-@@ -3826,7 +4032,8 @@
+@@ -3826,7 +4101,8 @@
  
  [math-shift]
  struct = "font"
@@ -2447,7 +2587,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://w3c.github.io/mathml-core/#the-math-shift"
  animation_type = "discrete"
  affects = "layout"
-@@ -3884,7 +4091,7 @@
+@@ -3884,7 +4160,7 @@
  
  [image-orientation]
  struct = "inherited_box"
@@ -2456,7 +2596,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-images/#propdef-image-orientation"
  animation_type = "discrete"
  affects = "layout"
-@@ -3893,7 +4100,7 @@
+@@ -3893,7 +4169,7 @@
  
  [text-anchor]
  struct = "inherited_svg"
@@ -2465,7 +2605,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/text.html#TextAnchorProperty"
  animation_type = "discrete"
  affects = "layout"
-@@ -3902,7 +4109,7 @@
+@@ -3902,7 +4178,7 @@
  
  [color-interpolation]
  struct = "inherited_svg"
@@ -2474,7 +2614,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3911,7 +4118,7 @@
+@@ -3911,7 +4187,7 @@
  
  [color-interpolation-filters]
  struct = "inherited_svg"
@@ -2483,7 +2623,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationFiltersProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3920,7 +4127,7 @@
+@@ -3920,7 +4196,7 @@
  
  [shape-rendering]
  struct = "inherited_svg"
@@ -2492,7 +2632,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ShapeRenderingProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3988,6 +4195,7 @@
+@@ -3988,6 +4264,7 @@
  spec = "https://drafts.csswg.org/css-ruby/#ruby-align-property"
  animation_type = "discrete"
  affects = "layout"
@@ -2500,7 +2640,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  type = "RubyAlign"
  initial = "computed::RubyAlign::SpaceAround"
  
-@@ -4074,6 +4282,17 @@
+@@ -4074,6 +4351,17 @@
  type = "BoxSizing"
  initial = "computed::BoxSizing::ContentBox"
  
@@ -2518,7 +2658,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [object-fit]
  struct = "position"
  spec = "https://drafts.csswg.org/css-images/#propdef-object-fit"
-@@ -4228,13 +4447,15 @@
+@@ -4228,13 +4516,15 @@
  type = "WindowShadow"
  initial = "computed::WindowShadow::Auto"
  
@@ -2535,7 +2675,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  type = "FieldSizing"
  initial = "computed::FieldSizing::Fixed"
  
-@@ -4325,7 +4546,8 @@
+@@ -4325,7 +4615,8 @@
  type = "ScopedName"
  initial = "computed::ScopedName::none()"
  struct = "ui"
@@ -2794,6 +2934,105 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
          if let Ok(sys) = input.try_parse(|i| SystemFont::parse(context, i)) {
              return Ok(Longhands {
                  font_family: font_family::SpecifiedValue::system_font(sys),
+@@ -4173,3 +4195,98 @@
+         }
+     }
+ }
++
++// (kweb) css-overflow-4: one value for all its sides; written only when they agree.
++pub mod overflow_clip_margin {
++    pub use crate::properties::generated::shorthands::overflow_clip_margin::*;
++
++    use super::*;
++    use crate::properties::longhands::overflow_clip_margin_top;
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let value = overflow_clip_margin_top::parse(context, input)?;
++        Ok(expanded! {
++            overflow_clip_margin_top: value.clone(),
++            overflow_clip_margin_right: value.clone(),
++            overflow_clip_margin_bottom: value.clone(),
++            overflow_clip_margin_left: value.clone(),
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if !(self.overflow_clip_margin_right == self.overflow_clip_margin_top && self.overflow_clip_margin_bottom == self.overflow_clip_margin_top && self.overflow_clip_margin_left == self.overflow_clip_margin_top) {
++                return Ok(());
++            }
++            self.overflow_clip_margin_top.to_css(dest)
++        }
++    }
++}
++
++// (kweb) css-overflow-4: one value for all its sides; written only when they agree.
++pub mod overflow_clip_margin_block {
++    pub use crate::properties::generated::shorthands::overflow_clip_margin_block::*;
++
++    use super::*;
++    use crate::properties::longhands::overflow_clip_margin_block_start;
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let value = overflow_clip_margin_block_start::parse(context, input)?;
++        Ok(expanded! {
++            overflow_clip_margin_block_start: value.clone(),
++            overflow_clip_margin_block_end: value.clone(),
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if !(self.overflow_clip_margin_block_end == self.overflow_clip_margin_block_start) {
++                return Ok(());
++            }
++            self.overflow_clip_margin_block_start.to_css(dest)
++        }
++    }
++}
++
++// (kweb) css-overflow-4: one value for all its sides; written only when they agree.
++pub mod overflow_clip_margin_inline {
++    pub use crate::properties::generated::shorthands::overflow_clip_margin_inline::*;
++
++    use super::*;
++    use crate::properties::longhands::overflow_clip_margin_inline_start;
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let value = overflow_clip_margin_inline_start::parse(context, input)?;
++        Ok(expanded! {
++            overflow_clip_margin_inline_start: value.clone(),
++            overflow_clip_margin_inline_end: value.clone(),
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if !(self.overflow_clip_margin_inline_end == self.overflow_clip_margin_inline_start) {
++                return Ok(());
++            }
++            self.overflow_clip_margin_inline_start.to_css(dest)
++        }
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/shorthands.toml b/stylo/properties/shorthands.toml
 --- a/stylo/properties/shorthands.toml
 +++ b/stylo/properties/shorthands.toml
@@ -2891,7 +3130,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  sub_properties = ["contain-intrinsic-width", "contain-intrinsic-height"]
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
  kind = "two_properties"
-@@ -340,12 +340,13 @@
+@@ -301,6 +301,19 @@
+ extra_prefixes = ["webkit"]
+ derive_serialize = true
+ 
++# (kweb) css-overflow-4: one `<visual-box> || <length>` for all its sides.
++[overflow-clip-margin]
++sub_properties = ["overflow-clip-margin-top", "overflow-clip-margin-right", "overflow-clip-margin-bottom", "overflow-clip-margin-left"]
++spec = "https://drafts.csswg.org/css-overflow-4/#propdef-overflow-clip-margin"
++
++[overflow-clip-margin-block]
++sub_properties = ["overflow-clip-margin-block-start", "overflow-clip-margin-block-end"]
++spec = "https://drafts.csswg.org/css-overflow-4/#propdef-overflow-clip-margin-block"
++
++[overflow-clip-margin-inline]
++sub_properties = ["overflow-clip-margin-inline-start", "overflow-clip-margin-inline-end"]
++spec = "https://drafts.csswg.org/css-overflow-4/#propdef-overflow-clip-margin-inline"
++
+ [gap]
+ sub_properties = ["row-gap", "column-gap"]
+ spec = "https://drafts.csswg.org/css-align-3/#gap-shorthand"
+@@ -340,12 +353,13 @@
  spec = "https://drafts.csswg.org/css-align/#place-items-property"
  
  [position-try]
@@ -2907,7 +3166,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  sub_properties = ["marker-start", "marker-end", "marker-mid"]
  spec = "https://svgwg.org/svg2-draft/painting.html#MarkerShorthand"
  
-@@ -361,19 +362,22 @@
+@@ -361,19 +375,22 @@
  rule_types_allowed = ["style"]
  
  [scroll-timeline]
@@ -2933,7 +3192,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  sub_properties = ["animation-range-start", "animation-range-end"]
  spec = "https://drafts.csswg.org/scroll-animations-1/#animation-range"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -476,7 +480,8 @@
+@@ -476,7 +493,8 @@
  servo_pref = "layout.css.columns.enabled"
  
  [column-rule]
@@ -2943,7 +3202,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  sub_properties = ["column-rule-width", "column-rule-style", "column-rule-color"]
  spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule"
  derive_serialize = true
-@@ -556,7 +561,6 @@
+@@ -556,7 +574,6 @@
  derive_serialize = true
  
  [-webkit-line-clamp]
@@ -5885,7 +6144,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      FocusWithin,
      FocusVisible,
      Fullscreen,
-@@ -404,6 +773,12 @@
+@@ -404,10 +773,38 @@
      Required,
      ServoNonZeroBorder,
      Target,
@@ -5898,7 +6157,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      UserInvalid,
      UserValid,
      Valid,
-@@ -418,9 +793,19 @@
+     Visited,
++    /// (kweb) The media pseudo-classes of Selectors 4: an audio or video element that
++    /// plays or is paused, seeks, waits for data while playing, or is muted. Nothing
++    /// locks the volume here, so `:volume-locked` matches nothing. (`:stalled` is not
++    /// known: the engine does not tell when data stops coming.)
++    Playing,
++    Paused,
++    Seeking,
++    Buffering,
++    Muted,
++    VolumeLocked,
++    /// (kweb) A check box or radio button that is not checked.
++    Unchecked,
++    /// (kweb) A link to its own document (a fragment, if the link has one, as well).
++    LocalLink,
++    /// (kweb) `:heading` and `:heading(1, 3)`: `h1` to `h6`, of any level or of one of
++    /// these (an empty list for any).
++    Heading(Box<[i32]>),
++    /// (kweb) A meter whose value is below its low boundary, above its high one, or in
++    /// its optimum region.
++    LowValue,
++    HighValue,
++    OptimalValue,
+ }
+ 
+ impl ::selectors::parser::NonTSPseudoClass for NonTSPseudoClass {
+@@ -418,9 +815,19 @@
  
      #[inline]
      fn is_user_action_state(&self) -> bool {
@@ -5919,10 +6204,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          )
      }
  
-@@ -440,22 +825,40 @@
-             serialize_identifier(lang, dest)?;
+@@ -436,26 +843,69 @@
+     {
+         use self::NonTSPseudoClass::*;
+         if let Lang(ref lang) = *self {
++            // (kweb) A list of ranges, kept joined by commas; a range that is not an
++            // identifier (one with `*`) was a string.
+             dest.write_str(":lang(")?;
+-            serialize_identifier(lang, dest)?;
++            for (i, range) in lang.split(',').enumerate() {
++                if i > 0 {
++                    dest.write_str(", ")?;
++                }
++                if range.starts_with(|c: char| c.is_ascii_alphabetic()) && !range.contains('*') {
++                    serialize_identifier(range, dest)?;
++                } else {
++                    cssparser::serialize_string(range, dest)?;
++                }
++            }
              return dest.write_char(')');
          }
++        if let Heading(ref levels) = *self {
++            dest.write_str(":heading")?;
++            if !levels.is_empty() {
++                dest.write_char('(')?;
++                for (i, level) in levels.iter().enumerate() {
++                    if i > 0 {
++                        dest.write_str(", ")?;
++                    }
++                    dest.write_str(&level.to_string())?;
++                }
++                dest.write_char(')')?;
++            }
++            return Ok(());
++        }
 +        if let Dir(rtl) = *self {
 +            return dest.write_str(if rtl { ":dir(rtl)" } else { ":dir(ltr)" });
 +        }
@@ -5960,7 +6275,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              Self::FocusVisible => ":focus-visible",
              Self::FocusWithin => ":focus-within",
              Self::Fullscreen => ":fullscreen",
-@@ -479,11 +882,14 @@
+@@ -479,11 +929,25 @@
              Self::Required => ":required",
              Self::ServoNonZeroBorder => ":-servo-nonzero-border",
              Self::Target => ":target",
@@ -5972,11 +6287,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              Self::Valid => ":valid",
              Self::Visited => ":visited",
 -            Self::Lang(_) => unreachable!(),
-+            Self::Lang(_) | Self::Dir(_) => unreachable!(),
++            Self::Lang(_) | Self::Dir(_) | Self::Heading(_) => unreachable!(),
++            Self::Playing => ":playing",
++            Self::Paused => ":paused",
++            Self::Seeking => ":seeking",
++            Self::Buffering => ":buffering",
++            Self::Muted => ":muted",
++            Self::VolumeLocked => ":volume-locked",
++            Self::Unchecked => ":unchecked",
++            Self::LocalLink => ":local-link",
++            Self::LowValue => ":low-value",
++            Self::HighValue => ":high-value",
++            Self::OptimalValue => ":optimal-value",
          })
      }
  }
-@@ -502,6 +908,9 @@
+@@ -502,6 +966,9 @@
              Self::Disabled => ElementState::DISABLED,
              Self::Enabled => ElementState::ENABLED,
              Self::Focus => ElementState::FOCUS,
@@ -5986,11 +6312,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              Self::FocusVisible => ElementState::FOCUSRING,
              Self::FocusWithin => ElementState::FOCUS_WITHIN,
              Self::Fullscreen => ElementState::FULLSCREEN,
-@@ -528,7 +937,17 @@
+@@ -528,7 +995,28 @@
              Self::UserValid => ElementState::USER_VALID,
              Self::Valid => ElementState::VALID,
              Self::Visited => ElementState::VISITED,
 -            Self::CustomState(_) | Self::Lang(_) | Self::ServoNonZeroBorder => {
++            // (`:playing` is the absence of PAUSED: see the matching.)
++            Self::Playing | Self::Paused => ElementState::PAUSED,
++            Self::Seeking => ElementState::SEEKING,
++            Self::Buffering => ElementState::BUFFERING,
++            Self::Muted => ElementState::MUTED,
++            // (The absence of CHECKED, on a check box or radio button.)
++            Self::Unchecked => ElementState::CHECKED,
++            Self::LowValue => ElementState::LOW_VALUE,
++            Self::HighValue => ElementState::HIGH_VALUE,
++            Self::OptimalValue => ElementState::OPTIMUM,
++            Self::VolumeLocked | Self::Heading(_) | Self::LocalLink => ElementState::empty(),
 +            Self::CustomState(_)
 +            | Self::Lang(_)
 +            | Self::Dir(_)
@@ -6005,7 +6342,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  ElementState::empty()
              },
          }
-@@ -619,11 +1038,21 @@
+@@ -619,11 +1107,21 @@
              "active" => NonTSPseudoClass::Active,
              "any-link" => NonTSPseudoClass::AnyLink,
              "autofill" => NonTSPseudoClass::Autofill,
@@ -6027,7 +6364,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              "focus" => NonTSPseudoClass::Focus,
              "focus-visible" => NonTSPseudoClass::FocusVisible,
              "focus-within" => NonTSPseudoClass::FocusWithin,
-@@ -642,6 +1071,9 @@
+@@ -642,10 +1140,25 @@
              "read-write" => NonTSPseudoClass::ReadWrite,
              "required" => NonTSPseudoClass::Required,
              "target" => NonTSPseudoClass::Target,
@@ -6037,7 +6374,43 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              "user-invalid" => NonTSPseudoClass::UserInvalid,
              "user-valid" => NonTSPseudoClass::UserValid,
              "valid" => NonTSPseudoClass::Valid,
-@@ -685,15 +1117,76 @@
+             "visited" => NonTSPseudoClass::Visited,
++            "playing" => NonTSPseudoClass::Playing,
++            "paused" => NonTSPseudoClass::Paused,
++            "seeking" => NonTSPseudoClass::Seeking,
++            "buffering" => NonTSPseudoClass::Buffering,
++            "muted" => NonTSPseudoClass::Muted,
++            "volume-locked" => NonTSPseudoClass::VolumeLocked,
++            "unchecked" => NonTSPseudoClass::Unchecked,
++            "local-link" => NonTSPseudoClass::LocalLink,
++            "heading" => NonTSPseudoClass::Heading(Box::new([])),
++            "low-value" => NonTSPseudoClass::LowValue,
++            "high-value" => NonTSPseudoClass::HighValue,
++            "optimal-value" => NonTSPseudoClass::OptimalValue,
+             "-moz-inert" => {
+                 if !self.in_user_agent_stylesheet() {
+                     return Err(ParseError::custom(
+@@ -678,22 +1191,95 @@
+         after_part: bool,
+     ) -> Result<NonTSPseudoClass, ParseError> {
+         let pseudo_class = match_ignore_ascii_case! { &name,
++            // (kweb) A list of language ranges, as Selectors 4 has it, matched by RFC
++            // 4647's extended filtering (which takes them joined by commas).
+             "lang" if !after_part => {
+-                NonTSPseudoClass::Lang(parser.expect_ident_or_string()?.as_ref().into())
++                let ranges = parser.parse_comma_separated(|parser| {
++                    Ok(parser.expect_ident_or_string()?.as_ref().to_owned())
++                })?;
++                if ranges.iter().any(|range| range.contains(',')) {
++                    return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent));
++                }
++                NonTSPseudoClass::Lang(ranges.join(",").into())
++            },
++            "heading" => {
++                let levels = parser.parse_comma_separated(|parser| Ok(parser.expect_integer()?))?;
++                NonTSPseudoClass::Heading(levels.into())
+             },
+             "state" => {
                  let result = AtomIdent::from(parser.expect_ident()?.as_ref());
                  NonTSPseudoClass::CustomState(CustomState(result))
              },
@@ -6114,7 +6487,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              "before" => Before,
              "after" => After,
              "backdrop" => Backdrop,
-@@ -702,6 +1195,8 @@
+@@ -702,6 +1288,8 @@
              "first-letter" => FirstLetter,
              "first-line" if crate::pref!("layout.css.first-line.enabled") => FirstLine,
              "marker" => Marker,
@@ -6123,7 +6496,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              "details-content" => DetailsContent,
              "color-swatch" => ColorSwatch,
              "placeholder" => Placeholder,
-@@ -757,7 +1252,16 @@
+@@ -757,7 +1345,16 @@
                  }
                  ServoTableWrapper
              },
@@ -6141,6 +6514,56 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          };
  
+@@ -1006,33 +1603,28 @@
+ 
+         let mut current_tag_subtag = tag_subtags.next();
+ 
+-        // step 3
+-        for range_subtag in range_subtags {
++        // step 3 (kweb: a range subtag that does not match the tag's subtag is tried
++        // again against the tag's next one, as RFC 4647 says; it was dropped, so that
++        // "*-CH" matched "zh-Hant-TW")
++        let mut range_subtags = range_subtags.peekable();
++        while let Some(&range_subtag) = range_subtags.peek() {
+             // step 3a
+             if range_subtag == "*" {
++                range_subtags.next();
+                 continue;
+             }
+-            match current_tag_subtag.clone() {
+-                Some(tag_subtag) => {
+-                    // step 3c
+-                    if range_subtag.eq_ignore_ascii_case(tag_subtag) {
+-                        current_tag_subtag = tag_subtags.next();
+-                        continue;
+-                    }
+-                    // step 3d
+-                    if tag_subtag.len() == 1 {
+-                        return false;
+-                    }
+-                    // else step 3e - continue with loop
+-                    current_tag_subtag = tag_subtags.next();
+-                    if current_tag_subtag.is_none() {
+-                        return false;
+-                    }
+-                },
++            match current_tag_subtag {
+                 // step 3b
+-                None => {
+-                    return false;
++                None => return false,
++                // step 3c
++                Some(tag_subtag) if range_subtag.eq_ignore_ascii_case(tag_subtag) => {
++                    range_subtags.next();
++                    current_tag_subtag = tag_subtags.next();
+                 },
++                // step 3d
++                Some(tag_subtag) if tag_subtag.len() == 1 => return false,
++                // step 3e
++                Some(_) => current_tag_subtag = tag_subtags.next(),
+             }
+         }
+         // step 4
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/shared_lock.rs b/stylo/shared_lock.rs
 --- a/stylo/shared_lock.rs
 +++ b/stylo/shared_lock.rs
@@ -8061,6 +8484,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      StrokeLinejoin, TextAnchor,
  };
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/text.rs b/stylo/values/computed/text.rs
+--- a/stylo/values/computed/text.rs
++++ b/stylo/values/computed/text.rs
+@@ -26,7 +26,7 @@
+ 
+ pub use crate::values::specified::text::{
+     HyphenateCharacter, Hyphens, LineBreak, MozControlCharacterVisibility, OverflowWrap, RubyAlign,
+-    RubyPosition, TextAlignLast, TextAutospace, TextBoxEdge, TextBoxTrim, TextCombineUpright,
++    RubyPosition, TextAutospace, TextBoxEdge, TextBoxTrim, TextCombineUpright,
+     TextDecorationLine, TextDecorationSkipInk, TextDecorationStyle, TextEmphasisPosition,
+     TextJustify, TextOverflow, TextRendering, TextSecurity, TextSizeAdjust, TextTransform,
+     TextUnderlinePosition, TextWrapMode, TextWrapStyle, UnicodeBidi, WhiteSpaceCollapse, WordBreak,
+@@ -96,6 +96,9 @@
+ /// The computed value of `text-align`.
+ pub type TextAlign = specified::TextAlignKeyword;
+ 
++/// (kweb) The computed value of `text-align-last`: a keyword (`match-parent` computes to one).
++pub type TextAlignLast = specified::TextAlignLastKeyword;
++
+ /// The computed value of `text-indent`.
+ pub type TextIndent = GenericTextIndent<LengthPercentage>;
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/generics/basic_shape.rs b/stylo/values/generics/basic_shape.rs
 --- a/stylo/values/generics/basic_shape.rs
 +++ b/stylo/values/generics/basic_shape.rs
@@ -8784,7 +9229,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      #[inline]
      /// Get default `touch-action` as `auto`
      pub fn auto() -> TouchAction {
-@@ -2015,6 +2065,20 @@
+@@ -2015,6 +2065,27 @@
      Avoid,
      Left,
      Right,
@@ -8802,10 +9247,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 +    AvoidColumn,
 +    #[cfg(feature = "servo")]
 +    Column,
++    // (kweb) CSS Regions' values: they say where a region ends, and there are no
++    // regions here, so they are read and do nothing, as the standard has it outside a
++    // regions context.
++    #[cfg(feature = "servo")]
++    Region,
++    #[cfg(feature = "servo")]
++    AvoidRegion,
  }
  
  impl BreakBetween {
-@@ -2030,6 +2094,13 @@
+@@ -2030,6 +2101,15 @@
              BreakBetween::Auto | BreakBetween::Avoid | BreakBetween::Left | BreakBetween::Right => {
                  Ok(break_value)
              },
@@ -8815,11 +9267,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 +            BreakBetween::Recto |
 +            BreakBetween::Verso |
 +            BreakBetween::AvoidColumn |
-+            BreakBetween::Column => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
++            BreakBetween::Column |
++            BreakBetween::Region |
++            BreakBetween::AvoidRegion => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
              BreakBetween::Page => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
          }
      }
-@@ -2048,6 +2119,13 @@
+@@ -2048,6 +2128,15 @@
              },
              BreakBetween::Page => dest.write_str("always"),
              BreakBetween::Always => Ok(()),
@@ -8829,11 +9283,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 +            BreakBetween::Recto |
 +            BreakBetween::Verso |
 +            BreakBetween::AvoidColumn |
-+            BreakBetween::Column => Ok(()),
++            BreakBetween::Column |
++            BreakBetween::Region |
++            BreakBetween::AvoidRegion => Ok(()),
          }
      }
  }
-@@ -2266,6 +2344,386 @@
+@@ -2078,6 +2167,9 @@
+     Avoid,
+     AvoidPage,
+     AvoidColumn,
++    // (kweb) Of CSS Regions, of which there are none here: read and does nothing.
++    #[cfg(feature = "servo")]
++    AvoidRegion,
+ }
+ 
+ impl BreakWithin {
+@@ -2093,6 +2185,8 @@
+             BreakWithin::AvoidPage | BreakWithin::AvoidColumn => {
+                 Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError))
+             },
++            #[cfg(feature = "servo")]
++            BreakWithin::AvoidRegion => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
+         }
+     }
+ 
+@@ -2107,6 +2201,8 @@
+         match *self {
+             BreakWithin::Auto | BreakWithin::Avoid => self.to_css(dest),
+             BreakWithin::AvoidPage | BreakWithin::AvoidColumn => Ok(()),
++            #[cfg(feature = "servo")]
++            BreakWithin::AvoidRegion => Ok(()),
+         }
+     }
+ }
+@@ -2266,6 +2362,386 @@
      Auto,
  }
  
@@ -9220,7 +9704,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  /// https://drafts.csswg.org/cssom-view/#propdef-scroll-behavior
  #[allow(missing_docs)]
  #[derive(
-@@ -2485,6 +2943,9 @@
+@@ -2485,6 +2961,9 @@
  #[repr(u8)]
  pub enum ImageOrientation {
      FromImage,
@@ -9244,6 +9728,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  }
  
  /// Possible values for the forced-colors media query.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/column.rs b/stylo/values/specified/column.rs
+--- a/stylo/values/specified/column.rs
++++ b/stylo/values/specified/column.rs
+@@ -36,6 +36,11 @@
+ pub enum ColumnFill {
+     Balance,
+     Auto,
++    /// (kweb) Balance in every fragment, not only the last: with no pages or regions
++    /// here a multi-column container is never cut into more fragments, so this is
++    /// `balance`.
++    #[cfg(feature = "servo")]
++    BalanceAll,
+ }
+ 
+ /// https://drafts.csswg.org/css-multicol/#propdef-column-span
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/counters.rs b/stylo/values/specified/counters.rs
 --- a/stylo/values/specified/counters.rs
 +++ b/stylo/values/specified/counters.rs
@@ -9598,6 +10097,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      )
  }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/image.rs b/stylo/values/specified/image.rs
+--- a/stylo/values/specified/image.rs
++++ b/stylo/values/specified/image.rs
+@@ -1333,8 +1333,11 @@
+ #[repr(u8)]
+ pub enum ImageRendering {
+     Auto,
+-    #[cfg(feature = "gecko")]
++    // (kweb) For Servo too: smooth scaling is what `auto` does here, and
++    // `high-quality` asks for it at the best quality, which is the same filter.
+     Smooth,
++    #[cfg(feature = "servo")]
++    HighQuality,
+     #[parse(aliases = "-moz-crisp-edges")]
+     CrispEdges,
+     Pixelated,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/length.rs b/stylo/values/specified/length.rs
 --- a/stylo/values/specified/length.rs
 +++ b/stylo/values/specified/length.rs
@@ -9974,6 +10489,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  };
  pub use self::svg::{SVGLength, SVGOpacity, SVGPaint};
  pub use self::svg::{SVGPaintOrder, SVGStrokeDashArray, SVGWidth, VectorEffect};
+@@ -121,7 +122,7 @@
+ pub use self::text::{InitialLetter, LetterSpacing, LineBreak, TextAlign, TextIndent};
+ pub use self::text::{OverflowWrap, TextEmphasisPosition, TextEmphasisStyle, WordBreak};
+ pub use self::text::{TextAlignKeyword, TextDecorationLine, TextOverflow, WordSpacing};
+-pub use self::text::{TextAlignLast, TextAutospace, TextUnderlinePosition};
++pub use self::text::{TextAlignLast, TextAlignLastKeyword, TextAutospace, TextUnderlinePosition};
+ pub use self::text::{TextBoxEdge, TextBoxTrim};
+ pub use self::text::{
+     TextDecorationInset, TextDecorationLength, TextDecorationSkipInk, TextJustify, TextTransform,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/position.rs b/stylo/values/specified/position.rs
 --- a/stylo/values/specified/position.rs
 +++ b/stylo/values/specified/position.rs
@@ -10073,7 +10597,77 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
          let sink = input
              .try_parse(|i| Integer::parse_positive(context, i))
              .unwrap_or_else(|_| crate::Zero::zero());
-@@ -1042,6 +1062,9 @@
+@@ -460,7 +480,7 @@
+ )]
+ #[allow(missing_docs)]
+ #[repr(u8)]
+-pub enum TextAlignLast {
++pub enum TextAlignLastKeyword {
+     Auto,
+     Start,
+     End,
+@@ -470,6 +490,60 @@
+     Justify,
+ }
+ 
++/// (kweb) Specified value of text-align-last: a keyword, or `match-parent`, which
++/// computes to the parent's value with `start` and `end` made `left` or `right` by the
++/// parent's direction, as `text-align: match-parent` does.
++#[derive(
++    Clone,
++    Copy,
++    Debug,
++    Eq,
++    Hash,
++    MallocSizeOf,
++    Parse,
++    PartialEq,
++    SpecifiedValueInfo,
++    ToCss,
++    ToShmem,
++    ToTyped,
++)]
++pub enum TextAlignLast {
++    /// A keyword.
++    Keyword(TextAlignLastKeyword),
++    /// `match-parent`.
++    MatchParent,
++}
++
++impl ToComputedValue for TextAlignLast {
++    type ComputedValue = TextAlignLastKeyword;
++
++    #[inline]
++    fn to_computed_value(&self, context: &Context) -> Self::ComputedValue {
++        match *self {
++            TextAlignLast::Keyword(keyword) => keyword,
++            TextAlignLast::MatchParent => {
++                if context.builder.is_root_element {
++                    return TextAlignLastKeyword::Start;
++                }
++                let parent = *context.builder.get_parent_inherited_text().get_text_align_last();
++                let ltr = context.builder.inherited_writing_mode().is_bidi_ltr();
++                match (parent, ltr) {
++                    (TextAlignLastKeyword::Start, true) => TextAlignLastKeyword::Left,
++                    (TextAlignLastKeyword::Start, false) => TextAlignLastKeyword::Right,
++                    (TextAlignLastKeyword::End, true) => TextAlignLastKeyword::Right,
++                    (TextAlignLastKeyword::End, false) => TextAlignLastKeyword::Left,
++                    _ => parent,
++                }
++            },
++        }
++    }
++
++    #[inline]
++    fn from_computed_value(computed: &Self::ComputedValue) -> Self {
++        TextAlignLast::Keyword(*computed)
++    }
++}
++
+ /// Specified value of text-align keyword value.
+ #[derive(
+     Clone,
+@@ -1042,6 +1116,9 @@
  pub enum TextDecorationSkipInk {
      Auto,
      None,

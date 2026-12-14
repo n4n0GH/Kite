@@ -6550,6 +6550,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.component.set_matrix(value);
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssmediarule.rs b/servo-script/dom/css/cssmediarule.rs
+--- a/servo-script/dom/css/cssmediarule.rs
++++ b/servo-script/dom/css/cssmediarule.rs
+@@ -16,6 +16,7 @@
+ use super::cssrule::SpecificCSSRule;
+ use super::cssstylesheet::CSSStyleSheet;
+ use crate::dom::bindings::codegen::Bindings::CSSMediaRuleBinding::CSSMediaRuleMethods;
++use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::{DomRoot, MutNullableDom};
+ use crate::dom::bindings::str::DOMString;
+@@ -116,4 +117,18 @@
+     fn Media(&self, cx: &mut JSContext) -> DomRoot<MediaList> {
+         self.medialist(cx)
+     }
++
++    /// <https://drafts.csswg.org/css-conditional-5/#dom-cssmediarule-matches>: whether
++    /// the rule's media queries match the document's viewport now.
++    fn Matches(&self) -> bool {
++        let window = self.global();
++        let window = window.as_window();
++        let document = window.Document();
++        let guard = self.css_condition_rule.shared_lock().read();
++        self.media_rule.borrow().media_queries.read_with(&guard).evaluate(
++            window.layout().device(),
++            document.quirks_mode(),
++            &mut style::stylesheets::CustomMediaEvaluator::none(),
++        )
++    }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/cssnumericarray.rs b/servo-script/dom/css/cssnumericarray.rs
 --- a/servo-script/dom/css/cssnumericarray.rs
 +++ b/servo-script/dom/css/cssnumericarray.rs
@@ -7384,7 +7414,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/csspositiontrydescriptors.rs b/servo-script/dom/css/csspositiontrydescriptors.rs
 --- a/servo-script/dom/css/csspositiontrydescriptors.rs
 +++ b/servo-script/dom/css/csspositiontrydescriptors.rs
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,629 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -7446,6 +7476,534 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +}
 +
 +impl CSSPositionTryDescriptorsMethods<crate::DomTypeHolder> for CSSPositionTryDescriptors {
++    fn Margin(&self) -> DOMString {
++        self.get("margin")
++    }
++
++    fn SetMargin(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin", value)
++    }
++
++    fn MarginTop(&self) -> DOMString {
++        self.get("margin-top")
++    }
++
++    fn SetMarginTop(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-top", value)
++    }
++
++    fn Margin_top(&self) -> DOMString {
++        self.get("margin-top")
++    }
++
++    fn SetMargin_top(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-top", value)
++    }
++
++    fn MarginRight(&self) -> DOMString {
++        self.get("margin-right")
++    }
++
++    fn SetMarginRight(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-right", value)
++    }
++
++    fn Margin_right(&self) -> DOMString {
++        self.get("margin-right")
++    }
++
++    fn SetMargin_right(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-right", value)
++    }
++
++    fn MarginBottom(&self) -> DOMString {
++        self.get("margin-bottom")
++    }
++
++    fn SetMarginBottom(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-bottom", value)
++    }
++
++    fn Margin_bottom(&self) -> DOMString {
++        self.get("margin-bottom")
++    }
++
++    fn SetMargin_bottom(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-bottom", value)
++    }
++
++    fn MarginLeft(&self) -> DOMString {
++        self.get("margin-left")
++    }
++
++    fn SetMarginLeft(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-left", value)
++    }
++
++    fn Margin_left(&self) -> DOMString {
++        self.get("margin-left")
++    }
++
++    fn SetMargin_left(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-left", value)
++    }
++
++    fn MarginBlock(&self) -> DOMString {
++        self.get("margin-block")
++    }
++
++    fn SetMarginBlock(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-block", value)
++    }
++
++    fn Margin_block(&self) -> DOMString {
++        self.get("margin-block")
++    }
++
++    fn SetMargin_block(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-block", value)
++    }
++
++    fn MarginBlockStart(&self) -> DOMString {
++        self.get("margin-block-start")
++    }
++
++    fn SetMarginBlockStart(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-block-start", value)
++    }
++
++    fn Margin_block_start(&self) -> DOMString {
++        self.get("margin-block-start")
++    }
++
++    fn SetMargin_block_start(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-block-start", value)
++    }
++
++    fn MarginBlockEnd(&self) -> DOMString {
++        self.get("margin-block-end")
++    }
++
++    fn SetMarginBlockEnd(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-block-end", value)
++    }
++
++    fn Margin_block_end(&self) -> DOMString {
++        self.get("margin-block-end")
++    }
++
++    fn SetMargin_block_end(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-block-end", value)
++    }
++
++    fn MarginInline(&self) -> DOMString {
++        self.get("margin-inline")
++    }
++
++    fn SetMarginInline(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-inline", value)
++    }
++
++    fn Margin_inline(&self) -> DOMString {
++        self.get("margin-inline")
++    }
++
++    fn SetMargin_inline(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-inline", value)
++    }
++
++    fn MarginInlineStart(&self) -> DOMString {
++        self.get("margin-inline-start")
++    }
++
++    fn SetMarginInlineStart(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-inline-start", value)
++    }
++
++    fn Margin_inline_start(&self) -> DOMString {
++        self.get("margin-inline-start")
++    }
++
++    fn SetMargin_inline_start(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-inline-start", value)
++    }
++
++    fn MarginInlineEnd(&self) -> DOMString {
++        self.get("margin-inline-end")
++    }
++
++    fn SetMarginInlineEnd(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-inline-end", value)
++    }
++
++    fn Margin_inline_end(&self) -> DOMString {
++        self.get("margin-inline-end")
++    }
++
++    fn SetMargin_inline_end(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "margin-inline-end", value)
++    }
++
++    fn Inset(&self) -> DOMString {
++        self.get("inset")
++    }
++
++    fn SetInset(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "inset", value)
++    }
++
++    fn InsetBlock(&self) -> DOMString {
++        self.get("inset-block")
++    }
++
++    fn SetInsetBlock(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "inset-block", value)
++    }
++
++    fn Inset_block(&self) -> DOMString {
++        self.get("inset-block")
++    }
++
++    fn SetInset_block(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "inset-block", value)
++    }
++
++    fn InsetBlockStart(&self) -> DOMString {
++        self.get("inset-block-start")
++    }
++
++    fn SetInsetBlockStart(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "inset-block-start", value)
++    }
++
++    fn Inset_block_start(&self) -> DOMString {
++        self.get("inset-block-start")
++    }
++
++    fn SetInset_block_start(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "inset-block-start", value)
++    }
++
++    fn InsetBlockEnd(&self) -> DOMString {
++        self.get("inset-block-end")
++    }
++
++    fn SetInsetBlockEnd(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "inset-block-end", value)
++    }
++
++    fn Inset_block_end(&self) -> DOMString {
++        self.get("inset-block-end")
++    }
++
++    fn SetInset_block_end(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "inset-block-end", value)
++    }
++
++    fn InsetInline(&self) -> DOMString {
++        self.get("inset-inline")
++    }
++
++    fn SetInsetInline(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "inset-inline", value)
++    }
++
++    fn Inset_inline(&self) -> DOMString {
++        self.get("inset-inline")
++    }
++
++    fn SetInset_inline(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "inset-inline", value)
++    }
++
++    fn InsetInlineStart(&self) -> DOMString {
++        self.get("inset-inline-start")
++    }
++
++    fn SetInsetInlineStart(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "inset-inline-start", value)
++    }
++
++    fn Inset_inline_start(&self) -> DOMString {
++        self.get("inset-inline-start")
++    }
++
++    fn SetInset_inline_start(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "inset-inline-start", value)
++    }
++
++    fn InsetInlineEnd(&self) -> DOMString {
++        self.get("inset-inline-end")
++    }
++
++    fn SetInsetInlineEnd(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "inset-inline-end", value)
++    }
++
++    fn Inset_inline_end(&self) -> DOMString {
++        self.get("inset-inline-end")
++    }
++
++    fn SetInset_inline_end(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "inset-inline-end", value)
++    }
++
++    fn Top(&self) -> DOMString {
++        self.get("top")
++    }
++
++    fn SetTop(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "top", value)
++    }
++
++    fn Left(&self) -> DOMString {
++        self.get("left")
++    }
++
++    fn SetLeft(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "left", value)
++    }
++
++    fn Right(&self) -> DOMString {
++        self.get("right")
++    }
++
++    fn SetRight(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "right", value)
++    }
++
++    fn Bottom(&self) -> DOMString {
++        self.get("bottom")
++    }
++
++    fn SetBottom(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "bottom", value)
++    }
++
++    fn Width(&self) -> DOMString {
++        self.get("width")
++    }
++
++    fn SetWidth(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "width", value)
++    }
++
++    fn MinWidth(&self) -> DOMString {
++        self.get("min-width")
++    }
++
++    fn SetMinWidth(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "min-width", value)
++    }
++
++    fn Min_width(&self) -> DOMString {
++        self.get("min-width")
++    }
++
++    fn SetMin_width(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "min-width", value)
++    }
++
++    fn MaxWidth(&self) -> DOMString {
++        self.get("max-width")
++    }
++
++    fn SetMaxWidth(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "max-width", value)
++    }
++
++    fn Max_width(&self) -> DOMString {
++        self.get("max-width")
++    }
++
++    fn SetMax_width(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "max-width", value)
++    }
++
++    fn Height(&self) -> DOMString {
++        self.get("height")
++    }
++
++    fn SetHeight(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "height", value)
++    }
++
++    fn MinHeight(&self) -> DOMString {
++        self.get("min-height")
++    }
++
++    fn SetMinHeight(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "min-height", value)
++    }
++
++    fn Min_height(&self) -> DOMString {
++        self.get("min-height")
++    }
++
++    fn SetMin_height(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "min-height", value)
++    }
++
++    fn MaxHeight(&self) -> DOMString {
++        self.get("max-height")
++    }
++
++    fn SetMaxHeight(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "max-height", value)
++    }
++
++    fn Max_height(&self) -> DOMString {
++        self.get("max-height")
++    }
++
++    fn SetMax_height(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "max-height", value)
++    }
++
++    fn BlockSize(&self) -> DOMString {
++        self.get("block-size")
++    }
++
++    fn SetBlockSize(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "block-size", value)
++    }
++
++    fn Block_size(&self) -> DOMString {
++        self.get("block-size")
++    }
++
++    fn SetBlock_size(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "block-size", value)
++    }
++
++    fn MinBlockSize(&self) -> DOMString {
++        self.get("min-block-size")
++    }
++
++    fn SetMinBlockSize(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "min-block-size", value)
++    }
++
++    fn Min_block_size(&self) -> DOMString {
++        self.get("min-block-size")
++    }
++
++    fn SetMin_block_size(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "min-block-size", value)
++    }
++
++    fn MaxBlockSize(&self) -> DOMString {
++        self.get("max-block-size")
++    }
++
++    fn SetMaxBlockSize(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "max-block-size", value)
++    }
++
++    fn Max_block_size(&self) -> DOMString {
++        self.get("max-block-size")
++    }
++
++    fn SetMax_block_size(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "max-block-size", value)
++    }
++
++    fn InlineSize(&self) -> DOMString {
++        self.get("inline-size")
++    }
++
++    fn SetInlineSize(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "inline-size", value)
++    }
++
++    fn Inline_size(&self) -> DOMString {
++        self.get("inline-size")
++    }
++
++    fn SetInline_size(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "inline-size", value)
++    }
++
++    fn MinInlineSize(&self) -> DOMString {
++        self.get("min-inline-size")
++    }
++
++    fn SetMinInlineSize(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "min-inline-size", value)
++    }
++
++    fn Min_inline_size(&self) -> DOMString {
++        self.get("min-inline-size")
++    }
++
++    fn SetMin_inline_size(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "min-inline-size", value)
++    }
++
++    fn MaxInlineSize(&self) -> DOMString {
++        self.get("max-inline-size")
++    }
++
++    fn SetMaxInlineSize(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "max-inline-size", value)
++    }
++
++    fn Max_inline_size(&self) -> DOMString {
++        self.get("max-inline-size")
++    }
++
++    fn SetMax_inline_size(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "max-inline-size", value)
++    }
++
++    fn PlaceSelf(&self) -> DOMString {
++        self.get("place-self")
++    }
++
++    fn SetPlaceSelf(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "place-self", value)
++    }
++
++    fn Place_self(&self) -> DOMString {
++        self.get("place-self")
++    }
++
++    fn SetPlace_self(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "place-self", value)
++    }
++
++    fn AlignSelf(&self) -> DOMString {
++        self.get("align-self")
++    }
++
++    fn SetAlignSelf(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "align-self", value)
++    }
++
++    fn Align_self(&self) -> DOMString {
++        self.get("align-self")
++    }
++
++    fn SetAlign_self(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "align-self", value)
++    }
++
++    fn JustifySelf(&self) -> DOMString {
++        self.get("justify-self")
++    }
++
++    fn SetJustifySelf(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "justify-self", value)
++    }
++
++    fn Justify_self(&self) -> DOMString {
++        self.get("justify-self")
++    }
++
++    fn SetJustify_self(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        self.set(cx, "justify-self", value)
++    }
++
 +    fn PositionAnchor(&self) -> DOMString {
 +        self.get("position-anchor")
 +    }
@@ -8830,18 +9388,51 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              );
  
              // Step 6
-@@ -468,6 +524,10 @@
+@@ -453,6 +509,30 @@
+     enabled_longhands
+ });
+ 
++/// (kweb) The names a computed style lists, in order. Under the Firefox identity they are
++/// Firefox's shape of the list: `overflow-clip-margin` is one longhand there, where kweb
++/// has it by side (css-overflow-4), so its eight sides are listed as that one name, and
++/// a computed style has as many entries as Firefox's (the number is a common sign of
++/// the engine). Elsewhere they are kweb's longhands.
++fn computed_style_names() -> &'static [&'static str] {
++    static KWEB: LazyLock<Vec<&'static str>> =
++        LazyLock::new(|| ENABLED_LONGHAND_PROPERTIES.iter().map(|id| id.name()).collect());
++    static FIREFOX: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
++        let mut names = Vec::with_capacity(KWEB.len());
++        for name in KWEB.iter() {
++            if name.starts_with("overflow-clip-margin-") {
++                if !names.contains(&"overflow-clip-margin") {
++                    names.push("overflow-clip-margin");
++                }
++                continue;
++            }
++            names.push(*name);
++        }
++        names
++    });
++    if crate::firefox_identity() { &FIREFOX } else { &KWEB }
++}
++
+ enum PotentiallyParsedPropertyId {
+     Parsed(PropertyId),
+     NotParsed(DOMString),
+@@ -468,7 +548,11 @@
          if self.readonly {
              // Readonly style declarations are used for getComputedStyle.
              // TODO: include custom properties whose computed value is not the guaranteed-invalid value.
+-            return ENABLED_LONGHAND_PROPERTIES.len() as u32;
 +            // (kweb: none where there is nothing to compute; see `has_computed_values`.)
 +            if !self.has_computed_values() {
 +                return 0;
 +            }
-             return ENABLED_LONGHAND_PROPERTIES.len() as u32;
++            return computed_style_names().len() as u32;
          }
          self.owner.with_block(|pdb| pdb.declarations().len() as u32)
-@@ -566,29 +626,25 @@
+     }
+@@ -566,31 +650,27 @@
          }
      }
  
@@ -8865,24 +9456,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if matches!(self.owner, CSSStyleOwner::Null) {
 +            // (kweb) See below.
 +            if self.readonly && crate::firefox_identity() {
-+                return ENABLED_LONGHAND_PROPERTIES
++                return computed_style_names()
 +                    .get(index as usize)
-+                    .map(|longhand| DOMString::from(longhand.name()));
++                    .map(|name| DOMString::from(*name));
 +            }
              return None;
          }
          if self.readonly {
              // Readonly style declarations are used for getComputedStyle.
              // TODO: include custom properties whose computed value is not the guaranteed-invalid value.
+-            let longhand = ENABLED_LONGHAND_PROPERTIES.get(index as usize)?;
+-            return Some(DOMString::from(longhand.name()));
 +            // (kweb) Firefox names a property at each index of a computed style even
 +            // where it is empty and of length 0, and so does kweb under its identity.
 +            if !self.has_computed_values() && !crate::firefox_identity() {
 +                return None;
 +            }
-             let longhand = ENABLED_LONGHAND_PROPERTIES.get(index as usize)?;
-             return Some(DOMString::from(longhand.name()));
++            let name = computed_style_names().get(index as usize)?;
++            return Some(DOMString::from(*name));
          }
-@@ -630,13 +686,11 @@
+         self.owner.with_block(|pdb| {
+             let declaration = pdb.declarations().get(index as usize)?;
+@@ -630,13 +710,11 @@
                  &base_url,
                  Some(window.css_error_reporter()),
                  quirks_mode,
@@ -9202,6 +9797,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/csssupportsrule.rs b/servo-script/dom/css/csssupportsrule.rs
+--- a/servo-script/dom/css/csssupportsrule.rs
++++ b/servo-script/dom/css/csssupportsrule.rs
+@@ -89,3 +89,15 @@
+         self.supports_rule.borrow().to_css_string(&guard).into()
+     }
+ }
++
++impl crate::dom::bindings::codegen::Bindings::CSSSupportsRuleBinding::CSSSupportsRuleMethods<
++    crate::DomTypeHolder,
++> for CSSSupportsRule
++{
++    /// (kweb) <https://drafts.csswg.org/css-conditional-5/#dom-csssupportsrule-matches>:
++    /// whether the rule's condition held when it was parsed, which is what decides whether
++    /// its rules apply.
++    fn Matches(&self) -> bool {
++        self.supports_rule.borrow().enabled
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/csstransformcomponent.rs b/servo-script/dom/css/csstransformcomponent.rs
 --- a/servo-script/dom/css/csstransformcomponent.rs
 +++ b/servo-script/dom/css/csstransformcomponent.rs
@@ -13692,7 +14306,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.window().resume(cx);
          media.resume(&client_context_id);
  
-@@ -1286,9 +1439,12 @@
+@@ -1268,7 +1421,27 @@
+     }
+ 
+     pub(crate) fn set_url(&self, url: ServoUrl) {
++        let changed = *self.url.borrow() != url;
+         *self.url.borrow_mut() = url;
++        if changed {
++            self.update_local_links();
++        }
++    }
++
++    /// (kweb) `:local-link` for every link of the document, its shadow trees too: its
++    /// URL or base URL changed.
++    pub(crate) fn update_local_links(&self) {
++        #[expect(unsafe_code)]
++        let no_gc = unsafe { NoGC::new() };
++        for element in self
++            .upcast::<Node>()
++            .traverse_preorder(ShadowIncluding::Yes)
++            .filter_map(DomRoot::downcast::<Element>)
++        {
++            if element.has_attribute(&local_name!("href")) {
++                element.update_local_link(&no_gc);
++            }
++        }
+     }
+ 
+     pub(crate) fn about_base_url(&self) -> Option<ServoUrl> {
+@@ -1286,9 +1459,12 @@
          if document_url.as_str() == "about:srcdoc" {
              // Step 1.1: Assert: document's about base URL is non-null.
              // Step 1.2: Return document's about base URL.
@@ -13708,7 +14350,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2: If document's URL matches about:blank and document's about base URL is
-@@ -1392,7 +1548,13 @@
+@@ -1383,6 +1559,8 @@
+             .next();
+         self.target_base_element
+             .set(new_target_base_element.as_deref());
++        // (kweb) Where relative links go may have changed (`:local-link`).
++        self.update_local_links();
+     }
+ 
+     pub(crate) fn quirks_mode(&self) -> QuirksMode {
+@@ -1392,7 +1570,13 @@
      pub(crate) fn set_quirks_mode(&self, new_mode: QuirksMode) {
          let old_mode = self.quirks_mode.replace(new_mode);
  
@@ -13723,7 +14374,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.window.layout_mut().set_quirks_mode(new_mode);
          }
      }
-@@ -1418,25 +1580,25 @@
+@@ -1418,25 +1602,25 @@
      }
  
      /// Remove any existing association between the provided id and any elements in this document.
@@ -13756,7 +14407,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn register_form_id_listener<T: ?Sized + FormControl>(
-@@ -1622,6 +1784,7 @@
+@@ -1622,6 +1806,7 @@
                  LoadStatus::Started,
              ));
              self.send_to_embedder(EmbedderMsg::Status(webview_id, None));
@@ -13764,7 +14415,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          self.ready_state.set(DocumentReadyState::Loading);
-@@ -1677,6 +1840,8 @@
+@@ -1677,6 +1862,8 @@
      pub(crate) fn scripting_enabled(&self) -> bool {
          // Scripting is enabled for a node node if node's node document's browsing context is non-null,
          // and scripting is enabled for node's relevant settings object.
@@ -13773,7 +14424,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.has_browsing_context() &&
          // Either settings's global object is not a Window object,
          // or settings's global object's associated Document's active sandboxing flag
-@@ -1789,15 +1954,25 @@
+@@ -1789,15 +1976,25 @@
              // let doc be the VisualViewport’s associated document and target be the
              // VisualViewport. Otherwise, box belongs to an element and let doc be the
              // element’s node document and target be the element.
@@ -13803,7 +14454,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 1.3: If (target, "scrollend") is already in doc’s pending scroll
              // events, abort these steps.
              let mut pending_scroll_events = document.pending_scroll_events.borrow_mut();
-@@ -1813,6 +1988,8 @@
+@@ -1813,6 +2010,8 @@
              pending_scroll_events.push(PendingScrollEvent {
                  target: target.as_traced(),
                  event: "scrollend".into(),
@@ -13812,7 +14463,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              });
          }
  
-@@ -1823,16 +2000,29 @@
+@@ -1823,16 +2022,29 @@
              // Step 2.1: If target is a Document, and type is "scroll" or "scrollend",
              // fire an event named type that bubbles at target.
              let event = pending_event.event.clone();
@@ -13850,15 +14501,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1886,7 +2076,110 @@
+@@ -1886,9 +2098,112 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
 +                snap_target_block: None,
 +                snap_target_inline: None,
-+            });
-+    }
-+
+             });
+     }
+ 
 +    /// (kweb) A box that snaps is about to be scrolled, from `position`. If this is
 +    /// the first scroll of it that is seen, the position is kept: what the box rests
 +    /// at there is what the snap events of the scroll are measured against.
@@ -13956,12 +14607,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                event,
 +                snap_target_block: noted(&block),
 +                snap_target_inline: noted(&inline),
-             });
++            });
 +        }
-     }
- 
++    }
++
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
-@@ -2618,6 +2911,13 @@
+     pub(crate) fn node_from_nodes_and_strings(
+         &self,
+@@ -2618,6 +2933,13 @@
                  if let Some(fragment) = document.url().fragment() {
                      document.scroll_to_the_fragment(cx, fragment);
                  }
@@ -13975,7 +14628,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }));
  
          // Step 9.
-@@ -2832,7 +3132,11 @@
+@@ -2832,7 +3154,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -13987,7 +14640,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,16 +3694,27 @@
+@@ -3390,16 +3716,27 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -14017,7 +14670,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          self.current_rendering_epoch
-@@ -3428,8 +3743,61 @@
+@@ -3428,8 +3765,61 @@
              );
          }
  
@@ -14081,7 +14734,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -3517,6 +3885,12 @@
+@@ -3517,6 +3907,12 @@
          cx: &mut JSContext,
          depth: &ResizeObservationDepth,
      ) -> bool {
@@ -14094,7 +14747,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // As the interior of the loop can trigger garbage collection, we must clone the resize observers
          // before iterating them.
          let mut has_active_resize_observations = false;
-@@ -3657,8 +4031,25 @@
+@@ -3657,8 +4053,25 @@
          self.window()
              .reflow_for_non_flushing_update_the_rendering_queries(cx);
  
@@ -14120,7 +14773,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.update_single_intersection_observer_steps(cx, intersection_observer, time);
          }
      }
-@@ -4087,6 +4478,16 @@
+@@ -4087,6 +4500,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -14137,7 +14790,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4252,6 +4653,7 @@
+@@ -4252,6 +4675,7 @@
              document_or_shadow_root: DocumentOrShadowRoot::new(window),
              window: Dom::from_ref(window),
              has_browsing_context,
@@ -14145,7 +14798,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              implementation: Default::default(),
              content_type,
              last_modified,
-@@ -4275,6 +4677,7 @@
+@@ -4275,6 +4699,7 @@
              links: Default::default(),
              forms: Default::default(),
              scripts: Default::default(),
@@ -14153,7 +14806,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              anchors: Default::default(),
              applets: Default::default(),
              iframes: IFrameCollection::new(),
-@@ -4318,12 +4721,18 @@
+@@ -4318,12 +4743,18 @@
              tti_window: DomRefCell::new(InteractiveWindow::default()),
              throw_on_dynamic_markup_insertion_counter: Cell::new(0),
              page_showing: Cell::new(false),
@@ -14172,7 +14825,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              completely_loaded: Cell::new(false),
              script_and_layout_blockers: Cell::new(0),
              delayed_tasks: Default::default(),
-@@ -4350,6 +4759,7 @@
+@@ -4350,6 +4781,7 @@
              has_trustworthy_ancestor_origin: Cell::new(has_trustworthy_ancestor_origin),
              intersection_observer_task_queued: Cell::new(false),
              intersection_observers: Default::default(),
@@ -14180,7 +14833,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              highlighted_dom_node: Default::default(),
              lcp_candidates: DomRefCell::new(Default::default()),
              paint_timing_info: Cell::new(PaintTimingInfo::now()),
-@@ -4357,6 +4767,7 @@
+@@ -4357,6 +4789,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -14188,7 +14841,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4777,8 @@
+@@ -4366,6 +4799,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -14197,7 +14850,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4386,6 +4799,9 @@
+@@ -4386,6 +4821,9 @@
              )),
              image_cache,
              history: Default::default(),
@@ -14207,7 +14860,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              theme: Default::default(),
              theme_override: Default::default(),
              default_language: Default::default(),
-@@ -4582,6 +4998,44 @@
+@@ -4582,6 +5020,44 @@
          image_cache: StdArc<dyn ImageCache>,
      ) -> DomRoot<Document> {
          let timeline = DocumentTimeline::new(cx, window);
@@ -14252,7 +14905,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document = reflect_dom_object_with_proto(
              cx,
              Box::new(Document::new_inherited(
-@@ -4633,6 +5087,16 @@
+@@ -4633,6 +5109,16 @@
          self.resource_fetch_timing.borrow()
      }
  
@@ -14269,7 +14922,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn navigation_timing(&self) -> Rc<NavigationTiming> {
          self.navigation_timing.clone()
      }
-@@ -4665,6 +5129,43 @@
+@@ -4665,6 +5151,43 @@
                      "responseEnd" => resource_fetch_timing.response_end,
                      _ => None,
                  }),
@@ -14313,7 +14966,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  return Err(Error::Operation(Some(format!(
                      "{name} hasn't been implemented."
-@@ -4807,6 +5308,25 @@
+@@ -4807,6 +5330,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -14339,7 +14992,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5345,10 @@
+@@ -4825,6 +5367,10 @@
              return;
          }
  
@@ -14350,7 +15003,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5676,14 @@
+@@ -5152,6 +5698,14 @@
              .current_time_in_seconds()
      }
  
@@ -14365,7 +15018,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5747,9 @@
+@@ -5215,6 +5769,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -14375,7 +15028,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +6025,149 @@
+@@ -5490,6 +6047,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -14525,7 +15178,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6723,9 @@
+@@ -6045,7 +6745,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -14536,7 +15189,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -6682,6 +7362,12 @@
+@@ -6682,6 +7384,12 @@
          })
      }
  
@@ -14549,7 +15202,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -6791,6 +7477,10 @@
+@@ -6791,6 +7499,10 @@
          }
  
          let url = self.url();
@@ -14560,7 +15213,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (tx, rx) =
              profile_generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let _ = self
-@@ -6815,6 +7505,9 @@
+@@ -6815,6 +7527,9 @@
          if !cookie.is_valid_for_cookie() {
              return Ok(());
          }
@@ -14570,7 +15223,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let cookies = if let Some(cookie) = Cookie::parse(cookie.to_string()).ok().map(Serde) {
              vec![cookie]
-@@ -7019,6 +7712,39 @@
+@@ -7019,6 +7734,39 @@
          )
      }
  
@@ -14610,7 +15263,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7469,6 +8195,60 @@
+@@ -7469,6 +8217,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -15074,7 +15727,49 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[dom_struct]
  pub struct Element {
      node: Node,
-@@ -410,6 +421,141 @@
+@@ -387,6 +398,41 @@
+         self.style_data.borrow_mut().take();
+     }
+ 
++    /// (kweb) `:local-link`: whether this is a link (`a`, `area` or `link` with an
++    /// `href`) to its own document, noted for the matching
++    /// (`NodeFlags::IS_LOCAL_LINK`); restyled when that changes. Asked when the `href`
++    /// changes, and for all links when the document's URL or base URL does
++    /// (`Document::update_local_links`).
++    pub(crate) fn update_local_link(&self, no_gc: &NoGC) {
++        let is_local = self.is_html_element() &&
++            matches!(
++                *self.local_name(),
++                local_name!("a") | local_name!("area") | local_name!("link")
++            ) &&
++            self.has_attribute(&local_name!("href")) &&
++            {
++                let href = self.get_string_attribute(&local_name!("href"));
++                let document = self.owner_document();
++                // (A target with a fragment matches only with the same fragment in the
++                // document's URL; one without is compared with the URL's left out.)
++                match document.base_url().join(&href.str()) {
++                    Ok(target) => {
++                        let mut own = document.url();
++                        if target.fragment().is_none() {
++                            own.set_fragment(None);
++                        }
++                        target == own
++                    },
++                    Err(_) => false,
++                }
++            };
++        let node = self.upcast::<Node>();
++        if node.get_flag(NodeFlags::IS_LOCAL_LINK) != is_local {
++            node.set_flag(NodeFlags::IS_LOCAL_LINK, is_local);
++            self.restyle(no_gc, NodeDamage::Other);
++        }
++    }
++
+     pub(crate) fn restyle(&self, no_gc: &NoGC, damage: NodeDamage) {
+         let doc = self.node.owner_document_unrooted(no_gc);
+         let mut restyle = doc.ensure_pending_restyle(self);
+@@ -410,6 +456,141 @@
          }
      }
  
@@ -15216,7 +15911,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn has_dirty_descendants(&self) -> bool {
          self.upcast::<Node>()
              .get_flag(NodeFlags::HAS_DIRTY_DESCENDANTS)
-@@ -916,7 +1062,18 @@
+@@ -916,7 +1097,18 @@
          inner_target_rect: Option<Rect<Au, CSSPixel>>,
      ) {
          let get_target_rect = |cx: &mut JSContext| match inner_target_rect {
@@ -15236,7 +15931,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(inner_target_rect) => inner_target_rect.translate(
                  self.upcast::<Node>()
                      .content_box(cx)
-@@ -1364,25 +1521,63 @@
+@@ -1364,25 +1556,63 @@
          //
          // <https://html.spec.whatwg.org/multipage/#the-input-element-as-a-text-entry-widget>
          // <https://html.spec.whatwg.org/multipage/#the-input-element-as-domain-specific-widgets>
@@ -15278,7 +15973,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          0 => None,
 -                        s => Some(s as i32),
 +                        s => Some(specified::NoCalcLength::from_servo_character_width(s as i32)),
-+                    },
+                     },
 +                    // An unknown type is a text field.
 +                    Some(kind)
 +                        if !matches!(
@@ -15292,7 +15987,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                                s as i32,
 +                            )),
 +                        }
-                     },
++                    },
 +                    _ => Some(specified::NoCalcLength::from_servo_character_width(20)),
                  }
              });
@@ -15307,7 +16002,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  specified::Size::LengthPercentage(NonNegative(
                      specified::LengthPercentage::Length(value),
                  )),
-@@ -1523,13 +1718,10 @@
+@@ -1523,13 +1753,10 @@
          if let Some(cols) = cols {
              let cols = cols as i32;
              if cols > 0 {
@@ -15324,7 +16019,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      specified::Size::LengthPercentage(NonNegative(
                          specified::LengthPercentage::Length(value),
                      )),
-@@ -1543,11 +1735,15 @@
+@@ -1543,11 +1770,15 @@
          if let Some(rows) = rows {
              let rows = rows as i32;
              if rows > 0 {
@@ -15344,7 +16039,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      specified::Size::LengthPercentage(NonNegative(
                          specified::LengthPercentage::Length(value),
                      )),
-@@ -2618,6 +2814,11 @@
+@@ -2618,6 +2849,11 @@
          {
              return;
          }
@@ -15356,7 +16051,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let global = self.owner_global();
          // Step 1: Let CSP list be element's shadow-including root's policy container's CSP list.
          let csp_list = match global.get_csp_list() {
-@@ -2795,6 +2996,12 @@
+@@ -2795,6 +3031,12 @@
          markup: DOMString,
          cx: &mut JSContext,
      ) -> Fallible<DomRoot<DocumentFragment>> {
@@ -15369,7 +16064,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Steps 1-2.
          // TODO(#11995): XML case.
          let new_children = ServoParser::parse_html_fragment(cx, self, markup, false);
-@@ -2942,6 +3149,10 @@
+@@ -2942,6 +3184,10 @@
      fn insert_selector_flags(&self, flags: ElementSelectorFlags) {
          self.selector_flags
              .fetch_or(flags.bits(), Ordering::Relaxed);
@@ -15380,7 +16075,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -2970,7 +3181,7 @@
+@@ -2970,7 +3216,7 @@
      pub(crate) fn register_current_id_and_name_attribute(&self, cx: &mut JSContext) {
          if let Some(shadow_root) = self.containing_shadow_root() {
              if let Some(ref id) = *self.id_attribute.borrow() {
@@ -15389,7 +16084,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          } else {
              if let Some(ref id) = *self.id_attribute.borrow() {
-@@ -2978,7 +3189,7 @@
+@@ -2978,7 +3224,7 @@
              }
              if let Some(ref name) = self.name_attribute() {
                  self.owner_document_unrooted(cx.no_gc())
@@ -15398,7 +16093,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -2992,15 +3203,15 @@
+@@ -2992,15 +3238,15 @@
                  return;
              }
              if let Some(ref id) = *self.id_attribute.borrow() {
@@ -15417,7 +16112,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -3377,6 +3588,12 @@
+@@ -3377,6 +3623,12 @@
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>
@@ -15430,7 +16125,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn GetClientRects(&self, cx: &mut JSContext) -> DomRoot<DOMRectList> {
          let win = self.owner_window();
          let raw_rects = self.upcast::<Node>().border_boxes(cx);
-@@ -3386,28 +3603,87 @@
+@@ -3386,28 +3638,87 @@
                  DOMRect::new(
                      cx,
                      win.upcast(),
@@ -15526,7 +16221,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          )
      }
  
-@@ -3441,19 +3717,26 @@
+@@ -3441,19 +3752,26 @@
          let delta_top = options.top.unwrap_or(0.0f64);
          let left = self.ScrollLeft();
          let top = self.ScrollTop();
@@ -15553,7 +16248,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-scrolltop>
-@@ -4745,6 +5028,21 @@
+@@ -4745,6 +5063,21 @@
          part
      }
  
@@ -15575,7 +16270,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4780,11 +5078,19 @@
+@@ -4780,11 +5113,19 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -15595,7 +16290,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent)
              },
          };
-@@ -4802,14 +5108,53 @@
+@@ -4802,14 +5143,53 @@
              Some(Some(&timeline)),
          );
  
@@ -15651,7 +16346,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +5183,23 @@
+@@ -4838,6 +5218,27 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -15659,6 +16354,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // `Document::element_attr_will_change`).
 +        if matches!(*attr.local_name(), local_name!("class") | local_name!("id")) && node.is_connected() {
 +            self.relative_selectors_changed_for_attribute(attr);
++        }
++        // (kweb) `:local-link`: where the link goes changed.
++        if *attr.local_name() == local_name!("href") {
++            self.update_local_link(cx.no_gc());
 +        }
 +        // (kweb) What the numbers of a list's items go by.
 +        if self.is_html_element() {
@@ -15675,7 +16374,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -4889,14 +5251,14 @@
+@@ -4889,14 +5290,14 @@
                              if let Some(old_value) = old_value {
                                  let old_value = old_value.as_atom();
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -15693,7 +16392,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  } else {
                                      document.register_element_id(cx, self, &value);
                                  }
-@@ -4905,9 +5267,9 @@
+@@ -4905,9 +5306,9 @@
                          AttributeMutation::Removed => {
                              if value != atom!("") {
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -15705,7 +16404,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  }
                              }
                          },
-@@ -4933,15 +5295,15 @@
+@@ -4933,15 +5334,15 @@
                      match mutation {
                          AttributeMutation::Set(old_value) => {
                              if let Some(old_value) = old_value {
@@ -15724,7 +16423,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              }
                          },
                      }
-@@ -5075,17 +5437,71 @@
+@@ -5075,17 +5476,71 @@
              s.children_changed(cx, mutation);
          }
  
@@ -15797,7 +16496,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5509,9 @@
+@@ -5093,6 +5548,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -15807,7 +16506,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +5627,11 @@
+@@ -5208,6 +5666,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -15819,7 +16518,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +5744,9 @@
+@@ -5320,6 +5783,9 @@
              return;
          }
  
@@ -15829,7 +16528,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Add a pending restyle for this node which captures a snapshot of the state
          // before the change.
          {
-@@ -5648,3 +6075,25 @@
+@@ -5648,3 +6114,25 @@
          Some(NodeTraits::owner_window(self))
      }
  }
@@ -19753,7 +20452,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlmediaelement.rs b/servo-script/dom/html/embedded_content/htmlmediaelement.rs
 --- a/servo-script/dom/html/embedded_content/htmlmediaelement.rs
 +++ b/servo-script/dom/html/embedded_content/htmlmediaelement.rs
-@@ -58,7 +58,7 @@
+@@ -18,6 +18,7 @@
+ use http::StatusCode;
+ use http::header::HeaderMap;
+ use js::context::{JSContext, NoGC};
++use stylo_dom::ElementState;
+ use js::realm::CurrentRealm;
+ use layout_api::MediaFrame;
+ use net_traits::fetch::fetch_controller::FetchController;
+@@ -58,7 +59,7 @@
  use crate::dom::bindings::codegen::Bindings::URLBinding::URLMethods;
  use crate::dom::bindings::codegen::Bindings::WindowBinding::Window_Binding::WindowMethods;
  use crate::dom::bindings::codegen::UnionTypes::{
@@ -19762,7 +20469,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
  use crate::dom::bindings::inheritance::Castable;
-@@ -86,6 +86,7 @@
+@@ -86,6 +87,7 @@
  use crate::dom::mediaerror::MediaError;
  use crate::dom::mediafragmentparser::MediaFragmentParser;
  use crate::dom::medialist::MediaList;
@@ -19770,7 +20477,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::mediastream::MediaStream;
  use crate::dom::node::virtualmethods::VirtualMethods;
  use crate::dom::node::{Node, NodeDamage, NodeTraits, UnbindContext};
-@@ -128,16 +129,21 @@
+@@ -128,16 +130,21 @@
  #[derive(JSTraceable, MallocSizeOf)]
  enum SrcObject {
      MediaStream(Dom<MediaStream>),
@@ -19796,7 +20503,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  }
-@@ -227,6 +233,11 @@
+@@ -227,6 +234,11 @@
      event_handler: RefCell<Option<Arc<Mutex<HTMLMediaElementEventHandler>>>>,
      /// <https://html.spec.whatwg.org/multipage/#show-poster-flag>
      show_poster: Cell<bool>,
@@ -19808,7 +20515,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-media-duration>
      duration: Cell<f64>,
      /// <https://html.spec.whatwg.org/multipage/#current-playback-position>
-@@ -359,15 +370,23 @@
+@@ -359,15 +371,23 @@
          let id = Uuid::new_v4().to_string();
          let document = self.owner_document();
          document.register_media_controls(&id, &shadow_root);
@@ -19836,7 +20543,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              warn!("Could not render media controls {:?}", e);
              return;
          }
-@@ -436,6 +455,8 @@
+@@ -407,7 +427,13 @@
+         document: &Document,
+     ) -> Self {
+         Self {
+-            htmlelement: HTMLElement::new_inherited(tag_name, prefix, document),
++            // (kweb) Paused until played: the state `:paused` and `:playing` go by.
++            htmlelement: HTMLElement::new_inherited_with_state(
++                ElementState::PAUSED,
++                tag_name,
++                prefix,
++                document,
++            ),
+             network_state: Cell::new(NetworkState::Empty),
+             ready_state: Cell::new(ReadyState::HaveNothing),
+             src_object: Default::default(),
+@@ -436,6 +462,8 @@
              audio_renderer: Default::default(),
              event_handler: Default::default(),
              show_poster: Cell::new(true),
@@ -19845,7 +20567,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              duration: Cell::new(f64::NAN),
              current_playback_position: Cell::new(0.),
              official_playback_position: Cell::new(0.),
-@@ -483,7 +504,12 @@
+@@ -483,7 +511,12 @@
              .as_ref()
              .is_some_and(|player| !player.lock().unwrap().paused());
  
@@ -19859,7 +20581,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if let Some(ref player) = *self.player.borrow() {
                  let player = player.lock().unwrap();
  
-@@ -498,6 +524,7 @@
+@@ -498,6 +531,7 @@
                  }
              }
          } else if is_playing &&
@@ -19867,7 +20589,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let Some(ref player) = *self.player.borrow() &&
              let Err(error) = player.lock().unwrap().pause()
          {
-@@ -622,6 +649,24 @@
+@@ -550,6 +584,7 @@
+             return;
+         }
+         self.paused.set(true);
++        self.update_media_pseudo_states();
+         if let Some(ref mut current_fetch_context) = *self.current_fetch_context.borrow_mut() {
+             current_fetch_context.cancel(CancelReason::Abort);
+         }
+@@ -622,6 +657,24 @@
          // Step 2. Let other cues be a list of cues, initialized to contain
          // all the cues of hidden and showing text tracks of the media element
          // that are not present in current cues.
@@ -19892,7 +20622,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let Some(text_tracks_list) = self.text_tracks_list.get() else {
              return;
          };
-@@ -673,18 +718,7 @@
+@@ -673,18 +726,7 @@
                  vec![]
              };
  
@@ -19912,7 +20642,63 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 7. If all of the cues in current cues have their text track cue active flag set,
          // none of the cues in other cues have their text track cue active flag set,
-@@ -1327,6 +1361,16 @@
+@@ -880,6 +922,7 @@
+         if self.Paused() {
+             // Step 3.1. Change the value of paused to false.
+             self.paused.set(false);
++            self.update_media_pseudo_states();
+ 
+             // Step 3.2. If the show poster flag is true, set the element's show poster flag to
+             // false and run the time marches on steps.
+@@ -946,6 +989,7 @@
+         if !self.Paused() {
+             // Step 2.1. Change the value of paused to true.
+             self.paused.set(true);
++            self.update_media_pseudo_states();
+ 
+             // Step 2.2. Take pending play promises and let promises be the result.
+             self.take_pending_play_promises(Err(Error::Abort(Some(
+@@ -1024,6 +1068,7 @@
+         let old_ready_state = self.ready_state.get();
+         let was_potentially_playing = self.is_potentially_playing();
+         self.ready_state.set(ready_state);
++        self.update_media_pseudo_states();
+ 
+         // > When the ready state of a media element whose networkState is not NETWORK_EMPTY changes,
+         // > the user agent must follow the steps given below:
+@@ -1149,6 +1194,7 @@
+                 if self.eligible_for_autoplay() {
+                     // Step 1. Set the paused attribute to false.
+                     self.paused.set(false);
++                    self.update_media_pseudo_states();
+ 
+                     // Step 2. If the element's show poster flag is true, set it to false and run the
+                     // time marches on steps.
+@@ -1185,6 +1231,7 @@
+     fn invoke_resource_selection_algorithm(&self, cx: &mut JSContext) {
+         // Step 1. Set the element's networkState attribute to the NETWORK_NO_SOURCE value.
+         self.network_state.set(NetworkState::NoSource);
++        self.update_media_pseudo_states();
+ 
+         // Step 2. Set the element's show poster flag to true.
+         self.show_poster.set(true);
+@@ -1253,6 +1300,7 @@
+ 
+             // Step 6.none.1. Set the networkState to NETWORK_EMPTY.
+             self.network_state.set(NetworkState::Empty);
++            self.update_media_pseudo_states();
+ 
+             // Step 6.none.2. Set the element's delaying-the-load-event flag to false. This stops
+             // delaying the load event.
+@@ -1264,6 +1312,7 @@
+ 
+         // Step 7. Set the media element's networkState to NETWORK_LOADING.
+         self.network_state.set(NetworkState::Loading);
++        self.update_media_pseudo_states();
+ 
+         // Step 8. Queue a media element task given the media element to fire an event named
+         // loadstart at the media element.
+@@ -1327,6 +1376,16 @@
          // attribute to the result of applying the URL serializer to urlRecord.
          *self.current_src.safe_borrow_mut(cx.no_gc()) = url_record.as_str().into();
  
@@ -19929,7 +20715,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 9.attribute.5. If urlRecord is not failure, then run the resource fetch
          // algorithm with urlRecord. If that algorithm returns without aborting this one,
          // then the load failed.
-@@ -1599,6 +1643,7 @@
+@@ -1499,6 +1558,7 @@
+         // Step 9.children.18. Waiting: Set the element's networkState attribute to the
+         // NETWORK_NO_SOURCE value.
+         self.network_state.set(NetworkState::NoSource);
++        self.update_media_pseudo_states();
+ 
+         // Step 9.children.19. Set the element's show poster flag to true.
+         self.show_poster.set(true);
+@@ -1599,6 +1659,7 @@
          *current_fetch_context = Some(HTMLMediaElementFetchContext::new(
              request.id,
              global.core_resource_thread(),
@@ -19937,7 +20731,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ));
          let listener =
              HTMLMediaElementFetchListener::new(self, request.id, url, offset.unwrap_or(0));
-@@ -1703,11 +1748,16 @@
+@@ -1664,6 +1725,7 @@
+                 if self.Preload() == "none" && !self.autoplaying.get() {
+                     // Step 5.remote.1.1. Set the networkState to NETWORK_IDLE.
+                     self.network_state.set(NetworkState::Idle);
++                    self.update_media_pseudo_states();
+ 
+                     // Step 5.remote.1.2. Queue a media element task given the media element to fire
+                     // an event named suspend at the element.
+@@ -1703,11 +1765,16 @@
                  // Steps 5.remote.2-5.remote.8
                  self.fetch_request(cx, None, None);
              },
@@ -19955,7 +20757,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              *self.blob_url.borrow_mut() =
                                  Some(ServoUrl::parse(&blob_url.str()).expect("infallible"));
                              self.fetch_request(cx, None, None);
-@@ -1735,6 +1785,88 @@
+@@ -1735,6 +1802,88 @@
          }
      }
  
@@ -20044,7 +20846,63 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Queues a task to run the [dedicated media source failure steps][steps].
      ///
      /// [steps]: https://html.spec.whatwg.org/multipage/#dedicated-media-source-failure-steps
-@@ -2207,6 +2339,11 @@
+@@ -1768,6 +1917,7 @@
+                     // Step 3. Set the element's networkState attribute to the NETWORK_NO_SOURCE
+                     // value.
+                     this.network_state.set(NetworkState::NoSource);
++                    this.update_media_pseudo_states();
+ 
+                     // Step 4. Set the element's show poster flag to true.
+                     this.show_poster.set(true);
+@@ -1900,6 +2050,7 @@
+             if !self.Paused() {
+                 // Step 7.6.1. Set the paused attribute to true.
+                 self.paused.set(true);
++                self.update_media_pseudo_states();
+ 
+                 // Step 7.6.2. Take pending play promises and reject pending play promises with the
+                 // result and an "AbortError" DOMException.
+@@ -1911,6 +2062,7 @@
+ 
+             // Step 7.7. If seeking is true, set it to false.
+             self.seeking.set(false);
++            self.update_media_pseudo_states();
+ 
+             self.current_seek_position.set(f64::NAN);
+ 
+@@ -2063,6 +2215,7 @@
+ 
+         // Step 9.children.25. Set the networkState back to NETWORK_LOADING.
+         self.network_state.set(NetworkState::Loading);
++        self.update_media_pseudo_states();
+ 
+         // Step 9.children.26. Jump back to the find next candidate step above.
+         self.select_next_source_child(cx);
+@@ -2101,6 +2254,7 @@
+ 
+         // Step 3. Set the element's networkState attribute to the NETWORK_IDLE value.
+         self.network_state.set(NetworkState::Idle);
++        self.update_media_pseudo_states();
+ 
+         // Step 4. Set the element's delaying-the-load-event flag to false. This stops delaying
+         // the load event.
+@@ -2130,6 +2284,7 @@
+ 
+         // Step 4. Set the seeking IDL attribute to true.
+         self.seeking.set(true);
++        self.update_media_pseudo_states();
+ 
+         // Step 5. If the seek was in response to a DOM method call or setting of an IDL attribute,
+         // then continue the script. The remainder of these steps must be run in parallel.
+@@ -2151,6 +2306,7 @@
+ 
+         if seekable.is_empty() {
+             self.seeking.set(false);
++            self.update_media_pseudo_states();
+             return;
+         }
+ 
+@@ -2207,6 +2363,11 @@
  
          self.current_seek_position.set(time);
  
@@ -20056,7 +20914,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 12. Wait until the user agent has established whether or not the media data for the
          // new playback position is available, and, if it is, until it has decoded enough data to
          // play back that position.
-@@ -2262,12 +2399,14 @@
+@@ -2223,6 +2384,7 @@
+ 
+         // Step 14. Set the seeking IDL attribute to false.
+         self.seeking.set(false);
++        self.update_media_pseudo_states();
+ 
+         self.current_seek_position.set(f64::NAN);
+ 
+@@ -2262,12 +2424,14 @@
                  if let Some(ref src_object) = *self.src_object.borrow() {
                      match src_object {
                          SrcObject::MediaStream(_) => StreamType::Stream,
@@ -20071,7 +20937,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => StreamType::Seekable,
          };
  
-@@ -2389,6 +2528,13 @@
+@@ -2389,6 +2553,13 @@
          self.video_renderer.lock().unwrap().reset();
          *self.event_handler.borrow_mut() = None;
  
@@ -20085,7 +20951,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(video_element) = self.downcast::<HTMLVideoElement>() {
              video_element.set_natural_dimensions(no_gc, None, None);
          }
-@@ -2722,11 +2868,16 @@
+@@ -2487,6 +2658,7 @@
+                     !this.Paused() {
+                     // Step 3.2.1. Set the paused attribute to true.
+                     this.paused.set(true);
++                    this.update_media_pseudo_states();
+ 
+                     // Step 3.2.2. Fire an event named pause at the media element.
+                     this.upcast::<EventTarget>().fire_event(cx, atom!("pause"));
+@@ -2722,11 +2894,16 @@
          // in principle infinite), update the duration attribute to the value positive Infinity.
          // Note: The user agent will queue a media element task given the media element to fire an
          // event named durationchange at the element at this point.
@@ -20107,7 +20981,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.queue_media_element_task_to_fire_event(atom!("durationchange"));
  
          // Step 5. For video elements, set the videoWidth and videoHeight attributes, and queue a
-@@ -2744,6 +2895,14 @@
+@@ -2744,6 +2921,14 @@
          // Step 6. Set the readyState attribute to HAVE_METADATA.
          self.change_ready_state(cx, ReadyState::HaveMetadata);
  
@@ -20122,7 +20996,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 7. Let jumped be false.
          let mut jumped = false;
  
-@@ -2797,6 +2956,12 @@
+@@ -2797,6 +2982,12 @@
      }
  
      fn playback_duration_changed(&self, duration: Option<Duration>) {
@@ -20135,7 +21009,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let duration = duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64());
  
          if self.duration.get() == duration {
-@@ -2837,38 +3002,50 @@
+@@ -2837,38 +3028,50 @@
              return;
          }
  
@@ -20203,7 +21077,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
              return;
          }
-@@ -2961,13 +3138,23 @@
+@@ -2961,13 +3164,23 @@
          match *state {
              PlaybackState::Paused => {
                  media_session_playback_state = MediaSessionPlaybackState::Paused;
@@ -20229,7 +21103,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      self.change_ready_state(cx, ReadyState::HaveEnoughData);
                  }
              },
-@@ -3283,6 +3470,14 @@
+@@ -3267,6 +3480,27 @@
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#concept-media-muted>
++    /// (kweb) The element states of the media pseudo-classes (`:paused`/`:playing`,
++    /// `:seeking`, `:buffering`, `:muted`), set again from the element's own fields
++    /// whenever one of these changes.
++    fn update_media_pseudo_states(&self) {
++        // (Setting a state notes a pending restyle; nothing on the way can collect
++        // garbage, and some callers have no context to take the token from.)
++        #[expect(unsafe_code)]
++        let no_gc = unsafe { NoGC::new() };
++        let element = self.upcast::<Element>();
++        let paused = self.paused.get();
++        element.set_state(&no_gc, ElementState::PAUSED, paused);
++        element.set_state(&no_gc, ElementState::SEEKING, self.seeking.get());
++        element.set_state(&no_gc, ElementState::MUTED, self.is_muted());
++        // <https://html.spec.whatwg.org/multipage/#selector-buffering>: not paused, the
++        // network state NETWORK_LOADING and the ready state HAVE_CURRENT_DATA or less.
++        let buffering = !paused &&
++            self.network_state.get() == NetworkState::Loading &&
++            self.ready_state.get() <= ReadyState::HaveCurrentData;
++        element.set_state(&no_gc, ElementState::BUFFERING, buffering);
++    }
++
+     fn is_muted(&self) -> bool {
+         // > A media element is muted if any of the following are true:
+         // > * The direction of playback is backwards.
+@@ -3283,6 +3517,14 @@
      }
  }
  
@@ -20244,7 +21146,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
      /// <https://html.spec.whatwg.org/multipage/#dom-media-networkstate>
      fn NetworkState(&self) -> u16 {
-@@ -3374,19 +3569,24 @@
+@@ -3348,6 +3590,7 @@
+ 
+         // Step 2. Set element's muted state to value.
+         self.muted_state.set(Some(value));
++        self.update_media_pseudo_states();
+ 
+         if let Some(ref player) = *self.player.borrow() &&
+             let Err(error) = player.lock().unwrap().set_mute(value)
+@@ -3374,19 +3617,24 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
@@ -20273,7 +21183,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          *self.src_object.borrow_mut() = value.map(|value| value.into());
          self.media_element_load_algorithm(cx);
      }
-@@ -3885,6 +4085,8 @@
+@@ -3534,6 +3782,8 @@
+         // Step 2. Set playbackRate to the new value, and if the element is potentially playing,
+         // change the playback speed.
+         self.playback_rate.set(*value);
++        // (kweb) Playing backwards mutes (`:muted`).
++        self.update_media_pseudo_states();
+ 
+         if self.is_potentially_playing() &&
+             let Some(ref player) = *self.player.borrow() &&
+@@ -3748,6 +3998,9 @@
+             local_name!("autoplay") | local_name!("loop") => {
+                 self.update_keep_alive();
+             },
++            // (kweb) A muted content attribute mutes an element whose muted state is
++            // "default" (`:muted`).
++            local_name!("muted") => self.update_media_pseudo_states(),
+             local_name!("controls") => {
+                 if mutation.new_value(attr).is_some() {
+                     self.render_controls(cx);
+@@ -3885,6 +4138,8 @@
  enum Resource {
      Object,
      Url(ServoUrl),
@@ -20282,7 +21211,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  #[derive(Debug, MallocSizeOf, PartialEq)]
-@@ -3902,6 +4104,8 @@
+@@ -3902,6 +4157,8 @@
      locked: Cell<bool>,
      /// Temporary storage for incoming data.
      buffers: VecDeque<DataBuffer>,
@@ -20291,7 +21220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl BufferedDataSource {
-@@ -3909,6 +4113,7 @@
+@@ -3909,6 +4166,7 @@
          BufferedDataSource {
              locked: Cell::new(true),
              buffers: VecDeque::default(),
@@ -20299,7 +21228,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -3938,10 +4143,16 @@
+@@ -3938,10 +4196,16 @@
          while let Some(buffer) = self.buffers.pop_front() {
              match buffer {
                  DataBuffer::Payload(payload) => {
@@ -20317,7 +21246,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  },
                  DataBuffer::EndOfStream => {
                      if let Err(error) = player.lock().unwrap().end_of_stream() {
-@@ -3984,6 +4195,8 @@
+@@ -3984,6 +4248,8 @@
      origin_clean: bool,
      /// The buffered data source which to be processed by media backend.
      data_source: RefCell<BufferedDataSource>,
@@ -20326,7 +21255,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Fetch controller. Allows cancelling the current fetch request by
      /// manually calling its .cancel() method or automatically on Drop.
      fetch_controller: FetchController,
-@@ -3993,9 +4206,11 @@
+@@ -3993,9 +4259,11 @@
      fn new(
          request_id: RequestId,
          core_resource_thread: CoreResourceThread,
@@ -20338,7 +21267,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              cancel_reason: None,
              is_seekable: false,
              origin_clean: true,
-@@ -4008,6 +4223,11 @@
+@@ -4008,6 +4276,11 @@
          self.request_id
      }
  
@@ -20350,7 +21279,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn is_seekable(&self) -> bool {
          self.is_seekable
      }
-@@ -4226,6 +4446,14 @@
+@@ -4226,6 +4499,14 @@
      ) {
          let element = self.element.root();
  
@@ -20365,7 +21294,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // <https://html.spec.whatwg.org/multipage/#media-data-processing-steps-list>
          if status.is_ok() && self.fetched_content_length != 0 {
              // => "Once the entire media resource has been fetched..."
-@@ -4416,7 +4644,7 @@
+@@ -4268,6 +4549,7 @@
+             // Step 2. Set the networkState to NETWORK_IDLE and fire an event named suspend at the
+             // media element.
+             element.network_state.set(NetworkState::Idle);
++            element.update_media_pseudo_states();
+ 
+             element
+                 .upcast::<EventTarget>()
+@@ -4416,7 +4698,7 @@
              PlayerEvent::MetadataUpdated(ref metadata) => {
                  element.playback_metadata_updated(cx, metadata)
              },
@@ -20374,7 +21311,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              PlayerEvent::PositionChanged(position) => {
                  element.playback_position_changed(cx, position)
              },
-@@ -4426,6 +4654,20 @@
+@@ -4426,6 +4708,20 @@
              PlayerEvent::SeekDone(position) => element.playback_seek_done(cx, position),
              PlayerEvent::StateChanged(ref state) => element.playback_state_changed(cx, state),
              PlayerEvent::VideoFrameUpdated => element.playback_video_frame_updated(cx.no_gc()),
@@ -20395,7 +21332,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  }
-@@ -4438,3 +4680,72 @@
+@@ -4438,3 +4734,72 @@
          assert_in_script();
      }
  }
@@ -22293,6 +23230,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-legend-form>
      fn GetForm(&self) -> Option<DomRoot<HTMLFormElement>> {
          let parent = self.upcast::<Node>().GetParentElement()?;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmlmeterelement.rs b/servo-script/dom/html/form_controls/htmlmeterelement.rs
+--- a/servo-script/dom/html/form_controls/htmlmeterelement.rs
++++ b/servo-script/dom/html/form_controls/htmlmeterelement.rs
+@@ -143,6 +143,11 @@
+             .set_state(cx.no_gc(), ElementState::METER_OPTIMUM_STATES, false);
+         self.upcast::<Element>()
+             .set_state(cx.no_gc(), element_state, true);
++        // (kweb) `:low-value` and `:high-value`: below the low boundary, above the high one.
++        self.upcast::<Element>()
++            .set_state(cx.no_gc(), ElementState::LOW_VALUE, value < low);
++        self.upcast::<Element>()
++            .set_state(cx.no_gc(), ElementState::HIGH_VALUE, value > high);
+ 
+         // Update the visual width of the meter
+         let shadow_tree = self.shadow_tree(cx);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/htmloptionelement.rs b/servo-script/dom/html/form_controls/htmloptionelement.rs
 --- a/servo-script/dom/html/form_controls/htmloptionelement.rs
 +++ b/servo-script/dom/html/form_controls/htmloptionelement.rs
@@ -30221,20 +31173,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::iterators::{
      ShadowIncluding, UnrootedAncestorIterator, UnrootedFollowingFlatTreeNodesTraversal,
      UnrootedFollowingNodeIterator, UnrootedPrecedingNodeIterator,
-@@ -202,6 +203,12 @@
+@@ -202,7 +203,18 @@
          /// animating image. This flag is never cleared once it is set.
          const HAS_EVER_ANIMATED = 1 << 3;
  
+-        // There are two free bits here.
 +        /// (kweb) A text field whose inner tree (the one that shows its value) is
 +        /// not made yet: layout asks for it when it makes the field's box. A field
 +        /// that is not shown (`display: none`, like the edit field of every item of
 +        /// a to-do list) never makes it.
 +        const WANTS_UA_WIDGET = 1 << 4;
 +
-         // There are two free bits here.
++        /// (kweb) A link (`a`, `area`, `link` with an `href`) to its own document:
++        /// `:local-link`. Set by script
++        /// (`Element::update_local_link`), read by the matching.
++        const IS_LOCAL_LINK = 1 << 5;
++
++        // There is one free bit here.
  
          /// Specifies whether the parser has set an associated form owner for
-@@ -2077,6 +2084,9 @@
+         /// this element. Only applicable for form-associatable elements.
+@@ -2077,6 +2089,9 @@
              node.get_cssom_stylesheet(cx)
          } else if let Some(node) = self.downcast::<HTMLLinkElement>() {
              node.get_cssom_stylesheet(cx)
@@ -30244,7 +31203,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          } else {
              None
          }
-@@ -2252,6 +2262,25 @@
+@@ -2252,6 +2267,25 @@
          self.ensure_rare_data().implemented_pseudo_element = Some(pseudo_element);
      }
  
@@ -30270,7 +31229,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn implemented_pseudo_element(&self) -> Option<PseudoElement> {
          self.rare_data
              .borrow()
-@@ -2259,6 +2288,38 @@
+@@ -2259,6 +2293,38 @@
              .and_then(|rare_data| rare_data.implemented_pseudo_element)
      }
  
@@ -30309,7 +31268,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/editing/docs/execCommand/#editing-host-of>
      pub(crate) fn editing_host_of(&self) -> Option<DomRoot<Node>> {
          // > The editing host of node is null if node is neither editable nor an editing host;
-@@ -3111,7 +3172,10 @@
+@@ -3111,7 +3177,10 @@
              document.live_range_pre_remove_steps(cx.no_gc(), node, parent, &mut lazy_index);
          }
  
@@ -30321,7 +31280,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5.
          let old_previous_sibling = node.GetPreviousSibling();
-@@ -3650,6 +3714,73 @@
+@@ -3650,6 +3719,73 @@
          self.parent_node.get_unrooted(no_gc)
      }
  
@@ -30395,7 +31354,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Compares `other` with `self` in [tree order](https://dom.spec.whatwg.org/#concept-tree-order).
      pub(crate) fn compare_dom_tree_position(
          &self,
-@@ -3800,9 +3931,15 @@
+@@ -3800,9 +3936,15 @@
          if self.is_connected() {
              DomRoot::upcast(self.owner_document())
          } else {
@@ -53497,7 +54456,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return self.pseudo_element_originating_element();
          }
  
-@@ -205,6 +214,12 @@
+@@ -143,6 +152,22 @@
+         *self.element.namespace() == ns!(svg)
+     }
+ 
++    // (kweb) For `:playing`, `:paused` and `:unchecked` (`TElement::match_state_pseudo_class`).
++    fn is_html_media_element(&self) -> bool {
++        self.element.is_html_element() &&
++            matches!(*self.element.local_name(), local_name!("video") | local_name!("audio"))
++    }
++
++    fn is_check_box_or_radio(&self) -> bool {
++        self.element.is_html_element() &&
++            *self.element.local_name() == local_name!("input") &&
++            self.element
++                .get_attr_val_for_layout(&ns!(), &local_name!("type"))
++                .is_some_and(|kind| {
++                    kind.eq_ignore_ascii_case("checkbox") || kind.eq_ignore_ascii_case("radio")
++                })
++    }
++
+     fn has_part_attr(&self) -> bool {
+         self.element
+             .get_attr_for_layout(&ns!(), &local_name!("part"))
+@@ -205,6 +230,12 @@
          self.element.get_state_for_layout()
      }
  
@@ -53510,7 +54492,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      fn id(&self) -> Option<&Atom> {
          // Script can't mutate the element while layout runs.
-@@ -463,8 +478,23 @@
+@@ -463,8 +494,23 @@
          self.element.namespace()
      }
  
@@ -53536,7 +54518,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {
-@@ -679,6 +709,16 @@
+@@ -679,6 +725,16 @@
          self.as_node().parent_node()?.as_element()
      }
  
@@ -53553,7 +54535,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn parent_node_is_shadow_root(&self) -> bool {
          self.as_node().parent_node().is_some_and(|parent_node| {
              parent_node.node.type_id_for_layout() ==
-@@ -701,6 +741,11 @@
+@@ -701,6 +757,11 @@
      fn pseudo_element_originating_element(&self) -> Option<Self> {
          debug_assert!(self.is_pseudo_element());
          debug_assert!(!self.matches_user_and_content_rules());
@@ -53565,7 +54547,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.containing_shadow_host()
      }
  
-@@ -785,15 +830,59 @@
+@@ -785,15 +846,86 @@
      fn match_non_ts_pseudo_class(
          &self,
          pseudo_class: &NonTSPseudoClass,
@@ -53607,7 +54589,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            NonTSPseudoClass::PictureInPicture |
 +            NonTSPseudoClass::XrOverlay |
 +            NonTSPseudoClass::Past |
-+            NonTSPseudoClass::Future => false,
++            NonTSPseudoClass::Future |
++            NonTSPseudoClass::VolumeLocked => false,
++            // (kweb) Media elements by their PAUSED state, check boxes and radio buttons
++            // by their CHECKED one, the absence of it included.
++            NonTSPseudoClass::Playing | NonTSPseudoClass::Paused | NonTSPseudoClass::Unchecked => {
++                style::dom::TElement::match_state_pseudo_class(
++                    self,
++                    pseudo_class,
++                    self.element.get_state_for_layout(),
++                )
++            },
++            // (kweb) A link to its own document (`Element::update_local_link`).
++            NonTSPseudoClass::LocalLink => unsafe {
++                self.as_node().node.get_flag(NodeFlags::IS_LOCAL_LINK)
++            },
++            // (kweb) `h1` to `h6` by their level.
++            NonTSPseudoClass::Heading(ref levels) => {
++                let level = match *self.element.local_name() {
++                    local_name!("h1") => 1,
++                    local_name!("h2") => 2,
++                    local_name!("h3") => 3,
++                    local_name!("h4") => 4,
++                    local_name!("h5") => 5,
++                    local_name!("h6") => 6,
++                    _ => return false,
++                };
++                self.element.is_html_element() && (levels.is_empty() || levels.contains(&level))
++            },
 +            NonTSPseudoClass::Dir(rtl) => {
 +                let mut is_rtl = false;
 +                let mut current = Some(*self);
@@ -53629,7 +54638,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              NonTSPseudoClass::ServoNonZeroBorder => !matches!(
                  self.element
-@@ -805,8 +894,21 @@
+@@ -805,8 +937,21 @@
                  .get_state_for_layout()
                  .contains(NonTSPseudoClass::ReadWrite.state_flag()),
  
@@ -53651,7 +54660,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              NonTSPseudoClass::Checked |
              NonTSPseudoClass::Default |
              NonTSPseudoClass::Defined |
-@@ -847,7 +949,10 @@
+@@ -835,7 +980,13 @@
+             NonTSPseudoClass::Target |
+             NonTSPseudoClass::UserInvalid |
+             NonTSPseudoClass::UserValid |
+-            NonTSPseudoClass::Valid => self
++            NonTSPseudoClass::Valid |
++            NonTSPseudoClass::Seeking |
++            NonTSPseudoClass::Buffering |
++            NonTSPseudoClass::Muted |
++            NonTSPseudoClass::LowValue |
++            NonTSPseudoClass::HighValue |
++            NonTSPseudoClass::OptimalValue => self
+                 .element
+                 .get_state_for_layout()
+                 .contains(pseudo_class.state_flag()),
+@@ -847,7 +998,10 @@
          pseudo: &PseudoElement,
          _context: &mut MatchingContext<Self::Impl>,
      ) -> bool {
@@ -53663,7 +54687,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -929,6 +1034,18 @@
+@@ -929,6 +1083,18 @@
          {
              p.element.insert_selector_flags(flags);
          }

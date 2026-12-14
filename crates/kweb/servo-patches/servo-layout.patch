@@ -1822,6 +1822,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  }
+@@ -156,7 +158,10 @@
+ 
+     fn to_webrender(&self) -> Self::Type {
+         match self {
+-            ComputedImageRendering::Auto => ImageRendering::Auto,
++            // (kweb) `smooth` and `high-quality` ask for the smooth scaling `auto` does.
++            ComputedImageRendering::Auto |
++            ComputedImageRendering::Smooth |
++            ComputedImageRendering::HighQuality => ImageRendering::Auto,
+             ComputedImageRendering::CrispEdges => ImageRendering::CrispEdges,
+             ComputedImageRendering::Pixelated => ImageRendering::Pixelated,
+         }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/cull.rs b/servo-layout/display_list/cull.rs
 --- a/servo-layout/display_list/cull.rs
 +++ b/servo-layout/display_list/cull.rs
@@ -4819,7 +4831,90 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for child in &self.children {
              child.build_stacking_context_tree(
                  stacking_context_tree,
-@@ -1167,6 +1655,16 @@
+@@ -1077,35 +1565,59 @@
+ 
+         // Non-scrollable overflow path
+         if overflow.x == ComputedOverflow::Clip || overflow.y == ComputedOverflow::Clip {
+-            let overflow_clip_margin = style.get_margin().overflow_clip_margin;
+-            let mut overflow_clip_rect = match overflow_clip_margin.visual_box {
+-                OverflowClipMarginBox::ContentBox => self.content_rect(),
+-                OverflowClipMarginBox::PaddingBox => self.padding_rect(),
+-                OverflowClipMarginBox::BorderBox => self.border_rect(),
+-            }
+-            .translate(containing_block_rect.origin.to_vector())
+-            .to_webrender();
+-
+-            // Adjust by the overflow clip margin.
+-            // https://drafts.csswg.org/css-overflow-3/#overflow-clip-margin
+-            let clip_margin_offset = overflow_clip_margin.offset.px();
+-            overflow_clip_rect = overflow_clip_rect.inflate(clip_margin_offset, clip_margin_offset);
++            // (kweb) Each side has a margin of its own (css-overflow-4's
++            // `overflow-clip-margin-top` and the rest): a box to start from and an
++            // offset out of it.
++            let margin = style.get_margin();
++            let sides = [
++                &margin.overflow_clip_margin_top,
++                &margin.overflow_clip_margin_right,
++                &margin.overflow_clip_margin_bottom,
++                &margin.overflow_clip_margin_left,
++            ];
++            let origin = containing_block_rect.origin.to_vector();
++            let box_rect = |visual_box: OverflowClipMarginBox| {
++                match visual_box {
++                    OverflowClipMarginBox::ContentBox => self.content_rect(),
++                    OverflowClipMarginBox::PaddingBox => self.padding_rect(),
++                    OverflowClipMarginBox::BorderBox => self.border_rect(),
++                }
++                .translate(origin)
++                .to_webrender()
++            };
++            let offsets = sides.map(|side| side.offset.px());
++            let mut overflow_clip_rect = LayoutRect::new(
++                LayoutPoint::new(
++                    box_rect(sides[3].visual_box).min.x - offsets[3],
++                    box_rect(sides[0].visual_box).min.y - offsets[0],
++                ),
++                LayoutPoint::new(
++                    box_rect(sides[1].visual_box).max.x + offsets[1],
++                    box_rect(sides[2].visual_box).max.y + offsets[2],
++                ),
++            );
++            // How far each side's edge is out from the border box, for the corners.
++            let border = self.border.to_webrender();
++            let padding = self.padding.to_webrender();
++            let inset = |visual_box: OverflowClipMarginBox, border: f32, padding: f32| {
++                match visual_box {
++                    OverflowClipMarginBox::ContentBox => border + padding,
++                    OverflowClipMarginBox::PaddingBox => border,
++                    OverflowClipMarginBox::BorderBox => 0.0,
++                }
++            };
++            let offsets_from_border = SideOffsets2D::new(
++                offsets[0] - inset(sides[0].visual_box, border.top, padding.top),
++                offsets[1] - inset(sides[1].visual_box, border.right, padding.right),
++                offsets[2] - inset(sides[2].visual_box, border.bottom, padding.bottom),
++                offsets[3] - inset(sides[3].visual_box, border.left, padding.left),
++            );
+ 
+             // The clipping region only gets rounded corners if both axes have `overflow: clip`.
+             // https://drafts.csswg.org/css-overflow-3/#corner-clipping
+             let radii =
+                 if overflow.x == ComputedOverflow::Clip && overflow.y == ComputedOverflow::Clip {
+                     let builder = BuilderForBoxFragment::new(self, containing_block_rect.origin);
+-                    let mut offsets_from_border = SideOffsets2D::new_all_same(clip_margin_offset);
+-                    match overflow_clip_margin.visual_box {
+-                        OverflowClipMarginBox::ContentBox => {
+-                            offsets_from_border -= (self.border + self.padding).to_webrender();
+-                        },
+-                        OverflowClipMarginBox::PaddingBox => {
+-                            offsets_from_border -= self.border.to_webrender();
+-                        },
+-                        OverflowClipMarginBox::BorderBox => {},
+-                    };
+                     offset_radii(builder.border_radius(), offsets_from_border)
+                 } else if overflow.x != ComputedOverflow::Clip {
+                     let max = LayoutRect::max_rect();
+@@ -1167,6 +1679,16 @@
                  x_sensitivity.remove(ScrollType::Touch);
                  y_sensitivity.remove(ScrollType::Touch);
              },
@@ -4836,7 +4931,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              TouchAction::Auto => {},
          }
          let sensitivity = AxesScrollSensitivity {
-@@ -1181,6 +1679,18 @@
+@@ -1181,6 +1703,18 @@
              scroll_frame_rect,
              sensitivity,
              touch_action,
@@ -4855,7 +4950,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          Some(OverflowFrameData {
-@@ -1388,6 +1898,23 @@
+@@ -1388,6 +1922,23 @@
      ) -> Option<LayoutTransform> {
          let style = self.style();
          let list = &style.get_box().transform;
@@ -4879,7 +4974,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let length_rect = au_rect_to_length_rect(border_rect);
          // https://drafts.csswg.org/css-transforms-2/#individual-transforms
          let rotate = match style.get_rotate() {
-@@ -1416,10 +1943,6 @@
+@@ -1416,10 +1967,6 @@
          let transform_base = list
              .to_transform_3d_matrix(Some(&length_rect.to_untyped()))
              .ok()?;
@@ -4890,7 +4985,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let transform_origin = &style.get_box().transform_origin;
          let transform_origin_x = transform_origin
-@@ -1432,7 +1955,53 @@
+@@ -1432,7 +1979,53 @@
              .to_f32_px();
          let transform_origin_z = transform_origin.depth.px();
  
@@ -8032,15 +8127,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use style::context::{QuirksMode, SharedStyleContext};
  use style::properties::ComputedValues;
  use style::values::computed::BaselineShift;
-@@ -116,6 +119,7 @@
+@@ -115,7 +118,9 @@
+ use style::values::generics::font::LineHeight;
  use style::values::specified::box_::BaselineSource;
  use style::values::specified::text::TextAlignKeyword;
- use style::values::specified::{AlignmentBaseline, TextAlignLast, TextJustify};
+-use style::values::specified::{AlignmentBaseline, TextAlignLast, TextJustify};
++use style::values::computed::TextAlignLast;
++use style::values::specified::{AlignmentBaseline, TextJustify};
 +use first_line::FirstLinePass;
  use text_run::{TextRun, get_font_for_first_font_for_style};
  use unicode_bidi::{BidiInfo, Level};
  
-@@ -177,6 +181,10 @@
+@@ -177,6 +182,10 @@
      /// <https://www.w3.org/TR/css-pseudo-4/#first-formatted-line>.
      has_first_formatted_line: bool,
  
@@ -8051,7 +8149,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether or not this [`InlineFormattingContext`] contains floats.
      pub(super) contains_floats: bool,
  
-@@ -203,6 +211,10 @@
+@@ -203,6 +212,10 @@
  pub(crate) struct SharedInlineStyles {
      pub style: SharedStyle,
      pub selected: SharedStyle,
@@ -8062,7 +8160,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  impl SharedInlineStyles {
-@@ -214,7 +226,17 @@
+@@ -214,7 +227,17 @@
          Self {
              style: SharedStyle::new(info.style.clone()),
              selected: SharedStyle::new(info.node.selected_style(&context.style_context)),
@@ -8080,7 +8178,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  }
  
-@@ -226,6 +248,9 @@
+@@ -226,6 +249,9 @@
              true, /* forced_line_break */
              true, /* for_block_level */
          );
@@ -8090,7 +8188,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let fragment = layout_block_level_child(
              layout.layout_context,
-@@ -484,6 +509,10 @@
+@@ -484,6 +510,10 @@
      /// currently inside of.
      cloneable_inline_box_pbm_size: LogicalSides1D<Au>,
  
@@ -8101,7 +8199,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// The inline size of any trailing hangable white space in this line.
      trailing_hangable_white_space: Au,
  
-@@ -504,6 +533,7 @@
+@@ -504,6 +534,7 @@
              for_block_level: false,
              caret_placeholder: None,
              cloneable_inline_box_pbm_size: Default::default(),
@@ -8109,7 +8207,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              trailing_hangable_white_space: Au::zero(),
              trailing_removable_white_space: Au::zero(),
          }
-@@ -514,6 +544,23 @@
+@@ -514,6 +545,23 @@
          let _ = self.placement_among_floats.set(new_placement);
      }
  
@@ -8133,7 +8231,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Trim the trailing removable white space in this line, returning the amount of
      /// white space that hangs.
      ///
-@@ -812,6 +859,10 @@
+@@ -812,6 +860,10 @@
      /// The LineItems for the segment under construction
      line_items: Vec<LineItem>,
  
@@ -8144,7 +8242,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether any active linebox has added a glyph or atomic element to this line
      /// segment, which indicates that the next run that exceeds the line length can cause
      /// a line break.
-@@ -838,6 +889,7 @@
+@@ -838,6 +890,7 @@
                  size_for_baseline_positioning: BaselineRelativeSize::zero(),
              },
              line_items: Vec::new(),
@@ -8152,7 +8250,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              has_content: false,
              trailing_hangable_white_space: Au::zero(),
              trailing_removable_white_space: Au::zero(),
-@@ -848,6 +900,7 @@
+@@ -848,6 +901,7 @@
      /// Reset this segment after its contents have been committed to a line.
      fn reset(&mut self) {
          assert!(self.line_items.is_empty()); // Preserve allocated memory.
@@ -8160,7 +8258,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.inline_size = Au::zero();
          self.max_block_size = LineBlockSizes::zero();
          self.has_content = false;
-@@ -1052,6 +1105,46 @@
+@@ -1052,6 +1106,46 @@
      /// is encountered.
      pub have_deferred_soft_wrap_opportunity: bool,
  
@@ -8207,7 +8305,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether or not the layout of this InlineFormattingContext depends on the block size
      /// of its container for the purposes of flexbox layout.
      depends_on_block_constraints: bool,
-@@ -1129,6 +1222,7 @@
+@@ -1129,6 +1223,7 @@
              self.layout_context,
              self.current_inline_container_state(),
              inline_box.default_font.clone(),
@@ -8215,7 +8313,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          self.depends_on_block_constraints |= inline_box
-@@ -1230,10 +1324,12 @@
+@@ -1230,10 +1325,12 @@
  
          // Finally we finish the line itself and convert all of the LineItems into
          // fragments.
@@ -8228,7 +8326,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Finish layout of all inline boxes for the current line. This will gather all
-@@ -1244,6 +1340,119 @@
+@@ -1244,6 +1341,119 @@
          last_line_or_forced_line_break: bool,
          for_block_level: bool,
      ) {
@@ -8348,7 +8446,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let hanging_white_space = self
              .current_line
              .trim_trailing_white_space_and_calculate_hanging(
-@@ -1265,6 +1474,14 @@
+@@ -1265,6 +1475,14 @@
                  hanging_white_space,
                  last_line_or_forced_line_break,
              );
@@ -8363,7 +8461,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          // https://drafts.csswg.org/css-inline-3/#invisible-line-boxes
          // > Line boxes that contain no text, no preserved white space, no inline boxes with non-zero
-@@ -1405,6 +1622,31 @@
+@@ -1318,10 +1536,24 @@
+         };
+ 
+         // Set up the new line now that we no longer need the old one.
++        // (kweb: with the indent `text-indent` gives a line that is not the first:
++        // after a forced break with `each-line`, any with `hanging`. A line for a
++        // block-level box, and the one after it, are not lines of text after a break.)
++        let indent = if for_block_level {
++            Au::zero()
++        } else {
++            let after_forced_line_break =
++                last_line_or_forced_line_break && !self.current_line.for_block_level;
++            self.ifc.text_indent_for_line(
++                self.containing_block().into(),
++                false,
++                after_forced_line_break,
++            )
++        };
+         let line_to_layout = std::mem::replace(
+             &mut self.current_line,
+             LineUnderConstruction::new(LogicalVec2 {
+-                inline: Au::zero(),
++                inline: indent,
+                 block: block_end_position,
+             }),
+         );
+@@ -1405,6 +1637,31 @@
              },
          }
          .as_physical(Some(containing_block));
@@ -8395,7 +8519,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.fragments
              .push(Fragment::Positioning(PositioningFragment::new_anonymous(
                  self.root_nesting_level.style.clone(),
-@@ -1621,7 +1863,7 @@
+@@ -1621,7 +1878,7 @@
          };
  
          let ceiling = self.current_line_block_start_considering_placement_among_floats();
@@ -8404,7 +8528,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              &sequential_layout_state.floats,
              ceiling + ifc_offset_in_float_container.block,
              LogicalVec2 {
-@@ -1658,6 +1900,17 @@
+@@ -1658,6 +1915,17 @@
                  block: MAX_AU,
              }
          };
@@ -8422,7 +8546,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let inline_would_overflow = potential_line_size.inline > available_line_space.inline;
          let block_would_overflow = potential_line_size.block > available_line_space.block;
-@@ -1687,7 +1940,7 @@
+@@ -1687,7 +1955,7 @@
  
          // If the potential line is larger than the containing block we do not even need to consider
          // floats. We definitely have to do a linebreak.
@@ -8431,7 +8555,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              return true;
          }
  
-@@ -1782,6 +2035,7 @@
+@@ -1782,6 +2050,7 @@
          text_run: &TextRun,
          info: &FontAndScriptInfo,
          character_range: Range<Utf32CodeUnits>,
@@ -8439,7 +8563,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) {
          let mut block_contribution = LineBlockSizes::zero();
          let quirks_mode = self.layout_context.style_context.quirks_mode() != QuirksMode::NoQuirks;
-@@ -1818,6 +2072,14 @@
+@@ -1818,6 +2087,14 @@
              block_contribution.max_assign(&font_block_conribution);
          }
  
@@ -8454,7 +8578,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut segment_flags = SegmentContentFlags::empty();
          if slice.has_non_hangable_non_removable_content() {
              segment_flags.insert(SegmentContentFlags::IncorporateTrailingWhiteSpace);
-@@ -1844,8 +2106,137 @@
+@@ -1844,8 +2121,137 @@
                  info: info.clone(),
                  character_range_in_dom_node: character_range,
                  is_empty_for_text_cursor: false,
@@ -8592,7 +8716,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// If the current line is empty and this [`InlineFormattingContext`] has a selection, push an
-@@ -1882,6 +2273,7 @@
+@@ -1882,6 +2288,7 @@
                  character_range_in_dom_node: caret_placeholder.character_index..
                      caret_placeholder.character_index + Utf32CodeUnits(1),
                  is_empty_for_text_cursor: true,
@@ -8600,7 +8724,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
          ));
  
-@@ -1909,6 +2301,11 @@
+@@ -1909,6 +2316,11 @@
          removable_size: Au,
          segment_flags: SegmentContentFlags,
      ) {
@@ -8612,7 +8736,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if segment_flags.contains(SegmentContentFlags::IncorporateTrailingWhiteSpace) {
              self.current_line_segment.trailing_hangable_white_space = Au::zero();
              self.current_line_segment.trailing_removable_white_space = Au::zero();
-@@ -1942,6 +2339,9 @@
+@@ -1942,6 +2354,9 @@
              .max_assign(block_sizes_of_content);
  
          self.current_line_segment.inline_size += inline_size;
@@ -8622,7 +8746,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          // Propagate the whitespace setting to the current nesting level.
          self.current_inline_container_state().has_content.set(true);
-@@ -1978,7 +2378,13 @@
+@@ -1978,7 +2393,13 @@
      }
  
      fn unbreakable_segment_fits_on_line(&mut self) -> bool {
@@ -8637,7 +8761,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// After a line break triggered by a soft wrap opportunity, any trailing opening
-@@ -2033,6 +2439,9 @@
+@@ -2033,6 +2454,9 @@
      /// Commit the current unbreakable segment to the current line. In addition, this will
      /// place all floats in the unbreakable segment and expand the line dimensions.
      fn commit_current_segment_to_line(&mut self) {
@@ -8647,7 +8771,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Take a snapshot of the IFC layout's current cloneable PBM. This ensures that the
          // line reflects the reality of *only* the committed segments.
          self.current_line.cloneable_inline_box_pbm_size = self.cloneable_inline_box_pbm_size;
-@@ -2107,6 +2516,7 @@
+@@ -2107,6 +2531,7 @@
          self.current_line.line_items.append(&mut segment_items);
          self.current_line_segment.line_items = segment_items;
          self.current_line.has_content |= self.current_line_segment.has_content;
@@ -8655,7 +8779,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          self.current_line_segment.reset();
      }
-@@ -2132,6 +2542,7 @@
+@@ -2132,6 +2557,7 @@
          has_first_formatted_line: bool,
          is_single_line_text_input: bool,
          starting_bidi_level: Level,
@@ -8663,7 +8787,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> Self {
          // This is to prevent a double borrow.
          let text_content: String = builder.text_segments.into_iter().collect();
-@@ -2157,6 +2568,23 @@
+@@ -2157,6 +2583,23 @@
              )
          };
  
@@ -8687,7 +8811,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut options = LineBreakOptions::default();
  
          // TODO: These settings need to be handled on an inline box basis and not based
-@@ -2179,10 +2607,13 @@
+@@ -2179,10 +2622,13 @@
  
          // Enable Chinese/Japanese line breaking behavior when this inline formatting context
          // has a Japanese or Chinese language set.
@@ -8703,7 +8827,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for item in &mut builder.inline_items {
              match item {
                  InlineItem::TextRun(text_run) => {
-@@ -2191,6 +2622,8 @@
+@@ -2191,6 +2637,8 @@
                          &text_content,
                          layout_context,
                          &bidi_levels,
@@ -8712,7 +8836,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      );
                      for entry in shaping_queue_entries.into_iter() {
                          shaping_queue.push(entry);
-@@ -2198,7 +2631,12 @@
+@@ -2198,7 +2646,12 @@
                  },
                  InlineItem::StartInlineBox(inline_box) => {
                      let inline_box = &mut *inline_box.borrow_mut();
@@ -8726,7 +8850,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          &inline_box.base.style,
                          &layout_context.font_context,
                      ) {
-@@ -2225,11 +2663,16 @@
+@@ -2225,11 +2678,16 @@
          }
  
          shaping_queue.flush();
@@ -8743,7 +8867,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let has_right_to_left_content = bidi_levels.info.as_ref().is_some_and(BidiInfo::has_rtl);
          builder
-@@ -2244,6 +2687,7 @@
+@@ -2244,6 +2702,7 @@
              shared_inline_styles,
              default_font,
              has_first_formatted_line,
@@ -8751,7 +8875,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              contains_floats: builder.contains_floats,
              is_single_line_text_input,
              has_right_to_left_content,
-@@ -2286,6 +2730,222 @@
+@@ -2266,13 +2725,25 @@
+     }
+ 
+     fn inline_start_for_first_line(&self, containing_block: IndefiniteContainingBlock) -> Au {
+-        if !self.has_first_formatted_line {
++        self.text_indent_for_line(containing_block, true, false)
++    }
++
++    /// (kweb) The indent of a line by `text-indent`: the first formatted line is
++    /// indented, with `each-line` also each line after a forced line break, and with
++    /// `hanging` it is the other way round: every line but those.
++    fn text_indent_for_line(
++        &self,
++        containing_block: IndefiniteContainingBlock,
++        first: bool,
++        after_forced_line_break: bool,
++    ) -> Au {
++        let text_indent = &containing_block.style.get_inherited_text().text_indent;
++        let indented = (first && self.has_first_formatted_line) ||
++            (text_indent.each_line && after_forced_line_break);
++        if indented == text_indent.hanging {
+             return Au::zero();
+         }
+-        containing_block
+-            .style
+-            .get_inherited_text()
+-            .text_indent
++        text_indent
+             .length
+             .to_used_value(containing_block.size.inline.unwrap_or_default())
+     }
+@@ -2286,6 +2757,222 @@
          collapsible_with_parent_start_margin: CollapsibleWithParentStartMargin,
          ignore_block_margins_for_stretch: LogicalSides1D<bool>,
      ) -> IndependentFormattingContextLayoutResult {
@@ -8974,7 +9129,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Clear any cached inline fragments from previous layouts.
          for inline_box in self.inline_boxes.iter() {
              inline_box.borrow().base.clear_fragments();
-@@ -2316,12 +2976,22 @@
+@@ -2316,12 +3003,22 @@
                  inline: self.inline_start_for_first_line(containing_block.into()),
                  block: Au::zero(),
              }),
@@ -9003,7 +9158,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              inline_box_state_stack: Vec::new(),
              cloneable_inline_box_pbm_size: Default::default(),
              inline_box_states: Vec::with_capacity(self.inline_boxes.len()),
-@@ -2330,6 +3000,30 @@
+@@ -2330,6 +3027,30 @@
              caret_placeholder: None,
              deferred_br_clear: Clear::None,
              have_deferred_soft_wrap_opportunity: false,
@@ -9034,7 +9189,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              depends_on_block_constraints: false,
              white_space_collapse: style_text.white_space_collapse,
              text_wrap_mode: style_text.text_wrap_mode,
-@@ -2337,6 +3031,10 @@
+@@ -2337,6 +3058,10 @@
          };
  
          for item in self.inline_items.iter() {
@@ -9045,7 +9200,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              // Any new box should flush a pending hard line break.
              if !matches!(item, InlineItem::EndInlineBox(..)) {
                  layout.possibly_flush_deferred_forced_line_break();
-@@ -2376,19 +3074,28 @@
+@@ -2376,19 +3101,28 @@
              }
          }
  
@@ -9084,7 +9239,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      pub(crate) fn subtree_size(&self) -> usize {
-@@ -2595,8 +3302,13 @@
+@@ -2595,8 +3329,13 @@
          parent_container: Option<&InlineContainerState>,
          default_font: Option<FontRef>,
      ) -> Self {
@@ -9098,7 +9253,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              .map(|font| font.metrics().clone())
              .unwrap_or_else(FontMetrics::empty);
          let mut baseline_offset = Au::zero();
-@@ -2739,9 +3451,61 @@
+@@ -2739,9 +3478,61 @@
              &self.font_metrics,
              &self.font_metrics,
          );
@@ -9161,7 +9316,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  AlignmentBaseline::TextTop => {
                      child_block_size.size_for_baseline_positioning.ascent - self.font_metrics.ascent
                  },
-@@ -2838,6 +3602,8 @@
+@@ -2838,6 +3629,8 @@
          {
              layout.process_soft_wrap_opportunity();
          }
@@ -9170,7 +9325,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let size = pbm_sums.sum() + fragment.base.rect().size.to_logical(container_writing_mode);
          let baseline_offset = self
-@@ -3260,6 +4026,8 @@
+@@ -3095,6 +3888,10 @@
+     text_wrap_mode_stack: Vec<TextWrapMode>,
+     /// Whether the inline content size depends on block constraints.
+     depends_on_block_constraints: bool,
++    /// (kweb) `text-indent` for lines that are not the first: after a forced break
++    /// (with `each-line`, unless `hanging`) and after a soft wrap (with `hanging`).
++    indent_after_forced_break: Au,
++    indent_after_soft_wrap: Au,
+ }
+ 
+ impl<'layout_data> ContentSizesComputation<'layout_data> {
+@@ -3105,6 +3902,16 @@
+         self.add_inline_size(
+             inline_formatting_context.inline_start_for_first_line(self.constraint_space.into()),
+         );
++        self.indent_after_forced_break = inline_formatting_context.text_indent_for_line(
++            self.constraint_space.into(),
++            false,
++            true,
++        );
++        self.indent_after_soft_wrap = inline_formatting_context.text_indent_for_line(
++            self.constraint_space.into(),
++            false,
++            false,
++        );
+         for inline_item in &inline_formatting_context.inline_items {
+             self.process_item(inline_item, inline_formatting_context);
+         }
+@@ -3165,6 +3972,10 @@
+                             // If this run is a forced line break, we *must* break the line
+                             // and start measuring from the inline origin once more.
+                             self.forced_line_break();
++                            // (kweb) The next line starts with its indent, if it has one
++                            // (in place of a soft wrap's, which the break put there).
++                            self.current_line.min_content = self.indent_after_forced_break;
++                            self.current_line.max_content = self.indent_after_forced_break;
+                         },
+                         TextRunItem::Tab { break_at_start, .. } => self.process_preserved_tab(
+                             &parent_style,
+@@ -3260,6 +4071,8 @@
          // > sizes derived thereof.
          let hangable_characters_count_for_max_content =
              parent_style.white_space_may_hang_conditionally();
@@ -9179,7 +9373,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          for (run_index, run) in segment.runs.iter().enumerate() {
              // Break before each unbreakable run in this TextRun, except the first unless the
-@@ -3275,6 +4043,27 @@
+@@ -3275,6 +4088,27 @@
                  self.commit_pending_opening_pbm_for_inline_boxes();
                  self.commit_pending_whitespace();
                  self.add_inline_size(advance - removable_advance - hangable_advance);
@@ -9207,6 +9401,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              }
  
              self.pending_whitespace.min_content += hangable_advance;
+@@ -3341,6 +4175,8 @@
+         let current_min_content = mem::take(&mut self.current_line.min_content);
+         self.paragraph.min_content.max_assign(current_min_content);
+         self.had_content_yet_for_min_content = false;
++        // (kweb) With `text-indent: hanging` a line after a soft wrap is indented.
++        self.current_line.min_content += self.indent_after_soft_wrap;
+     }
+ 
+     fn forced_line_break(&mut self) {
+@@ -3438,6 +4274,8 @@
+             ending_inline_pbm_stack: Vec::new(),
+             text_wrap_mode_stack: Vec::new(),
+             depends_on_block_constraints: false,
++            indent_after_forced_break: Au::zero(),
++            indent_after_soft_wrap: Au::zero(),
+         }
+         .traverse(inline_formatting_context)
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/inline/shaping_queue.rs b/servo-layout/flow/inline/shaping_queue.rs
 --- a/servo-layout/flow/inline/shaping_queue.rs
 +++ b/servo-layout/flow/inline/shaping_queue.rs
@@ -10269,7 +10481,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/multicol.rs b/servo-layout/flow/multicol.rs
 --- a/servo-layout/flow/multicol.rs
 +++ b/servo-layout/flow/multicol.rs
-@@ -0,0 +1,845 @@
+@@ -0,0 +1,846 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -10418,7 +10630,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        !style.get_column().is_multicol() &&
 +        matches!(
 +            style.slow_clone_break_inside(),
-+            BreakWithin::Auto | BreakWithin::AvoidPage
++            // (`avoid-page` and `avoid-region` say nothing of columns.)
++            BreakWithin::Auto | BreakWithin::AvoidPage | BreakWithin::AvoidRegion
 +        ) &&
 +        // (A box with nothing of the flow in it has a height of its own, and no place
 +        // in it that is better to cut at than another: it is not cut.)

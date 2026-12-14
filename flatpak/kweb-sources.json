@@ -181,6 +181,12 @@
   },
   {
     "type": "file",
+    "url": "https://static.crates.io/crates/stylo_dom/stylo_dom-0.23.0.crate",
+    "sha256": "137701caa61df2cbba072468a322b92729bb9e4838b5d6e3890360ea3e74a9e9",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
     "url": "https://github.com/mozilla/pdf.js/releases/download/v6.5.438/pdfjs-6.5.438-dist.zip",
     "sha256": "fcbe9ba21d9911843e3502adc178a7f549a524a4055f887bedc942e5490c6ba1",
     "dest": "kweb-sources"

@@ -1726,6 +1726,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    [Throws] constructor(DOMMatrixReadOnly matrix, optional CSSMatrixComponentOptions options = {});
 +    attribute DOMMatrix matrix;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSMediaRule.webidl b/servo-script-bindings/webidls/CSSMediaRule.webidl
+--- a/servo-script-bindings/webidls/CSSMediaRule.webidl
++++ b/servo-script-bindings/webidls/CSSMediaRule.webidl
+@@ -7,4 +7,6 @@
+ [Exposed=Window]
+ interface CSSMediaRule : CSSConditionRule {
+   [SameObject, PutForwards=mediaText] readonly attribute MediaList media;
++  // (kweb) https://drafts.csswg.org/css-conditional-5/#dom-cssmediarule-matches
++  readonly attribute boolean matches;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSNumericArray.webidl b/servo-script-bindings/webidls/CSSNumericArray.webidl
 --- a/servo-script-bindings/webidls/CSSNumericArray.webidl
 +++ b/servo-script-bindings/webidls/CSSNumericArray.webidl
@@ -1844,17 +1854,82 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSPositionTryDescriptors.webidl b/servo-script-bindings/webidls/CSSPositionTryDescriptors.webidl
 --- a/servo-script-bindings/webidls/CSSPositionTryDescriptors.webidl
 +++ b/servo-script-bindings/webidls/CSSPositionTryDescriptors.webidl
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,80 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
 +// https://drafts.csswg.org/css-anchor-position-1/#csspositiontrydescriptors
-+// (kweb) The declarations of an `@position-try` rule. The properties such a rule may
-+// have are properties every style declaration has, so that only the two of anchor
-+// positioning itself are named here, of those the standard lists.
++// (kweb) The declarations of an `@position-try` rule, with the descriptors the standard
++// names (they are properties every style declaration has as well).
 +[Exposed=Window]
 +interface CSSPositionTryDescriptors : CSSStyleDeclaration {
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString margin;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString marginTop;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString margin-top;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString marginRight;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString margin-right;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString marginBottom;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString margin-bottom;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString marginLeft;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString margin-left;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString marginBlock;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString margin-block;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString marginBlockStart;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString margin-block-start;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString marginBlockEnd;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString margin-block-end;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString marginInline;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString margin-inline;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString marginInlineStart;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString margin-inline-start;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString marginInlineEnd;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString margin-inline-end;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString inset;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString insetBlock;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString inset-block;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString insetBlockStart;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString inset-block-start;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString insetBlockEnd;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString inset-block-end;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString insetInline;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString inset-inline;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString insetInlineStart;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString inset-inline-start;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString insetInlineEnd;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString inset-inline-end;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString top;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString left;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString right;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString bottom;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString width;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString minWidth;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString min-width;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString maxWidth;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString max-width;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString height;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString minHeight;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString min-height;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString maxHeight;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString max-height;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString blockSize;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString block-size;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString minBlockSize;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString min-block-size;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString maxBlockSize;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString max-block-size;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString inlineSize;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString inline-size;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString minInlineSize;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString min-inline-size;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString maxInlineSize;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString max-inline-size;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString placeSelf;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString place-self;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString alignSelf;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString align-self;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString justifySelf;
++  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString justify-self;
 +  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString positionAnchor;
 +  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString position-anchor;
 +  [SetterThrows] attribute [LegacyNullToEmptyString] CSSOMString positionArea;
@@ -2051,6 +2126,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      stringifier;
 +    [Throws] static CSSStyleValue parse(USVString property, USVString cssText);
 +    [Throws] static sequence<CSSStyleValue> parseAll(USVString property, USVString cssText);
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSSupportsRule.webidl b/servo-script-bindings/webidls/CSSSupportsRule.webidl
+--- a/servo-script-bindings/webidls/CSSSupportsRule.webidl
++++ b/servo-script-bindings/webidls/CSSSupportsRule.webidl
+@@ -5,4 +5,6 @@
+ // https://drafts.csswg.org/css-conditional/#csssupportsrule
+ [Exposed=Window]
+ interface CSSSupportsRule : CSSConditionRule {
++  // (kweb) https://drafts.csswg.org/css-conditional-5/#dom-csssupportsrule-matches
++  readonly attribute boolean matches;
  };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSTransformComponent.webidl b/servo-script-bindings/webidls/CSSTransformComponent.webidl
 --- a/servo-script-bindings/webidls/CSSTransformComponent.webidl

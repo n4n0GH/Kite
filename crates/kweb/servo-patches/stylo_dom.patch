@@ -1,0 +1,14 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_dom/lib.rs b/stylo_dom/lib.rs
+--- a/stylo_dom/lib.rs
++++ b/stylo_dom/lib.rs
+@@ -162,6 +162,10 @@
+         const HEADING_LEVEL_BITS = 0b1111u64 << HEADING_LEVEL_OFFSET;
+         /// https://w3c.github.io/picture-in-picture/#css-pseudo-class
+         const PICTURE_IN_PICTURE = 1u64 << 61;
++        /// (kweb) A meter whose value is below its low boundary (`:low-value`).
++        const LOW_VALUE = 1u64 << 62;
++        /// (kweb) A meter whose value is above its high boundary (`:high-value`).
++        const HIGH_VALUE = 1u64 << 63;
+ 
+         /// Some convenience unions.
+         const DIR_STATES = Self::LTR.bits() | Self::RTL.bits();

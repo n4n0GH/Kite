@@ -57,4 +57,5 @@ servo-embedder-traits = { path = "third_party/servo/servo-embedder-traits" }
 servo-storage = { path = "third_party/servo/servo-storage" }
 stylo = { path = "third_party/servo/stylo" }
 stylo_atoms = { path = "third_party/servo/stylo_atoms" }
+stylo_dom = { path = "third_party/servo/stylo_dom" }
 webrender = { path = "third_party/servo/webrender" }

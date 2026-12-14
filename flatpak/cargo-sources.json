@@ -9661,19 +9661,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/stylo_dom/stylo_dom-0.23.0.crate",
-    "sha256": "137701caa61df2cbba072468a322b92729bb9e4838b5d6e3890360ea3e74a9e9",
-    "dest": "cargo/vendor/stylo_dom-0.23.0"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"137701caa61df2cbba072468a322b92729bb9e4838b5d6e3890360ea3e74a9e9\", \"files\": {}}",
-    "dest": "cargo/vendor/stylo_dom-0.23.0",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/stylo_malloc_size_of/stylo_malloc_size_of-0.23.0.crate",
     "sha256": "e1f70f5473f53bfd468197313daa6fc944cdef0fe39e03e5179c54e7b5d7f72a",
     "dest": "cargo/vendor/stylo_malloc_size_of-0.23.0"
