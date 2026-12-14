@@ -1516,7 +1516,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
                  "TextAnchor",
                  "ImageOrientation",
                  "TextOrientation",
-@@ -612,6 +613,14 @@
+@@ -607,11 +608,22 @@
+                 "MathShift",
+                 "ColumnSpan",
+                 "ColumnFill",
++                "RuleBreak",
++                "RuleOverlap",
++                "RuleVisibilityItems",
+                 "Orient",
+                 "BackfaceVisibility",
                  "Isolation",
                  "ScrollBehavior",
                  "TopLayer",
@@ -1531,7 +1539,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
                  "FloatEdge",
                  "ImageLayerAttachment",
                  "BoxDecorationBreak",
-@@ -682,6 +691,7 @@
+@@ -682,6 +694,7 @@
                  "ScrollSnapAlign",
                  "ScrollSnapAxis",
                  "ScrollSnapStop",
@@ -1677,41 +1685,222 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/masking.html#ClipRuleProperty"
  affects = "paint"
-@@ -592,7 +638,10 @@
- type = "Color"
- initial = "computed_value::T::currentcolor()"
+@@ -589,32 +635,201 @@
+ affects = "layout"
+ 
+ [column-rule-color]
+-type = "Color"
+-initial = "computed_value::T::currentcolor()"
++type = "GapColorList"
++initial = "computed::GapColorList::single(computed::Color::currentcolor())"
++initial_specified_value = "specified::GapColorList::single(specified::Color::currentcolor())"
  struct = "column"
 -engine = "gecko"
-+# (kweb: for Servo too, with the columns it draws now. The rules between columns are
-+# boxes the layout makes: a new colour is a new layout.)
-+servo_pref = "layout.css.columns.enabled"
++# (kweb) A list of colours, one for each gap in turn (CSS Gap Decorations); the rules are
++# boxes the layout makes, so a new colour is a new layout.
 +servo_restyle_damage = "rebuild_box"
  ignored_when_colors_disabled = true
- spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-color"
+-spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-color"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-color"
  affects = "paint"
-@@ -601,7 +650,9 @@
- type = "BorderStyle"
- initial = "computed::BorderStyle::None"
+ 
+ [column-rule-style]
+-type = "BorderStyle"
+-initial = "computed::BorderStyle::None"
++type = "GapStyleList"
++initial = "computed::GapStyleList::single(computed::BorderStyle::None)"
++initial_specified_value = "specified::GapStyleList::single(specified::BorderStyle::None)"
  struct = "column"
 -engine = "gecko"
-+# (kweb: for Servo too, with the columns it draws now.)
-+servo_pref = "layout.css.columns.enabled"
++# (kweb) A list of styles, one for each gap in turn.
 +servo_restyle_damage = "rebuild_box"
  animation_type = "discrete"
- spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-style"
+-spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-style"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-style"
  affects = "paint"
-@@ -610,7 +661,9 @@
- type = "BorderSideWidth"
- initial = "computed::BorderSideWidth::medium()"
+ 
+ [column-rule-width]
+-type = "BorderSideWidth"
+-initial = "computed::BorderSideWidth::medium()"
++type = "GapWidthList"
++initial = "computed::GapWidthList::single(computed::BorderSideWidth::medium())"
++initial_specified_value = "specified::GapWidthList::single(specified::BorderSideWidth::medium())"
  struct = "column"
 -engine = "gecko"
-+# (kweb: for Servo too, with the columns it draws now.)
-+servo_pref = "layout.css.columns.enabled"
+-initial_specified_value = "specified::BorderSideWidth::medium()"
+-spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-width"
++# (kweb) A list of widths, one for each gap in turn.
 +servo_restyle_damage = "rebuild_box"
- initial_specified_value = "specified::BorderSideWidth::medium()"
- spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-width"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-width"
++affects = "layout"
++
++[column-rule-break]
++type = "RuleBreak"
++initial = "computed::RuleBreak::Normal"
++struct = "column"
++# (kweb) Where a gap's rule is broken into segments.
++servo_restyle_damage = "rebuild_box"
++animation_type = "discrete"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-break"
++affects = "paint"
++
++[column-rule-inset-cap-start]
++type = "LengthPercentage"
++initial = "computed::LengthPercentage::zero()"
++struct = "column"
++# (kweb) How far a segment of a gap's rule stops short of its end, at the container's
++# edge (cap) or where another gap crosses (junction); a percentage of the crossing gap.
++servo_restyle_damage = "rebuild_box"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-inset-cap-start"
++affects = "paint"
++
++[column-rule-inset-cap-end]
++type = "LengthPercentage"
++initial = "computed::LengthPercentage::zero()"
++struct = "column"
++# (kweb) How far a segment of a gap's rule stops short of its end, at the container's
++# edge (cap) or where another gap crosses (junction); a percentage of the crossing gap.
++servo_restyle_damage = "rebuild_box"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-inset-cap-end"
++affects = "paint"
++
++[column-rule-inset-junction-start]
++type = "LengthPercentage"
++initial = "computed::LengthPercentage::zero()"
++struct = "column"
++# (kweb) How far a segment of a gap's rule stops short of its end, at the container's
++# edge (cap) or where another gap crosses (junction); a percentage of the crossing gap.
++servo_restyle_damage = "rebuild_box"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-inset-junction-start"
++affects = "paint"
++
++[column-rule-inset-junction-end]
++type = "LengthPercentage"
++initial = "computed::LengthPercentage::zero()"
++struct = "column"
++# (kweb) How far a segment of a gap's rule stops short of its end, at the container's
++# edge (cap) or where another gap crosses (junction); a percentage of the crossing gap.
++servo_restyle_damage = "rebuild_box"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-inset-junction-end"
++affects = "paint"
++
++[column-rule-visibility-items]
++type = "RuleVisibilityItems"
++initial = "computed::RuleVisibilityItems::Normal"
++struct = "column"
++# (kweb) Which parts of a gap have rules, by the items beside them.
++servo_restyle_damage = "rebuild_box"
++animation_type = "discrete"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-visibility-items"
++affects = "paint"
++
++[row-rule-color]
++type = "GapColorList"
++initial = "computed::GapColorList::single(computed::Color::currentcolor())"
++initial_specified_value = "specified::GapColorList::single(specified::Color::currentcolor())"
++struct = "column"
++# (kweb) A list of colours, one for each gap in turn (CSS Gap Decorations); the rules are
++# boxes the layout makes, so a new colour is a new layout.
++servo_restyle_damage = "rebuild_box"
++ignored_when_colors_disabled = true
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-color"
++affects = "paint"
++
++[row-rule-style]
++type = "GapStyleList"
++initial = "computed::GapStyleList::single(computed::BorderStyle::None)"
++initial_specified_value = "specified::GapStyleList::single(specified::BorderStyle::None)"
++struct = "column"
++# (kweb) A list of styles, one for each gap in turn.
++servo_restyle_damage = "rebuild_box"
++animation_type = "discrete"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-style"
++affects = "paint"
++
++[row-rule-width]
++type = "GapWidthList"
++initial = "computed::GapWidthList::single(computed::BorderSideWidth::medium())"
++initial_specified_value = "specified::GapWidthList::single(specified::BorderSideWidth::medium())"
++struct = "column"
++# (kweb) A list of widths, one for each gap in turn.
++servo_restyle_damage = "rebuild_box"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-width"
  affects = "layout"
-@@ -637,7 +690,7 @@
+ 
++[row-rule-break]
++type = "RuleBreak"
++initial = "computed::RuleBreak::Normal"
++struct = "column"
++# (kweb) Where a gap's rule is broken into segments.
++servo_restyle_damage = "rebuild_box"
++animation_type = "discrete"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-break"
++affects = "paint"
++
++[row-rule-inset-cap-start]
++type = "LengthPercentage"
++initial = "computed::LengthPercentage::zero()"
++struct = "column"
++# (kweb) How far a segment of a gap's rule stops short of its end, at the container's
++# edge (cap) or where another gap crosses (junction); a percentage of the crossing gap.
++servo_restyle_damage = "rebuild_box"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-inset-cap-start"
++affects = "paint"
++
++[row-rule-inset-cap-end]
++type = "LengthPercentage"
++initial = "computed::LengthPercentage::zero()"
++struct = "column"
++# (kweb) How far a segment of a gap's rule stops short of its end, at the container's
++# edge (cap) or where another gap crosses (junction); a percentage of the crossing gap.
++servo_restyle_damage = "rebuild_box"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-inset-cap-end"
++affects = "paint"
++
++[row-rule-inset-junction-start]
++type = "LengthPercentage"
++initial = "computed::LengthPercentage::zero()"
++struct = "column"
++# (kweb) How far a segment of a gap's rule stops short of its end, at the container's
++# edge (cap) or where another gap crosses (junction); a percentage of the crossing gap.
++servo_restyle_damage = "rebuild_box"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-inset-junction-start"
++affects = "paint"
++
++[row-rule-inset-junction-end]
++type = "LengthPercentage"
++initial = "computed::LengthPercentage::zero()"
++struct = "column"
++# (kweb) How far a segment of a gap's rule stops short of its end, at the container's
++# edge (cap) or where another gap crosses (junction); a percentage of the crossing gap.
++servo_restyle_damage = "rebuild_box"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-inset-junction-end"
++affects = "paint"
++
++[row-rule-visibility-items]
++type = "RuleVisibilityItems"
++initial = "computed::RuleVisibilityItems::Normal"
++struct = "column"
++# (kweb) Which parts of a gap have rules, by the items beside them.
++servo_restyle_damage = "rebuild_box"
++animation_type = "discrete"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-visibility-items"
++affects = "paint"
++
++[rule-overlap]
++type = "RuleOverlap"
++initial = "computed::RuleOverlap::RowOverColumn"
++struct = "column"
++# (kweb) Which rules are painted over the others where they cross.
++servo_restyle_damage = "rebuild_box"
++animation_type = "discrete"
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-overlap"
++affects = "paint"
++
+ [column-width]
+ type = "length::NonNegativeLengthOrAuto"
+ initial = "computed::length::NonNegativeLengthOrAuto::auto()"
+@@ -637,7 +852,7 @@
  type = "ContainIntrinsicSize"
  initial = "computed::ContainIntrinsicSize::None"
  struct = "position"
@@ -1720,7 +1909,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "contain-intrinsic-size"
  logical = true
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
-@@ -647,7 +700,7 @@
+@@ -647,7 +862,7 @@
  type = "ContainIntrinsicSize"
  initial = "computed::ContainIntrinsicSize::None"
  struct = "position"
@@ -1729,7 +1918,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "contain-intrinsic-size"
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
  affects = "layout"
-@@ -656,7 +709,7 @@
+@@ -656,7 +871,7 @@
  type = "ContainIntrinsicSize"
  initial = "computed::ContainIntrinsicSize::None"
  struct = "position"
@@ -1738,7 +1927,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "contain-intrinsic-size"
  logical = true
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
-@@ -666,7 +719,7 @@
+@@ -666,7 +881,7 @@
  type = "ContainIntrinsicSize"
  initial = "computed::ContainIntrinsicSize::None"
  struct = "position"
@@ -1747,7 +1936,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "contain-intrinsic-size"
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
  affects = "layout"
-@@ -702,9 +755,11 @@
+@@ -702,9 +917,11 @@
  type = "ContentVisibility"
  initial = "computed::ContentVisibility::Visible"
  struct = "box"
@@ -1760,7 +1949,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  
  [counter-increment]
  type = "CounterIncrement"
-@@ -730,7 +785,7 @@
+@@ -730,7 +947,7 @@
  type = "CounterSet"
  initial = "Default::default()"
  struct = "counters"
@@ -1769,7 +1958,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-lists-3/#propdef-counter-set"
  servo_restyle_damage = "rebuild_box"
-@@ -845,7 +900,7 @@
+@@ -845,7 +1062,7 @@
  type = "Color"
  initial = "computed::Color::BLACK"
  struct = "svg"
@@ -1778,7 +1967,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.fxtf.org/filter-effects-1/#FloodColorProperty"
  affects = "paint"
  
-@@ -853,7 +908,7 @@
+@@ -853,7 +1070,7 @@
  type = "Opacity"
  initial = "1.0"
  struct = "svg"
@@ -1787,7 +1976,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.fxtf.org/filter-effects-1/#FloodOpacityProperty"
  affects = "paint"
  
-@@ -887,14 +942,16 @@
+@@ -887,14 +1104,16 @@
  spec = "https://drafts.csswg.org/css-fonts-3/#propdef-font-language-override"
  affects = "layout"
  
@@ -1805,7 +1994,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  
  [font-size]
  type = "FontSize"
-@@ -1245,7 +1302,7 @@
+@@ -1245,7 +1464,7 @@
  type = "Color"
  initial = "computed::Color::WHITE"
  struct = "svg"
@@ -1814,7 +2003,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.fxtf.org/filter-effects-1#LightingColorProperty"
  affects = "paint"
  
-@@ -1290,7 +1347,7 @@
+@@ -1290,7 +1509,7 @@
  type = "url::UrlOrNone"
  initial = "computed::url::UrlOrNone::none()"
  struct = "inherited_svg"
@@ -1823,7 +2012,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
  affects = "layout"
-@@ -1299,7 +1356,7 @@
+@@ -1299,7 +1518,7 @@
  type = "url::UrlOrNone"
  initial = "computed::url::UrlOrNone::none()"
  struct = "inherited_svg"
@@ -1832,7 +2021,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
  affects = "layout"
-@@ -1308,7 +1365,7 @@
+@@ -1308,7 +1527,7 @@
  type = "url::UrlOrNone"
  initial = "computed::url::UrlOrNone::none()"
  struct = "inherited_svg"
@@ -1841,7 +2030,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
  affects = "layout"
-@@ -1421,10 +1478,10 @@
+@@ -1421,10 +1640,10 @@
  type = "PositionOrAuto"
  initial = "computed::PositionOrAuto::auto()"
  struct = "box"
@@ -1854,7 +2043,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  boxed = true
  affects = "overflow"
  
-@@ -1432,10 +1489,10 @@
+@@ -1432,10 +1651,10 @@
  type = "LengthPercentage"
  initial = "computed::LengthPercentage::zero()"
  struct = "box"
@@ -1867,7 +2056,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  affects = "overflow"
  
  [offset-path]
-@@ -1445,17 +1502,17 @@
+@@ -1445,17 +1664,17 @@
  servo_pref = "layout.css.motion-path.enabled"
  flags = "CAN_ANIMATE_ON_COMPOSITOR SCROLL_LINKED_EFFECTIVE"
  spec = "https://drafts.fxtf.org/motion-1/#offset-path-property"
@@ -1888,7 +2077,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  boxed = true
  affects = "overflow"
  
-@@ -1463,10 +1520,10 @@
+@@ -1463,10 +1682,10 @@
  type = "OffsetRotate"
  initial = "computed::OffsetRotate::auto()"
  struct = "box"
@@ -1901,7 +2090,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  affects = "overflow"
  
  [opacity]
-@@ -1478,6 +1535,25 @@
+@@ -1478,6 +1697,25 @@
  servo_restyle_damage = "repaint"
  affects = "paint"
  
@@ -1927,7 +2116,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [order]
  type = "Integer"
  initial = "0"
-@@ -1526,7 +1602,8 @@
+@@ -1526,7 +1764,8 @@
  type = "OverflowAnchor"
  initial = "computed::OverflowAnchor::Auto"
  struct = "box"
@@ -1937,7 +2126,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  gecko_pref = "layout.css.scroll-anchoring.enabled"
  spec = "https://drafts.csswg.org/css-scroll-anchoring/#exclusion-api"
  animation_type = "discrete"
-@@ -1543,11 +1620,80 @@
+@@ -1543,11 +1782,80 @@
  servo_restyle_damage = "rebuild_box"
  affects = "layout"
  
@@ -2020,7 +2209,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  affects = "overflow"
  
  [overflow-inline]
-@@ -1636,8 +1782,10 @@
+@@ -1636,8 +1944,10 @@
  [page]
  type = "PageName"
  initial = "computed::PageName::auto()"
@@ -2033,7 +2222,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-page-3/#using-named-pages"
  animation_type = "discrete"
  affects = "layout"
-@@ -1645,8 +1793,10 @@
+@@ -1645,8 +1955,10 @@
  [page-orientation]
  type = "PageOrientation"
  initial = "computed::PageOrientation::Upright"
@@ -2046,7 +2235,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-page-3/#page-orientation-prop"
  animation_type = "none"
  rule_types_allowed = ["page"]
-@@ -1656,7 +1806,7 @@
+@@ -1656,7 +1968,7 @@
  type = "SVGPaintOrder"
  initial = "computed::SVGPaintOrder::normal()"
  struct = "inherited_svg"
@@ -2055,7 +2244,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#PaintOrder"
  affects = "paint"
-@@ -1715,7 +1865,8 @@
+@@ -1715,7 +2027,8 @@
  type = "PositionAnchor"
  initial = "computed::PositionAnchor::normal()"
  struct = "position"
@@ -2065,7 +2254,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  rule_types_allowed = ["style", "keyframe", "scope", "position-try"]
  spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-position-anchor"
-@@ -1744,7 +1895,8 @@
+@@ -1744,7 +2057,8 @@
  type = "PositionTryOrder"
  initial = "computed::PositionTryOrder::normal()"
  struct = "position"
@@ -2075,7 +2264,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-anchor-position-1/#position-try-order-property"
  affects = "layout"
-@@ -1753,7 +1905,8 @@
+@@ -1753,7 +2067,8 @@
  type = "PositionVisibility"
  initial = "computed::PositionVisibility::ANCHORS_VISIBLE"
  struct = "position"
@@ -2085,7 +2274,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-position-visibility"
  affects = "layout"
-@@ -1762,7 +1915,7 @@
+@@ -1762,7 +2077,7 @@
  type = "PrintColorAdjust"
  initial = "computed::PrintColorAdjust::Economy"
  struct = "inherited_box"
@@ -2094,7 +2283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  aliases = ["color-adjust"]
  spec = "https://drafts.csswg.org/css-color-adjust/#print-color-adjust"
  animation_type = "discrete"
-@@ -1781,11 +1934,13 @@
+@@ -1781,11 +2096,13 @@
  type = "Resize"
  initial = "computed::Resize::None"
  struct = "box"
@@ -2110,7 +2299,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  
  [right]
  type = "Inset"
-@@ -1833,16 +1988,46 @@
+@@ -1833,16 +2150,46 @@
  type = "ScrollSnapAlign"
  initial = "computed::ScrollSnapAlign::none()"
  struct = "box"
@@ -2159,7 +2348,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-stop"
  animation_type = "discrete"
  affects = "paint"
-@@ -1851,7 +2036,7 @@
+@@ -1851,7 +2198,7 @@
  type = "ScrollSnapType"
  initial = "computed::ScrollSnapType::none()"
  struct = "box"
@@ -2168,7 +2357,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-type"
  animation_type = "discrete"
  affects = "paint"
-@@ -1922,7 +2107,7 @@
+@@ -1922,7 +2269,7 @@
  type = "ScrollbarGutter"
  initial = "computed::ScrollbarGutter::AUTO"
  struct = "box"
@@ -2177,7 +2366,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-overflow-3/#scrollbar-gutter-property"
  affects = "layout"
-@@ -1931,7 +2116,7 @@
+@@ -1931,7 +2278,7 @@
  type = "Opacity"
  initial = "0.0"
  struct = "box"
@@ -2186,7 +2375,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-shapes/#shape-image-threshold-property"
  affects = "layout"
  
-@@ -1939,7 +2124,7 @@
+@@ -1939,7 +2286,7 @@
  type = "NonNegativeLengthPercentage"
  initial = "computed::NonNegativeLengthPercentage::zero()"
  struct = "box"
@@ -2195,7 +2384,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-shapes/#shape-margin-property"
  affects = "layout"
  
-@@ -1947,15 +2132,17 @@
+@@ -1947,15 +2294,17 @@
  type = "basic_shape::ShapeOutside"
  initial = "generics::basic_shape::ShapeOutside::None"
  struct = "box"
@@ -2216,7 +2405,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-page-3/#page-size-prop"
  animation_type = "none"
  rule_types_allowed = ["page"]
-@@ -1965,7 +2152,7 @@
+@@ -1965,7 +2314,7 @@
  type = "Color"
  initial = "computed::Color::BLACK"
  struct = "svg"
@@ -2225,7 +2414,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/pservers.html#StopColorProperties"
  affects = "paint"
  
-@@ -1973,7 +2160,7 @@
+@@ -1973,7 +2322,7 @@
  type = "Opacity"
  initial = "1.0"
  struct = "svg"
@@ -2234,7 +2423,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/pservers.html#StopOpacityProperty"
  affects = "paint"
  
-@@ -2107,7 +2294,7 @@
+@@ -2107,7 +2456,7 @@
  type = "TransformBox"
  initial = "computed::TransformBox::ViewBox"
  struct = "box"
@@ -2243,7 +2432,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-transforms/#transform-box"
  animation_type = "discrete"
  affects = "overflow"
-@@ -2262,7 +2449,8 @@
+@@ -2262,7 +2611,8 @@
  type = "ScrollAxis"
  initial = "computed::ScrollAxis::default()"
  struct = "ui"
@@ -2253,7 +2442,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2274,7 +2462,8 @@
+@@ -2274,7 +2624,8 @@
  type = "TimelineName"
  initial = "computed::TimelineName::none()"
  struct = "ui"
@@ -2263,7 +2452,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2286,7 +2475,8 @@
+@@ -2286,7 +2637,8 @@
  type = "ScrollAxis"
  initial = "computed::ScrollAxis::default()"
  struct = "ui"
@@ -2273,7 +2462,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2298,7 +2488,8 @@
+@@ -2298,7 +2650,8 @@
  type = "ViewTimelineInset"
  initial = "computed::ViewTimelineInset::default()"
  struct = "ui"
@@ -2283,7 +2472,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2310,7 +2501,8 @@
+@@ -2310,7 +2663,8 @@
  type = "TimelineName"
  initial = "computed::TimelineName::none()"
  struct = "ui"
@@ -2293,7 +2482,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2327,6 +2519,17 @@
+@@ -2327,6 +2681,17 @@
  spec = "https://drafts.csswg.org/css-view-transitions-2/#view-transition-class-prop"
  affects = ""
  
@@ -2311,7 +2500,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [view-transition-name]
  type = "ViewTransitionName"
  initial = "computed::ViewTransitionName::none()"
-@@ -2340,7 +2543,7 @@
+@@ -2340,7 +2705,7 @@
  type = "VectorEffect"
  initial = "computed::VectorEffect::none()"
  struct = "svg"
@@ -2320,7 +2509,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/coords.html#VectorEffects"
  affects = "layout"
-@@ -2525,6 +2728,36 @@
+@@ -2525,6 +2890,36 @@
  animation_type = "discrete"
  affects = "overflow"
  
@@ -2357,7 +2546,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [forced-color-adjust]
  type = "ForcedColorAdjust"
  initial = "computed::ForcedColorAdjust::Auto"
-@@ -2547,7 +2780,8 @@
+@@ -2547,7 +2942,8 @@
  type = "HyphenateLimitChars"
  initial = "computed::HyphenateLimitChars::auto()"
  struct = "inherited_text"
@@ -2367,7 +2556,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-text-4/#hyphenate-char-limits"
  affects = "layout"
  boxed = true
-@@ -2615,7 +2849,7 @@
+@@ -2615,7 +3011,7 @@
  type = "TextDecorationSkipInk"
  initial = "computed::TextDecorationSkipInk::Auto"
  struct = "inherited_text"
@@ -2376,7 +2565,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-skip-ink-property"
  affects = "overflow"
-@@ -3374,7 +3608,7 @@
+@@ -3374,7 +3770,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2385,7 +2574,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-top"
-@@ -3384,7 +3618,7 @@
+@@ -3384,7 +3780,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2394,7 +2583,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-right"
-@@ -3394,7 +3628,7 @@
+@@ -3394,7 +3790,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2403,7 +2592,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-bottom"
-@@ -3404,7 +3638,7 @@
+@@ -3404,7 +3800,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2412,7 +2601,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-left"
-@@ -3414,7 +3648,7 @@
+@@ -3414,7 +3810,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2421,7 +2610,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.4"
-@@ -3425,7 +3659,7 @@
+@@ -3425,7 +3821,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2430,7 +2619,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.5"
-@@ -3436,7 +3670,7 @@
+@@ -3436,7 +3832,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2439,7 +2628,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.6"
-@@ -3447,7 +3681,7 @@
+@@ -3447,7 +3843,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2448,7 +2637,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.7"
-@@ -3548,7 +3782,7 @@
+@@ -3548,7 +3944,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2457,7 +2646,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-top"
-@@ -3558,7 +3792,7 @@
+@@ -3558,7 +3954,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2466,7 +2655,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-right"
-@@ -3568,7 +3802,7 @@
+@@ -3568,7 +3964,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2475,7 +2664,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-bottom"
-@@ -3578,7 +3812,7 @@
+@@ -3578,7 +3974,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2484,7 +2673,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-left"
-@@ -3588,7 +3822,7 @@
+@@ -3588,7 +3984,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2493,7 +2682,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.4"
-@@ -3599,7 +3833,7 @@
+@@ -3599,7 +3995,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2502,7 +2691,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.5"
-@@ -3610,7 +3844,7 @@
+@@ -3610,7 +4006,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2511,7 +2700,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.6"
-@@ -3621,7 +3855,7 @@
+@@ -3621,7 +4017,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2520,7 +2709,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.7"
-@@ -3701,6 +3935,45 @@
+@@ -3701,6 +4097,45 @@
  type = "TopLayer"
  initial = "computed::TopLayer::None"
  
@@ -2566,7 +2755,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [-servo-top-layer]
  struct = "box"
  engine = "servo"
-@@ -3751,7 +4024,9 @@
+@@ -3751,7 +4186,9 @@
  
  [column-fill]
  struct = "column"
@@ -2577,7 +2766,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-multicol/#propdef-column-fill"
  animation_type = "discrete"
  affects = "layout"
-@@ -3826,7 +4101,8 @@
+@@ -3826,7 +4263,8 @@
  
  [math-shift]
  struct = "font"
@@ -2587,7 +2776,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://w3c.github.io/mathml-core/#the-math-shift"
  animation_type = "discrete"
  affects = "layout"
-@@ -3884,7 +4160,7 @@
+@@ -3884,7 +4322,7 @@
  
  [image-orientation]
  struct = "inherited_box"
@@ -2596,7 +2785,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-images/#propdef-image-orientation"
  animation_type = "discrete"
  affects = "layout"
-@@ -3893,7 +4169,7 @@
+@@ -3893,7 +4331,7 @@
  
  [text-anchor]
  struct = "inherited_svg"
@@ -2605,7 +2794,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/text.html#TextAnchorProperty"
  animation_type = "discrete"
  affects = "layout"
-@@ -3902,7 +4178,7 @@
+@@ -3902,7 +4340,7 @@
  
  [color-interpolation]
  struct = "inherited_svg"
@@ -2614,7 +2803,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3911,7 +4187,7 @@
+@@ -3911,7 +4349,7 @@
  
  [color-interpolation-filters]
  struct = "inherited_svg"
@@ -2623,7 +2812,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationFiltersProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3920,7 +4196,7 @@
+@@ -3920,7 +4358,7 @@
  
  [shape-rendering]
  struct = "inherited_svg"
@@ -2632,7 +2821,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ShapeRenderingProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3988,6 +4264,7 @@
+@@ -3988,6 +4426,7 @@
  spec = "https://drafts.csswg.org/css-ruby/#ruby-align-property"
  animation_type = "discrete"
  affects = "layout"
@@ -2640,7 +2829,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  type = "RubyAlign"
  initial = "computed::RubyAlign::SpaceAround"
  
-@@ -4074,6 +4351,17 @@
+@@ -4074,6 +4513,17 @@
  type = "BoxSizing"
  initial = "computed::BoxSizing::ContentBox"
  
@@ -2658,7 +2847,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [object-fit]
  struct = "position"
  spec = "https://drafts.csswg.org/css-images/#propdef-object-fit"
-@@ -4228,13 +4516,15 @@
+@@ -4228,13 +4678,15 @@
  type = "WindowShadow"
  initial = "computed::WindowShadow::Auto"
  
@@ -2675,7 +2864,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  type = "FieldSizing"
  initial = "computed::FieldSizing::Fixed"
  
-@@ -4325,7 +4615,8 @@
+@@ -4325,7 +4777,8 @@
  type = "ScopedName"
  initial = "computed::ScopedName::none()"
  struct = "ui"
@@ -2851,16 +3040,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  pub mod offset {
      use super::*;
      use crate::Zero;
-@@ -810,7 +810,7 @@
+@@ -810,41 +810,7 @@
      }
  }
  
 -#[cfg(feature = "gecko")]
+-pub mod column_rule {
+-    pub use crate::properties::generated::shorthands::column_rule::*;
+-
+-    use super::*;
+-    use crate::properties::longhands::column_rule_color;
+-    use crate::properties::longhands::{column_rule_style, column_rule_width};
+-
+-    pub fn parse_value(
+-        context: &ParserContext,
+-        input: &mut Parser,
+-    ) -> Result<Longhands, ParseError> {
+-        let mut column_rule_width = None;
+-        let mut column_rule_style = None;
+-        let mut column_rule_color = None;
+-        let mut parsed = 0;
+-        loop {
+-            parsed += 1;
+-            try_parse_one!(context, input, column_rule_width, column_rule_width::parse);
+-            try_parse_one!(context, input, column_rule_style, column_rule_style::parse);
+-            try_parse_one!(context, input, column_rule_color, column_rule_color::parse);
+-            parsed -= 1;
+-            break;
+-        }
+-        if parsed == 0 {
+-            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+-        }
+-        Ok(expanded! {
+-            column_rule_width: unwrap_or_initial!(column_rule_width),
+-            column_rule_style: unwrap_or_initial!(column_rule_style),
+-            column_rule_color: unwrap_or_initial!(column_rule_color),
+-        })
+-    }
+-}
+-
 +// (kweb: for Servo too.)
- pub mod column_rule {
-     pub use crate::properties::generated::shorthands::column_rule::*;
+ pub mod text_wrap {
+     pub use crate::properties::generated::shorthands::text_wrap::*;
  
-@@ -1178,7 +1178,7 @@
+@@ -1178,7 +1144,7 @@
      }
  }
  
@@ -2869,7 +3092,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  pub mod marker {
      pub use crate::properties::generated::shorthands::marker::*;
  
-@@ -1621,7 +1621,7 @@
+@@ -1621,7 +1587,7 @@
      }
  }
  
@@ -2878,7 +3101,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  pub mod position_try {
      pub use crate::properties::generated::shorthands::position_try::*;
  
-@@ -1654,7 +1654,7 @@
+@@ -1654,7 +1620,7 @@
      }
  }
  
@@ -2887,7 +3110,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  pub mod scroll_timeline {
      pub use crate::properties::generated::shorthands::scroll_timeline::*;
  
-@@ -1711,7 +1711,7 @@
+@@ -1711,7 +1677,7 @@
      }
  }
  
@@ -2896,7 +3119,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  pub mod view_timeline {
      pub use crate::properties::generated::shorthands::view_timeline::*;
  
-@@ -1798,7 +1798,7 @@
+@@ -1798,7 +1764,7 @@
      }
  }
  
@@ -2905,7 +3128,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  pub mod animation_range {
      pub use crate::properties::generated::shorthands::animation_range::*;
  
-@@ -2456,6 +2456,28 @@
+@@ -2456,6 +2422,28 @@
          let mut variant_caps = None;
          let mut weight = None;
          let mut width = None;
@@ -2934,7 +3157,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
          if let Ok(sys) = input.try_parse(|i| SystemFont::parse(context, i)) {
              return Ok(Longhands {
                  font_family: font_family::SpecifiedValue::system_font(sys),
-@@ -4173,3 +4195,98 @@
+@@ -4173,3 +4161,1055 @@
          }
      }
  }
@@ -3030,6 +3253,963 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 +                return Ok(());
 +            }
 +            self.overflow_clip_margin_inline_start.to_css(dest)
++        }
++    }
++}
++
++/// (kweb) CSS Gap Decorations: the rule lists of `column-rule`, `row-rule` and `rule`,
++/// `<gap-rule-or-repeat>#` with at most one `repeat(auto, ...)`, each rule
++/// `<line-width> || <line-style> || <line-color>`; parsed into the three lists of
++/// widths, styles and colours, item by item.
++pub mod gap_rules {
++    use super::*;
++    use crate::values::generics::gaps::{GapList, GapListItem};
++    use crate::values::specified::{
++        BorderSideWidth, BorderStyle, Color, GapColorList, GapStyleList, GapWidthList,
++        PositiveInteger,
++    };
++
++    fn rule(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<(BorderSideWidth, BorderStyle, Color), ParseError> {
++        let mut width = None;
++        let mut style = None;
++        let mut color = None;
++        loop {
++            if width.is_none() {
++                if let Ok(value) = input.try_parse(|i| BorderSideWidth::parse(context, i)) {
++                    width = Some(value);
++                    continue;
++                }
++            }
++            if style.is_none() {
++                if let Ok(value) = input.try_parse(BorderStyle::parse) {
++                    style = Some(value);
++                    continue;
++                }
++            }
++            if color.is_none() {
++                if let Ok(value) = input.try_parse(|i| Color::parse(context, i)) {
++                    color = Some(value);
++                    continue;
++                }
++            }
++            break;
++        }
++        if width.is_none() && style.is_none() && color.is_none() {
++            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
++        }
++        Ok((
++            width.unwrap_or_else(BorderSideWidth::medium),
++            style.unwrap_or(BorderStyle::None),
++            color.unwrap_or_else(Color::currentcolor),
++        ))
++    }
++
++    /// Parses a rule list into its widths, styles and colours.
++    pub fn parse(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<(GapWidthList, GapStyleList, GapColorList), ParseError> {
++        let mut widths = vec![];
++        let mut styles = vec![];
++        let mut colors = vec![];
++        let mut seen_auto = false;
++        let items = input.parse_comma_separated(|input| {
++            if let Ok(item) = input.try_parse(|input| {
++                input.expect_function_matching("repeat")?;
++                input.parse_nested_block(|input| {
++                    let count = if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
++                        None
++                    } else {
++                        Some(PositiveInteger::parse(context, input)?)
++                    };
++                    input.expect_comma()?;
++                    let rules = input.parse_comma_separated(|input| rule(context, input))?;
++                    Ok((count, rules))
++                })
++            }) {
++                return Ok(Err(item));
++            }
++            Ok(Ok(rule(context, input)?))
++        })?;
++        for item in items {
++            match item {
++                Ok((width, style, color)) => {
++                    widths.push(GapListItem::Value(width));
++                    styles.push(GapListItem::Value(style));
++                    colors.push(GapListItem::Value(color));
++                },
++                Err((count, rules)) => {
++                    if count.is_none() {
++                        if seen_auto {
++                            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
++                        }
++                        seen_auto = true;
++                    }
++                    let w: Vec<_> = rules.iter().map(|r| r.0.clone()).collect();
++                    let s: Vec<_> = rules.iter().map(|r| r.1).collect();
++                    let c: Vec<_> = rules.iter().map(|r| r.2.clone()).collect();
++                    match count {
++                        Some(count) => {
++                            widths.push(GapListItem::Repeat(count.clone(), w.into()));
++                            styles.push(GapListItem::Repeat(count.clone(), s.into()));
++                            colors.push(GapListItem::Repeat(count, c.into()));
++                        },
++                        None => {
++                            widths.push(GapListItem::AutoRepeat(w.into()));
++                            styles.push(GapListItem::AutoRepeat(s.into()));
++                            colors.push(GapListItem::AutoRepeat(c.into()));
++                        },
++                    }
++                },
++            }
++        }
++        Ok((GapList(widths.into()), GapList(styles.into()), GapList(colors.into())))
++    }
++
++    /// A rule in its shortest form: what is the initial value is left out (but one
++    /// part is written).
++    fn write_rule<W: fmt::Write>(
++        dest: &mut CssWriter<W>,
++        width: &BorderSideWidth,
++        style: &BorderStyle,
++        color: &Color,
++    ) -> fmt::Result {
++        let mut writer = style_traits::values::SequenceWriter::new(dest, " ");
++        let default_width = *width == BorderSideWidth::medium();
++        let default_style = *style == BorderStyle::None;
++        let default_color = *color == Color::currentcolor();
++        if !default_width || (default_style && default_color) {
++            writer.item(width)?;
++        }
++        if !default_style {
++            writer.item(style)?;
++        }
++        if !default_color {
++            writer.item(color)?;
++        }
++        Ok(())
++    }
++
++    /// Writes the three lists as a rule list, if they have one shape (else nothing).
++    pub fn to_css<W: fmt::Write>(
++        dest: &mut CssWriter<W>,
++        widths: &GapWidthList,
++        styles: &GapStyleList,
++        colors: &GapColorList,
++    ) -> fmt::Result {
++        if !widths.same_shape(styles) || !widths.same_shape(colors) {
++            return Ok(());
++        }
++        for (n, ((w, s), c)) in widths.0.iter().zip(styles.0.iter()).zip(colors.0.iter()).enumerate() {
++            if n > 0 {
++                dest.write_str(", ")?;
++            }
++            let (prefix, w, s, c): (Option<Option<&PositiveInteger>>, &[BorderSideWidth], &[BorderStyle], &[Color]) = match (w, s, c) {
++                (GapListItem::Value(w), GapListItem::Value(s), GapListItem::Value(c)) => {
++                    write_rule(dest, w, s, c)?;
++                    continue;
++                },
++                (GapListItem::Repeat(count, w), GapListItem::Repeat(_, s), GapListItem::Repeat(_, c)) => {
++                    (Some(Some(count)), w, s, c)
++                },
++                (GapListItem::AutoRepeat(w), GapListItem::AutoRepeat(s), GapListItem::AutoRepeat(c)) => {
++                    (Some(None), w, s, c)
++                },
++                _ => return Ok(()),
++            };
++            dest.write_str("repeat(")?;
++            match prefix {
++                Some(Some(count)) => count.to_css(dest)?,
++                _ => dest.write_str("auto")?,
++            }
++            for ((w, s), c) in w.iter().zip(s.iter()).zip(c.iter()) {
++                dest.write_str(", ")?;
++                write_rule(dest, w, s, c)?;
++            }
++            dest.write_char(')')?;
++        }
++        Ok(())
++    }
++}
++
++/// (kweb) The insets of gap decorations: one or two `<length-percentage>`, the second
++/// as the first when left out.
++pub mod gap_insets {
++    use super::*;
++    use crate::values::specified::LengthPercentage;
++
++    /// One or two values.
++    pub fn pair(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<(LengthPercentage, LengthPercentage), ParseError> {
++        let first = LengthPercentage::parse(context, input)?;
++        let second = input
++            .try_parse(|i| LengthPercentage::parse(context, i))
++            .unwrap_or_else(|_| first.clone());
++        Ok((first, second))
++    }
++
++    /// Writes one value, or two where they differ.
++    pub fn write_pair<W: fmt::Write>(
++        dest: &mut CssWriter<W>,
++        first: &LengthPercentage,
++        second: &LengthPercentage,
++    ) -> fmt::Result {
++        first.to_css(dest)?;
++        if first != second {
++            dest.write_char(' ')?;
++            second.to_css(dest)?;
++        }
++        Ok(())
++    }
++
++    /// `<pair> [ / <pair> ]?`: the caps, and the junctions (as the caps when left out).
++    pub fn all(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<[LengthPercentage; 4], ParseError> {
++        let (cap_start, cap_end) = pair(context, input)?;
++        let (junction_start, junction_end) = if input.try_parse(|i| i.expect_delim('/')).is_ok() {
++            pair(context, input)?
++        } else {
++            (cap_start.clone(), cap_end.clone())
++        };
++        Ok([cap_start, cap_end, junction_start, junction_end])
++    }
++
++    /// Writes the caps, and ` / ` and the junctions where they differ from them.
++    pub fn write_all<W: fmt::Write>(dest: &mut CssWriter<W>, values: [&LengthPercentage; 4]) -> fmt::Result {
++        write_pair(dest, values[0], values[1])?;
++        if values[0] != values[2] || values[1] != values[3] {
++            dest.write_str(" / ")?;
++            write_pair(dest, values[2], values[3])?;
++        }
++        Ok(())
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod column_rule {
++    pub use crate::properties::generated::shorthands::column_rule::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let (width, style, color) = super::gap_rules::parse(context, input)?;
++        Ok(expanded! {
++            column_rule_width: width,
++            column_rule_style: style,
++            column_rule_color: color,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            super::gap_rules::to_css(dest, self.column_rule_width, self.column_rule_style, self.column_rule_color)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod row_rule {
++    pub use crate::properties::generated::shorthands::row_rule::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let (width, style, color) = super::gap_rules::parse(context, input)?;
++        Ok(expanded! {
++            row_rule_width: width,
++            row_rule_style: style,
++            row_rule_color: color,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            super::gap_rules::to_css(dest, self.row_rule_width, self.row_rule_style, self.row_rule_color)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod rule {
++    pub use crate::properties::generated::shorthands::rule::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let (width, style, color) = super::gap_rules::parse(context, input)?;
++        Ok(expanded! {
++            column_rule_width: width.clone(),
++            column_rule_style: style.clone(),
++            column_rule_color: color.clone(),
++            row_rule_width: width,
++            row_rule_style: style,
++            row_rule_color: color,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if self.column_rule_width != self.row_rule_width ||
++                self.column_rule_style != self.row_rule_style ||
++                self.column_rule_color != self.row_rule_color
++            {
++                return Ok(());
++            }
++            super::gap_rules::to_css(dest, self.column_rule_width, self.column_rule_style, self.column_rule_color)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod rule_color {
++    pub use crate::properties::generated::shorthands::rule_color::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let value = crate::properties::longhands::column_rule_color::parse(context, input)?;
++        Ok(expanded! {
++            column_rule_color: value.clone(),
++            row_rule_color: value,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if self.column_rule_color != self.row_rule_color {
++                return Ok(());
++            }
++            self.column_rule_color.to_css(dest)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod rule_style {
++    pub use crate::properties::generated::shorthands::rule_style::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let value = crate::properties::longhands::column_rule_style::parse(context, input)?;
++        Ok(expanded! {
++            column_rule_style: value.clone(),
++            row_rule_style: value,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if self.column_rule_style != self.row_rule_style {
++                return Ok(());
++            }
++            self.column_rule_style.to_css(dest)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod rule_width {
++    pub use crate::properties::generated::shorthands::rule_width::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let value = crate::properties::longhands::column_rule_width::parse(context, input)?;
++        Ok(expanded! {
++            column_rule_width: value.clone(),
++            row_rule_width: value,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if self.column_rule_width != self.row_rule_width {
++                return Ok(());
++            }
++            self.column_rule_width.to_css(dest)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod rule_break {
++    pub use crate::properties::generated::shorthands::rule_break::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let value = crate::properties::longhands::column_rule_break::parse(context, input)?;
++        Ok(expanded! {
++            column_rule_break: value.clone(),
++            row_rule_break: value,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if self.column_rule_break != self.row_rule_break {
++                return Ok(());
++            }
++            self.column_rule_break.to_css(dest)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod rule_visibility_items {
++    pub use crate::properties::generated::shorthands::rule_visibility_items::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let value = crate::properties::longhands::column_rule_visibility_items::parse(context, input)?;
++        Ok(expanded! {
++            column_rule_visibility_items: value.clone(),
++            row_rule_visibility_items: value,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if self.column_rule_visibility_items != self.row_rule_visibility_items {
++                return Ok(());
++            }
++            self.column_rule_visibility_items.to_css(dest)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod column_rule_inset_cap {
++    pub use crate::properties::generated::shorthands::column_rule_inset_cap::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let (start, end) = super::gap_insets::pair(context, input)?;
++        Ok(expanded! {
++            column_rule_inset_cap_start: start,
++            column_rule_inset_cap_end: end,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            super::gap_insets::write_pair(dest, self.column_rule_inset_cap_start, self.column_rule_inset_cap_end)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod column_rule_inset_junction {
++    pub use crate::properties::generated::shorthands::column_rule_inset_junction::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let (start, end) = super::gap_insets::pair(context, input)?;
++        Ok(expanded! {
++            column_rule_inset_junction_start: start,
++            column_rule_inset_junction_end: end,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            super::gap_insets::write_pair(dest, self.column_rule_inset_junction_start, self.column_rule_inset_junction_end)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod column_rule_inset_start {
++    pub use crate::properties::generated::shorthands::column_rule_inset_start::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let value = crate::values::specified::LengthPercentage::parse(context, input)?;
++        Ok(expanded! {
++            column_rule_inset_cap_start: value.clone(),
++            column_rule_inset_junction_start: value,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if self.column_rule_inset_cap_start != self.column_rule_inset_junction_start {
++                return Ok(());
++            }
++            self.column_rule_inset_cap_start.to_css(dest)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod column_rule_inset_end {
++    pub use crate::properties::generated::shorthands::column_rule_inset_end::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let value = crate::values::specified::LengthPercentage::parse(context, input)?;
++        Ok(expanded! {
++            column_rule_inset_cap_end: value.clone(),
++            column_rule_inset_junction_end: value,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if self.column_rule_inset_cap_end != self.column_rule_inset_junction_end {
++                return Ok(());
++            }
++            self.column_rule_inset_cap_end.to_css(dest)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod column_rule_inset {
++    pub use crate::properties::generated::shorthands::column_rule_inset::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let [a, b, c, d] = super::gap_insets::all(context, input)?;
++        Ok(expanded! {
++            column_rule_inset_cap_start: a,
++            column_rule_inset_cap_end: b,
++            column_rule_inset_junction_start: c,
++            column_rule_inset_junction_end: d,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            super::gap_insets::write_all(dest, [self.column_rule_inset_cap_start, self.column_rule_inset_cap_end, self.column_rule_inset_junction_start, self.column_rule_inset_junction_end])
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod row_rule_inset_cap {
++    pub use crate::properties::generated::shorthands::row_rule_inset_cap::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let (start, end) = super::gap_insets::pair(context, input)?;
++        Ok(expanded! {
++            row_rule_inset_cap_start: start,
++            row_rule_inset_cap_end: end,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            super::gap_insets::write_pair(dest, self.row_rule_inset_cap_start, self.row_rule_inset_cap_end)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod row_rule_inset_junction {
++    pub use crate::properties::generated::shorthands::row_rule_inset_junction::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let (start, end) = super::gap_insets::pair(context, input)?;
++        Ok(expanded! {
++            row_rule_inset_junction_start: start,
++            row_rule_inset_junction_end: end,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            super::gap_insets::write_pair(dest, self.row_rule_inset_junction_start, self.row_rule_inset_junction_end)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod row_rule_inset_start {
++    pub use crate::properties::generated::shorthands::row_rule_inset_start::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let value = crate::values::specified::LengthPercentage::parse(context, input)?;
++        Ok(expanded! {
++            row_rule_inset_cap_start: value.clone(),
++            row_rule_inset_junction_start: value,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if self.row_rule_inset_cap_start != self.row_rule_inset_junction_start {
++                return Ok(());
++            }
++            self.row_rule_inset_cap_start.to_css(dest)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod row_rule_inset_end {
++    pub use crate::properties::generated::shorthands::row_rule_inset_end::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let value = crate::values::specified::LengthPercentage::parse(context, input)?;
++        Ok(expanded! {
++            row_rule_inset_cap_end: value.clone(),
++            row_rule_inset_junction_end: value,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if self.row_rule_inset_cap_end != self.row_rule_inset_junction_end {
++                return Ok(());
++            }
++            self.row_rule_inset_cap_end.to_css(dest)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod row_rule_inset {
++    pub use crate::properties::generated::shorthands::row_rule_inset::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let [a, b, c, d] = super::gap_insets::all(context, input)?;
++        Ok(expanded! {
++            row_rule_inset_cap_start: a,
++            row_rule_inset_cap_end: b,
++            row_rule_inset_junction_start: c,
++            row_rule_inset_junction_end: d,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            super::gap_insets::write_all(dest, [self.row_rule_inset_cap_start, self.row_rule_inset_cap_end, self.row_rule_inset_junction_start, self.row_rule_inset_junction_end])
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod rule_inset_cap {
++    pub use crate::properties::generated::shorthands::rule_inset_cap::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let (start, end) = super::gap_insets::pair(context, input)?;
++        Ok(expanded! {
++            column_rule_inset_cap_start: start.clone(),
++            column_rule_inset_cap_end: end.clone(),
++            row_rule_inset_cap_start: start,
++            row_rule_inset_cap_end: end,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if self.column_rule_inset_cap_start != self.row_rule_inset_cap_start || self.column_rule_inset_cap_end != self.row_rule_inset_cap_end {
++                return Ok(());
++            }
++            super::gap_insets::write_pair(dest, self.column_rule_inset_cap_start, self.column_rule_inset_cap_end)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod rule_inset_junction {
++    pub use crate::properties::generated::shorthands::rule_inset_junction::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let (start, end) = super::gap_insets::pair(context, input)?;
++        Ok(expanded! {
++            column_rule_inset_junction_start: start.clone(),
++            column_rule_inset_junction_end: end.clone(),
++            row_rule_inset_junction_start: start,
++            row_rule_inset_junction_end: end,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if self.column_rule_inset_junction_start != self.row_rule_inset_junction_start || self.column_rule_inset_junction_end != self.row_rule_inset_junction_end {
++                return Ok(());
++            }
++            super::gap_insets::write_pair(dest, self.column_rule_inset_junction_start, self.column_rule_inset_junction_end)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod rule_inset_start {
++    pub use crate::properties::generated::shorthands::rule_inset_start::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let value = crate::values::specified::LengthPercentage::parse(context, input)?;
++        Ok(expanded! {
++            column_rule_inset_cap_start: value.clone(),
++            column_rule_inset_junction_start: value.clone(),
++            row_rule_inset_cap_start: value.clone(),
++            row_rule_inset_junction_start: value,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if self.column_rule_inset_cap_start != self.row_rule_inset_cap_start || self.column_rule_inset_junction_start != self.row_rule_inset_junction_start {
++                return Ok(());
++            }
++            if self.column_rule_inset_cap_start != self.column_rule_inset_junction_start {
++                return Ok(());
++            }
++            self.column_rule_inset_cap_start.to_css(dest)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod rule_inset_end {
++    pub use crate::properties::generated::shorthands::rule_inset_end::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let value = crate::values::specified::LengthPercentage::parse(context, input)?;
++        Ok(expanded! {
++            column_rule_inset_cap_end: value.clone(),
++            column_rule_inset_junction_end: value.clone(),
++            row_rule_inset_cap_end: value.clone(),
++            row_rule_inset_junction_end: value,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if self.column_rule_inset_cap_end != self.row_rule_inset_cap_end || self.column_rule_inset_junction_end != self.row_rule_inset_junction_end {
++                return Ok(());
++            }
++            if self.column_rule_inset_cap_end != self.column_rule_inset_junction_end {
++                return Ok(());
++            }
++            self.column_rule_inset_cap_end.to_css(dest)
++        }
++    }
++}
++
++// (kweb) CSS Gap Decorations.
++pub mod rule_inset {
++    pub use crate::properties::generated::shorthands::rule_inset::*;
++
++    use super::*;
++    
++
++    pub fn parse_value(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<Longhands, ParseError> {
++        let [a, b, c, d] = super::gap_insets::all(context, input)?;
++        Ok(expanded! {
++            column_rule_inset_cap_start: a.clone(),
++            column_rule_inset_cap_end: b.clone(),
++            column_rule_inset_junction_start: c.clone(),
++            column_rule_inset_junction_end: d.clone(),
++            row_rule_inset_cap_start: a,
++            row_rule_inset_cap_end: b,
++            row_rule_inset_junction_start: c,
++            row_rule_inset_junction_end: d,
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++        where
++            W: fmt::Write,
++        {
++            if self.column_rule_inset_cap_start != self.row_rule_inset_cap_start || self.column_rule_inset_cap_end != self.row_rule_inset_cap_end || self.column_rule_inset_junction_start != self.row_rule_inset_junction_start || self.column_rule_inset_junction_end != self.row_rule_inset_junction_end {
++                return Ok(());
++            }
++            super::gap_insets::write_all(dest, [self.column_rule_inset_cap_start, self.column_rule_inset_cap_end, self.column_rule_inset_junction_start, self.column_rule_inset_junction_end])
 +        }
 +    }
 +}
@@ -3192,17 +4372,132 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  sub_properties = ["animation-range-start", "animation-range-end"]
  spec = "https://drafts.csswg.org/scroll-animations-1/#animation-range"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -476,7 +493,8 @@
+@@ -475,11 +492,121 @@
+ spec = "https://drafts.csswg.org/css-multicol/#propdef-columns"
  servo_pref = "layout.css.columns.enabled"
  
++
  [column-rule]
 -engine = "gecko"
-+# (kweb: for Servo too.)
-+servo_pref = "layout.css.columns.enabled"
++# (kweb) CSS Gap Decorations.
  sub_properties = ["column-rule-width", "column-rule-style", "column-rule-color"]
- spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule"
- derive_serialize = true
-@@ -556,7 +574,6 @@
+-spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule"
+-derive_serialize = true
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule"
++
++[row-rule]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["row-rule-width", "row-rule-style", "row-rule-color"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule"
++
++[rule]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["column-rule-width", "column-rule-style", "column-rule-color", "row-rule-width", "row-rule-style", "row-rule-color"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule"
++
++[rule-color]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["column-rule-color", "row-rule-color"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-color"
++
++[rule-style]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["column-rule-style", "row-rule-style"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-style"
++
++[rule-width]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["column-rule-width", "row-rule-width"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-width"
++
++[rule-break]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["column-rule-break", "row-rule-break"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-break"
++
++[rule-visibility-items]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["column-rule-visibility-items", "row-rule-visibility-items"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-visibility-items"
++
++[column-rule-inset-cap]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["column-rule-inset-cap-start", "column-rule-inset-cap-end"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-inset-cap"
++
++[column-rule-inset-junction]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["column-rule-inset-junction-start", "column-rule-inset-junction-end"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-inset-junction"
++
++[column-rule-inset-start]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["column-rule-inset-cap-start", "column-rule-inset-junction-start"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-inset-start"
++
++[column-rule-inset-end]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["column-rule-inset-cap-end", "column-rule-inset-junction-end"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-inset-end"
++
++[column-rule-inset]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["column-rule-inset-cap-start", "column-rule-inset-cap-end", "column-rule-inset-junction-start", "column-rule-inset-junction-end"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-inset"
++
++[row-rule-inset-cap]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["row-rule-inset-cap-start", "row-rule-inset-cap-end"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-inset-cap"
++
++[row-rule-inset-junction]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["row-rule-inset-junction-start", "row-rule-inset-junction-end"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-inset-junction"
++
++[row-rule-inset-start]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["row-rule-inset-cap-start", "row-rule-inset-junction-start"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-inset-start"
++
++[row-rule-inset-end]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["row-rule-inset-cap-end", "row-rule-inset-junction-end"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-inset-end"
++
++[row-rule-inset]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["row-rule-inset-cap-start", "row-rule-inset-cap-end", "row-rule-inset-junction-start", "row-rule-inset-junction-end"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-inset"
++
++[rule-inset-cap]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["column-rule-inset-cap-start", "column-rule-inset-cap-end", "row-rule-inset-cap-start", "row-rule-inset-cap-end"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-inset-cap"
++
++[rule-inset-junction]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["column-rule-inset-junction-start", "column-rule-inset-junction-end", "row-rule-inset-junction-start", "row-rule-inset-junction-end"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-inset-junction"
++
++[rule-inset-start]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["column-rule-inset-cap-start", "column-rule-inset-junction-start", "row-rule-inset-cap-start", "row-rule-inset-junction-start"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-inset-start"
++
++[rule-inset-end]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["column-rule-inset-cap-end", "column-rule-inset-junction-end", "row-rule-inset-cap-end", "row-rule-inset-junction-end"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-inset-end"
++
++[rule-inset]
++# (kweb) CSS Gap Decorations.
++sub_properties = ["column-rule-inset-cap-start", "column-rule-inset-cap-end", "column-rule-inset-junction-start", "column-rule-inset-junction-end", "row-rule-inset-cap-start", "row-rule-inset-cap-end", "row-rule-inset-junction-start", "row-rule-inset-junction-end"]
++spec = "https://drafts.csswg.org/css-gaps-1/#propdef-rule-inset"
+ 
+ [text-decoration]
+ sub_properties = ["text-decoration-color", "text-decoration-line", "text-decoration-style", "text-decoration-thickness"]
+@@ -556,7 +683,6 @@
  derive_serialize = true
  
  [-webkit-line-clamp]
@@ -8290,6 +9585,67 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              Self::Serif | Self::SansSerif | Self::Monospace => true,
          }
      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/gaps.rs b/stylo/values/computed/gaps.rs
+--- a/stylo/values/computed/gaps.rs
++++ b/stylo/values/computed/gaps.rs
+@@ -0,0 +1,57 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Computed types of CSS Gap Decorations.
++
++use crate::values::computed::{BorderSideWidth, BorderStyle, Color, PositiveInteger};
++use crate::values::generics::gaps::GapListItem;
++pub use crate::values::specified::gaps::{RuleBreak, RuleOverlap, RuleVisibilityItems};
++
++/// A computed gap decoration list.
++pub type GapList<T> = crate::values::generics::gaps::GapList<T, PositiveInteger>;
++/// The colours of the rules of gaps.
++pub type GapColorList = GapList<Color>;
++/// Their styles.
++pub type GapStyleList = GapList<BorderStyle>;
++/// Their widths.
++pub type GapWidthList = GapList<BorderSideWidth>;
++
++impl<T> GapList<T> {
++    /// The value for the gap at `index` of `count` gaps, as the standard assigns them:
++    /// the values before an auto repeat to the first gaps, those after it to the last,
++    /// the auto repeat's over and over to those between; a list without one goes round
++    /// and round.
++    /// <https://drafts.csswg.org/css-gaps-1/#gap-decoration-lists>
++    pub fn value_for(&self, index: usize, count: usize) -> Option<&T> {
++        let mut leading = Vec::new();
++        let mut trailing = Vec::new();
++        let mut auto: Option<&[T]> = None;
++        for item in self.0.iter() {
++            let target = if auto.is_some() { &mut trailing } else { &mut leading };
++            match item {
++                GapListItem::Value(value) => target.push(value),
++                GapListItem::Repeat(times, values) => {
++                    for _ in 0..times.0.max(1) {
++                        target.extend(values.iter());
++                    }
++                },
++                GapListItem::AutoRepeat(values) => auto = Some(values),
++            }
++        }
++        let Some(auto) = auto.filter(|values| !values.is_empty()) else {
++            if leading.is_empty() {
++                return None;
++            }
++            return Some(leading[index % leading.len()]);
++        };
++        if index < leading.len() {
++            return Some(leading[index]);
++        }
++        let from_end = count.saturating_sub(index + 1);
++        if from_end < trailing.len() {
++            return Some(trailing[trailing.len() - 1 - from_end]);
++        }
++        Some(&auto[(index - leading.len()) % auto.len()])
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/length_percentage.rs b/stylo/values/computed/length_percentage.rs
 --- a/stylo/values/computed/length_percentage.rs
 +++ b/stylo/values/computed/length_percentage.rs
@@ -8433,7 +9789,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  };
  pub use self::background::{
      BackgroundClip, BackgroundOrigin, BackgroundRepeat, BackgroundSize, ImageLayerAttachment,
-@@ -70,9 +71,9 @@
+@@ -70,14 +71,15 @@
      ContainIntrinsicSize, ContainerName, ContainerType, ContentVisibility, DirectionProperty,
      Display, DominantBaseline, Float, ImageOrientation, Isolation, LineClamp, MarginTrim, Orient,
      Overflow, OverflowAnchor, OverflowClipMargin, OverscrollBehavior, Perspective,
@@ -8445,7 +9801,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  };
  pub use self::color::{
      Color, ColorOrAuto, ColorPropertyValue, ColorScheme, ForcedColorAdjust, PrintColorAdjust,
-@@ -116,8 +117,8 @@
+ };
+ pub use self::column::{ColumnCount, ColumnFill, ColumnSpan};
++pub use self::gaps::{GapColorList, GapStyleList, GapWidthList, RuleBreak, RuleOverlap, RuleVisibilityItems};
+ pub use self::corner_shape::{CornerShape, CornerShapeRect};
+ pub use self::counters::{Content, ContentItem, CounterIncrement, CounterReset, CounterSet};
+ pub use self::easing::TimingFunction;
+@@ -116,8 +118,8 @@
  pub use self::rect::NonNegativeLengthOrNumberRect;
  pub use self::resolution::Resolution;
  pub use self::svg::{
@@ -8456,7 +9818,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  };
  pub use self::svg::{SVGLength, SVGOpacity, SVGPaint, SVGPaintKind};
  pub use self::svg::{SVGPaintOrder, SVGStrokeDashArray, SVGWidth, VectorEffect};
-@@ -352,6 +353,14 @@
+@@ -167,6 +169,7 @@
+ pub mod effects;
+ pub mod flex;
+ pub mod font;
++pub mod gaps;
+ pub mod image;
+ pub mod length;
+ pub mod length_percentage;
+@@ -352,6 +355,14 @@
          {
              included_cascade_flags.insert(RuleCascadeFlags::APPEARANCE_BASE);
          }
@@ -8541,6 +9911,203 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  /// The <basic-shape>.
  ///
  /// https://drafts.csswg.org/css-shapes-1/#supported-basic-shapes
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/generics/gaps.rs b/stylo/values/generics/gaps.rs
+--- a/stylo/values/generics/gaps.rs
++++ b/stylo/values/generics/gaps.rs
+@@ -0,0 +1,193 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) CSS Gap Decorations: the lists the rules in a container's gaps take their
++//! colours, styles and widths from.
++//!
++//! <https://drafts.csswg.org/css-gaps-1/#gap-decoration-lists>
++
++use crate::derives::*;
++use crate::values::animated::{Animate, Procedure, ToAnimatedZero};
++use crate::values::distance::{ComputeSquaredDistance, SquaredDistance};
++use std::fmt::{self, Write};
++use style_traits::{CssWriter, ToCss};
++
++/// One item of a gap decoration list: a value, `repeat(<integer>, <value>+)`, or
++/// `repeat(auto, <value>+)` (of which a list has one at most).
++#[derive(
++    Clone,
++    Debug,
++    MallocSizeOf,
++    PartialEq,
++    SpecifiedValueInfo,
++    ToAnimatedValue,
++    ToComputedValue,
++    ToResolvedValue,
++    ToShmem,
++)]
++#[repr(C, u8)]
++pub enum GenericGapListItem<T, I> {
++    /// A value.
++    Value(T),
++    /// `repeat(<integer>, <value>+)`.
++    Repeat(I, crate::OwnedSlice<T>),
++    /// `repeat(auto, <value>+)`.
++    AutoRepeat(crate::OwnedSlice<T>),
++}
++
++/// A gap decoration list.
++#[derive(
++    Clone,
++    Debug,
++    MallocSizeOf,
++    PartialEq,
++    SpecifiedValueInfo,
++    ToAnimatedValue,
++    ToComputedValue,
++    ToResolvedValue,
++    ToShmem,
++    ToTyped,
++)]
++#[repr(C)]
++#[typed(todo_derive_fields)]
++pub struct GenericGapList<T, I>(pub crate::OwnedSlice<GenericGapListItem<T, I>>);
++
++pub use self::GenericGapList as GapList;
++pub use self::GenericGapListItem as GapListItem;
++
++impl<T, I> GenericGapList<T, I> {
++    /// A list of one value.
++    pub fn single(value: T) -> Self {
++        Self(vec![GapListItem::Value(value)].into())
++    }
++
++    /// The one value of a list that is that and no more.
++    pub fn as_single(&self) -> Option<&T> {
++        match &*self.0 {
++            [GapListItem::Value(value)] => Some(value),
++            _ => None,
++        }
++    }
++
++    /// Whether two lists have the same items, repeats and counts, values aside.
++    pub fn same_shape<U>(&self, other: &GenericGapList<U, I>) -> bool
++    where
++        I: PartialEq,
++    {
++        self.0.len() == other.0.len() &&
++            self.0.iter().zip(other.0.iter()).all(|pair| match pair {
++                (GapListItem::Value(_), GapListItem::Value(_)) => true,
++                (GapListItem::Repeat(n, a), GapListItem::Repeat(m, b)) => n == m && a.len() == b.len(),
++                (GapListItem::AutoRepeat(a), GapListItem::AutoRepeat(b)) => a.len() == b.len(),
++                _ => false,
++            })
++    }
++}
++
++impl<T: ToCss, I: ToCss> ToCss for GenericGapList<T, I> {
++    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++    where
++        W: Write,
++    {
++        // (Separated by commas, as the current draft has it; earlier ones had spaces,
++        // which are read too.)
++        for (i, item) in self.0.iter().enumerate() {
++            if i > 0 {
++                dest.write_str(", ")?;
++            }
++            item.to_css(dest)?;
++        }
++        Ok(())
++    }
++}
++
++impl<T: ToCss, I: ToCss> ToCss for GenericGapListItem<T, I> {
++    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
++    where
++        W: Write,
++    {
++        let values = match self {
++            GapListItem::Value(value) => return value.to_css(dest),
++            GapListItem::Repeat(count, values) => {
++                dest.write_str("repeat(")?;
++                count.to_css(dest)?;
++                values
++            },
++            GapListItem::AutoRepeat(values) => {
++                dest.write_str("repeat(auto")?;
++                values
++            },
++        };
++        for value in values.iter() {
++            dest.write_str(", ")?;
++            value.to_css(dest)?;
++        }
++        dest.write_char(')')
++    }
++}
++
++/// Lists of the same shape animate value by value; others are discrete.
++impl<T: Animate, I: PartialEq + Clone> Animate for GenericGapList<T, I> {
++    fn animate(&self, other: &Self, procedure: Procedure) -> Result<Self, ()> {
++        if !self.same_shape(other) {
++            return Err(());
++        }
++        let animate_all = |a: &crate::OwnedSlice<T>, b: &crate::OwnedSlice<T>| {
++            a.iter()
++                .zip(b.iter())
++                .map(|(a, b)| a.animate(b, procedure))
++                .collect::<Result<Vec<_>, _>>()
++                .map(crate::OwnedSlice::from)
++        };
++        let items = self
++            .0
++            .iter()
++            .zip(other.0.iter())
++            .map(|pair| {
++                Ok(match pair {
++                    (GapListItem::Value(a), GapListItem::Value(b)) => {
++                        GapListItem::Value(a.animate(b, procedure)?)
++                    },
++                    (GapListItem::Repeat(n, a), GapListItem::Repeat(_, b)) => {
++                        GapListItem::Repeat(n.clone(), animate_all(a, b)?)
++                    },
++                    (GapListItem::AutoRepeat(a), GapListItem::AutoRepeat(b)) => {
++                        GapListItem::AutoRepeat(animate_all(a, b)?)
++                    },
++                    _ => return Err(()),
++                })
++            })
++            .collect::<Result<Vec<_>, ()>>()?;
++        Ok(Self(items.into()))
++    }
++}
++
++impl<T: ComputeSquaredDistance, I: PartialEq> ComputeSquaredDistance for GenericGapList<T, I> {
++    fn compute_squared_distance(&self, other: &Self) -> Result<SquaredDistance, ()> {
++        if !self.same_shape(other) {
++            return Err(());
++        }
++        let mut sum = SquaredDistance::from_sqrt(0.);
++        for pair in self.0.iter().zip(other.0.iter()) {
++            let (a, b): (&[T], &[T]) = match pair {
++                (GapListItem::Value(a), GapListItem::Value(b)) => {
++                    (std::slice::from_ref(a), std::slice::from_ref(b))
++                },
++                (GapListItem::Repeat(_, a), GapListItem::Repeat(_, b)) |
++                (GapListItem::AutoRepeat(a), GapListItem::AutoRepeat(b)) => (a, b),
++                _ => return Err(()),
++            };
++            for (a, b) in a.iter().zip(b.iter()) {
++                sum = sum + a.compute_squared_distance(b)?;
++            }
++        }
++        Ok(sum)
++    }
++}
++
++impl<T, I> ToAnimatedZero for GenericGapList<T, I> {
++    fn to_animated_zero(&self) -> Result<Self, ()> {
++        Err(())
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/generics/length.rs b/stylo/values/generics/length.rs
 --- a/stylo/values/generics/length.rs
 +++ b/stylo/values/generics/length.rs
@@ -8735,6 +10302,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  }
  
  impl<LP> SpecifiedValueInfo for GenericMaxSize<LP>
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/generics/mod.rs b/stylo/values/generics/mod.rs
+--- a/stylo/values/generics/mod.rs
++++ b/stylo/values/generics/mod.rs
+@@ -23,6 +23,7 @@
+ pub mod effects;
+ pub mod flex;
+ pub mod font;
++pub mod gaps;
+ pub mod grid;
+ pub mod image;
+ pub mod length;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/align.rs b/stylo/values/specified/align.rs
 --- a/stylo/values/specified/align.rs
 +++ b/stylo/values/specified/align.rs
@@ -10082,6 +11660,196 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
          serialize_atom_identifier(&self.0, dest)
      }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/gaps.rs b/stylo/values/specified/gaps.rs
+--- a/stylo/values/specified/gaps.rs
++++ b/stylo/values/specified/gaps.rs
+@@ -0,0 +1,186 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Specified types of CSS Gap Decorations.
++//!
++//! <https://drafts.csswg.org/css-gaps-1/>
++
++use crate::derives::*;
++use crate::parser::{Parse, ParserContext};
++use crate::values::generics::gaps::{GapList, GapListItem};
++use crate::values::specified::{BorderSideWidth, BorderStyle, Color, PositiveInteger};
++use cssparser::Parser;
++use style_traits::ParseError;
++
++/// The colours of the rules in a container's gaps of one direction.
++pub type GapColorList = GapList<Color, PositiveInteger>;
++/// Their styles.
++pub type GapStyleList = GapList<BorderStyle, PositiveInteger>;
++/// Their widths.
++pub type GapWidthList = GapList<BorderSideWidth, PositiveInteger>;
++
++/// Parses `[ <value> | repeat(<integer>, <value>#) ]#`, with at most one
++/// `repeat(auto, <value>#)` among them. (Earlier drafts had the values separated by
++/// spaces, as some pages and tests still write them; both are read.)
++pub fn parse_gap_list<T>(
++    context: &ParserContext,
++    input: &mut Parser,
++    item: impl Fn(&ParserContext, &mut Parser) -> Result<T, ParseError> + Copy,
++) -> Result<GapList<T, PositiveInteger>, ParseError> {
++    let mut items = Vec::new();
++    let mut seen_auto = false;
++    loop {
++        let after_comma = !items.is_empty() && input.try_parse(|i| i.expect_comma()).is_ok();
++        if let Ok(value) = input.try_parse(|input| item(context, input)) {
++            items.push(GapListItem::Value(value));
++            continue;
++        }
++        let repeat = input.try_parse(|input| {
++            input.expect_function_matching("repeat")?;
++            input.parse_nested_block(|input| {
++                let count = if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
++                    None
++                } else {
++                    Some(PositiveInteger::parse(context, input)?)
++                };
++                input.expect_comma()?;
++                let mut values = vec![item(context, input)?];
++                while !input.is_exhausted() {
++                    let _ = input.try_parse(|i| i.expect_comma());
++                    values.push(item(context, input)?);
++                }
++                Ok(match count {
++                    Some(count) => GapListItem::Repeat(count, values.into()),
++                    None => GapListItem::AutoRepeat(values.into()),
++                })
++            })
++        });
++        match repeat {
++            Ok(GapListItem::AutoRepeat(_)) if seen_auto => {
++                return Err(ParseError::custom(style_traits::StyleParseErrorKind::UnspecifiedError))
++            },
++            Ok(repeat) => {
++                seen_auto |= matches!(repeat, GapListItem::AutoRepeat(_));
++                items.push(repeat);
++            },
++            Err(_) if after_comma => {
++                return Err(ParseError::custom(style_traits::StyleParseErrorKind::UnspecifiedError))
++            },
++            Err(_) => break,
++        }
++    }
++    // (Nothing may be left.)
++    if items.is_empty() || !input.is_exhausted() {
++        return Err(ParseError::custom(style_traits::StyleParseErrorKind::UnspecifiedError));
++    }
++    Ok(GapList(items.into()))
++}
++
++impl Parse for GapColorList {
++    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
++        parse_gap_list(context, input, |context, input| Color::parse(context, input))
++    }
++}
++
++impl Parse for GapStyleList {
++    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
++        parse_gap_list(context, input, |_, input| BorderStyle::parse(input))
++    }
++}
++
++impl Parse for GapWidthList {
++    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
++        parse_gap_list(context, input, |context, input| BorderSideWidth::parse(context, input))
++    }
++}
++
++/// Where the rules of a gap are broken into segments.
++/// <https://drafts.csswg.org/css-gaps-1/#break>
++#[allow(missing_docs)]
++#[derive(
++    Clone,
++    Copy,
++    Debug,
++    Eq,
++    FromPrimitive,
++    Hash,
++    MallocSizeOf,
++    Parse,
++    PartialEq,
++    SpecifiedValueInfo,
++    ToComputedValue,
++    ToCss,
++    ToResolvedValue,
++    ToShmem,
++    ToTyped,
++)]
++#[repr(u8)]
++pub enum RuleBreak {
++    /// One rule from end to end of the gap, whatever crosses it.
++    None,
++    /// Broken where an item spans the gap. (`spanning-item`, the name of earlier
++    /// drafts, is read as this.)
++    #[parse(aliases = "spanning-item")]
++    Normal,
++    /// Broken at every crossing gap as well.
++    Intersection,
++}
++
++/// Which parts of a gap have rules, by the items beside them.
++/// <https://drafts.csswg.org/css-gaps-1/#visibility-items>
++#[allow(missing_docs)]
++#[derive(
++    Clone,
++    Copy,
++    Debug,
++    Eq,
++    FromPrimitive,
++    Hash,
++    MallocSizeOf,
++    Parse,
++    PartialEq,
++    SpecifiedValueInfo,
++    ToComputedValue,
++    ToCss,
++    ToResolvedValue,
++    ToShmem,
++    ToTyped,
++)]
++#[repr(u8)]
++pub enum RuleVisibilityItems {
++    /// As `all`.
++    Normal,
++    /// Everywhere along the gap.
++    All,
++    /// Where there is an item on at least one side.
++    Around,
++    /// Where there are items on both sides.
++    Between,
++}
++
++/// Whether the rules of rows are painted over those of columns, or the other way.
++/// <https://drafts.csswg.org/css-gaps-1/#rule-overlap>
++#[allow(missing_docs)]
++#[derive(
++    Clone,
++    Copy,
++    Debug,
++    Eq,
++    FromPrimitive,
++    Hash,
++    MallocSizeOf,
++    Parse,
++    PartialEq,
++    SpecifiedValueInfo,
++    ToComputedValue,
++    ToCss,
++    ToResolvedValue,
++    ToShmem,
++    ToTyped,
++)]
++#[repr(u8)]
++pub enum RuleOverlap {
++    RowOverColumn,
++    ColumnOverRow,
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/grid.rs b/stylo/values/specified/grid.rs
 --- a/stylo/values/specified/grid.rs
 +++ b/stylo/values/specified/grid.rs
@@ -10466,7 +12234,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  };
  pub use self::background::{
      BackgroundClip, BackgroundOrigin, BackgroundRepeat, BackgroundSize, ImageLayerAttachment,
-@@ -48,9 +49,9 @@
+@@ -48,15 +49,16 @@
      ContainIntrinsicSize, ContainerName, ContainerType, ContentVisibility, DirectionProperty,
      Display, DominantBaseline, Float, ImageOrientation, Isolation, LineClamp, MarginTrim, Orient,
      Overflow, OverflowAnchor, OverflowClipMargin, OverscrollBehavior, Perspective,
@@ -10478,7 +12246,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  };
  pub use self::calc::{CalcLengthPercentage, CalcNumeric};
  pub use self::color::{
-@@ -106,8 +107,8 @@
+     Color, ColorOrAuto, ColorPropertyValue, ColorScheme, ForcedColorAdjust, PrintColorAdjust,
+ };
+ pub use self::column::{ColumnCount, ColumnFill, ColumnSpan};
++pub use self::gaps::{GapColorList, GapStyleList, GapWidthList, RuleBreak, RuleOverlap, RuleVisibilityItems};
+ pub use self::corner_shape::{CornerShape, CornerShapeRect, SuperellipseArg};
+ pub use self::counters::{Content, ContentItem, CounterIncrement, CounterReset, CounterSet};
+ pub use self::easing::TimingFunction;
+@@ -106,8 +108,8 @@
  pub use self::rect::NonNegativeLengthOrNumberRect;
  pub use self::resolution::{NoCalcResolution, Resolution};
  pub use self::svg::{
@@ -10489,7 +12264,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  };
  pub use self::svg::{SVGLength, SVGOpacity, SVGPaint};
  pub use self::svg::{SVGPaintOrder, SVGStrokeDashArray, SVGWidth, VectorEffect};
-@@ -121,7 +122,7 @@
+@@ -121,7 +123,7 @@
  pub use self::text::{InitialLetter, LetterSpacing, LineBreak, TextAlign, TextIndent};
  pub use self::text::{OverflowWrap, TextEmphasisPosition, TextEmphasisStyle, WordBreak};
  pub use self::text::{TextAlignKeyword, TextDecorationLine, TextOverflow, WordSpacing};
@@ -10498,6 +12273,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  pub use self::text::{TextBoxEdge, TextBoxTrim};
  pub use self::text::{
      TextDecorationInset, TextDecorationLength, TextDecorationSkipInk, TextJustify, TextTransform,
+@@ -156,6 +158,7 @@
+ pub mod flex;
+ pub mod font;
+ pub mod frequency;
++pub mod gaps;
+ pub mod grid;
+ pub mod image;
+ pub mod intersection_observer;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/position.rs b/stylo/values/specified/position.rs
 --- a/stylo/values/specified/position.rs
 +++ b/stylo/values/specified/position.rs

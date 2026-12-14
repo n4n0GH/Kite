@@ -6091,7 +6091,73 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let content_block_size = match self.config.flex_axis {
              FlexAxis::Row => content_cross_size,
              FlexAxis::Column => container_main_size,
-@@ -1212,7 +1238,7 @@
+@@ -813,6 +839,11 @@
+         };
+ 
+         let inline_axis_is_main_axis = self.config.flex_axis == FlexAxis::Row;
++        // (kweb) Each line's place across the lines and its items' along it, for the rules
++        // in the gaps (CSS Gap Decorations), where the container has any.
++        let gap_rules = crate::gaps::has_rules(&self.style, crate::gaps::GapAxis::Column) ||
++            crate::gaps::has_rules(&self.style, crate::gaps::GapAxis::Row);
++        let mut gap_lines: Vec<((Au, Au), Vec<(Au, Au)>)> = vec![];
+         let mut baseline_alignment_participating_baselines = Baselines::default();
+         let mut all_baselines = Baselines::default();
+         let mut flex_item_fragments = initial_line_layouts.into_iter().enumerate().flat_map(
+@@ -895,6 +926,30 @@
+                 for (fragment, _) in &mut final_line_layout.item_fragments {
+                     fragment.base.translate_rect(physical_line_position);
+                 }
++                if gap_rules {
++                    let row = inline_axis_is_main_axis;
++                    let cross_start = if row {
++                        physical_line_position.height
++                    } else {
++                        physical_line_position.width
++                    };
++                    let items = final_line_layout
++                        .item_fragments
++                        .iter()
++                        .map(|(fragment, _)| {
++                            let rect = fragment.margin_rect();
++                            if row {
++                                (rect.min_x(), rect.max_x())
++                            } else {
++                                (rect.min_y(), rect.max_y())
++                            }
++                        })
++                        .collect();
++                    gap_lines.push((
++                        (cross_start, cross_start + final_line_layout.cross_size),
++                        items,
++                    ));
++                }
+                 final_line_layout.item_fragments
+             },
+         );
+@@ -927,6 +982,22 @@
+ 
+         // There should be no more flex items
+         assert!(flex_item_fragments.next().is_none());
++        drop(flex_item_fragments);
++
++        // (kweb) The rules in the gaps, under the items.
++        let mut fragments = fragments;
++        if gap_rules && !gap_lines.is_empty() {
++            gap_lines.sort_by_key(|(extent, _)| extent.0);
++            let main_size = if inline_axis_is_main_axis {
++                containing_block.size.inline
++            } else {
++                content_block_size
++            };
++            let segments =
++                crate::gaps::flex_segments(&self.style, inline_axis_is_main_axis, &gap_lines, main_size);
++            let rules = crate::gaps::fragments(flex_context.layout_context, &self.style, segments);
++            fragments.splice(0..0, rules);
++        }
+ 
+         let baselines = Baselines {
+             first: baseline_alignment_participating_baselines
+@@ -1212,7 +1283,7 @@
          let item_count = items.len();
          let (item_used_main_sizes, free_space_in_main_axis) = Self::resolve_flexible_lengths(
              &items,
@@ -6100,7 +6166,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          // https://drafts.csswg.org/css-flexbox/#algo-cross-item
-@@ -1561,10 +1587,12 @@
+@@ -1561,10 +1632,12 @@
          let mut item_used_cross_sizes = Vec::with_capacity(item_count);
          let mut item_margins = Vec::with_capacity(item_count);
          for item in self.items.iter_mut() {
@@ -6117,7 +6183,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              let layout = &mut item.layout_result;
              let get_content_size = || match cross_axis {
                  LogicalAxis::Block => layout.content_block_size.into(),
-@@ -1572,9 +1600,12 @@
+@@ -1572,9 +1645,12 @@
                      .item
                      .inline_content_sizes(flex_context, item.used_main_size),
              };
@@ -6133,7 +6199,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              item_used_cross_sizes.push(used_cross_size);
  
              // “If the flex item has `align-self: stretch`, redo layout for its contents,
-@@ -1799,6 +1830,34 @@
+@@ -1799,6 +1875,34 @@
              flex_axis,
          );
  
@@ -6168,7 +6234,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let (inline_size, block_size) = if cross_axis_is_item_block_axis {
              let cross_size = match used_cross_size_override {
                  Some(s) => SizeConstraint::Definite(s),
-@@ -1813,7 +1872,7 @@
+@@ -1813,7 +1917,7 @@
                              inline_stretch_size,
                          );
                      if let Some(block_content_size) = tentative_block_content_size {
@@ -6177,7 +6243,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                              LogicalAxis::Block,
                              Size::FitContent,
                              Au::zero,
-@@ -1822,7 +1881,7 @@
+@@ -1822,7 +1926,7 @@
                              is_table,
                          ))
                      } else {
@@ -6186,7 +6252,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                              Size::FitContent,
                              Au::zero(),
                              block_stretch_size,
-@@ -1835,7 +1894,7 @@
+@@ -1835,7 +1939,7 @@
              let cross_size = used_cross_size_override.unwrap_or_else(|| {
                  let stretch_size =
                      containing_block.inline_stretch_size(self.pbm_auto_is_zero.cross);
@@ -6195,7 +6261,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      LogicalAxis::Inline,
                      Size::FitContent,
                      Au::zero,
-@@ -1883,7 +1942,7 @@
+@@ -1883,7 +1987,7 @@
          } else {
              let stretch_size = containing_block.block_stretch_size(self.pbm_auto_is_zero.cross);
              LazySize::new(
@@ -6204,7 +6270,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  LogicalAxis::Block,
                  Size::FitContent,
                  Au::zero,
-@@ -2171,15 +2230,55 @@
+@@ -2171,15 +2275,55 @@
          )
      }
  
@@ -6261,7 +6327,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              cross_axis,
              self.automatic_cross_size,
              Au::zero,
-@@ -2202,19 +2301,21 @@
+@@ -2202,19 +2346,21 @@
          used_main_size: Au,
          line_cross_size: Au,
      ) -> Option<Au> {
@@ -6287,7 +6353,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          needs_content_size = true;
                          ContentSizes::default()
                      });
-@@ -2574,6 +2675,16 @@
+@@ -2574,6 +2720,16 @@
          min_content_main_size_for_multiline_container =
              min_content_main_size_for_multiline_container
                  .clamp_between_extremums(outer_min_main_size, outer_max_main_size);
@@ -6304,7 +6370,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          FlexItemBoxInlineContentSizesInfo {
              outer_flex_base_size,
-@@ -2582,6 +2693,7 @@
+@@ -2582,6 +2738,7 @@
              min_flex_factors,
              max_flex_factors,
              min_content_main_size_for_multiline_container,
@@ -10481,7 +10547,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/multicol.rs b/servo-layout/flow/multicol.rs
 --- a/servo-layout/flow/multicol.rs
 +++ b/servo-layout/flow/multicol.rs
-@@ -0,0 +1,846 @@
+@@ -0,0 +1,866 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -11022,11 +11088,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    middle: Au,
 +    top: Au,
 +    height: Au,
++    index: usize,
++    count: usize,
 +) -> Option<Fragment> {
-+    let rule_style = style.slow_clone_column_rule_style();
-+    let width = style.slow_clone_column_rule_width();
++    // (The values the lists of CSS Gap Decorations give this gap; the caps' insets
++    // at the top and bottom.)
++    let rule_style = *style.slow_clone_column_rule_style().value_for(index, count)?;
++    let width = style.slow_clone_column_rule_width().value_for(index, count)?.clone();
++    let color = style.slow_clone_column_rule_color().value_for(index, count)?.clone();
 +    let used_width = Au::from(width.0);
 +    if matches!(rule_style, BorderStyle::None | BorderStyle::Hidden) || used_width.is_zero() {
++        return None;
++    }
++    let cap_start = style.slow_clone_column_rule_inset_cap_start().to_used_value(Au::zero());
++    let cap_end = style.slow_clone_column_rule_inset_cap_end().to_used_value(Au::zero());
++    let top = top + cap_start;
++    let height = height - cap_start - cap_end;
++    if height <= Au::zero() {
 +        return None;
 +    }
 +    let stylist = layout_context.style_context.stylist;
@@ -11038,7 +11116,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        let border = builder.mutate_border();
 +        border.set_border_left_width(width);
 +        border.set_border_left_style(rule_style);
-+        border.set_border_left_color(style.slow_clone_column_rule_color());
++        border.set_border_left_color(color);
 +    }
 +    Some(Fragment::Box(Arc::new(BoxFragment::new(
 +        BaseFragmentInfo::anonymous(),
@@ -11141,7 +11219,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                } else {
 +                    place(index) + width + gap / 2
 +                };
-+                fragments.extend(rule(layout_context, style, middle, *position, row_height));
++                fragments.extend(rule(
++                    layout_context,
++                    style,
++                    middle,
++                    *position,
++                    row_height,
++                    index - 1,
++                    columns.len() - 1,
++                ));
 +            }
 +            let last = columns.len() - 1;
 +            for (index, (start, end)) in columns.iter().enumerate() {
@@ -12379,6 +12465,447 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          })
      }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/gaps.rs b/servo-layout/gaps.rs
+--- a/servo-layout/gaps.rs
++++ b/servo-layout/gaps.rs
+@@ -0,0 +1,437 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) CSS Gap Decorations: the rules in the gaps of grid, flex and multi-column
++//! containers (<https://drafts.csswg.org/css-gaps-1/>).
++//!
++//! A container's layout finds the segments: for each gap between two tracks, flex items
++//! or flex lines, the stretches along it that get a rule, by `column-rule-break` /
++//! `row-rule-break` (none: end to end; normal: broken where an item spans the gap;
++//! intersection: at every gap that crosses as well) and `*-rule-visibility-items`
++//! (all, or only where there is an item on one side, or on both). A segment ends at a
++//! *cap*, the outer edge of the tracks, or at a *junction*, the middle of a gap that
++//! crosses; the insets (`*-rule-inset-cap-*`, `*-rule-inset-junction-*`, percentages of
++//! the crossing gap) move its ends inwards (outwards where negative). Each segment
++//! becomes a box whose one border is the rule, with the width, style and colour the
++//! lists (`*-rule-width`, `*-rule-style`, `*-rule-color`) give the gap, as the rules
++//! between columns were drawn before. They go first among the container's fragments,
++//! under its content, the rules of one direction after the other's as `rule-overlap`
++//! says. Only horizontal writing modes; for others there are none.
++
++use app_units::Au;
++use std::sync::Arc;
++use style::Zero;
++use style::properties::{ComputedValues, StyleBuilder};
++use style::values::computed::{BorderStyle, RuleBreak, RuleOverlap, RuleVisibilityItems};
++use style::values::specified::box_::Display;
++use taffy::DetailedGridInfo;
++use style::Atom;
++
++use crate::context::LayoutContext;
++use crate::fragment_tree::{BaseFragmentInfo, BoxFragment, Fragment};
++use crate::geom::{PhysicalPoint, PhysicalRect, PhysicalSides, PhysicalSize, PhysicalVec};
++
++/// The rules of the gaps between columns run down; those of the gaps between rows,
++/// across.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(crate) enum GapAxis {
++    Column,
++    Row,
++}
++
++/// A stretch of a gap that has a rule.
++#[derive(Clone, Debug)]
++pub(crate) struct Segment {
++    pub axis: GapAxis,
++    /// The gap's place among the container's gaps of its direction, and how many there
++    /// are: what the lists give the gap goes by these.
++    pub index: usize,
++    pub count: usize,
++    /// The middle of the gap, across it (x for a column rule, y for a row rule).
++    pub center: Au,
++    /// Where it begins and ends along the gap.
++    pub start: Au,
++    pub end: Au,
++    /// For an end at a junction, the size of the gap that crosses there; none at a cap.
++    pub start_crossing: Option<Au>,
++    pub end_crossing: Option<Au>,
++}
++
++/// Whether a container has rules in its gaps of this direction at all.
++pub(crate) fn has_rules(style: &ComputedValues, axis: GapAxis) -> bool {
++    // (Asked at every layout of a flex or grid container: read in place, not copied.)
++    let column = style.get_column();
++    let styles = match axis {
++        GapAxis::Column => &column.column_rule_style,
++        GapAxis::Row => &column.row_rule_style,
++    };
++    style.writing_mode.is_horizontal() &&
++        !styles.as_single().is_some_and(|single| matches!(single, BorderStyle::None | BorderStyle::Hidden))
++}
++
++/// The fragments of these segments, in the order they are painted in.
++pub(crate) fn fragments(
++    layout_context: &LayoutContext,
++    style: &ComputedValues,
++    mut segments: Vec<Segment>,
++) -> Vec<Fragment> {
++    let on_top = match style.slow_clone_rule_overlap() {
++        RuleOverlap::RowOverColumn => GapAxis::Row,
++        RuleOverlap::ColumnOverRow => GapAxis::Column,
++    };
++    segments.sort_by_key(|segment| segment.axis == on_top);
++    segments
++        .iter()
++        .filter_map(|segment| rule_fragment(layout_context, style, segment))
++        .collect()
++}
++
++fn rule_fragment(
++    layout_context: &LayoutContext,
++    style: &ComputedValues,
++    segment: &Segment,
++) -> Option<Fragment> {
++    let (widths, styles, colors, insets) = match segment.axis {
++        GapAxis::Column => (
++            style.slow_clone_column_rule_width(),
++            style.slow_clone_column_rule_style(),
++            style.slow_clone_column_rule_color(),
++            [
++                style.slow_clone_column_rule_inset_cap_start(),
++                style.slow_clone_column_rule_inset_cap_end(),
++                style.slow_clone_column_rule_inset_junction_start(),
++                style.slow_clone_column_rule_inset_junction_end(),
++            ],
++        ),
++        GapAxis::Row => (
++            style.slow_clone_row_rule_width(),
++            style.slow_clone_row_rule_style(),
++            style.slow_clone_row_rule_color(),
++            [
++                style.slow_clone_row_rule_inset_cap_start(),
++                style.slow_clone_row_rule_inset_cap_end(),
++                style.slow_clone_row_rule_inset_junction_start(),
++                style.slow_clone_row_rule_inset_junction_end(),
++            ],
++        ),
++    };
++    let rule_style = *styles.value_for(segment.index, segment.count)?;
++    let width = widths.value_for(segment.index, segment.count)?.clone();
++    let color = colors.value_for(segment.index, segment.count)?.clone();
++    let used_width = width.0;
++    if matches!(rule_style, BorderStyle::None | BorderStyle::Hidden) || used_width <= Au::zero() {
++        return None;
++    }
++    let start_inset = match segment.start_crossing {
++        None => insets[0].to_used_value(Au::zero()),
++        Some(crossing) => insets[2].to_used_value(crossing),
++    };
++    let end_inset = match segment.end_crossing {
++        None => insets[1].to_used_value(Au::zero()),
++        Some(crossing) => insets[3].to_used_value(crossing),
++    };
++    let start = segment.start + start_inset;
++    let end = segment.end - end_inset;
++    if end <= start {
++        return None;
++    }
++
++    let stylist = layout_context.style_context.stylist;
++    let mut builder = StyleBuilder::for_inheritance(stylist.device(), Some(stylist), Some(style), None);
++    // (A block: a box that is `inline`, as a style made from nothing is, is painted
++    // only as a part of a line.)
++    builder.mutate_box().set_display(Display::Block);
++    let (rect, border) = {
++        let border_style = builder.mutate_border();
++        match segment.axis {
++            GapAxis::Column => {
++                border_style.set_border_left_width(width);
++                border_style.set_border_left_style(rule_style);
++                border_style.set_border_left_color(color);
++                (
++                    PhysicalRect::new(
++                        PhysicalPoint::new(segment.center + used_width / 2, start),
++                        PhysicalSize::new(Au::zero(), end - start),
++                    ),
++                    PhysicalSides::new(Au::zero(), Au::zero(), Au::zero(), used_width),
++                )
++            },
++            GapAxis::Row => {
++                border_style.set_border_top_width(width);
++                border_style.set_border_top_style(rule_style);
++                border_style.set_border_top_color(color);
++                (
++                    PhysicalRect::new(
++                        PhysicalPoint::new(start, segment.center + used_width / 2),
++                        PhysicalSize::new(end - start, Au::zero()),
++                    ),
++                    PhysicalSides::new(used_width, Au::zero(), Au::zero(), Au::zero()),
++                )
++            },
++        }
++    };
++    Some(Fragment::Box(Arc::new(BoxFragment::new(
++        BaseFragmentInfo::anonymous(),
++        builder.build(),
++        vec![],
++        rect,
++        PhysicalSides::zero(),
++        border,
++        PhysicalSides::zero(),
++        None,
++    ))))
++}
++
++/// The stretches of a gap that get a rule: of `pieces` (one for each track along the
++/// gap, whether it may have a rule there), the runs, or with `intersection` each piece
++/// by itself, as ranges of pieces.
++fn runs(pieces: &[bool], rule_break: RuleBreak) -> Vec<(usize, usize)> {
++    let mut runs = vec![];
++    let mut current: Option<(usize, usize)> = None;
++    for (index, drawn) in pieces.iter().enumerate() {
++        if !drawn {
++            runs.extend(current.take());
++            continue;
++        }
++        current = match current {
++            Some((start, _)) if rule_break != RuleBreak::Intersection => Some((start, index)),
++            Some(run) => {
++                runs.push(run);
++                Some((index, index))
++            },
++            None => Some((index, index)),
++        };
++    }
++    runs.extend(current);
++    runs
++}
++
++/// The segments of a gap from its runs: `along` are the tracks along it (start and end
++/// of each), a run's ends caps at the first and last track and junctions (the middle
++/// of the gap between two tracks) elsewhere.
++fn segments_of_runs(
++    axis: GapAxis,
++    index: usize,
++    count: usize,
++    center: Au,
++    along: &[(Au, Au)],
++    runs: Vec<(usize, usize)>,
++) -> impl Iterator<Item = Segment> + '_ {
++    runs.into_iter().map(move |(first, last)| {
++        let (start, start_crossing) = if first == 0 {
++            (along[0].0, None)
++        } else {
++            let (before, after) = (along[first - 1].1, along[first].0);
++            ((before + after) / 2, Some(after - before))
++        };
++        let (end, end_crossing) = if last + 1 == along.len() {
++            (along[last].1, None)
++        } else {
++            let (before, after) = (along[last].1, along[last + 1].0);
++            ((before + after) / 2, Some(after - before))
++        };
++        Segment {
++            axis,
++            index,
++            count,
++            center,
++            start,
++            end,
++            start_crossing,
++            end_crossing,
++        }
++    })
++}
++
++/// The segments of a grid container's gaps, from Taffy's tracks and the places of its
++/// items. `offset` is where the content box is in the border box (Taffy's places are
++/// in the border box).
++pub(crate) fn grid_segments(
++    style: &ComputedValues,
++    info: &DetailedGridInfo<Atom>,
++    offset: PhysicalVec<Au>,
++) -> Vec<Segment> {
++    let tracks = |positions: &[taffy::Line<f32>], offset: Au| -> Vec<(Au, Au)> {
++        positions
++            .iter()
++            .map(|line| (Au::from_f32_px(line.start) - offset, Au::from_f32_px(line.end) - offset))
++            .collect()
++    };
++    let columns = tracks(&info.columns.positions, offset.x);
++    let rows = tracks(&info.rows.positions, offset.y);
++    if columns.is_empty() || rows.is_empty() {
++        return vec![];
++    }
++    let collapsed = |ranges: &[std::ops::Range<usize>], track: usize| {
++        ranges.iter().any(|range| range.contains(&track))
++    };
++    // The items as ranges of tracks: rows, then columns.
++    let items: Vec<((usize, usize), (usize, usize))> = info
++        .items
++        .iter()
++        .map(|item| {
++            (
++                ((item.row_start as usize).saturating_sub(1), (item.row_end as usize).saturating_sub(1)),
++                (
++                    (item.column_start as usize).saturating_sub(1),
++                    (item.column_end as usize).saturating_sub(1),
++                ),
++            )
++        })
++        .collect();
++    let mut occupied = vec![vec![false; columns.len()]; rows.len()];
++    for ((row_start, row_end), (column_start, column_end)) in &items {
++        for row in occupied.iter_mut().take(*row_end).skip(*row_start) {
++            for cell in row.iter_mut().take(*column_end).skip(*column_start) {
++                *cell = true;
++            }
++        }
++    }
++
++    let mut segments = vec![];
++    for axis in [GapAxis::Column, GapAxis::Row] {
++        if !has_rules(style, axis) {
++            continue;
++        }
++        let (across, along, collapsed_across, rule_break, visibility) = match axis {
++            GapAxis::Column => (
++                &columns,
++                &rows,
++                &info.columns.collapsed_tracks,
++                style.slow_clone_column_rule_break(),
++                style.slow_clone_column_rule_visibility_items(),
++            ),
++            GapAxis::Row => (
++                &rows,
++                &columns,
++                &info.rows.collapsed_tracks,
++                style.slow_clone_row_rule_break(),
++                style.slow_clone_row_rule_visibility_items(),
++            ),
++        };
++        let count = across.len() - 1;
++        for gap in 0..count {
++            if collapsed(collapsed_across, gap) || collapsed(collapsed_across, gap + 1) {
++                continue;
++            }
++            let center = (across[gap].1 + across[gap + 1].0) / 2;
++            let pieces: Vec<bool> = (0..along.len())
++                .map(|track| {
++                    let cell = |across_track: usize| match axis {
++                        GapAxis::Column => occupied[track][across_track],
++                        GapAxis::Row => occupied[across_track][track],
++                    };
++                    let (before, after) = (cell(gap), cell(gap + 1));
++                    let visible = match visibility {
++                        RuleVisibilityItems::Normal | RuleVisibilityItems::All => true,
++                        RuleVisibilityItems::Around => before || after,
++                        RuleVisibilityItems::Between => before && after,
++                    };
++                    // An item that covers the tracks on both sides of the gap here.
++                    let spanned = rule_break != RuleBreak::None &&
++                        items.iter().any(|(rows, columns)| {
++                            let (across_range, along_range) = match axis {
++                                GapAxis::Column => (columns, rows),
++                                GapAxis::Row => (rows, columns),
++                            };
++                            across_range.0 <= gap &&
++                                across_range.1 >= gap + 2 &&
++                                along_range.0 <= track &&
++                                track < along_range.1
++                        });
++                    visible && !spanned
++                })
++                .collect();
++            segments.extend(segments_of_runs(
++                axis,
++                gap,
++                count,
++                center,
++                along,
++                runs(&pieces, rule_break),
++            ));
++        }
++    }
++    segments
++}
++
++/// The segments of a flex container's gaps, from its lines in order (each its start
++/// and end across the lines, and its items' start and end along it, in the order they
++/// are placed). `main` is the direction items are placed along: the gaps between items
++/// are of the other one (a row container's are between columns), those between lines
++/// of this one.
++pub(crate) fn flex_segments(
++    style: &ComputedValues,
++    row: bool,
++    lines: &[((Au, Au), Vec<(Au, Au)>)],
++    content_main_size: Au,
++) -> Vec<Segment> {
++    let (item_axis, line_axis) = if row {
++        (GapAxis::Column, GapAxis::Row)
++    } else {
++        (GapAxis::Row, GapAxis::Column)
++    };
++    let mut segments = vec![];
++    let line_extents: Vec<(Au, Au)> = lines.iter().map(|(extent, _)| *extent).collect();
++    if has_rules(style, item_axis) {
++        // Between items of a line: from line edge to line edge, a cap at the outer
++        // lines' far sides and a junction (the middle of the gap between lines) where
++        // another line is beyond.
++        let count = lines.iter().map(|(_, items)| items.len().saturating_sub(1)).max().unwrap_or(0);
++        for (line, (_, items)) in lines.iter().enumerate() {
++            let mut sorted = items.clone();
++            sorted.sort_by_key(|item| item.0);
++            for gap in 0..sorted.len().saturating_sub(1) {
++                let center = (sorted[gap].1 + sorted[gap + 1].0) / 2;
++                segments.extend(
++                    segments_of_runs(item_axis, gap, count, center, &line_extents, vec![(line, line)]),
++                );
++            }
++        }
++    }
++    if has_rules(style, line_axis) && lines.len() > 1 {
++        // Between lines: across the whole container, broken with `intersection` where a
++        // gap between items of the lines on either side ends.
++        let rule_break = match line_axis {
++            GapAxis::Column => style.slow_clone_column_rule_break(),
++            GapAxis::Row => style.slow_clone_row_rule_break(),
++        };
++        let count = lines.len() - 1;
++        for gap in 0..count {
++            let center = (lines[gap].0.1 + lines[gap + 1].0.0) / 2;
++            let mut along = vec![(Au::zero(), content_main_size)];
++            if rule_break == RuleBreak::Intersection {
++                let mut cuts: Vec<(Au, Au)> = [&lines[gap].1, &lines[gap + 1].1]
++                    .iter()
++                    .flat_map(|items| {
++                        let mut sorted = (*items).clone();
++                        sorted.sort_by_key(|item| item.0);
++                        sorted.windows(2).map(|pair| (pair[0].1, pair[1].0)).collect::<Vec<_>>()
++                    })
++                    .collect();
++                cuts.sort_by_key(|cut| cut.0);
++                along.clear();
++                let mut position = Au::zero();
++                for (before, after) in cuts {
++                    if before < position {
++                        continue;
++                    }
++                    along.push((position, before));
++                    position = after;
++                }
++                along.push((position, content_main_size));
++            }
++            let pieces = vec![true; along.len()];
++            segments.extend(segments_of_runs(
++                line_axis,
++                gap,
++                count,
++                center,
++                &along,
++                runs(&pieces, rule_break),
++            ));
++        }
++    }
++    segments
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/geom.rs b/servo-layout/geom.rs
 --- a/servo-layout/geom.rs
 +++ b/servo-layout/geom.rs
@@ -14621,7 +15148,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/lib.rs b/servo-layout/lib.rs
 --- a/servo-layout/lib.rs
 +++ b/servo-layout/lib.rs
-@@ -8,8 +8,11 @@
+@@ -8,14 +8,18 @@
  //! painted.
  
  mod accessibility;
@@ -14633,7 +15160,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  mod display_list;
  mod dom;
  mod dom_traversal;
-@@ -25,13 +28,18 @@
+ mod flexbox;
+ pub mod flow;
+ mod formatting_contexts;
++mod gaps;
+ mod fragment_tree;
+ pub mod geom;
+ mod layout_box_base;
+@@ -25,13 +29,18 @@
  mod construct_modern;
  mod layout_root;
  mod lists;
@@ -22877,8 +23411,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +
 +    /// (kweb) For a subgrid: the tracks its parent grid handed down to it
 +    subgrid_tracks: Option<taffy::SubgridTracks>,
-+}
-+
+ }
+ 
+-struct ChildIter(std::ops::Range<usize>);
 +// (kweb) Node ids. The container being laid out is `DUMMY_NODE_ID`; its children are their
 +// indexes. The children of a child that is a grid (a subgrid, whose items the container sizes
 +// its tracks with) and theirs are paths: index | (index₂ + 1) << 20 | (index₃ + 1) << 40.
@@ -22974,9 +23509,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        })
 +        .unwrap_or_else(|| TaffyStyloStyle::new(StyleHandle::Borrowed(self.style), self.fragment_flags))
 +    }
- }
- 
--struct ChildIter(std::ops::Range<usize>);
++}
++
 +struct ChildIter {
 +    parent: taffy::NodeId,
 +    range: std::ops::Range<usize>,
@@ -23213,6 +23747,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let container_style = &content_box_size_override.style;
+@@ -528,7 +690,7 @@
+ 
+         // Convert `taffy::Layout` into Servo `Fragment`s
+         // with container_ctx.child_specific_layout_infos will also moved to the corresponding `Fragment`s
+-        let fragments: Vec<Fragment> = self
++        let mut fragments: Vec<Fragment> = self
+             .children
+             .iter()
+             .map(|child| (**child).borrow_mut())
+@@ -692,6 +854,15 @@
+             .collect();
+         debug_assert!(out_of_flow_candidates.next().is_none());
+ 
++        // (kweb) The rules in the grid's gaps (CSS Gap Decorations), under its items.
++        if let Some(SpecificLayoutInfo::Grid(info)) = &container_ctx.specific_layout_info {
++            let segments = crate::gaps::grid_segments(container_style, &info.info, content_box_offset);
++            if !segments.is_empty() {
++                let rules = crate::gaps::fragments(layout_context, container_style, segments);
++                fragments.splice(0..0, rules);
++            }
++        }
++
+         IndependentFormattingContextLayoutResult {
+             fragments,
+             content_block_size: Au::from_f32_px(output.size.height) - pbm.padding_border_sums.block,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/taffy/mod.rs b/servo-layout/taffy/mod.rs
 --- a/servo-layout/taffy/mod.rs
 +++ b/servo-layout/taffy/mod.rs

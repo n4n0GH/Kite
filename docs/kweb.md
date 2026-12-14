@@ -1759,7 +1759,7 @@ kweb is not complete in either, and neither is Servo. Measured on 2026-11-28 wit
 |---|---|---|---|
 | [css3test.com](https://css3test.com) | Whether a property, value, selector or at-rule is *read*, for 1,262 features of 140 specifications of the W3C's CSS working group, drafts no browser has among them. Nothing about whether it is drawn right | 48 % (47 % before that day's work) | — |
 | The HTML standard's own interface test, `html/dom/idlharness` of the Web Platform Tests (the test suite kept with the WHATWG's and W3C's standards) | Whether every interface, property and method the HTML standard defines is there, of the right kind: 6,154 checks | 5,339 (87 %); before that day's work 5,056 (82 %) | Servo's nightly as published on wpt.fyi: 5,287 (86 %). Chrome 158: 5,885 (96 %) |
-| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 71 % (1,154 of 1,633 features) on 2026-12-14; 69 % (1,130) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633); Ladybird (2026.50.1): 71 % (1,167) |
+| [browserscore.dev](https://browserscore.dev) | Which of 1,629 features of the WHATWG's and W3C's specifications a browser recognises (CSS properties, values and selectors, HTML elements, JavaScript interfaces) | 73 % (1,190 of 1,633 features) on 2026-12-14, with gap decorations; 71 % (1,154) earlier that day; 69 % (1,130) on 2026-12-02; 50 % (820) before the work on its results, below | Kite with QtWebEngine: 69 % (1,121 of 1,633); Ladybird (2026.50.1): 71 % (1,167) |
 | [html5test.com](https://html5test.com) | 555 points for a list of features drawn up until 2016, standards of then and proposals that have since been dropped among them (HTML imports, `registerElement`, Web SQL, the application cache) | 395 | Not kept up: not a measure of today's standard |
 
 The whole of the Web Platform Tests was not run on kweb. What wpt.fyi publishes for
@@ -1888,6 +1888,7 @@ in view transitions, filters of SVG, the objects of animations of the style,
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
 | No effect here | The properties of print (`break-*`, `print-color-adjust`), `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
 | Selectors, 2026-12-14 | `:playing`, `:paused`, `:seeking`, `:buffering`, `:muted` (states the media element keeps), `:volume-locked` (matches nothing: nothing locks the volume here); `:unchecked`; `:heading` and `:heading(1, 3)`; a meter's `:low-value`, `:high-value`, `:optimal-value`; `:local-link` (through `pushState` and changes of `href` or `<base>`); `:lang()` with a list of ranges and wildcards (and a fault of the matching fixed: `"*-CH"` matched `zh-Hant-TW`) | `:stalled`: the engine does not tell when a download stalls. `:heading(2n)` (the draft takes whole numbers) |
+| Gap decorations, 2026-12-14 | Rules in the gaps of grids, flex containers and columns (CSS Gap Decorations): `column-rule-*` and `row-rule-*` colour, style and width as lists with `repeat(n, …)` and `repeat(auto, …)` (the colours going to the gaps in turn), `column-rule`, `row-rule`, `rule` as lists of rules; `*-rule-break` (`none`, `normal`, `intersection`: broken where an item spans the gap, or at every crossing), `*-rule-inset-cap-*` and `-junction-*` and their shorthands (where a segment stops short of the edge or of a crossing gap; percentages of that gap), `*-rule-visibility-items` (`all`, `around`, `between`: none beside empty cells), `rule-overlap` | Horizontal writing modes only. In a flex container, `visibility-items` changes nothing (every gap has items on both sides) and the rule between two lines is broken with `intersection` at the gaps between items of both lines. Lists separated by spaces, as earlier drafts had them (and browserscore.dev's tests), are read too; percentages in widths are not (no draft has them) |
 | Rules and values, 2026-12-14 | `CSSMediaRule.matches`, `CSSSupportsRule.matches`; `overflow-clip-margin` by side, physical and logical (`overflow-clip-margin-top` … `-inline`); `text-indent` with `hanging` and `each-line`; `text-align-last: match-parent`; `@position-try` with the descriptors the standard names on `CSSPositionTryDescriptors` (insets, margins, sizes, self-alignment); `image-rendering: smooth`, `high-quality` (the smooth scaling `auto` does) | Read with nothing to do here: `column-fill: balance-all` (as `balance`: nothing is cut into pages or regions), `break-*: region` and `avoid-region` (there are no regions) |
 
 The 14 that were left, by what they would take (subgrid's 2 done since):
@@ -1902,12 +1903,11 @@ The 14 that were left, by what they would take (subgrid's 2 done since):
 Chromium itself does not pass 477 of the 1,404.
 
 On 2026-12-14 the aim was Ladybird's score (the work.txt line: "until we hit 71 %"),
-reached with 964 of the 1,404 single features. Ladybird's results were taken with its
+reached with 964 of the 1,404 single features, and with gap decorations the same day
+73 % (1,000). Ladybird's results were taken with its
 own WebDriver server (`kwebt/bscore/ladyscore.py`: the installed Flatpak, headless, a
 throwaway profile), and `bscore/gap2.py <ours> <theirs>` lists what one passes and the
-other not. What Ladybird has and kweb not, after the round: CSS gap decorations (38,
-`row-rule`, `rule-*` and the insets of the rules: lines drawn in the gaps of grids and
-flex boxes), `mask-border`, `random()` and `inherit()`, `writing-mode: sideways-*` and
+other not. What Ladybird has and kweb not, after the round: `mask-border`, `random()` and `inherit()`, `writing-mode: sideways-*` and
 `text-orientation`, `max-lines` / `continue` / `block-ellipsis` (kweb has `line-clamp`
 as the one property the newer drafts make of them), `:stalled`, `display: run-in`,
 `corner-shape`, `mix-blend-mode: plus-darker` (WebRender has no such blend). The page
