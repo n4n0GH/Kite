@@ -15,15 +15,20 @@ QQC2.ToolBar {
     visible: false
     position: QQC2.ToolBar.Footer
 
-    function open() { visible = true; field.forceActiveFocus(); field.selectAll(); if (field.text) find(false) }
-    function close() { visible = false; returnToPage = false; if (tab) { tab.view.findText(""); tab.focusPage() } }
+    function open() { visible = true; if (tab) shownOn[tab.tabId] = field.text; field.forceActiveFocus(); field.selectAll(); if (field.text) find(false) }
+    function close() { visible = false; returnToPage = false; if (tab) { delete shownOn[tab.tabId]; tab.view.findText(""); tab.focusPage() } }
+    // The bar belongs to the tab it was opened on (as in Firefox): by tab id, the
+    // text of the tabs it is open on. Switching tabs shows it, with that tab's text,
+    // only where it was left open. (It was one bar for the window, open on every tab.)
+    property var shownOn: ({})
+    property var shownTab: null
     // For keys on the page (the Vim keys plugin): Enter goes back to the page, with
     // the bar still there, and next and previous leave the keyboard where it is.
     property bool returnToPage: false
     function openReturningToPage() { returnToPage = true; open() }
     function step(backward) {
         if (visible) find(backward)
-        else if (field.text) { visible = true; find(backward) }
+        else if (field.text) { visible = true; if (tab) shownOn[tab.tabId] = field.text; find(backward) }
         else openReturningToPage()
     }
     function find(backward) {
@@ -34,7 +39,15 @@ QQC2.ToolBar {
         if (backward) flags |= WebEngineView.FindBackward
         tab.view.findText(field.text, flags)
     }
-    onTabChanged: if (visible) find(false)
+    onTabChanged: {
+        if (shownTab && visible) shownOn[shownTab.tabId] = field.text
+        shownTab = tab
+        const text = tab ? shownOn[tab.tabId] : undefined
+        if (text === undefined) { visible = false; returnToPage = false; return }
+        visible = true
+        if (field.text !== text) field.text = text  // (finds, onTextChanged)
+        else find(false)
+    }
 
     RowLayout {
         anchors.fill: parent

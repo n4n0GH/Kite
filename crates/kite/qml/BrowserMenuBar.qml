@@ -17,8 +17,27 @@ QQC2.MenuBar {
     function act(webAction) { if (tab) tab.view.triggerWebAction(webAction) }
     // A menu was used: a peeked menu bar goes away again.
     signal menuClosed()
+    // … once no menu of the bar is open and the pointer is not on it: moving along
+    // the bar closes one menu before the next opens, and the bar went away under the
+    // pointer. Also when the pointer leaves the bar with no menu open.
+    function anyMenuOpen() {
+        for (let i = 0; i < menuBar.count; i++) {
+            const menu = menuBar.menuAt(i)
+            if (menu && menu.visible) return true
+        }
+        return false
+    }
+    Timer {
+        id: closedCheck
+        interval: 150
+        onTriggered: if (!menuBar.anyMenuOpen() && !barHover.hovered) menuBar.menuClosed()
+    }
+    HoverHandler {
+        id: barHover
+        onHoveredChanged: if (!hovered) closedCheck.restart()
+    }
 
-    component BarMenu: QQC2.Menu { onClosed: menuBar.menuClosed() }
+    component BarMenu: QQC2.Menu { onClosed: closedCheck.restart() }
 
     BarMenu {
         title: "&File"
