@@ -1,3 +1,16 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout-api/Cargo.toml b/servo-layout-api/Cargo.toml
+--- a/servo-layout-api/Cargo.toml
++++ b/servo-layout-api/Cargo.toml
+@@ -117,6 +117,9 @@
+ [dependencies.stylo]
+ version = "0.23.0"
+ 
++[dependencies.stylo_dom]
++version = "0.23.0"
++
+ [dependencies.stylo_traits]
+ version = "0.23.0"
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout-api/layout_element.rs b/servo-layout-api/layout_element.rs
 --- a/servo-layout-api/layout_element.rs
 +++ b/servo-layout-api/layout_element.rs
@@ -32,7 +45,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout-api/lib.rs b/servo-layout-api/lib.rs
 --- a/servo-layout-api/lib.rs
 +++ b/servo-layout-api/lib.rs
-@@ -249,6 +249,21 @@
+@@ -66,6 +66,7 @@
+ use servo_base::text::{RangeAny, Utf32CodeUnits, Utf32CodeUnitsOrNodeOffset};
+ use servo_url::{ImmutableOrigin, ServoUrl};
+ use style::Atom;
++use stylo_dom::ElementState;
+ use style::animation::DocumentAnimationSet;
+ use style::attr::{AttrValue, parse_double};
+ use style::context::QuirksMode;
+@@ -249,6 +250,21 @@
      pub image_key: webrender_api::ImageKey,
      pub width: i32,
      pub height: i32,
@@ -54,7 +75,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  pub struct MediaMetadata {
-@@ -293,15 +308,146 @@
+@@ -293,15 +309,305 @@
      }
  }
  
@@ -126,8 +147,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    pub colors: HighlightColors,
 +}
 +
-+/// (kweb) What changed at an element, for asking whether a `:has()` of the style sheets
-+/// may look at it ([`has_looks_at`]).
++/// (kweb) What changed at an element, for asking which `:has()` anchors of the style
++/// sheets may see it ([`has_anchors`]).
 +#[derive(Clone, Debug)]
 +pub enum HasQuery<'a> {
 +    /// An attribute of this name was set, changed or removed.
@@ -137,49 +158,202 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    Id(&'a Atom),
 +    /// Text in the element changed (which only `:empty` can tell).
 +    Text,
-+    /// Nodes came to the element's children or went.
++    /// Nodes came to the element's children or went (what structural pseudo-classes
++    /// such as `:empty` or `:first-child` see). The elements that came or went are
++    /// asked about with the queries below, one by one.
 +    Children,
++    /// An element that came or went: one of its name, of its attributes' names, of
++    /// its states (classes and ids are asked with `Class` and `Id`).
++    Type(&'a html5ever::LocalName),
++    AttributeName(&'a html5ever::LocalName),
++    State(ElementState),
 +}
 +
-+/// (kweb) Whether a `:has()` among these rules may look at what `query` says changed.
-+/// By what the style system keeps for the selectors inside `:has()` (which Gecko's
-+/// invalidation goes by): the classes, ids and attribute names in them. A page whose
-+/// sheet has `body:has(.open) .x` had the whole body matched anew for any attribute set
-+/// anywhere, an inline style among them.
-+pub fn has_looks_at(
++/// (kweb) A selector of the style sheets, as [`HasAnchors`] keeps it.
++pub type HasSelector = selectors::parser::Selector<style::selector_parser::SelectorImpl>;
++
++/// (kweb) Which elements a `:has()` hangs on must be matched anew after a change
++/// ([`has_anchors`]): none, all those marked as anchors, or those of them that may
++/// match one of these compound selectors, the ones a `:has()` the change touches is
++/// in (by the parts of them that a name, an id or a class decides).
++#[derive(Clone, Debug, Default)]
++pub enum HasAnchors {
++    #[default]
++    None,
++    All,
++    Some(Vec<(HasSelector, usize)>),
++}
++
++impl HasAnchors {
++    /// More compound selectors than this and every anchor is matched anew.
++    const MOST: usize = 64;
++
++    pub fn is_none(&self) -> bool {
++        matches!(self, HasAnchors::None)
++    }
++
++    pub fn all(&mut self) {
++        *self = HasAnchors::All;
++    }
++
++    /// The compound selectors the `:has()` of each of `dependencies` is in, of those
++    /// whose own compound the changed element may match (`matches`).
++    fn add(
++        &mut self,
++        dependencies: &[style::invalidation::element::invalidation_map::Dependency],
++        matches: &dyn Fn(&HasSelector, usize) -> bool,
++    ) {
++        for dependency in dependencies {
++            if matches!(self, HasAnchors::All) {
++                return;
++            }
++            if !matches(&dependency.selector, dependency.selector_offset) {
++                continue;
++            }
++            let Some(next) = dependency.next.as_ref() else {
++                self.all();
++                return;
++            };
++            for outer in next.slice() {
++                let list = match self {
++                    HasAnchors::Some(list) => list,
++                    _ => {
++                        *self = HasAnchors::Some(Vec::new());
++                        let HasAnchors::Some(list) = self else { unreachable!() };
++                        list
++                    },
++                };
++                if list.len() >= Self::MOST {
++                    self.all();
++                    return;
++                }
++                if !list.iter().any(|(selector, offset)| {
++                    *offset == outer.selector_offset && selector == &outer.selector
++                }) {
++                    list.push((outer.selector.clone(), outer.selector_offset));
++                }
++            }
++        }
++    }
++}
++
++/// (kweb) The element states an attribute can change without the element's state
++/// changing where script tells of it: a pseudo-class that goes by the attribute
++/// (`:link` by `href`, the form controls' by many). Script tells of hover, focus and
++/// the like itself, and no state goes by `tabindex` or `hidden`.
++fn states_of_attribute(name: &str) -> ElementState {
++    let form = ElementState::CHECKED |
++        ElementState::INDETERMINATE |
++        ElementState::DEFAULT |
++        ElementState::DISABLED |
++        ElementState::ENABLED |
++        ElementState::INRANGE |
++        ElementState::OUTOFRANGE |
++        ElementState::VALID |
++        ElementState::INVALID |
++        ElementState::USER_VALID |
++        ElementState::USER_INVALID |
++        ElementState::REQUIRED |
++        ElementState::OPTIONAL_ |
++        ElementState::READONLY |
++        ElementState::READWRITE |
++        ElementState::PLACEHOLDER_SHOWN |
++        ElementState::AUTOFILL |
++        ElementState::OPTIMUM |
++        ElementState::SUB_OPTIMUM |
++        ElementState::SUB_SUB_OPTIMUM |
++        ElementState::LOW_VALUE |
++        ElementState::HIGH_VALUE;
++    match name {
++        "href" => ElementState::VISITED_OR_UNVISITED,
++        "disabled" | "checked" | "selected" | "required" | "readonly" | "type" | "value" |
++        "placeholder" | "multiple" | "min" | "max" | "low" | "high" | "optimum" | "step" |
++        "pattern" | "minlength" | "maxlength" | "for" | "form" | "name" | "novalidate" |
++        "size" | "list" => form,
++        "contenteditable" => ElementState::READONLY | ElementState::READWRITE,
++        "open" => ElementState::OPEN | ElementState::MODAL,
++        "popover" => ElementState::POPOVER_OPEN,
++        "inert" => ElementState::INERT,
++        "muted" | "controls" | "src" | "autoplay" | "paused" => {
++            ElementState::MUTED | ElementState::PAUSED | ElementState::SEEKING | ElementState::BUFFERING
++        },
++        _ => ElementState::empty(),
++    }
++}
++
++/// (kweb) Which `:has()` anchors among these rules may see what `query` says changed,
++/// added to `anchors`. By what the style system keeps for the selectors inside
++/// `:has()` (which Gecko's invalidation goes by): the classes, ids, names and
++/// attribute names in them, the states they look at, and for each the selector the
++/// `:has()` is in; `matches` tells whether the changed element may match a compound
++/// selector inside a `:has()` (the one a class or a name of it is in). A page whose
++/// sheet has `.page:has(.open) .x` had the whole page matched anew for any attribute
++/// set anywhere; then for any `tabindex` set and any element added anywhere, once any
++/// `:has()` had `:hover` in it.
++pub fn has_anchors(
 +    data: &style::stylist::CascadeData,
 +    query: &HasQuery<'_>,
 +    quirks_mode: QuirksMode,
-+) -> bool {
++    anchors: &mut HasAnchors,
++    matches: &dyn Fn(&HasSelector, usize) -> bool,
++) {
 +    let more = data.relative_invalidation_map_attributes();
-+    if !more.used {
-+        return false;
++    if !more.used || matches!(anchors, HasAnchors::All) {
++        return;
 +    }
 +    let map = data.relative_selector_invalidation_map();
 +    match query {
-+        HasQuery::Attribute(name) => {
-+            if map.other_attribute_affecting_selectors.contains_key(*name) {
-+                return true;
++        HasQuery::Attribute(name) | HasQuery::AttributeName(name) => {
++            if let Some(dependencies) = map.other_attribute_affecting_selectors.get(*name) {
++                anchors.add(dependencies, matches);
 +            }
-+            // A pseudo-class may go by an attribute without the element having a state
-+            // that script tells of when it changes (`:link` by `href`, `:lang()`), and
-+            // the form controls' states hang on many: those attributes count wherever a
-+            // `:has()` has a pseudo-class in it. Others are only looked at by name (an
-+            // inline style, a `data-` attribute, what a chart sets on its shapes).
-+            const OF_PSEUDO_CLASSES: &[&str] = &[
-+                "href", "lang", "dir", "disabled", "checked", "selected", "required", "readonly",
-+                "contenteditable", "open", "type", "value", "placeholder", "multiple", "min", "max",
-+                "step", "pattern", "minlength", "maxlength", "popover", "inert", "hidden",
-+                "tabindex", "for", "form", "name", "novalidate", "default", "muted", "controls",
-+            ];
-+            let text: &str = name;
-+            OF_PSEUDO_CLASSES.contains(&text) &&
-+                (matches!(text, "lang" | "dir") || !map.state_affecting_selectors.is_empty())
++            if matches!(query, HasQuery::Attribute(_)) {
++                let text: &str = name;
++                // `:lang()` and `:dir()` go by an attribute of this element or of
++                // any above it.
++                if matches!(text, "lang" | "dir") ||
++                    more.kweb_states.intersects(states_of_attribute(text))
++                {
++                    anchors.all();
++                }
++            }
 +        },
-+        HasQuery::Class(class) => map.class_to_selector.get(class, quirks_mode).is_some(),
-+        HasQuery::Id(id) => map.id_to_selector.get(id, quirks_mode).is_some(),
-+        HasQuery::Text => !more.ts_state_to_selector.is_empty(),
-+        HasQuery::Children => true,
++        HasQuery::Class(class) => {
++            if let Some(dependencies) = map.class_to_selector.get(class, quirks_mode) {
++                anchors.add(dependencies, matches);
++            }
++        },
++        HasQuery::Id(id) => {
++            if let Some(dependencies) = map.id_to_selector.get(id, quirks_mode) {
++                anchors.add(dependencies, matches);
++            }
++        },
++        HasQuery::Text | HasQuery::Children => {
++            // `:empty` goes by the changed element itself, `:first-child` and the
++            // like by its children, which are not looked at here.
++            use style::invalidation::element::invalidation_map::TSStateForInvalidation;
++            for ts in &more.kweb_ts_dependencies {
++                if TSStateForInvalidation::EMPTY.contains(ts.state) {
++                    anchors.add(std::slice::from_ref(&ts.dep), matches);
++                } else if matches!(query, HasQuery::Children) {
++                    anchors.add(std::slice::from_ref(&ts.dep), &|_, _| true);
++                }
++            }
++        },
++        HasQuery::Type(name) => {
++            if let Some(dependencies) = more.type_to_selector.get(*name) {
++                anchors.add(dependencies, matches);
++            }
++            anchors.add(&more.any_to_selector, matches);
++            for ts in &more.kweb_ts_dependencies {
++                anchors.add(std::slice::from_ref(&ts.dep), matches);
++            }
++        },
++        HasQuery::State(state) => {
++            if more.kweb_states.intersects(*state) {
++                anchors.all();
++            }
++        },
 +    }
 +}
 +
@@ -188,9 +362,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// resolve font metrics.
      fn device(&self) -> &Device;
  
-+    /// (kweb) Whether a `:has()` of the document's style sheets (the browser's, the
-+    /// user's, the page's) may look at what any of `queries` says changed.
-+    fn has_looks_at(&self, queries: &[HasQuery<'_>]) -> bool;
++    /// (kweb) Which `:has()` anchors the document's style sheets (the browser's, the
++    /// user's, the page's) make see what any of `queries` says changed, added to
++    /// `anchors` ([`has_anchors`]).
++    fn has_anchors(
++        &self,
++        queries: &[HasQuery<'_>],
++        anchors: &mut HasAnchors,
++        matches: &dyn Fn(&HasSelector, usize) -> bool,
++    );
 +
 +    /// (kweb) The number the document's tree has now, which goes up with every change
 +    /// to it: told before a style is asked for, so that the styles kept of elements that
@@ -201,7 +381,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Set the theme on this [`Layout`]'s [`Device`]. The caller should also trigger a
      /// new layout when this happens, though it can happen later. Returns `true` if the
      /// [`Theme`] actually changed or `false` otherwise.
-@@ -369,6 +515,63 @@
+@@ -369,6 +675,63 @@
      /// Marks that this layout needs to produce a new display list for rendering updates.
      fn set_needs_new_display_list(&self);
  
@@ -265,7 +445,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Returns the [`NodeRenderingType`] for this node and pseudo. This is used to determine
      /// if a node is being rendered, delegating its rendering, or not being rendered at all.
      fn node_rendering_type(
-@@ -391,6 +594,22 @@
+@@ -391,6 +754,22 @@
          exclude_transform_and_inline: bool,
      ) -> Option<Rect<Au, CSSPixel>>;
      fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec;
@@ -288,7 +468,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel>;
      fn query_current_css_zoom(&self, node: TrustedNodeAddress) -> f32;
      fn query_element_inner_outer_text(&self, node: TrustedNodeAddress) -> String;
-@@ -411,6 +630,35 @@
+@@ -411,6 +790,35 @@
          animation_timeline_value: f64,
      ) -> String;
  
@@ -324,7 +504,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_accesskit_node(&self, node: TrustedNodeAddress) -> Option<accesskit::Node>;
  
      fn query_resolved_font_style(
-@@ -507,6 +755,21 @@
+@@ -507,6 +915,21 @@
  
  pub type CSSPixelRectVec = Vec<Rect<Au, CSSPixel>>;
  
@@ -346,7 +526,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  /// Whether or not this node is being rendered or delegates rendering according
  /// to the HTML standard.
  #[derive(Copy, Clone)]
-@@ -584,7 +847,8 @@
+@@ -584,7 +1007,8 @@
      Element(UntrustedNodeAddress, AxesOverflow),
  }
  
@@ -356,7 +536,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum QueryMsg {
      BoxArea,
      BoxAreas,
-@@ -614,7 +878,8 @@
+@@ -614,7 +1038,8 @@
  /// Please do not add any other types of reflows. In general, all reflow should
  /// go through the *update the rendering* step of the HTML specification. Exceptions
  /// should have careful review.
@@ -366,7 +546,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum ReflowGoal {
      /// A reflow has been requesting by the *update the rendering* step of the HTML
      /// event loop. This nominally driven by the display's VSync.
-@@ -662,9 +927,166 @@
+@@ -662,9 +1087,166 @@
      }
  }
  
@@ -533,7 +713,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// The phases that were run during this reflow.
      pub reflow_phases_run: ReflowPhasesRun,
      pub reflow_statistics: ReflowStatistics,
-@@ -766,6 +1188,22 @@
+@@ -766,6 +1348,22 @@
      pub rooted_nodes_for_integrity_check: Option<FxHashSet<OpaqueNode>>,
  }
  
@@ -556,7 +736,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  /// Information needed for a script-initiated reflow.
  #[derive(Debug)]
  pub struct ReflowRequest {
-@@ -792,6 +1230,9 @@
+@@ -792,6 +1390,9 @@
      /// Whether or not this document has system focus and is the focused frame
      /// in the frame tree.
      pub frame_focused: bool,
@@ -566,7 +746,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether LCP computation should be halted for this reflow.
      /// From <https://www.w3.org/TR/largest-contentful-paint/#limitations>:
      /// > The LargestContentfulPaint ... algorithm halts ... inputs.
-@@ -803,7 +1244,12 @@
+@@ -803,7 +1404,12 @@
      /// <https://www.w3.org/TR/paint-timing/#paint-timing-info>
      pub paint_timing_info: PaintTimingInfo,
      /// The current font context.
@@ -580,7 +760,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// If an accessibility tree update is necessary, all the information needed to do the update.
      pub accessibility: Option<ReflowRequestAccessibility>,
  }
-@@ -1111,6 +1557,7 @@
+@@ -1111,6 +1717,7 @@
              metadata: ImageMetadata {
                  width: 100,
                  height: 100,
@@ -588,7 +768,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              format: PixelFormat::BGRA8,
              id: None,
-@@ -1153,6 +1600,7 @@
+@@ -1153,6 +1760,7 @@
              metadata: ImageMetadata {
                  width: 100,
                  height: 100,

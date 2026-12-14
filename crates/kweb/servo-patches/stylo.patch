@@ -1128,6 +1128,148 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/inv
              _ => {},
          }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/invalidation/element/invalidation_map.rs b/stylo/invalidation/element/invalidation_map.rs
+--- a/stylo/invalidation/element/invalidation_map.rs
++++ b/stylo/invalidation/element/invalidation_map.rs
+@@ -399,6 +399,13 @@
+     pub used: bool,
+     /// Flag indicating if invalidating a relative selector requires ancestor traversal.
+     pub needs_ancestors_traversal: bool,
++    /// (kweb) The element states that selectors inside `:has()` look at, all of them
++    /// together (`:has(:checked)`, `:has(a:hover)`), for telling whether an attribute
++    /// that a state goes by can change what a `:has()` sees. `:local-link`, which has
++    /// no state, counts as the link states.
++    pub kweb_states: ElementState,
++    /// (kweb) The dependencies of `ts_state_to_selector` again, in a list to go through.
++    pub kweb_ts_dependencies: Vec<TSStateDependency>,
+ }
+ 
+ impl Default for AdditionalRelativeSelectorInvalidationMap {
+@@ -416,6 +423,8 @@
+             any_to_selector: SmallVec::default(),
+             used: false,
+             needs_ancestors_traversal: false,
++            kweb_states: ElementState::empty(),
++            kweb_ts_dependencies: Vec::new(),
+         }
+     }
+ 
+@@ -424,6 +433,8 @@
+         self.ts_state_to_selector.clear();
+         self.type_to_selector.clear();
+         self.any_to_selector.clear();
++        self.kweb_states = ElementState::empty();
++        self.kweb_ts_dependencies.clear();
+     }
+ 
+     /// Shrink the capacity of hash maps if needed.
+@@ -594,6 +605,9 @@
+     fn inner_scope_dependencies(&self) -> Option<ThinArc<(), Dependency>>;
+     fn this_scope_dependencies(&mut self) -> &mut Option<Vec<Dependency>>;
+     fn update_states(&mut self, element_state: ElementState, document_state: DocumentState);
++    /// (kweb) Where the states a selector inside `:has()` looks at are gathered; `None`
++    /// outside `:has()`.
++    fn kweb_relative_states(&mut self) -> Option<&mut ElementState>;
+ 
+     // In normal invalidations, type-based dependencies don't need to be explicitly tracked;
+     // elements don't change their types, and mutations cause invalidations to go descendant
+@@ -612,6 +626,10 @@
+         unreachable!();
+     }
+ 
++    fn kweb_ts_dependencies(&mut self) -> &mut Vec<TSStateDependency> {
++        unreachable!();
++    }
++
+     // Same story as type invalidation maps.
+     fn any_vec(&mut self) -> &mut AnyDependencyMap {
+         unreachable!();
+@@ -703,6 +721,14 @@
+             return add_attr_dependency(&local_name!("size"), collector);
+         },
+         NonTSPseudoClass::Lang(..) => local_name!("lang"),
++        // (kweb) Goes by `href` and has no state: see `kweb_states`.
++        #[cfg(feature = "servo")]
++        NonTSPseudoClass::LocalLink => {
++            if let Some(states) = collector.kweb_relative_states() {
++                *states |= ElementState::VISITED_OR_UNVISITED;
++            }
++            return Ok(());
++        },
+         NonTSPseudoClass::CustomState(ref name) => {
+             return add_custom_state_dependency(&name.0, collector);
+         },
+@@ -720,6 +746,9 @@
+     if element_state.is_empty() {
+         return Ok(());
+     }
++    if let Some(states) = collector.kweb_relative_states() {
++        *states |= element_state;
++    }
+     let dependency = collector.dependency();
+     collector.state_map().insert(
+         StateDependency {
+@@ -936,6 +965,12 @@
+         *self.document_state |= document_state;
+     }
+ 
++    fn kweb_relative_states(&mut self) -> Option<&mut ElementState> {
++        self.relative_inner_collector
++            .is_some()
++            .then_some(&mut self.additional_relative_selector_invalidation_map.kweb_states)
++    }
++
+     fn custom_state_map(&mut self) -> &mut CustomStateDependencyMap {
+         if self.relative_inner_collector.is_none() {
+             &mut self.map.custom_state_affecting_selectors
+@@ -966,6 +1001,12 @@
+             .ts_state_to_selector
+     }
+ 
++    fn kweb_ts_dependencies(&mut self) -> &mut Vec<TSStateDependency> {
++        &mut self
++            .additional_relative_selector_invalidation_map
++            .kweb_ts_dependencies
++    }
++
+     fn any_vec(&mut self) -> &mut AnyDependencyMap {
+         debug_assert!(
+             self.relative_inner_collector.is_some(),
+@@ -1292,6 +1333,10 @@
+         return Ok(());
+     }
+     let dependency = collector.dependency();
++    collector.kweb_ts_dependencies().push(TSStateDependency {
++        dep: dependency.clone(),
++        state,
++    });
+     collector.ts_state_map().insert(
+         TSStateDependency {
+             dep: dependency,
+@@ -1463,6 +1508,10 @@
+         *self.document_state |= document_state;
+     }
+ 
++    fn kweb_relative_states(&mut self) -> Option<&mut ElementState> {
++        Some(&mut self.additional_relative_selector_invalidation_map.kweb_states)
++    }
++
+     fn type_map(&mut self) -> &mut LocalNameDependencyMap {
+         &mut self
+             .additional_relative_selector_invalidation_map
+@@ -1475,6 +1524,12 @@
+             .ts_state_to_selector
+     }
+ 
++    fn kweb_ts_dependencies(&mut self) -> &mut Vec<TSStateDependency> {
++        &mut self
++            .additional_relative_selector_invalidation_map
++            .kweb_ts_dependencies
++    }
++
+     fn any_vec(&mut self) -> &mut AnyDependencyMap {
+         &mut self
+             .additional_relative_selector_invalidation_map
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/invalidation/stylesheets.rs b/stylo/invalidation/stylesheets.rs
 --- a/stylo/invalidation/stylesheets.rs
 +++ b/stylo/invalidation/stylesheets.rs

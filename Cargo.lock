@@ -7611,6 +7611,7 @@ dependencies = [
  "servo-url",
  "servo_arc",
  "stylo",
+ "stylo_dom",
  "stylo_traits",
  "uuid 1.29.0",
  "webrender_api",

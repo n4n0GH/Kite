@@ -15795,7 +15795,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn restyle(&self, no_gc: &NoGC, damage: NodeDamage) {
          let doc = self.node.owner_document_unrooted(no_gc);
          let mut restyle = doc.ensure_pending_restyle(self);
-@@ -410,6 +456,141 @@
+@@ -410,6 +456,316 @@
          }
      }
  
@@ -15822,41 +15822,100 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// alone where it is what the selector styles (`a:has(b)`), with all that is in it
 +    /// where the selector goes on from there (`a:has(b) c`). Matching leaves a mark on
 +    /// every element a `:has()` hung on, which is what this goes by; Servo has `:has()`
-+    /// switched off and nothing of its own that does this.
++    /// switched off and nothing of its own that does this. `anchors` says which of the
++    /// marked ones (`has_anchors_for`).
 +    ///
 +    /// For a `:has()` that looks at siblings (`a:has(+ b)`), the siblings before this
 +    /// element and before those above it are looked at as well, where matching has
 +    /// marked that one of them looked this way.
-+    pub(crate) fn relative_selectors_changed(&self) {
-+        self.relative_selectors_changed_by(false);
++    pub(crate) fn relative_selectors_changed(&self, anchors: &layout_api::HasAnchors) {
++        self.relative_selectors_changed_by(false, anchors);
 +    }
 +
-+    /// (kweb) Whether a `:has()` may look at what any of `queries` says changed at this
-+    /// element: one of the document's style sheets, or of a shadow tree's that the
-+    /// element is in or under a host of (whose `:host` and `::slotted()` rules reach
-+    /// out of the tree). Without one, nothing a `:has()` hangs on needs matching anew;
-+    /// elements are marked as anchors by `querySelector(":has(…)")` too.
-+    pub(crate) fn has_may_look_at(&self, queries: &[layout_api::HasQuery<'_>]) -> bool {
++    /// (kweb) Which elements a `:has()` hangs on must be matched anew for what any of
++    /// `queries` says changed at `changed` (this element, or one that came or went in
++    /// it), where it may match the compound inside the `:has()`: by one of the
++    /// document's style sheets,
++    /// or of a shadow tree's that the element is in or under a host of (whose `:host`
++    /// and `::slotted()` rules reach out of the tree). Elements marked as anchors by
++    /// `querySelector(":has(…)")` alone need nothing: no style goes by them.
++    pub(crate) fn has_anchors_for(
++        &self,
++        queries: &[layout_api::HasQuery<'_>],
++        changed: &Element,
++    ) -> layout_api::HasAnchors {
++        let mut anchors = layout_api::HasAnchors::None;
 +        let document = self.owner_document();
-+        if document.window().layout().has_looks_at(queries) {
-+            return true;
-+        }
 +        let quirks_mode = document.quirks_mode();
-+        self.upcast::<Node>()
++        let case_sensitivity = quirks_mode.classes_and_ids_case_sensitivity();
++        let matches = |selector: &layout_api::HasSelector, offset: usize| {
++            changed.may_match_compound(selector, offset, case_sensitivity)
++        };
++        document
++            .window()
++            .layout()
++            .has_anchors(queries, &mut anchors, &matches);
++        for ancestor in self
++            .upcast::<Node>()
 +            .inclusive_ancestors(ShadowIncluding::Yes)
-+            .any(|ancestor| {
-+                ancestor
-+                    .downcast::<ShadowRoot>()
-+                    .map(DomRoot::from_ref)
-+                    .or_else(|| ancestor.downcast::<Element>().and_then(Element::shadow_root))
-+                    .is_some_and(|root| root.has_looks_at(queries, quirks_mode))
-+            })
++        {
++            if matches!(anchors, layout_api::HasAnchors::All) {
++                break;
++            }
++            if let Some(root) = ancestor
++                .downcast::<ShadowRoot>()
++                .map(DomRoot::from_ref)
++                .or_else(|| ancestor.downcast::<Element>().and_then(Element::shadow_root))
++            {
++                root.has_anchors(queries, quirks_mode, &mut anchors, &matches);
++            }
++        }
++        anchors
++    }
++
++    /// (kweb) Whether this element may match the compound selector at `offset` of
++    /// `selector`: by its name, its id and its classes (what else is in the compound,
++    /// the `:has()` among it, may or may not match).
++    fn may_match_compound(
++        &self,
++        selector: &layout_api::HasSelector,
++        offset: usize,
++        case_sensitivity: CaseSensitivity,
++    ) -> bool {
++        use selectors::parser::Component;
++        for component in selector.iter_from(offset) {
++            match component {
++                Component::LocalName(name) => {
++                    let local_name = self.local_name();
++                    if *local_name != *name.name && *local_name != *name.lower_name {
++                        return false;
++                    }
++                },
++                Component::ID(id) => {
++                    let same = self
++                        .id_attribute
++                        .borrow()
++                        .as_ref()
++                        .is_some_and(|own| case_sensitivity.eq_atom(own, &id.0));
++                    if !same {
++                        return false;
++                    }
++                },
++                Component::Class(class) => {
++                    if !self.has_class(&class.0, case_sensitivity) {
++                        return false;
++                    }
++                },
++                _ => {},
++            }
++        }
++        true
 +    }
 +
 +    /// (kweb) An attribute of this element is set, changed or removed (`attr` as it is
 +    /// before, and again as it is after for the class and the id): `:has()` is matched
-+    /// anew only if one looks at the attribute's name, or at one of the classes or the
-+    /// id it holds.
++    /// anew only where one looks at the attribute's name, or at one of the classes or
++    /// the id it holds, or at a state that goes by the attribute.
 +    pub(crate) fn relative_selectors_changed_for_attribute(&self, attr: AttrRef<'_>) {
 +        if !RELATIVE_SELECTOR_ANCHORS_SEEN.load(Ordering::Relaxed) {
 +            return;
@@ -15881,37 +15940,94 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                layout_api::HasQuery::Id(atom)
 +            }
 +        }));
-+        if self.has_may_look_at(&queries) {
-+            self.relative_selectors_changed();
++        let anchors = self.has_anchors_for(&queries, self);
++        if !anchors.is_none() {
++            self.relative_selectors_changed(&anchors);
 +        }
 +    }
 +
-+    /// (kweb) Like `relative_selectors_changed`, for a change of this element's state:
-+    /// only anchors of a `:has()` with a pseudo-class in it are restyled
-+    /// (`ANCHORS_STATEFUL_RELATIVE_SELECTOR`).
-+    pub(crate) fn relative_selectors_changed_by(&self, state: bool) {
++    /// (kweb) The `:has()` anchors that may see `node` (an element with all in it, or a
++    /// text) come or go, added to `anchors`: by the elements' names, classes, ids,
++    /// attributes' names and states. Past a few hundred elements, all anchors.
++    pub(crate) fn has_anchors_for_nodes<'n>(
++        &self,
++        nodes: impl Iterator<Item = &'n Node>,
++        anchors: &mut layout_api::HasAnchors,
++    ) {
++        const MOST_ELEMENTS: usize = 400;
++        let mut count = 0;
++        for node in nodes {
++            for descendant in node.traverse_preorder(ShadowIncluding::No) {
++                if matches!(anchors, layout_api::HasAnchors::All) {
++                    return;
++                }
++                let Some(element) = descendant.downcast::<Element>() else {
++                    continue;
++                };
++                count += 1;
++                if count > MOST_ELEMENTS {
++                    anchors.all();
++                    return;
++                }
++                let id = element.id_attribute.borrow().clone();
++                let mut classes: Vec<Atom> = Vec::new();
++                let mut names: Vec<LocalName> = Vec::new();
++                for attr in element.attrs.borrow().iter() {
++                    names.push(attr.local_name().clone());
++                    if *attr.local_name() == local_name!("class") && *attr.namespace() == ns!() {
++                        match &*attr.value() {
++                            AttrValue::TokenList(_, tokens) => classes.extend(tokens.iter().cloned()),
++                            other => classes.extend(other.split_ascii_whitespace().map(Atom::from)),
++                        }
++                    }
++                }
++                let mut queries = vec![
++                    layout_api::HasQuery::Type(element.local_name()),
++                    layout_api::HasQuery::State(element.state()),
++                ];
++                queries.extend(id.iter().map(layout_api::HasQuery::Id));
++                queries.extend(classes.iter().map(layout_api::HasQuery::Class));
++                queries.extend(names.iter().map(layout_api::HasQuery::AttributeName));
++                let found = self.has_anchors_for(&queries, element);
++                match found {
++                    layout_api::HasAnchors::None => {},
++                    layout_api::HasAnchors::All => anchors.all(),
++                    layout_api::HasAnchors::Some(list) => match anchors {
++                        layout_api::HasAnchors::Some(own) => {
++                            for entry in list {
++                                if !own.iter().any(|(selector, offset)| {
++                                    *offset == entry.1 && *selector == entry.0
++                                }) {
++                                    own.push(entry);
++                                }
++                            }
++                        },
++                        layout_api::HasAnchors::None => *anchors = layout_api::HasAnchors::Some(list),
++                        layout_api::HasAnchors::All => {},
++                    },
++                }
++            }
++        }
++    }
++
++    /// (kweb) Like `relative_selectors_changed`, for a change of this element's state
++    /// as well (`state`): only anchors of a `:has()` with a pseudo-class in it are
++    /// restyled then (`ANCHORS_STATEFUL_RELATIVE_SELECTOR`).
++    pub(crate) fn relative_selectors_changed_by(
++        &self,
++        state: bool,
++        anchors: &layout_api::HasAnchors,
++    ) {
 +        if !RELATIVE_SELECTOR_ANCHORS_SEEN.load(Ordering::Relaxed) ||
-+            !self.upcast::<Node>().is_connected()
++            !self.upcast::<Node>().is_connected() ||
++            anchors.is_none()
 +        {
 +            return;
 +        }
 +        let document = self.owner_document();
++        let case_sensitivity = document.quirks_mode().classes_and_ids_case_sensitivity();
 +        let restyle = |element: &Element| {
-+            let flags = element.get_selector_flags();
-+            if !flags.intersects(RELATIVE_SELECTOR_ANCHOR) {
-+                return;
-+            }
-+            if state && !flags.contains(ElementSelectorFlags::ANCHORS_STATEFUL_RELATIVE_SELECTOR) {
-+                return;
-+            }
-+            let mut entry = document.ensure_pending_restyle(element);
-+            entry.hint.insert(
-+                if flags.contains(ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT) {
-+                    RestyleHint::restyle_subtree()
-+                } else {
-+                    RestyleHint::RESTYLE_SELF
-+                },
-+            );
++            element.restyle_as_relative_anchor(&document, state, anchors, case_sensitivity)
 +        };
 +        for ancestor in self
 +            .upcast::<Node>()
@@ -15934,10 +16050,69 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +
++    /// (kweb) Nodes came or went among this element's children after `prev`: a
++    /// `:has()` that looks at the siblings after its anchor (`a:has(+ b)`,
++    /// `a:has(~ b c)`) hangs on one of those before, which matching marked as looking
++    /// that way.
++    pub(crate) fn relative_selectors_changed_after(
++        &self,
++        prev: &Node,
++        anchors: &layout_api::HasAnchors,
++    ) {
++        if anchors.is_none() || !self.upcast::<Node>().is_connected() {
++            return;
++        }
++        let document = self.owner_document();
++        let case_sensitivity = document.quirks_mode().classes_and_ids_case_sensitivity();
++        for sibling in std::iter::once(DomRoot::from_ref(prev)).chain(prev.preceding_siblings()) {
++            if let Some(sibling) = sibling.downcast::<Element>() &&
++                sibling
++                    .get_selector_flags()
++                    .intersects(ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_SIBLING)
++            {
++                sibling.restyle_as_relative_anchor(&document, false, anchors, case_sensitivity);
++            }
++        }
++    }
++
++    /// (kweb) If a `:has()` hangs on this element and `anchors` takes it in, it is
++    /// matched anew: alone, or with all in it where the selector goes on from there.
++    fn restyle_as_relative_anchor(
++        &self,
++        document: &Document,
++        state: bool,
++        anchors: &layout_api::HasAnchors,
++        case_sensitivity: CaseSensitivity,
++    ) {
++        let flags = self.get_selector_flags();
++        if !flags.intersects(RELATIVE_SELECTOR_ANCHOR) {
++            return;
++        }
++        if state && !flags.contains(ElementSelectorFlags::ANCHORS_STATEFUL_RELATIVE_SELECTOR) {
++            return;
++        }
++        if let layout_api::HasAnchors::Some(compounds) = anchors {
++            if !compounds
++                .iter()
++                .any(|(selector, offset)| self.may_match_compound(selector, *offset, case_sensitivity))
++            {
++                return;
++            }
++        }
++        let mut entry = document.ensure_pending_restyle(self);
++        entry.hint.insert(
++            if flags.contains(ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT) {
++                RestyleHint::restyle_subtree()
++            } else {
++                RestyleHint::RESTYLE_SELF
++            },
++        );
++    }
++
      pub(crate) fn has_dirty_descendants(&self) -> bool {
          self.upcast::<Node>()
              .get_flag(NodeFlags::HAS_DIRTY_DESCENDANTS)
-@@ -916,7 +1097,18 @@
+@@ -916,7 +1272,18 @@
          inner_target_rect: Option<Rect<Au, CSSPixel>>,
      ) {
          let get_target_rect = |cx: &mut JSContext| match inner_target_rect {
@@ -15957,7 +16132,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(inner_target_rect) => inner_target_rect.translate(
                  self.upcast::<Node>()
                      .content_box(cx)
-@@ -1364,25 +1556,63 @@
+@@ -1364,25 +1731,63 @@
          //
          // <https://html.spec.whatwg.org/multipage/#the-input-element-as-a-text-entry-widget>
          // <https://html.spec.whatwg.org/multipage/#the-input-element-as-domain-specific-widgets>
@@ -16028,7 +16203,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  specified::Size::LengthPercentage(NonNegative(
                      specified::LengthPercentage::Length(value),
                  )),
-@@ -1523,13 +1753,10 @@
+@@ -1523,13 +1928,10 @@
          if let Some(cols) = cols {
              let cols = cols as i32;
              if cols > 0 {
@@ -16045,7 +16220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      specified::Size::LengthPercentage(NonNegative(
                          specified::LengthPercentage::Length(value),
                      )),
-@@ -1543,11 +1770,15 @@
+@@ -1543,11 +1945,15 @@
          if let Some(rows) = rows {
              let rows = rows as i32;
              if rows > 0 {
@@ -16065,7 +16240,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      specified::Size::LengthPercentage(NonNegative(
                          specified::LengthPercentage::Length(value),
                      )),
-@@ -2618,6 +2849,11 @@
+@@ -2618,6 +3024,11 @@
          {
              return;
          }
@@ -16077,7 +16252,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let global = self.owner_global();
          // Step 1: Let CSP list be element's shadow-including root's policy container's CSP list.
          let csp_list = match global.get_csp_list() {
-@@ -2795,6 +3031,12 @@
+@@ -2795,6 +3206,12 @@
          markup: DOMString,
          cx: &mut JSContext,
      ) -> Fallible<DomRoot<DocumentFragment>> {
@@ -16090,7 +16265,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Steps 1-2.
          // TODO(#11995): XML case.
          let new_children = ServoParser::parse_html_fragment(cx, self, markup, false);
-@@ -2942,6 +3184,10 @@
+@@ -2942,6 +3359,10 @@
      fn insert_selector_flags(&self, flags: ElementSelectorFlags) {
          self.selector_flags
              .fetch_or(flags.bits(), Ordering::Relaxed);
@@ -16101,7 +16276,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -2970,7 +3216,7 @@
+@@ -2970,7 +3391,7 @@
      pub(crate) fn register_current_id_and_name_attribute(&self, cx: &mut JSContext) {
          if let Some(shadow_root) = self.containing_shadow_root() {
              if let Some(ref id) = *self.id_attribute.borrow() {
@@ -16110,7 +16285,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          } else {
              if let Some(ref id) = *self.id_attribute.borrow() {
-@@ -2978,7 +3224,7 @@
+@@ -2978,7 +3399,7 @@
              }
              if let Some(ref name) = self.name_attribute() {
                  self.owner_document_unrooted(cx.no_gc())
@@ -16119,7 +16294,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -2992,15 +3238,15 @@
+@@ -2992,15 +3413,15 @@
                  return;
              }
              if let Some(ref id) = *self.id_attribute.borrow() {
@@ -16138,7 +16313,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -3377,6 +3623,12 @@
+@@ -3377,6 +3798,12 @@
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>
@@ -16151,7 +16326,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn GetClientRects(&self, cx: &mut JSContext) -> DomRoot<DOMRectList> {
          let win = self.owner_window();
          let raw_rects = self.upcast::<Node>().border_boxes(cx);
-@@ -3386,28 +3638,87 @@
+@@ -3386,28 +3813,87 @@
                  DOMRect::new(
                      cx,
                      win.upcast(),
@@ -16247,7 +16422,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          )
      }
  
-@@ -3441,19 +3752,26 @@
+@@ -3441,19 +3927,26 @@
          let delta_top = options.top.unwrap_or(0.0f64);
          let left = self.ScrollLeft();
          let top = self.ScrollTop();
@@ -16274,7 +16449,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-scrolltop>
-@@ -4745,6 +5063,21 @@
+@@ -4745,6 +5238,21 @@
          part
      }
  
@@ -16296,7 +16471,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4780,11 +5113,19 @@
+@@ -4780,11 +5288,19 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -16316,7 +16491,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent)
              },
          };
-@@ -4802,14 +5143,53 @@
+@@ -4802,14 +5318,53 @@
              Some(Some(&timeline)),
          );
  
@@ -16372,15 +16547,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +5218,27 @@
+@@ -4838,6 +5393,22 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
-+        // (kweb) `:has()`: the classes or the id as they are now (as they were:
-+        // `Document::element_attr_will_change`).
-+        if matches!(*attr.local_name(), local_name!("class") | local_name!("id")) && node.is_connected() {
-+            self.relative_selectors_changed_for_attribute(attr);
-+        }
 +        // (kweb) `:local-link`: where the link goes changed.
 +        if *attr.local_name() == local_name!("href") {
 +            self.update_local_link(cx.no_gc());
@@ -16400,7 +16570,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -4889,14 +5290,14 @@
+@@ -4889,14 +5460,14 @@
                              if let Some(old_value) = old_value {
                                  let old_value = old_value.as_atom();
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -16418,7 +16588,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  } else {
                                      document.register_element_id(cx, self, &value);
                                  }
-@@ -4905,9 +5306,9 @@
+@@ -4905,9 +5476,9 @@
                          AttributeMutation::Removed => {
                              if value != atom!("") {
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -16430,7 +16600,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  }
                              }
                          },
-@@ -4933,15 +5334,15 @@
+@@ -4933,15 +5504,15 @@
                      match mutation {
                          AttributeMutation::Set(old_value) => {
                              if let Some(old_value) = old_value {
@@ -16449,7 +16619,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              }
                          },
                      }
-@@ -5075,17 +5476,71 @@
+@@ -4970,6 +5541,13 @@
+             },
+         };
+ 
++        // (kweb) `:has()`: the classes or the id as they are now (as they were:
++        // `Document::element_attr_will_change`), after the id kept for matching is the
++        // new one.
++        if matches!(*attr.local_name(), local_name!("class") | local_name!("id")) && node.is_connected() {
++            self.relative_selectors_changed_for_attribute(attr);
++        }
++
+         // TODO: This should really only take into account the actual attributes that are used
+         // for the content attribute property.
+         if self
+@@ -5075,17 +5653,116 @@
              s.children_changed(cx, mutation);
          }
  
@@ -16473,20 +16657,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // (kweb) `:has()`: what hangs on this element's children is matched anew, and
 +        // among the children what hangs on a sibling. Not where no `:has()` of a style
 +        // sheet can tell the change (text that changed, which only `:empty` sees).
-+        let query = match mutation {
-+            ChildrenMutation::ChangeText => layout_api::HasQuery::Text,
-+            _ => layout_api::HasQuery::Children,
-+        };
-+        if RELATIVE_SELECTOR_ANCHORS_SEEN.load(Ordering::Relaxed) && self.has_may_look_at(&[query]) {
-+            self.relative_selectors_changed();
-+            if let Some(last) = self.upcast::<Node>().GetLastChild() {
-+                if let Some(last) = last.downcast::<Element>() {
-+                    last.relative_selectors_changed();
-+                } else if let Some(last) = last
-+                    .preceding_siblings()
-+                    .find_map(DomRoot::downcast::<Element>)
-+                {
-+                    last.relative_selectors_changed();
++        // Which anchors may see it goes by the nodes that came or went (Gecko's way);
++        // after all of the children were replaced, all of them.
++        if RELATIVE_SELECTOR_ANCHORS_SEEN.load(Ordering::Relaxed) {
++            let anchors = match mutation {
++                ChildrenMutation::ChangeText => {
++                    self.has_anchors_for(&[layout_api::HasQuery::Text], self)
++                },
++                ChildrenMutation::ReplaceAll => layout_api::HasAnchors::All,
++                ChildrenMutation::Append { .. } |
++                ChildrenMutation::Insert { .. } |
++                ChildrenMutation::Prepend { .. } |
++                ChildrenMutation::Replace { .. } => {
++                    let (prev, next, removed) = match *mutation {
++                        ChildrenMutation::Append { prev } => (Some(prev), None, None),
++                        ChildrenMutation::Insert { prev, next } => (Some(prev), Some(next), None),
++                        ChildrenMutation::Prepend { next } => (None, Some(next), None),
++                        ChildrenMutation::Replace {
++                            prev,
++                            next,
++                            removed,
++                        } => (prev, next, removed),
++                        _ => unreachable!(),
++                    };
++                    let mut anchors =
++                        self.has_anchors_for(&[layout_api::HasQuery::Children], self);
++                    let node = self.upcast::<Node>();
++                    let mut came = Vec::new();
++                    let mut child = match prev {
++                        Some(prev) => prev.GetNextSibling(),
++                        None => node.GetFirstChild(),
++                    };
++                    while let Some(current) = child {
++                        if next.is_some_and(|next| std::ptr::eq(next, &*current)) {
++                            break;
++                        }
++                        child = current.GetNextSibling();
++                        came.push(current);
++                    }
++                    self.has_anchors_for_nodes(
++                        came.iter().map(|node| &**node).chain(removed),
++                        &mut anchors,
++                    );
++                    if let Some(prev) = prev {
++                        self.relative_selectors_changed_after(prev, &anchors);
++                    }
++                    anchors
++                },
++            };
++            if !anchors.is_none() {
++                self.relative_selectors_changed(&anchors);
++                if let Some(last) = self.upcast::<Node>().GetLastChild() {
++                    if let Some(last) = last.downcast::<Element>() {
++                        last.relative_selectors_changed(&anchors);
++                    } else if let Some(last) = last
++                        .preceding_siblings()
++                        .find_map(DomRoot::downcast::<Element>)
++                    {
++                        last.relative_selectors_changed(&anchors);
++                    }
 +                }
 +            }
 +        }
@@ -16522,7 +16751,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5548,9 @@
+@@ -5093,6 +5770,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -16532,7 +16761,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +5666,11 @@
+@@ -5208,6 +5888,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -16544,17 +16773,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +5783,9 @@
+@@ -5320,6 +6005,14 @@
              return;
          }
  
-+        // (kweb) `:has()` with a state in it (`:has(:checked)`, `:has(:hover)`).
-+        self.relative_selectors_changed_by(true);
++        // (kweb) `:has()` with a state in it (`:has(:checked)`, `:has(:hover)`), if
++        // one looks at a state that changed.
++        if RELATIVE_SELECTOR_ANCHORS_SEEN.load(Ordering::Relaxed) {
++            let anchors =
++                self.has_anchors_for(&[layout_api::HasQuery::State(previous_state ^ state)], self);
++            self.relative_selectors_changed_by(true, &anchors);
++        }
 +
          // Add a pending restyle for this node which captures a snapshot of the state
          // before the change.
          {
-@@ -5648,3 +6114,25 @@
+@@ -5648,3 +6341,25 @@
          Some(NodeTraits::owner_window(self))
      }
  }
@@ -30761,6 +30995,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.mime_types.iter().map(|m| DOMString::from(m.mime_type())).collect()
      }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/children_mutation.rs b/servo-script/dom/node/children_mutation.rs
+--- a/servo-script/dom/node/children_mutation.rs
++++ b/servo-script/dom/node/children_mutation.rs
+@@ -23,6 +23,8 @@
+     Replace {
+         prev: Option<&'a Node>,
+         next: Option<&'a Node>,
++        /// (kweb) The child that went (for `:has()`).
++        removed: Option<&'a Node>,
+     },
+     ReplaceAll,
+     /// Mutation for when a Text node's data is modified.
+@@ -51,7 +53,11 @@
+             if let (None, None) = (prev, next) {
+                 ChildrenMutation::ReplaceAll
+             } else {
+-                ChildrenMutation::Replace { prev, next }
++                ChildrenMutation::Replace {
++                    prev,
++                    next,
++                    removed: *removed,
++                }
+             }
+         } else {
+             ChildrenMutation::insert(prev, next)
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/node/customelementregistry.rs b/servo-script/dom/node/customelementregistry.rs
 --- a/servo-script/dom/node/customelementregistry.rs
 +++ b/servo-script/dom/node/customelementregistry.rs
@@ -34889,27 +35148,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/shadowroot/shadowroot.rs b/servo-script/dom/shadowroot/shadowroot.rs
 --- a/servo-script/dom/shadowroot/shadowroot.rs
 +++ b/servo-script/dom/shadowroot/shadowroot.rs
-@@ -190,6 +190,19 @@
+@@ -190,6 +190,21 @@
          self.author_styles.borrow().stylesheets.len()
      }
  
-+    /// (kweb) Whether a `:has()` of this tree's own style sheets may look at what any of
-+    /// `queries` says changed (`layout_api::has_looks_at`).
-+    pub(crate) fn has_looks_at(
++    /// (kweb) Which `:has()` anchors this tree's own style sheets make see what any of
++    /// `queries` says changed, added to `anchors` (`layout_api::has_anchors`).
++    pub(crate) fn has_anchors(
 +        &self,
 +        queries: &[layout_api::HasQuery<'_>],
 +        quirks_mode: style::context::QuirksMode,
-+    ) -> bool {
++        anchors: &mut layout_api::HasAnchors,
++        matches: &dyn Fn(&layout_api::HasSelector, usize) -> bool,
++    ) {
 +        let styles = self.author_styles.borrow();
-+        queries
-+            .iter()
-+            .any(|query| layout_api::has_looks_at(&styles.data, query, quirks_mode))
++        for query in queries {
++            layout_api::has_anchors(&styles.data, query, quirks_mode, anchors, matches);
++        }
 +    }
 +
      pub(crate) fn stylesheet_at(
          &self,
          cx: &mut JSContext,
-@@ -214,30 +227,52 @@
+@@ -214,30 +229,52 @@
          owner_node: &Element,
          sheet: Arc<Stylesheet>,
      ) {
@@ -34985,7 +35246,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Append a constructed stylesheet to the back of shadow root stylesheet set.
-@@ -266,7 +301,8 @@
+@@ -266,7 +303,8 @@
              owner,
              s,
              StylesheetSetRef::Author(&mut self.author_styles.borrow_mut().stylesheets),
@@ -34995,7 +35256,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn invalidate_stylesheets(&self, no_gc: &NoGC) {
-@@ -283,13 +319,13 @@
+@@ -283,13 +321,13 @@
  
      /// Remove any existing association between the provided id and any elements
      /// in this shadow tree.
