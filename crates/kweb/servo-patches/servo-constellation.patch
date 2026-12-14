@@ -275,7 +275,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  ),
              );
          }
-@@ -4353,14 +4464,50 @@
+@@ -4209,6 +4320,14 @@
+         history_handling: NavigationHistoryBehavior,
+         target_snapshot_params: TargetSnapshotParams,
+     ) -> Option<PipelineId> {
++        // (kweb) KWEB_NAV_TRACE.
++        crate::session_history::kweb_nav_trace(
++            "const",
++            format_args!(
++                "load in {source_id} ({history_handling:?}): {}",
++                load_data.url.as_str()
++            ),
++        );
+         debug!(
+             "{}: Loading ({}replacing): {}",
+             source_id,
+@@ -4353,14 +4472,50 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -329,7 +344,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          }
  
          self.close_pipeline(
-@@ -4740,6 +4887,8 @@
+@@ -4408,6 +4563,14 @@
+         new_url: ServoUrl,
+         history_handling: NavigationHistoryBehavior,
+     ) {
++        // (kweb) KWEB_NAV_TRACE.
++        crate::session_history::kweb_nav_trace(
++            "const",
++            format_args!(
++                "fragment in {pipeline_id} ({history_handling:?}): {}",
++                new_url.as_str()
++            ),
++        );
+         let (webview_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
+             Some(pipeline) => {
+                 let old_url = replace(&mut pipeline.url, new_url.clone());
+@@ -4472,6 +4635,14 @@
+             FxHashMap::<PipelineId, (Option<HistoryStateId>, ServoUrl)>::default();
+         let mut url_to_load = FxHashMap::<PipelineId, ServoUrl>::default();
+         let webview_id = traversal_request.webview_id;
++        // (kweb) KWEB_NAV_TRACE.
++        crate::session_history::kweb_nav_trace(
++            "const",
++            format_args!(
++                "traverse {:?} (from {:?})",
++                traversal_request.direction, traversal_request.source
++            ),
++        );
+ 
+         {
+             let Some(webview) = self.webviews.get_mut(&webview_id) else {
+@@ -4597,6 +4768,27 @@
+             }
+         }
+ 
++        // (kweb) KWEB_NAV_TRACE.
++        if crate::session_history::kweb_nav_tracing() {
++            let documents: Vec<String> = browsing_context_changes
++                .iter()
++                .map(|(id, reloader)| format!("{id:?} -> {reloader}"))
++                .collect();
++            let states: Vec<String> = pipeline_changes
++                .iter()
++                .map(|(id, (state, url))| format!("{id} -> {state:?} {}", url.as_str()))
++                .collect();
++            let loads: Vec<String> = url_to_load
++                .iter()
++                .map(|(id, url)| format!("{id} loads {}", url.as_str()))
++                .collect();
++            crate::session_history::kweb_nav_trace(
++                "const",
++                format_args!(
++                    "traversal applies: documents {documents:?}, states {states:?}, reloads {loads:?}"
++                ),
++            );
++        }
+         let pipelines_awaiting_activation: FxHashSet<_> = browsing_context_changes
+             .drain()
+             .filter_map(|(browsing_context_id, mut pipeline_reloader)| {
+@@ -4740,6 +4932,8 @@
                      None => None,
                  };
                  let new_pipeline_id = PipelineId::new();
@@ -338,7 +411,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  self.new_pipeline(
                      new_pipeline_id,
                      browsing_context_id,
-@@ -4856,6 +5005,66 @@
+@@ -4856,6 +5050,66 @@
          self.send_message_to_pipeline(pipeline_id, msg, "History state updated after closure");
      }
  
@@ -405,7 +478,115 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      #[servo_tracing::instrument(skip_all)]
      fn handle_joint_session_history_length(
          &self,
-@@ -5714,6 +5923,115 @@
+@@ -4877,6 +5131,11 @@
+         history_state_id: HistoryStateId,
+         url: ServoUrl,
+     ) {
++        // (kweb) KWEB_NAV_TRACE.
++        crate::session_history::kweb_nav_trace(
++            "const",
++            format_args!("pushState in {pipeline_id}: {history_state_id:?} {}", url.as_str()),
++        );
+         let (webview_id, old_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
+             Some(pipeline) => {
+                 let old_history_state_id = pipeline.history_state_id;
+@@ -4915,6 +5174,11 @@
+         history_state_id: HistoryStateId,
+         url: ServoUrl,
+     ) {
++        // (kweb) KWEB_NAV_TRACE.
++        crate::session_history::kweb_nav_trace(
++            "const",
++            format_args!("replaceState in {pipeline_id}: {history_state_id:?} {}", url.as_str()),
++        );
+         let webview_id = match self.pipelines.get_mut(&pipeline_id) {
+             Some(pipeline) => {
+                 pipeline.history_state_id = Some(history_state_id);
+@@ -5368,6 +5632,17 @@
+         let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
+             return warn!("notify_history_changed error after top-level browsing context closed.");
+         };
++        // (kweb) KWEB_NAV_TRACE.
++        if crate::session_history::kweb_nav_tracing() {
++            crate::session_history::kweb_nav_trace(
++                "const",
++                format_args!(
++                    "history of {webview_id:?}, now at {}:{}",
++                    browsing_context.pipeline_id,
++                    session_history.kweb_describe()
++                ),
++            );
++        }
+ 
+         let current_url = match self.pipelines.get(&browsing_context.pipeline_id) {
+             Some(pipeline) => pipeline.url.clone(),
+@@ -5466,6 +5741,26 @@
+ 
+     #[servo_tracing::instrument(skip_all)]
+     fn change_session_history(&mut self, change: SessionHistoryChange) {
++        // (kweb) KWEB_NAV_TRACE.
++        if crate::session_history::kweb_nav_tracing() {
++            let url = self
++                .pipelines
++                .get(&change.new_pipeline_id)
++                .map(|pipeline| pipeline.url.as_str().to_owned())
++                .unwrap_or_default();
++            crate::session_history::kweb_nav_trace(
++                "const",
++                format_args!(
++                    "new document {} in {:?}{}: {url}",
++                    change.new_pipeline_id,
++                    change.browsing_context_id,
++                    match &change.replace {
++                        Some(reloader) => format!(", replacing the entry of {reloader}"),
++                        None => String::new(),
++                    }
++                ),
++            );
++        }
+         debug!(
+             "{}: Setting to {}",
+             change.browsing_context_id, change.new_pipeline_id
+@@ -5499,6 +5794,13 @@
+             self.unload_document(old_pipeline_id);
+         }
+ 
++        // (kweb) What loads the replaced document again for its other entries
++        // (`JointSessionHistory::replace_current_document`).
++        let replaced_load_data = match &change.replace {
++            Some(NeedsToReload::No(replaced)) => self.refresh_load_data(*replaced),
++            _ => None,
++        };
++
+         let Some(webview) = self.webviews.get_mut(&change.webview_id) else {
+             return warn!("Ignoring history change in non-existent WebView ({webview_id:?}).");
+         };
+@@ -5527,10 +5829,20 @@
+                 let (pipelines_to_close, states_to_close) = if let Some(replace_reloader) =
+                     change.replace
+                 {
+-                    webview.session_history.replace_reloader(
+-                        replace_reloader.clone(),
+-                        NeedsToReload::No(change.new_pipeline_id),
+-                    );
++                    match (&replace_reloader, replaced_load_data) {
++                        (NeedsToReload::No(replaced), Some(load_data)) => {
++                            webview.session_history.replace_current_document(
++                                change.browsing_context_id,
++                                *replaced,
++                                load_data,
++                                change.new_pipeline_id,
++                            )
++                        },
++                        _ => webview.session_history.replace_reloader(
++                            replace_reloader.clone(),
++                            NeedsToReload::No(change.new_pipeline_id),
++                        ),
++                    }
+ 
+                     match replace_reloader {
+                         NeedsToReload::No(pipeline_id) => (Some(vec![pipeline_id]), None),
+@@ -5714,6 +6026,115 @@
                      .replace_reloader(NeedsToReload::No(alive_id), dead);
              }
          };
@@ -627,6 +808,188 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          )),
          Level::Error => Some(LogEntry::Error(format!("{}", record.args()))),
          Level::Warn => Some(LogEntry::Warn(format!("{}", record.args()))),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/session_history.rs b/servo-constellation/session_history.rs
+--- a/servo-constellation/session_history.rs
++++ b/servo-constellation/session_history.rs
+@@ -50,6 +50,83 @@
+         }
+     }
+ 
++    /// (kweb) A document that took the place of the one at the current entry (a
++    /// navigation that replaces) has that entry only. The replaced document's other
++    /// entries (those `pushState()` and fragments made before) stay its own, to be
++    /// loaded again at their addresses (`old_load_data`, the replaced document's) when
++    /// gone to: Servo gave them all to the new document, so going back from a page an
++    /// app had replaced with a new document stayed in that document, which never had
++    /// the entry's page (work.txt 2026-12-14: Back from a Reddit notification). The
++    /// step into the current entry becomes a step between documents.
++    pub fn replace_current_document(
++        &mut self,
++        browsing_context_id: BrowsingContextId,
++        old_pipeline_id: PipelineId,
++        old_load_data: LoadData,
++        new_pipeline_id: PipelineId,
++    ) {
++        let old_alive = NeedsToReload::No(old_pipeline_id);
++        let new_alive = NeedsToReload::No(new_pipeline_id);
++        let dead_at = |url: &ServoUrl| {
++            let mut load_data = old_load_data.clone();
++            load_data.url = url.clone();
++            NeedsToReload::Yes(old_pipeline_id, load_data)
++        };
++        let dead = dead_at(&old_load_data.url);
++        // Into the past from here, then into the future: the nearest step that names
++        // the replaced document is the one into (or out of) the current entry.
++        for (diffs, into_past) in [(&mut self.past, true), (&mut self.future, false)] {
++            let mut found = false;
++            for diff in diffs.iter_mut().rev() {
++                if !found {
++                    let between_documents = match diff {
++                        SessionHistoryDiff::BrowsingContext {
++                            old_reloader,
++                            new_reloader,
++                            ..
++                        } => {
++                            let here = if into_past { new_reloader } else { old_reloader };
++                            if *here == old_alive {
++                                *here = new_alive.clone();
++                                found = true;
++                                continue;
++                            }
++                            None
++                        },
++                        SessionHistoryDiff::Pipeline {
++                            pipeline_reloader,
++                            old_url,
++                            new_url,
++                            ..
++                        } |
++                        SessionHistoryDiff::Hash {
++                            pipeline_reloader,
++                            old_url,
++                            new_url,
++                        } if *pipeline_reloader == old_alive => {
++                            Some(if into_past {
++                                (dead_at(old_url), new_alive.clone())
++                            } else {
++                                (new_alive.clone(), dead_at(new_url))
++                            })
++                        },
++                        _ => None,
++                    };
++                    if let Some((old_reloader, new_reloader)) = between_documents {
++                        *diff = SessionHistoryDiff::BrowsingContext {
++                            browsing_context_id,
++                            old_reloader,
++                            new_reloader,
++                        };
++                        found = true;
++                        continue;
++                    }
++                }
++                diff.replace_reloader(&old_alive, &dead);
++            }
++        }
++    }
++
+     pub fn replace_history_state(
+         &mut self,
+         pipeline_id: PipelineId,
+@@ -275,3 +352,94 @@
+         }
+     }
+ }
++
++/// kweb, for following what a tab's history does (KWEB_NAV_TRACE=<file>, never set by
++/// Kite): a line appended to that file, after the time of day (UTC) and `who`. The
++/// script side writes to the same file (`script_execution::kweb_nav_trace`).
++pub(crate) fn kweb_nav_trace(who: &str, args: std::fmt::Arguments) {
++    use std::io::Write;
++    static FILE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
++        std::sync::OnceLock::new();
++    let Some(file) = FILE.get_or_init(|| {
++        let path = std::env::var_os("KWEB_NAV_TRACE")?;
++        std::fs::OpenOptions::new()
++            .create(true)
++            .append(true)
++            .open(path)
++            .ok()
++            .map(std::sync::Mutex::new)
++    }) else {
++        return;
++    };
++    let now = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .unwrap_or_default();
++    let ms = now.as_millis() % 86_400_000;
++    let line = format!(
++        "{:02}:{:02}:{:02}.{:03} {who:<6} {args}\n",
++        ms / 3_600_000,
++        ms / 60_000 % 60,
++        ms / 1000 % 60,
++        ms % 1000
++    );
++    if let Ok(mut file) = file.lock() {
++        let _ = file.write_all(line.as_bytes());
++    }
++}
++
++/// Whether KWEB_NAV_TRACE is set, read once.
++pub(crate) fn kweb_nav_tracing() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("KWEB_NAV_TRACE").is_some())
++}
++
++impl SessionHistoryDiff {
++    /// (kweb) The step in a line, for KWEB_NAV_TRACE.
++    pub(crate) fn kweb_describe(&self) -> String {
++        match self {
++            SessionHistoryDiff::BrowsingContext {
++                browsing_context_id,
++                old_reloader,
++                new_reloader,
++            } => format!("document {browsing_context_id:?}: {old_reloader} -> {new_reloader}"),
++            SessionHistoryDiff::Pipeline {
++                pipeline_reloader,
++                old_history_state_id,
++                old_url,
++                new_history_state_id,
++                new_url,
++            } => format!(
++                "state in {pipeline_reloader}: {old_history_state_id:?} {} -> {new_history_state_id:?} {}",
++                old_url.as_str(),
++                new_url.as_str()
++            ),
++            SessionHistoryDiff::Hash {
++                pipeline_reloader,
++                old_url,
++                new_url,
++            } => format!(
++                "fragment in {pipeline_reloader}: {} -> {}",
++                old_url.as_str(),
++                new_url.as_str()
++            ),
++        }
++    }
++}
++
++impl JointSessionHistory {
++    /// (kweb) The whole history in lines, for KWEB_NAV_TRACE: the past from the oldest
++    /// step, then the future from the nearest.
++    pub(crate) fn kweb_describe(&self) -> String {
++        let mut out = String::new();
++        for diff in &self.past {
++            out.push_str("\n         past   ");
++            out.push_str(&diff.kweb_describe());
++        }
++        out.push_str("\n         ---- here");
++        for diff in self.future.iter().rev() {
++            out.push_str("\n         future ");
++            out.push_str(&diff.kweb_describe());
++        }
++        out
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/tracing.rs b/servo-constellation/tracing.rs
 --- a/servo-constellation/tracing.rs
 +++ b/servo-constellation/tracing.rs

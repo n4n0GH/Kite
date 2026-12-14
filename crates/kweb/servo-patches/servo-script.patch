@@ -14513,15 +14513,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1886,9 +2098,112 @@
+@@ -1886,7 +2098,110 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
 +                snap_target_block: None,
 +                snap_target_inline: None,
-             });
-     }
- 
++            });
++    }
++
 +    /// (kweb) A box that snaps is about to be scrolled, from `position`. If this is
 +    /// the first scroll of it that is seen, the position is kept: what the box rests
 +    /// at there is what the snap events of the scroll are measured against.
@@ -14619,14 +14619,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                event,
 +                snap_target_block: noted(&block),
 +                snap_target_inline: noted(&inline),
-+            });
+             });
 +        }
-+    }
-+
+     }
+ 
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
-     pub(crate) fn node_from_nodes_and_strings(
-         &self,
-@@ -2618,6 +2933,13 @@
+@@ -2577,6 +2892,15 @@
+                 );
+                 load_event.set_trusted(true);
+                 debug!("About to dispatch load for {:?}", document.url());
++                // (kweb) KWEB_NAV_TRACE.
++                crate::scripting::script_execution::kweb_nav_trace(
++                    "script",
++                    format_args!(
++                        "{} load event: {}",
++                        window.pipeline_id(),
++                        document.url().as_str()
++                    ),
++                );
+                 window.dispatch_event_with_target_override(cx, &load_event);
+ 
+                 // Step 9.6. Invoke WebDriver BiDi load complete with the Document's browsing context,
+@@ -2618,6 +2942,13 @@
                  if let Some(fragment) = document.url().fragment() {
                      document.scroll_to_the_fragment(cx, fragment);
                  }
@@ -14640,7 +14654,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }));
  
          // Step 9.
-@@ -2832,7 +3154,11 @@
+@@ -2832,7 +3163,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -14652,7 +14666,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,16 +3716,27 @@
+@@ -3390,16 +3725,27 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -14682,7 +14696,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          self.current_rendering_epoch
-@@ -3428,8 +3765,61 @@
+@@ -3428,8 +3774,61 @@
              );
          }
  
@@ -14746,7 +14760,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -3517,6 +3907,12 @@
+@@ -3517,6 +3916,12 @@
          cx: &mut JSContext,
          depth: &ResizeObservationDepth,
      ) -> bool {
@@ -14759,7 +14773,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // As the interior of the loop can trigger garbage collection, we must clone the resize observers
          // before iterating them.
          let mut has_active_resize_observations = false;
-@@ -3657,8 +4053,25 @@
+@@ -3657,8 +4062,25 @@
          self.window()
              .reflow_for_non_flushing_update_the_rendering_queries(cx);
  
@@ -14785,7 +14799,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.update_single_intersection_observer_steps(cx, intersection_observer, time);
          }
      }
-@@ -4087,6 +4500,16 @@
+@@ -4087,6 +4509,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -14802,7 +14816,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4252,6 +4675,7 @@
+@@ -4252,6 +4684,7 @@
              document_or_shadow_root: DocumentOrShadowRoot::new(window),
              window: Dom::from_ref(window),
              has_browsing_context,
@@ -14810,7 +14824,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              implementation: Default::default(),
              content_type,
              last_modified,
-@@ -4275,6 +4699,7 @@
+@@ -4275,6 +4708,7 @@
              links: Default::default(),
              forms: Default::default(),
              scripts: Default::default(),
@@ -14818,7 +14832,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              anchors: Default::default(),
              applets: Default::default(),
              iframes: IFrameCollection::new(),
-@@ -4318,12 +4743,18 @@
+@@ -4318,12 +4752,18 @@
              tti_window: DomRefCell::new(InteractiveWindow::default()),
              throw_on_dynamic_markup_insertion_counter: Cell::new(0),
              page_showing: Cell::new(false),
@@ -14837,7 +14851,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              completely_loaded: Cell::new(false),
              script_and_layout_blockers: Cell::new(0),
              delayed_tasks: Default::default(),
-@@ -4350,6 +4781,7 @@
+@@ -4350,6 +4790,7 @@
              has_trustworthy_ancestor_origin: Cell::new(has_trustworthy_ancestor_origin),
              intersection_observer_task_queued: Cell::new(false),
              intersection_observers: Default::default(),
@@ -14845,7 +14859,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              highlighted_dom_node: Default::default(),
              lcp_candidates: DomRefCell::new(Default::default()),
              paint_timing_info: Cell::new(PaintTimingInfo::now()),
-@@ -4357,6 +4789,7 @@
+@@ -4357,6 +4798,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -14853,7 +14867,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4799,8 @@
+@@ -4366,6 +4808,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -14862,7 +14876,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4386,6 +4821,9 @@
+@@ -4386,6 +4830,9 @@
              )),
              image_cache,
              history: Default::default(),
@@ -14872,7 +14886,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              theme: Default::default(),
              theme_override: Default::default(),
              default_language: Default::default(),
-@@ -4582,6 +5020,44 @@
+@@ -4582,6 +5029,44 @@
          image_cache: StdArc<dyn ImageCache>,
      ) -> DomRoot<Document> {
          let timeline = DocumentTimeline::new(cx, window);
@@ -14917,7 +14931,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document = reflect_dom_object_with_proto(
              cx,
              Box::new(Document::new_inherited(
-@@ -4633,6 +5109,16 @@
+@@ -4633,6 +5118,16 @@
          self.resource_fetch_timing.borrow()
      }
  
@@ -14934,7 +14948,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn navigation_timing(&self) -> Rc<NavigationTiming> {
          self.navigation_timing.clone()
      }
-@@ -4665,6 +5151,43 @@
+@@ -4665,6 +5160,43 @@
                      "responseEnd" => resource_fetch_timing.response_end,
                      _ => None,
                  }),
@@ -14978,7 +14992,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  return Err(Error::Operation(Some(format!(
                      "{name} hasn't been implemented."
-@@ -4807,6 +5330,25 @@
+@@ -4807,6 +5339,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -15004,7 +15018,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5367,10 @@
+@@ -4825,6 +5376,10 @@
              return;
          }
  
@@ -15015,7 +15029,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5152,6 +5698,14 @@
+@@ -5152,6 +5707,14 @@
              .current_time_in_seconds()
      }
  
@@ -15030,7 +15044,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5769,9 @@
+@@ -5215,6 +5778,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -15040,7 +15054,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +6047,149 @@
+@@ -5490,6 +6056,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -15190,7 +15204,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -6045,7 +6745,9 @@
+@@ -6045,7 +6754,9 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -15201,7 +15215,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::InvalidCharacter(Some(
                  "Provided element local name is invalid".into(),
              )));
-@@ -6682,6 +7384,12 @@
+@@ -6682,6 +7393,12 @@
          })
      }
  
@@ -15214,7 +15228,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -6791,6 +7499,10 @@
+@@ -6791,6 +7508,10 @@
          }
  
          let url = self.url();
@@ -15225,7 +15239,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (tx, rx) =
              profile_generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let _ = self
-@@ -6815,6 +7527,9 @@
+@@ -6815,6 +7536,9 @@
          if !cookie.is_valid_for_cookie() {
              return Ok(());
          }
@@ -15235,7 +15249,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let cookies = if let Some(cookie) = Cookie::parse(cookie.to_string()).ok().map(Serde) {
              vec![cookie]
-@@ -7019,6 +7734,39 @@
+@@ -7019,6 +7743,39 @@
          )
      }
  
@@ -15275,7 +15289,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7469,6 +8217,60 @@
+@@ -7469,6 +8226,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -28915,7 +28929,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigationapi/navigation.rs b/servo-script/dom/navigationapi/navigation.rs
 --- a/servo-script/dom/navigationapi/navigation.rs
 +++ b/servo-script/dom/navigationapi/navigation.rs
-@@ -0,0 +1,1004 @@
+@@ -0,0 +1,1031 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -29148,6 +29162,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .collect();
 +        *self.entries.borrow_mut() = entries;
 +        self.current.set(index);
++        // (kweb) KWEB_NAV_TRACE.
++        crate::scripting::script_execution::kweb_nav_trace(
++            "script",
++            format_args!(
++                "{} navigation entries rebuilt from the session history: {} entries, at {index}, state {:?} -> {restored:?}",
++                self.window.pipeline_id(),
++                self.entries.borrow().len(),
++                own.state_id()
++            ),
++        );
 +        if own.state_id().is_none() && restored.is_some() {
 +            own.set_state_id(restored);
 +            self.window.History(cx).restore_state(cx, restored);
@@ -29449,6 +29473,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +        // Step 31. Dispatch.
 +        let not_canceled = event.upcast::<Event>().fire(cx, self.upcast());
++        // (kweb) KWEB_NAV_TRACE.
++        crate::scripting::script_execution::kweb_nav_trace(
++            "script",
++            format_args!(
++                "{} navigate event {navigation_type:?} to {} (user {user_initiated}, can intercept {can_intercept}, same document {}): {}",
++                window.pipeline_id(),
++                url.as_str(),
++                destination.same_document(),
++                if !not_canceled {
++                    "canceled"
++                } else if event.interception() == Interception::Intercepted {
++                    "intercepted"
++                } else {
++                    "not intercepted"
++                }
++            ),
++        );
 +
 +        // Step 32. If it was canceled, abort the ongoing navigation.
 +        if !not_canceled {
@@ -46919,7 +46960,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Steps 5
          let document = self.window.Document();
          let old_url = document.url();
-@@ -110,7 +176,11 @@
+@@ -110,7 +176,34 @@
          }
  
          // Step 11
@@ -46929,10 +46970,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // in place of the one that made its entries knows no state for the entry it was
 +        // loaded into, and going from there to an entry without one fired nothing.
 +        let state_changed = state_id != self.state_id.get() || old_url != url;
++        // (kweb) KWEB_NAV_TRACE.
++        if crate::scripting::script_execution::kweb_nav_tracing() {
++            let target_text = target.map_or("none".to_owned(), |t| t.to_string());
++            let outcome_text = match &outcome {
++                None => "not fired",
++                Some(NavigateOutcome::Continue) => "fired, went on",
++                Some(NavigateOutcome::Canceled) => "fired, canceled",
++                Some(NavigateOutcome::Intercepted(_)) => "fired, intercepted",
++            };
++            let listens = self.window.upcast::<EventTarget>().has_listeners_for(&atom!("popstate"));
++            crate::scripting::script_execution::kweb_nav_trace(
++                "script",
++                format_args!(
++                    "{} traversal to {state_id:?} {} (was {:?} {}): navigation entry {target_text} of {}, navigate {outcome_text}, popstate {} (page listens: {listens}), hashchange {hash_changed}",
++                    self.window.pipeline_id(),
++                    url.as_str(),
++                    self.state_id.get(),
++                    old_url.as_str(),
++                    crate::dom::bindings::codegen::Bindings::NavigationBinding::NavigationMethods::Entries(&*navigation, cx).len(),
++                    if state_changed { "fired" } else { "not fired" },
++                ),
++            );
++        }
          self.state_id.set(state_id);
          let serialized_data = match state_id {
              Some(state_id) => {
-@@ -150,6 +220,11 @@
+@@ -150,6 +243,11 @@
              },
          }
  
@@ -46944,7 +47008,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: Queue events on DOM Manipulation task source if non-blocking flag is set.
          // Step 16.1
          if state_changed {
-@@ -176,6 +251,37 @@
+@@ -176,6 +274,37 @@
                  .upcast::<Event>()
                  .fire(cx, self.window.upcast::<EventTarget>());
          }
@@ -46982,7 +47046,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn remove_states(&self, states: Vec<HistoryStateId>) {
-@@ -207,6 +313,10 @@
+@@ -207,6 +336,10 @@
          // TODO: Step 3 Optionally abort these steps
          // https://github.com/servo/servo/issues/19159
  
@@ -46993,7 +47057,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 4. Let serializedData be StructuredSerializeForStorage(data). Rethrow any exceptions.
          let serialized_data = structuredclone::write(cx, data, None)?;
  
-@@ -226,8 +336,14 @@
+@@ -226,8 +359,14 @@
                  // Step 6.3 If document cannot have its URL rewritten to newURL,
                  // then throw a "SecurityError" DOMException.
                  if !Self::can_have_url_rewritten(&document_url, &url) {
@@ -47009,7 +47073,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      )));
                  }
  
-@@ -236,6 +352,47 @@
+@@ -236,6 +375,47 @@
              None => document.url(),
          };
  
@@ -47057,16 +47121,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 8
          let state_id = match push_or_replace {
              PushOrReplace::Push => {
-@@ -277,7 +434,7 @@
+@@ -276,8 +456,22 @@
+         // TODO: Step 9 Update current entry to represent a GET request
          // https://github.com/servo/servo/issues/19156
  
++        // (kweb) KWEB_NAV_TRACE.
++        crate::scripting::script_execution::kweb_nav_trace(
++            "script",
++            format_args!(
++                "{} {} {state_id:?} {}",
++                self.window.pipeline_id(),
++                match push_or_replace {
++                    PushOrReplace::Push => "pushState",
++                    PushOrReplace::Replace => "replaceState",
++                },
++                new_url.as_str()
++            ),
++        );
++
          // Step 10
 -        document.set_url(new_url);
 +        document.set_url(new_url.clone());
  
          // Step 11
          rooted!(&in(cx) let mut state = UndefinedValue());
-@@ -295,15 +452,22 @@
+@@ -295,15 +489,22 @@
          // Step 12
          self.state.set(state.get());
  
@@ -47092,7 +47171,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 2. If targetURL and documentURL differ in their scheme, username,
          // password, host, or port components, then return false.
          if target_url.scheme() != document_url.scheme() ||
-@@ -339,6 +503,21 @@
+@@ -339,6 +540,21 @@
  }
  
  impl HistoryMethods<crate::DomTypeHolder> for History {
@@ -54949,10 +55028,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // Step 16. Let traversable be navigable's traversable navigable.
      // TODO
      // Step 17. Append the following session history synchronous navigation steps involving navigable to traversable:
-@@ -376,6 +405,19 @@
+@@ -375,6 +404,29 @@
+     mut load_data: LoadData,
  ) {
      let document = window.Document();
- 
++    // (kweb) KWEB_NAV_TRACE.
++    crate::scripting::script_execution::kweb_nav_trace(
++        "script",
++        format_args!(
++            "{} navigates ({history_handling:?}{}): {}",
++            window.pipeline_id(),
++            if force_reload { ", reload" } else { "" },
++            load_data.url.as_str()
++        ),
++    );
++
 +    // (kweb) Whether the user had just done something in the page that goes there: the
 +    // request says so (`net_traits::request::UserNavigation`). (The window whose page
 +    // is replaced, or any that its frames belong to: a click in a frame counts for the
@@ -54965,11 +55055,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            http::HeaderValue::from_static("activated"),
 +        );
 +    }
-+
+ 
      // <https://html.spec.whatwg.org/multipage/#process-a-navigate-fetch>
      if force_reload {
-         // Step 7. If entry's document state's reload pending is true, then set request's reload-navigation flag.
-@@ -457,6 +499,40 @@
+@@ -457,6 +509,40 @@
          return;
      }
  
@@ -56588,7 +56677,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/scripting/script_execution.rs b/servo-script/scripting/script_execution.rs
 --- a/servo-script/scripting/script_execution.rs
 +++ b/servo-script/scripting/script_execution.rs
-@@ -46,6 +46,36 @@
+@@ -46,6 +46,76 @@
  #[derive(Clone, Copy, JSTraceable, MallocSizeOf)]
  pub(crate) struct ScriptOptions(u8);
  
@@ -56596,6 +56685,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub(crate) fn kweb_js_dump_dir() -> Option<&'static std::path::PathBuf> {
 +    static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
 +    DIR.get_or_init(|| std::env::var_os("KWEB_JS_DUMP").map(Into::into)).as_ref()
++}
++
++/// kweb, for following what a tab's history does (KWEB_NAV_TRACE=<file>, never set by
++/// Kite): a line appended to that file, after the time of day (UTC) and `who`. The
++/// constellation writes to the same file (its `session_history::kweb_nav_trace`).
++pub(crate) fn kweb_nav_trace(who: &str, args: std::fmt::Arguments) {
++    use std::io::Write;
++    static FILE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> =
++        std::sync::OnceLock::new();
++    let Some(file) = FILE.get_or_init(|| {
++        let path = std::env::var_os("KWEB_NAV_TRACE")?;
++        std::fs::OpenOptions::new()
++            .create(true)
++            .append(true)
++            .open(path)
++            .ok()
++            .map(std::sync::Mutex::new)
++    }) else {
++        return;
++    };
++    let now = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .unwrap_or_default();
++    let ms = now.as_millis() % 86_400_000;
++    let line = format!(
++        "{:02}:{:02}:{:02}.{:03} {who:<6} {args}\n",
++        ms / 3_600_000,
++        ms / 60_000 % 60,
++        ms / 1000 % 60,
++        ms % 1000
++    );
++    if let Ok(mut file) = file.lock() {
++        let _ = file.write_all(line.as_bytes());
++    }
++}
++
++/// Whether KWEB_NAV_TRACE is set, read once.
++pub(crate) fn kweb_nav_tracing() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("KWEB_NAV_TRACE").is_some())
 +}
 +
 +/// Whether KWEB_WORKER_PRELUDE is set (see `WorkerGlobalScope::on_complete`), read once:
@@ -56625,7 +56754,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  bitflags! {
      impl ScriptOptions: u8 {
          /// <https://html.spec.whatwg.org/multipage/#muted-errors>
-@@ -176,6 +206,7 @@
+@@ -176,6 +246,7 @@
          if let Some(unminified_js_dir) = self.unminified_js_dir() {
              unminify_js(&mut script_source, unminified_js_dir);
          }
@@ -56633,7 +56762,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut source = transform_str_to_source_text(&script_source.source);
  
          // TODO Step 1. If mutedErrors is true, then set baseURL to about:blank.
-@@ -380,6 +411,30 @@
+@@ -380,6 +451,30 @@
              // Step 8. If preventErrorReporting is false, then upon rejection of evaluationPromise
              // with reason, report an exception given by reason for script's settings object's
              // global object.
@@ -56664,7 +56793,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let throw_result = unsafe {
                  ThrowOnModuleEvaluationFailure(
                      cx,
-@@ -465,3 +520,14 @@
+@@ -465,3 +560,14 @@
          }
      }
  }

@@ -650,11 +650,13 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
             webview.stop();
         },
         ViewCmd::GoBack => {
+            nav_trace(format_args!("Back from Kite (can go back: {})", webview.can_go_back()));
             if webview.can_go_back() {
                 webview.go_back(1);
             }
         },
         ViewCmd::GoForward => {
+            nav_trace(format_args!("Forward from Kite (can go forward: {})", webview.can_go_forward()));
             if webview.can_go_forward() {
                 webview.go_forward(1);
             }
@@ -900,6 +902,7 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_url_changed(&self, _: WebView, url: Url) {
+        nav_trace(format_args!("address shown: {}", url.as_str()));
         // (The navigation has its page.)
         self.shared.navigating.lock().unwrap().take();
         self.shared.push(Event::Url(url.into()));
@@ -955,6 +958,11 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_history_changed(&self, _: WebView, entries: Vec<Url>, current: usize) {
+        nav_trace(format_args!(
+            "history for Kite: at {current} of {}{}",
+            entries.len(),
+            entries.iter().enumerate().map(|(i, url)| format!("\n         {} {}", if i == current { ">" } else { " " }, url.as_str())).collect::<String>()
+        ));
         self.shared.push(Event::History { can_go_back: current > 0, can_go_forward: current + 1 < entries.len() });
     }
 
@@ -1469,4 +1477,23 @@ fn memory_report(_servo: &Servo, path: std::path::PathBuf) {
         mb(m.arena), mb(m.uordblks), mb(m.fordblks), m.ordblks, mb(m.hblkhd), m.hblks
     );
     let _ = std::fs::write(&path, out);
+}
+
+/// For following what a tab's history does (KWEB_NAV_TRACE=<file>, never set by Kite;
+/// the engine's script and constellation write to the same file): a line appended,
+/// after the time of day (UTC).
+fn nav_trace(args: std::fmt::Arguments) {
+    use std::io::Write;
+    static FILE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    let Some(file) = FILE.get_or_init(|| {
+        let path = std::env::var_os("KWEB_NAV_TRACE")?;
+        std::fs::OpenOptions::new().create(true).append(true).open(path).ok().map(std::sync::Mutex::new)
+    }) else {
+        return;
+    };
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() % 86_400_000;
+    let line = format!("{:02}:{:02}:{:02}.{:03} kweb   {args}\n", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000);
+    if let Ok(mut file) = file.lock() {
+        let _ = file.write_all(line.as_bytes());
+    }
 }
