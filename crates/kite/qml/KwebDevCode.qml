@@ -7,6 +7,11 @@ import org.kde.kirigami as Kirigami
 // (KwebDevHighlight.qml, where the module is there and the text isn't long).
 QQC2.ScrollView {
     id: view
+    // (Code is on the background of the user's scheme for views: in a private window
+    // too, not its purple.)
+    Kirigami.Theme.colorSet: Kirigami.Theme.View
+    Kirigami.Theme.inherit: false
+    background: Rectangle { color: view.dev.codeBackground }
 
     // The tools (KwebDevTools), the text, and what it is: "doc" (HTML), "xml", "script",
     // "sheet", "json", or "" (plain, no colours).
@@ -51,7 +56,7 @@ QQC2.ScrollView {
                 selectByMouse: true
                 textFormat: TextEdit.PlainText
                 font.family: view.dev.mono
-                color: Kirigami.Theme.textColor
+                color: view.dev.codeText
                 selectedTextColor: Kirigami.Theme.highlightedTextColor
                 selectionColor: Kirigami.Theme.highlightColor
                 text: view.text

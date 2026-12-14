@@ -38,13 +38,22 @@ FocusScope {
     signal navigating(string url)
 
     readonly property string mono: "monospace"
-    // Colours for code, from the theme: they follow a light or a dark one.
-    readonly property color tagColor: Kirigami.Theme.visitedLinkColor
-    readonly property color nameColor: Kirigami.Theme.neutralTextColor
-    readonly property color stringColor: Kirigami.Theme.positiveTextColor
-    readonly property color numberColor: Kirigami.Theme.linkColor
-    readonly property color dimColor: Kirigami.Theme.disabledTextColor
-    readonly property color errorColor: Kirigami.Theme.negativeTextColor
+    // Colours for code, from the theme: they follow a light or a dark one. Those of the
+    // user's scheme for views, as the panes of code are (`codeColors`): not the purple
+    // of a private window, which the tools' bar and the rest of the window have.
+    Item {
+        id: codeColors
+        Kirigami.Theme.colorSet: Kirigami.Theme.View
+        Kirigami.Theme.inherit: false
+    }
+    readonly property color codeBackground: codeColors.Kirigami.Theme.backgroundColor
+    readonly property color codeText: codeColors.Kirigami.Theme.textColor
+    readonly property color tagColor: codeColors.Kirigami.Theme.visitedLinkColor
+    readonly property color nameColor: codeColors.Kirigami.Theme.neutralTextColor
+    readonly property color stringColor: codeColors.Kirigami.Theme.positiveTextColor
+    readonly property color numberColor: codeColors.Kirigami.Theme.linkColor
+    readonly property color dimColor: codeColors.Kirigami.Theme.disabledTextColor
+    readonly property color errorColor: codeColors.Kirigami.Theme.negativeTextColor
     function valueColor(kind) {
         switch (kind) {
         case "string": return stringColor
@@ -53,7 +62,7 @@ FocusScope {
         case "node": return tagColor
         case "error": return errorColor
         case "symbol": return nameColor
-        default: return Kirigami.Theme.textColor
+        default: return codeText
         }
     }
 

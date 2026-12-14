@@ -21,6 +21,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QImage>
+#include <QImageReader>
 #include <QPalette>
 #include <QGuiApplication>
 #include <QFile>
@@ -639,6 +640,51 @@ extern "C" int kite_cpp_copy_image(const uchar *rgba, quint32 width, quint32 hei
     if (image.isNull()) return 0;
     QGuiApplication::clipboard()->setImage(image);
     return 1;
+}
+
+// A preview of a picture for kweb's developer tools (Browser::preview_image): read from
+// its file's bytes as Qt reads them, else from decoded pixels (premultiplied RGBA); at
+// most maxSide pixels a side, as PNG. The picture's own size goes in *width and
+// *height. The PNG stays until the next call on this thread; null when there is none.
+extern "C" const uchar *kite_cpp_preview_image(const uchar *rgba, quint32 rgbaWidth, quint32 rgbaHeight, const uchar *bytes, size_t len,
+                                               int maxSide, int *width, int *height, size_t *pngLen)
+{
+    thread_local QByteArray png;
+    png.clear();
+    *pngLen = 0;
+    QImage image;
+    if (bytes && len) {
+        QByteArray data = QByteArray::fromRawData(reinterpret_cast<const char *>(bytes), qsizetype(len));
+        QBuffer buffer(&data);
+        buffer.open(QIODevice::ReadOnly);
+        QImageReader reader(&buffer);
+        // (Its size from its header: a large picture is decoded small, not whole.)
+        const QSize size = reader.size();
+        if (size.isValid()) {
+            *width = size.width();
+            *height = size.height();
+            if (size.width() > maxSide || size.height() > maxSide)
+                reader.setScaledSize(size.scaled(maxSide, maxSide, Qt::KeepAspectRatio));
+        }
+        image = reader.read();
+        if (!size.isValid() && !image.isNull()) {
+            *width = image.width();
+            *height = image.height();
+        }
+    }
+    if (image.isNull() && rgba && rgbaWidth && rgbaHeight) {
+        image = QImage(rgba, int(rgbaWidth), int(rgbaHeight), int(rgbaWidth) * 4, QImage::Format_RGBA8888_Premultiplied).copy();
+        *width = int(rgbaWidth);
+        *height = int(rgbaHeight);
+    }
+    if (image.isNull()) return nullptr;
+    if (image.width() > maxSide || image.height() > maxSide)
+        image = image.scaled(maxSide, maxSide, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QBuffer out(&png);
+    out.open(QIODevice::WriteOnly);
+    if (!image.save(&out, "PNG")) return nullptr;
+    *pngLen = size_t(png.size());
+    return reinterpret_cast<const uchar *>(png.constData());
 }
 
 // The engine actually loaded, which can be newer than the one Kite was built

@@ -138,6 +138,43 @@ pub fn fetch_bytes(url: &str, referrer: &str, user_agent: &str) -> Option<Vec<u8
     fetch(url, referrer, user_agent, &job).map(|fetched| fetched.body)
 }
 
+/// A picture's bytes and type, for the preview of an address in kweb's developer tools
+/// (`Browser::preview_image`): fetched as `fetch_bytes` is. The type is the one the
+/// server gave if it is a picture's, else what the bytes look like; None when they are
+/// no picture (or more than `limit` bytes).
+pub fn fetch_picture(url: &str, referrer: &str, user_agent: &str, limit: usize) -> Option<(Vec<u8>, String)> {
+    let job = Job::default();
+    let fetched = fetch(url, referrer, user_agent, &job)?;
+    if fetched.body.len() > limit {
+        return None;
+    }
+    let mime = if fetched.mime.starts_with("image/") { fetched.mime } else { sniff_picture(&fetched.body)?.to_string() };
+    Some((fetched.body, mime))
+}
+
+/// What kind of picture these bytes are, by their first bytes; None if none Kite knows.
+pub fn sniff_picture(bytes: &[u8]) -> Option<&'static str> {
+    let starts = |magic: &[u8]| bytes.starts_with(magic);
+    if starts(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if starts(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if starts(b"GIF87a") || starts(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis") {
+        Some("image/avif")
+    } else if starts(b"BM") {
+        Some("image/bmp")
+    } else if starts(b"\x00\x00\x01\x00") {
+        Some("image/x-icon")
+    } else {
+        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]).to_ascii_lowercase();
+        head.contains("<svg").then_some("image/svg+xml")
+    }
+}
+
 /// Fetches all of `urls` on a few threads; the results in the same order.
 fn fetch_all(urls: &[String], referrer: &str, user_agent: &str, job: &Job) -> Vec<Option<Fetched>> {
     let next = AtomicU64::new(0);

@@ -975,6 +975,17 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "pictureCopied"]
         fn picture_copied(self: Pin<&mut Browser>, url: QString, ok: bool);
+        /// For kweb's developer tools: the picture at `url` (fetched as for Copy Image,
+        /// with the page as referrer), for a preview of an address the pointer is on.
+        /// `imagePreviewed` gives a small copy of it as a `data:` address (PNG of at most
+        /// 400 pixels a side), with its type, its size in bytes and its own width and
+        /// height; the address is empty when it is no picture or could not be fetched.
+        #[qinvokable]
+        #[cxx_name = "previewImage"]
+        fn preview_image(self: &Browser, url: &QString, referrer: &QString, user_agent: &QString);
+        #[qsignal]
+        #[cxx_name = "imagePreviewed"]
+        fn image_previewed(self: Pin<&mut Browser>, url: QString, data_url: QString, mime: QString, bytes: i32, width: i32, height: i32);
         #[qinvokable]
         #[cxx_name = "engineInfo"]
         fn engine_info(self: &Browser) -> QString;
@@ -3007,6 +3018,52 @@ impl qobject::Browser {
                 };
                 o.picture_copied(q(&url), ok);
             });
+        });
+    }
+
+    fn preview_image(&self, url: &QString, referrer: &QString, user_agent: &QString) {
+        use base64::Engine as _;
+        let (url, referrer, mut user_agent) = (url.to_string(), referrer.to_string(), user_agent.to_string());
+        if user_agent.is_empty() {
+            user_agent = kite_core::util::firefox_user_agent_now();
+        }
+        // (A preview: a picture of more than this is not shown.)
+        const LIMIT: usize = 20 * 1024 * 1024;
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let picture = if url.starts_with("data:") {
+                // (A picture in its address: the type it names.)
+                let mime = url[5..].split([';', ',']).next().unwrap_or("").to_ascii_lowercase();
+                crate::pagesave::data_url_bytes(&url)
+                    .filter(|bytes| bytes.len() <= LIMIT)
+                    .and_then(|bytes| {
+                        let mime = if mime.starts_with("image/") { mime } else { crate::pagesave::sniff_picture(&bytes)?.to_string() };
+                        Some((bytes, mime))
+                    })
+            } else {
+                crate::pagesave::fetch_picture(&url, &referrer, &user_agent, LIMIT)
+            };
+            // Small, as Qt reads it, else as kweb decodes pictures (AVIF, say).
+            let preview = picture.and_then(|(bytes, mime)| {
+                let small = crate::ffi::preview_image(&bytes, None, 400).or_else(|| {
+                    #[cfg(feature = "kweb")]
+                    {
+                        let (width, height, rgba) = kweb::decode_picture(&bytes)?;
+                        crate::ffi::preview_image(&[], Some((width, height, &rgba)), 400)
+                    }
+                    #[cfg(not(feature = "kweb"))]
+                    None
+                })?;
+                Some((small, mime, bytes.len() as i32))
+            });
+            let (data_url, mime, size, width, height) = match preview {
+                Some(((png, width, height), mime, size)) => {
+                    let data = base64::engine::general_purpose::STANDARD.encode(&png);
+                    (format!("data:image/png;base64,{data}"), mime, size, width, height)
+                }
+                None => (String::new(), String::new(), 0, 0, 0),
+            };
+            let _ = thread.queue(move |o| o.image_previewed(q(&url), q(&data_url), q(&mime), size, width, height));
         });
     }
 

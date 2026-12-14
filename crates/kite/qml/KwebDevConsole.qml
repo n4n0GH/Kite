@@ -566,6 +566,11 @@ FocusScope {
             Layout.fillHeight: true
             clip: true
             model: log
+            // (Code: on the background of the user's scheme for views, in a private
+            // window too, not its purple.)
+            Kirigami.Theme.colorSet: Kirigami.Theme.View
+            Kirigami.Theme.inherit: false
+            Rectangle { parent: view; anchors.fill: parent; z: -1; color: con.dev.codeBackground }
             boundsBehavior: Flickable.StopAtBounds
             reuseItems: false
             QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: logBar }
@@ -766,97 +771,106 @@ FocusScope {
             }
         }
         Kirigami.Separator { Layout.fillWidth: true }
-        RowLayout {
+        // (As the lines above.)
+        Rectangle {
             Layout.fillWidth: true
-            spacing: 0
-            Text {
-                Layout.alignment: Qt.AlignTop
-                Layout.topMargin: input.topPadding
-                Layout.leftMargin: Kirigami.Units.smallSpacing
-                Layout.preferredWidth: Kirigami.Units.gridUnit
-                horizontalAlignment: Text.AlignHCenter
-                text: "›"
-                font.family: con.dev.mono
-                font.bold: true
-                color: Kirigami.Theme.highlightColor
-            }
-            // (As high as what is written in it, up to a part of the console.)
-            Flickable {
-                id: inputArea
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(input.implicitHeight, Math.max(Kirigami.Units.gridUnit * 2, con.height * 0.4))
-                contentWidth: width
-                contentHeight: input.implicitHeight
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: inputBar }
-                // The line being written stays in view.
-                function follow() {
-                    const r = input.cursorRectangle
-                    if (r.y < contentY) contentY = r.y
-                    else if (r.y + r.height > contentY + height) contentY = r.y + r.height - height
-                }
-                QQC2.TextArea {
-                    id: input
-                    width: inputArea.width - (inputBar.visible ? inputBar.width : 0)
-                    focus: true
+            implicitHeight: inputRow.implicitHeight
+            Kirigami.Theme.colorSet: Kirigami.Theme.View
+            Kirigami.Theme.inherit: false
+            color: con.dev.codeBackground
+            RowLayout {
+                id: inputRow
+                anchors.fill: parent
+                spacing: 0
+                Text {
+                    Layout.alignment: Qt.AlignTop
+                    Layout.topMargin: input.topPadding
+                    Layout.leftMargin: Kirigami.Units.smallSpacing
+                    Layout.preferredWidth: Kirigami.Units.gridUnit
+                    horizontalAlignment: Text.AlignHCenter
+                    text: "›"
                     font.family: con.dev.mono
-                    wrapMode: TextEdit.WrapAnywhere
-                    placeholderText: "Evaluate in the page"
-                    background: null
-                    onCursorRectangleChanged: inputArea.follow()
-                    // Typing asks for names a moment later (once for a burst of keys).
-                    onTextChanged: if (!con.settingText && activeFocus) compTimer.restart()
-                    onCursorPositionChanged: if (con.compOpen && (cursorPosition < con.compStart || !compTimer.running && text.substring(con.compStart, cursorPosition).search(/[^\w$]/) >= 0)) con.closeCompletion()
-                    onActiveFocusChanged: if (!activeFocus) con.closeCompletion()
-                    Timer { id: compTimer; interval: 60; onTriggered: con.requestCompletion(con.compOpen) }
-                    // What the chosen name would add, dimmed after the cursor.
-                    Text {
-                        readonly property var item: con.compOpen ? con.completions[con.compIndex] : null
-                        readonly property string typed: con.compOpen ? input.text.substring(con.compStart, input.cursorPosition) : ""
-                        visible: !!item && item.n.startsWith(typed) && input.cursorPosition === input.length
-                        x: input.cursorRectangle.x
-                        y: input.cursorRectangle.y
-                        height: input.cursorRectangle.height
-                        verticalAlignment: Text.AlignVCenter
-                        textFormat: Text.PlainText
-                        font: input.font
-                        color: con.dev.dimColor
-                        text: visible ? item.n.substring(typed.length) : ""
+                    font.bold: true
+                    color: Kirigami.Theme.highlightColor
+                }
+                // (As high as what is written in it, up to a part of the console.)
+                Flickable {
+                    id: inputArea
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.min(input.implicitHeight, Math.max(Kirigami.Units.gridUnit * 2, con.height * 0.4))
+                    contentWidth: width
+                    contentHeight: input.implicitHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: inputBar }
+                    // The line being written stays in view.
+                    function follow() {
+                        const r = input.cursorRectangle
+                        if (r.y < contentY) contentY = r.y
+                        else if (r.y + r.height > contentY + height) contentY = r.y + r.height - height
                     }
-                    Keys.onPressed: event => {
-                        const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
-                        const ctrl = event.modifiers & Qt.ControlModifier
-                        // The list of names, while it is open.
-                        if (con.compOpen) {
-                            if (event.key === Qt.Key_Up) { event.accepted = true; con.moveCompletion(-1); return }
-                            if (event.key === Qt.Key_Down) { event.accepted = true; con.moveCompletion(1); return }
-                            if (event.key === Qt.Key_PageUp) { event.accepted = true; con.moveCompletion(-7); return }
-                            if (event.key === Qt.Key_PageDown) { event.accepted = true; con.moveCompletion(7); return }
-                            if (event.key === Qt.Key_Tab || (enter && !(event.modifiers & Qt.ShiftModifier))
-                                || (event.key === Qt.Key_Right && cursorPosition === length)) { event.accepted = true; con.applyCompletion(); return }
-                            if (event.key === Qt.Key_Escape) { event.accepted = true; con.closeCompletion(); return }
+                    QQC2.TextArea {
+                        id: input
+                        width: inputArea.width - (inputBar.visible ? inputBar.width : 0)
+                        focus: true
+                        font.family: con.dev.mono
+                        wrapMode: TextEdit.WrapAnywhere
+                        placeholderText: "Evaluate in the page"
+                        background: null
+                        onCursorRectangleChanged: inputArea.follow()
+                        // Typing asks for names a moment later (once for a burst of keys).
+                        onTextChanged: if (!con.settingText && activeFocus) compTimer.restart()
+                        onCursorPositionChanged: if (con.compOpen && (cursorPosition < con.compStart || !compTimer.running && text.substring(con.compStart, cursorPosition).search(/[^\w$]/) >= 0)) con.closeCompletion()
+                        onActiveFocusChanged: if (!activeFocus) con.closeCompletion()
+                        Timer { id: compTimer; interval: 60; onTriggered: con.requestCompletion(con.compOpen) }
+                        // What the chosen name would add, dimmed after the cursor.
+                        Text {
+                            readonly property var item: con.compOpen ? con.completions[con.compIndex] : null
+                            readonly property string typed: con.compOpen ? input.text.substring(con.compStart, input.cursorPosition) : ""
+                            visible: !!item && item.n.startsWith(typed) && input.cursorPosition === input.length
+                            x: input.cursorRectangle.x
+                            y: input.cursorRectangle.y
+                            height: input.cursorRectangle.height
+                            verticalAlignment: Text.AlignVCenter
+                            textFormat: Text.PlainText
+                            font: input.font
+                            color: con.dev.dimColor
+                            text: visible ? item.n.substring(typed.length) : ""
                         }
-                        if ((event.key === Qt.Key_Space && ctrl) || (event.key === Qt.Key_Tab && !(event.modifiers & Qt.ShiftModifier))) {
-                            event.accepted = true
-                            compTimer.stop()
-                            con.requestCompletion(true)
-                            return
-                        }
-                        if (enter && !(event.modifiers & Qt.ShiftModifier)) {
-                            event.accepted = true
-                            con.run()
-                        } else if (event.key === Qt.Key_Up && (cursorPosition === 0 || text.lastIndexOf("\n", cursorPosition - 1) < 0)) {
-                            event.accepted = true
-                            con.recall(-1)
-                        } else if (event.key === Qt.Key_Down && text.indexOf("\n", cursorPosition) < 0) {
-                            event.accepted = true
-                            con.recall(1)
-                        } else if (event.key === Qt.Key_Escape) {
-                            // Escape empties the line; from an empty line it goes back to the page.
-                            event.accepted = true
-                            if (text !== "") { text = ""; con.historyAt = -1 }
-                            else con.dev.wt.focusPage()
+                        Keys.onPressed: event => {
+                            const enter = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                            const ctrl = event.modifiers & Qt.ControlModifier
+                            // The list of names, while it is open.
+                            if (con.compOpen) {
+                                if (event.key === Qt.Key_Up) { event.accepted = true; con.moveCompletion(-1); return }
+                                if (event.key === Qt.Key_Down) { event.accepted = true; con.moveCompletion(1); return }
+                                if (event.key === Qt.Key_PageUp) { event.accepted = true; con.moveCompletion(-7); return }
+                                if (event.key === Qt.Key_PageDown) { event.accepted = true; con.moveCompletion(7); return }
+                                if (event.key === Qt.Key_Tab || (enter && !(event.modifiers & Qt.ShiftModifier))
+                                    || (event.key === Qt.Key_Right && cursorPosition === length)) { event.accepted = true; con.applyCompletion(); return }
+                                if (event.key === Qt.Key_Escape) { event.accepted = true; con.closeCompletion(); return }
+                            }
+                            if ((event.key === Qt.Key_Space && ctrl) || (event.key === Qt.Key_Tab && !(event.modifiers & Qt.ShiftModifier))) {
+                                event.accepted = true
+                                compTimer.stop()
+                                con.requestCompletion(true)
+                                return
+                            }
+                            if (enter && !(event.modifiers & Qt.ShiftModifier)) {
+                                event.accepted = true
+                                con.run()
+                            } else if (event.key === Qt.Key_Up && (cursorPosition === 0 || text.lastIndexOf("\n", cursorPosition - 1) < 0)) {
+                                event.accepted = true
+                                con.recall(-1)
+                            } else if (event.key === Qt.Key_Down && text.indexOf("\n", cursorPosition) < 0) {
+                                event.accepted = true
+                                con.recall(1)
+                            } else if (event.key === Qt.Key_Escape) {
+                                // Escape empties the line; from an empty line it goes back to the page.
+                                event.accepted = true
+                                if (text !== "") { text = ""; con.historyAt = -1 }
+                                else con.dev.wt.focusPage()
+                            }
                         }
                     }
                 }

@@ -1132,6 +1132,12 @@
   const text = v => v === undefined ? 'null' : JSON.stringify(v);
   const api = {
     hello: () => text({token: token, url: doc.URL}),
+    // An address in a node's attribute, made whole against the node's base (for the
+    // preview of a picture the pointer is on in the tree); null if it is none.
+    resolveUrl: (id, value) => {
+      const n = nodeOf(id);
+      return text(attempt(() => new URL(String(value).trim(), (n && n.baseURI) || doc.baseURI).href, null));
+    },
     props: id => text(props(id)),
     complete: (id, path) => text(complete(id, path || [])),
     getter: (id, key, symbol) => text(getter(id, key, symbol)),

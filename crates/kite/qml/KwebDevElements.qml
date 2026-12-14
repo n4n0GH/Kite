@@ -340,7 +340,7 @@ FocusScope {
             let s = paint(tag, "&lt;" + esc(r.name))
             let attrs = []
             try { attrs = JSON.parse(r.attrs) } catch (e) {}
-            for (const a of attrs) s += " " + paint(name, esc(a[0])) + (a[1] === "" ? "" : paint(tag, "=") + paint(value, "\"" + esc(a[1]) + "\""))
+            for (const a of attrs) s += " " + paint(name, esc(a[0])) + (a[1] === "" ? "" : paint(tag, "=") + paint(value, "\"" + linkedValue(r.name, a[0], a[1], attrs) + "\""))
             s += paint(tag, "&gt;")
             if (r.inl) s += esc(r.text) + paint(tag, "&lt;/" + esc(r.name) + "&gt;")
             else if (r.kids > 0 && !r.open) s += "…" + paint(tag, "&lt;/" + esc(r.name) + "&gt;")
@@ -351,6 +351,166 @@ FocusScope {
         if (r.t === 8) return paint(dim, "&lt;!--" + esc(r.text) + "--&gt;")
         if (r.t === 10) return paint(dim, esc(r.text))
         return paint(dim, esc(r.name) + (r.t === 9 && r.text ? " " + esc(r.text) : ""))
+    }
+
+    // ---- previews of pictures ----
+    // An attribute's value that is, or may be, the address of a picture is a link on its
+    // row; with the pointer on it a moment, the picture is fetched (Browser.previewImage,
+    // as Copy Image fetches) and shown small beside the pointer, with its size and type.
+    // Nothing is shown when it is no picture.
+    readonly property var pictureAttributes: ["src", "poster", "lowsrc", "background", "data-src", "data-original", "data-lazy-src", "data-bg", "data-background", "xlink:href"]
+    readonly property var pictureSetAttributes: ["srcset", "data-srcset", "imagesrcset"]
+    function pictureLike(v) { return /^data:image\//i.test(v) || /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp|jxl|apng|tiff?)([?#]|$)/i.test(v) }
+    function linkTo(address) { return "<a href=\"kdt:" + encodeURIComponent(address) + "\">" + esc(address) + "</a>" }
+    // The value as the row shows it: escaped, with the addresses of pictures in it linked.
+    function linkedValue(element, attribute, v, attrs) {
+        const name = attribute.toLowerCase()
+        if (pictureSetAttributes.includes(name) && !/^\s*data:/i.test(v)) {
+            // Each candidate's address, not its width or density.
+            return v.split(",").map(part => {
+                const m = /^(\s*)(\S+)(.*)$/.exec(part)
+                return m ? esc(m[1]) + linkTo(m[2]) + esc(m[3]) : esc(part)
+            }).join(",")
+        }
+        if (name === "style") {
+            let out = "", at = 0
+            const re = /url\(\s*(['"]?)([^'")]+)\1\s*\)/g
+            let m
+            while ((m = re.exec(v)) !== null) {
+                const start = m.index + m[0].indexOf(m[2])
+                out += esc(v.slice(at, start)) + linkTo(m[2])
+                at = start + m[2].length
+            }
+            return out + esc(v.slice(at))
+        }
+        const icon = element === "link" && attrs.some(a => a[0].toLowerCase() === "rel" && /icon|image/i.test(a[1]))
+        if (v.trim() !== "" && (pictureAttributes.includes(name) || (name === "href" && icon) || pictureLike(v.trim())))
+            return linkTo(v)
+        return esc(v)
+    }
+    property var previews: ({})        // address → {data, mime, bytes, width, height}, or null: none
+    property string previewValue: ""   // the value the pointer is on
+    property int previewNode: 0
+    // Where the pointer is, asked when the picture shows (the row's hover handler has
+    // not seen it yet when the link under it changes).
+    property var previewPointer: null
+    property point previewAt
+    property string previewWanted: "" // its whole address, being fetched or shown
+    function hoverLink(nid, link, pointer) {
+        if (!link.startsWith("kdt:")) {
+            previewTimer.stop()
+            previewValue = ""
+            previewWanted = ""
+            imagePreview.close()
+            return
+        }
+        previewNode = nid
+        previewPointer = pointer
+        const value = decodeURIComponent(link.slice(4))
+        if (value === previewValue && imagePreview.opened) return
+        previewValue = value
+        imagePreview.close()
+        previewTimer.restart()
+    }
+    Timer {
+        id: previewTimer
+        interval: 300
+        onTriggered: {
+            const value = el.previewValue
+            const go = address => {
+                if (!address || el.previewValue !== value) return
+                el.previewWanted = address
+                if (address in el.previews) el.showPreview(address)
+                else {
+                    // (Kept for the session of the tools; a few dozen at most.)
+                    if (Object.keys(el.previews).length > 40) el.previews = ({})
+                    el.previews[address] = null
+                    Browser.previewImage(address, el.dev.page ? el.dev.page.url.toString() : "", "")
+                }
+            }
+            if (/^data:/i.test(value)) go(value)
+            else el.dev.call("resolveUrl", [el.previewNode, value], go)
+        }
+    }
+    Connections {
+        target: Browser
+        function onImagePreviewed(url, data, mime, bytes, width, height) {
+            if (!(url in el.previews)) return
+            el.previews[url] = data ? {data: data, mime: mime, bytes: bytes, width: width, height: height} : null
+            if (url === el.previewWanted) el.showPreview(url)
+        }
+    }
+    function showPreview(address) {
+        const p = previews[address]
+        if (!p || !previewPointer) return
+        // (The row may have gone meanwhile, the tree read again.)
+        try { previewAt = previewPointer() } catch (e) { return }
+        imagePreview.picture = p
+        imagePreview.address = address
+        imagePreview.open()
+    }
+    // Beside the pointer, never over it (that would take the pointer off the link, and
+    // close it): below it, else above, else to a side.
+    function placePreview() {
+        const gap = Kirigami.Units.gridUnit, w = imagePreview.width, h = imagePreview.height
+        let x = Math.max(0, Math.min(previewAt.x + gap, el.width - w))
+        let y = previewAt.y + gap
+        if (y + h > el.height) {
+            y = previewAt.y - gap - h
+            if (y < 0) {
+                y = Math.max(0, Math.min(previewAt.y - h / 2, el.height - h))
+                x = previewAt.x + gap + w <= el.width ? previewAt.x + gap : Math.max(0, previewAt.x - gap - w)
+            }
+        }
+        imagePreview.x = x
+        imagePreview.y = y
+    }
+    function byteSize(n) {
+        return n < 1024 ? n + " B" : n < 1024 * 1024 ? (n / 1024).toFixed(1) + " kB" : (n / 1024 / 1024).toFixed(1) + " MB"
+    }
+    QQC2.Popup {
+        id: imagePreview
+        property var picture: ({})
+        property string address: ""
+        // The picture at its own size, a large one at most this a side.
+        readonly property real box: Kirigami.Units.gridUnit * 12
+        readonly property real fit: picture.width ? Math.min(1, box / picture.width, box / picture.height) : 1
+        parent: el
+        padding: Kirigami.Units.smallSpacing
+        focus: false
+        closePolicy: QQC2.Popup.CloseOnEscape | QQC2.Popup.CloseOnPressOutside
+        onAboutToShow: el.placePreview()
+        onWidthChanged: if (visible) el.placePreview()
+        onHeightChanged: if (visible) el.placePreview()
+        contentItem: ColumnLayout {
+            spacing: Kirigami.Units.smallSpacing
+            Image {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.preferredWidth: Math.max(1, Math.round((imagePreview.picture.width || 0) * imagePreview.fit))
+                Layout.preferredHeight: Math.max(1, Math.round((imagePreview.picture.height || 0) * imagePreview.fit))
+                source: imagePreview.picture.data || ""
+                fillMode: Image.PreserveAspectFit
+                smooth: true
+                mipmap: true
+            }
+            QQC2.Label {
+                Layout.alignment: Qt.AlignHCenter
+                font: Kirigami.Theme.smallFont
+                textFormat: Text.PlainText
+                text: (imagePreview.picture.width || 0) + " × " + (imagePreview.picture.height || 0) + " px · "
+                    + String(imagePreview.picture.mime || "").replace(/^image\//, "").replace(/\+xml$/, "").toUpperCase()
+                    + " · " + el.byteSize(imagePreview.picture.bytes || 0)
+            }
+            QQC2.Label {
+                Layout.preferredWidth: Math.min(implicitWidth, imagePreview.box)
+                Layout.maximumWidth: imagePreview.box
+                font: Kirigami.Theme.smallFont
+                textFormat: Text.PlainText
+                elide: Text.ElideMiddle
+                color: Kirigami.Theme.disabledTextColor
+                text: imagePreview.address.startsWith("data:") ? imagePreview.address.slice(0, 40) + "…" : imagePreview.address
+            }
+        }
     }
 
     function search(forward) {
@@ -543,6 +703,11 @@ FocusScope {
                     id: tree
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    // (Code: on the background of the user's scheme for views, in a
+                    // private window too, not its purple.)
+                    Kirigami.Theme.colorSet: Kirigami.Theme.View
+                    Kirigami.Theme.inherit: false
+                    Rectangle { parent: tree; anchors.fill: parent; z: -1; color: el.dev.codeBackground }
                     clip: true
                     focus: true
                     model: rows
@@ -626,7 +791,10 @@ FocusScope {
                             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                             font.family: el.dev.mono
                             color: node.chosen ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
+                            // (The addresses of pictures: links, for a preview.)
+                            linkColor: node.chosen ? Kirigami.Theme.highlightedTextColor : el.dev.stringColor
                             text: el.markup(node, node.chosen)
+                            onHoveredLinkChanged: el.hoverLink(node.nid, hoveredLink, () => node.mapToItem(el, hover.point.position.x, hover.point.position.y))
                         }
                         // The page shows which node the pointer is on here.
                         HoverHandler {
@@ -726,6 +894,10 @@ FocusScope {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     contentWidth: availableWidth
+                    // (As the tree.)
+                    Kirigami.Theme.colorSet: Kirigami.Theme.View
+                    Kirigami.Theme.inherit: false
+                    background: Rectangle { color: el.dev.codeBackground }
                     ColumnLayout {
                         id: sideColumn
                         width: side.availableWidth
