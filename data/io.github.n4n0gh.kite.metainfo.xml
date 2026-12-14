@@ -35,6 +35,12 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.10" date="2026-12-14">
+      <description>
+        <p>In kweb, Cloudflare's "Verify you are human" check lets Kite through instead of asking again and again. kweb also gains find in page, subgrids (Discourse no longer calls it outdated), Back that works in GitHub and Reddit, and Loop, Save and Play entries in a video's menu.</p>
+        <p>kweb uses much less of the processor: videos are decoded on the graphics card and drawn there, animations follow the screen's refresh rate, and a still pointer no longer costs work at every frame. Settings has a search field, and a site's own CSS and JavaScript are a plugin that can be turned off.</p>
+      </description>
+    </release>
     <release version="1.0.9" date="2026-12-13">
       <description>
         <p>In kweb: pasting into comment boxes such as Reddit's works and shows a caret, Stop and Reload work while a page is still loading, comments by Disqus no longer vanish, videos that play through hls.js start, and a PDF in a page shows again (a fault of 1.0.8).</p>
