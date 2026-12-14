@@ -920,6 +920,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "googleSignInScript"]
         fn google_sign_in_script(self: &Browser) -> QString;
+        /// A private window that has just been shown is kept out of screenshots and
+        /// screen recordings (KDE: see kite_core::kwin).
+        #[qinvokable]
+        #[cxx_name = "hideWindowFromCapture"]
+        fn hide_window_from_capture(self: &Browser);
         /// Wayland: see kite_core::kwin.
         #[qinvokable]
         #[cxx_name = "placePipWindow"]
@@ -2749,6 +2754,10 @@ impl qobject::Browser {
 
     fn google_sign_in_script(&self) -> QString {
         identity_script(kite_core::util::FIREFOX_USER_AGENT)
+    }
+
+    fn hide_window_from_capture(&self) {
+        kite_core::kwin::hide_private_window_from_capture();
     }
 
     fn place_pip_window(&self, title: &QString, min_width: i32, all_desktops: bool) {

@@ -1577,6 +1577,8 @@ ManagerWindow {
             SectionHeader { text: "Private Windows" }
             Form {
                 Check { Kirigami.FormData.label: "Window:"; text: "Purple chrome"; key: "privacy.privateWindowColor" }
+                Check { text: "Hide from screenshots and screen recordings"; key: "privacy.privateWindowHideFromCapture" }
+                Hint { text: "On KDE Plasma, as the window's Hide from Screencast button does, which shows it and can turn it off for a window. For private windows opened from now on." }
                 Check { Kirigami.FormData.label: "From your browsing:"; text: "Show often visited sites on the start page"; key: "privacy.privateHistoryTiles" }
                 Check { text: "Suggest pages from the history in the address bar"; key: "privacy.privateHistorySuggestions" }
                 Check { text: "Show notifications from pages and downloads"; key: "privacy.privateNotifications" }

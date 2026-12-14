@@ -107,6 +107,7 @@ pub fn defaults() -> Map<String, Value> {
         "privacy.privateHistorySuggestions": false,
         "privacy.privateNotifications": false,  // from pages and downloads in private windows
         "privacy.privateWindowColor": true,     // purple chrome and titlebar, to tell them apart
+        "privacy.privateWindowHideFromCapture": true, // KDE: kept out of screenshots and recordings (kwin.rs)
         "speeddial.pinned": [],
         // The tiles' order after dragging ([url]); others follow.
         "speeddial.order": [],

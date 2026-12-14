@@ -21,7 +21,7 @@ pub fn place_pip_window(title: &str, min_width: i32, all_desktops: bool) {
     let script = pip_script(std::process::id(), title, min_width, all_desktops);
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));
-        if let Err(e) = run_script(&script) {
+        if let Err(e) = run_script(&script, "pip") {
             log::debug!("couldn't ask KWin to place the window: {e}");
         }
     });
@@ -46,11 +46,43 @@ for (const w of workspace.windowList()) {{
     )
 }
 
-fn run_script(source: &str) -> anyhow::Result<()> {
+/// Keep a private window that has just been shown out of screenshots and screen
+/// recordings, as the button KWin can put in its title bar ("Hide from Screencast")
+/// does, and shows: KWin's `excludeFromCapture` of the window (KWin 6.4 and later;
+/// an older one has no such thing and nothing happens). The window is the active one
+/// if it is a private window of this process, else the topmost of those; the title
+/// of every private window has `Private Browsing — Kite` in it. A page could give an
+/// ordinary window that title: the worst is one window less in a recording. Only on
+/// KDE's desktop; on its own thread, a moment after the window was shown.
+pub fn hide_private_window_from_capture() {
+    if !std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':').any(|d| d.eq_ignore_ascii_case("KDE")) {
+        return;
+    }
+    let script = capture_script(std::process::id());
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        if let Err(e) = run_script(&script, "capture") {
+            log::debug!("couldn't ask KWin to keep the private window out of recordings: {e}");
+        }
+    });
+}
+
+fn capture_script(pid: u32) -> String {
+    let mark = serde_json::to_string("Private Browsing \u{2014} Kite").unwrap_or_default();
+    format!(
+        r#"const mine = workspace.stackingOrder.filter(w => w.pid === {pid} && String(w.caption).includes({mark}));
+const active = workspace.activeWindow;
+const w = mine.find(m => active && String(m.internalId) === String(active.internalId)) || mine[mine.length - 1];
+if (w) w.excludeFromCapture = true;
+"#
+    )
+}
+
+fn run_script(source: &str, what: &str) -> anyhow::Result<()> {
     // KWin reads the file. Only in the user's own runtime directory: a file
     // others could replace in a shared one would run code in the window manager.
     let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or_else(|| anyhow::anyhow!("no XDG_RUNTIME_DIR"))?;
-    let name = format!("kite-pip-{}", std::process::id());
+    let name = format!("kite-{what}-{}", std::process::id());
     let file = std::path::Path::new(&dir).join(format!("{name}.js"));
     std::fs::write(&file, source)?;
     let result = (|| -> anyhow::Result<()> {
@@ -79,6 +111,14 @@ mod tests {
         assert!(s.contains("w.keepAbove = true"));
         assert!(s.contains("w.onAllDesktops = true"));
         assert!(super::pip_script(42, "T", 200, false).contains("w.onAllDesktops = false"));
+    }
+
+    #[test]
+    fn the_capture_script_names_this_process_and_private_windows() {
+        let s = super::capture_script(42);
+        assert!(s.contains("w.pid === 42"), "{s}");
+        assert!(s.contains("\"Private Browsing \u{2014} Kite\""), "{s}");
+        assert!(s.contains("w.excludeFromCapture = true"), "{s}");
     }
 
     #[test]
