@@ -91,3 +91,56 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          }
      }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts-traits/lib.rs b/servo-fonts-traits/lib.rs
+--- a/servo-fonts-traits/lib.rs
++++ b/servo-fonts-traits/lib.rs
+@@ -10,7 +10,7 @@
+ mod system_font_service_proxy;
+ 
+ use std::sync::Arc;
+-use std::sync::atomic::AtomicUsize;
++use std::sync::atomic::{AtomicU8, AtomicUsize};
+ 
+ pub use font_descriptor::*;
+ pub use font_identifier::*;
+@@ -124,12 +124,18 @@
+     ///
+     /// This can cause different fonts to be selected during font matching.
+     pub cascade_index_of_any_rule_changed: bool,
++    /// (kweb) `@font-face` rules that came in this update overridden by one with higher
++    /// priority (the same family and descriptors): their fonts are loaded only if that
++    /// one's can't be. In `document.fonts` they are "unloaded" faces.
++    pub standby_font_faces: Vec<ServoArc<FontFaceRuleInfo>>,
+ }
+ 
+ impl WebFontSetDifference {
+     /// Returns `true` iff the font face set remained unchanged by the update.
+     pub fn is_empty(&self) -> bool {
+-        self.added_font_faces.is_empty() && self.removed_font_faces.is_empty()
++        self.added_font_faces.is_empty() &&
++            self.removed_font_faces.is_empty() &&
++            self.standby_font_faces.is_empty()
+     }
+ }
+ 
+@@ -146,4 +152,19 @@
+     /// to the set of live `@font-face` rules.
+     #[conditional_malloc_size_of]
+     pub rule: ServoArc<LockedFontFaceRule>,
+-}
++    /// (kweb) How loading this rule's font went (`WEB_FONT_UNLOADED`, `…_LOADING`,
++    /// `…_LOADED`, `…_FAILED`): the status of the `FontFace` that stands for the rule in
++    /// `document.fonts`. Servo left those "loading" for good, also once the font was
++    /// there, and `document.fonts.check()` false.
++    #[ignore_malloc_size_of = "a number"]
++    pub load_state: AtomicU8,
++}
++
++/// (kweb) See [`FontFaceRuleInfo::load_state`].
++pub const WEB_FONT_UNLOADED: u8 = 0;
++/// (kweb) See [`FontFaceRuleInfo::load_state`].
++pub const WEB_FONT_LOADING: u8 = 1;
++/// (kweb) See [`FontFaceRuleInfo::load_state`].
++pub const WEB_FONT_LOADED: u8 = 2;
++/// (kweb) See [`FontFaceRuleInfo::load_state`].
++pub const WEB_FONT_FAILED: u8 = 3;

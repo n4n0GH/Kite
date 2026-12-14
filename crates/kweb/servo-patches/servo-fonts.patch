@@ -113,18 +113,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/font_context.rs b/servo-fonts/font_context.rs
 --- a/servo-fonts/font_context.rs
 +++ b/servo-fonts/font_context.rs
-@@ -14,8 +14,8 @@
+@@ -8,14 +8,15 @@
+ use std::hash::{Hash, Hasher};
+ use std::iter;
+ use std::sync::Arc;
+-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+ 
+ use app_units::Au;
  use content_security_policy::Violation;
  use fonts_traits::{
      CSSFontFaceDescriptors, FontDescriptor, FontFaceRuleInfo, FontIdentifier, FontTemplate,
 -    FontTemplateRef, FontTemplateRefMethods, StylesheetWebFontLoadFinishedCallback,
 -    WebFontLoadEvent, WebFontSetDifference,
 +    FontTemplateRef, FontTemplateRefMethods, SizeAdjustBasis,
-+    StylesheetWebFontLoadFinishedCallback, WebFontLoadEvent, WebFontSetDifference,
++    StylesheetWebFontLoadFinishedCallback, WEB_FONT_FAILED, WEB_FONT_LOADED, WEB_FONT_LOADING,
++    WEB_FONT_UNLOADED, WebFontLoadEvent, WebFontSetDifference,
  };
  use log::{debug, trace};
  use malloc_size_of::MallocSizeOf;
-@@ -46,7 +46,7 @@
+@@ -46,7 +47,7 @@
  use style::shared_lock::StylesheetGuards;
  use style::stylesheets::{FontFaceRule, LockedFontFaceRule, Origin};
  use style::stylist::Stylist;
@@ -133,7 +141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  use style::values::computed::font::{FamilyName, FontFamilyNameSyntax, SingleFontFamily};
  use style::values::specified::font::VariantAlternates;
  use url::Url;
-@@ -131,6 +131,10 @@
+@@ -131,6 +132,10 @@
  
      /// The number of fonts that are currently loading.
      number_of_loading_web_fonts: AtomicUsize,
@@ -144,7 +152,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  /// A callback that will be invoked on the Fetch thread if a web font download
-@@ -192,6 +196,7 @@
+@@ -192,6 +197,7 @@
              known_font_face_rules: Default::default(),
              font_feature_value_map: Default::default(),
              number_of_loading_web_fonts: Default::default(),
@@ -152,7 +160,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          }
      }
  
-@@ -245,25 +250,98 @@
+@@ -245,25 +251,98 @@
          font_template: FontTemplateRef,
          font_descriptor: &FontDescriptor,
      ) -> Option<FontRef> {
@@ -256,7 +264,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  small_caps_descriptor.pt_size =
                      font_descriptor.pt_size.scale_by(SMALL_CAPS_SCALE_FACTOR);
                  self.get_font_maybe_synthesizing_small_caps(
-@@ -351,6 +429,14 @@
+@@ -351,6 +430,14 @@
      ) -> Vec<FontTemplateRef> {
          self.matching_web_font_templates(descriptor_to_match, family_descriptor)
              .unwrap_or_else(|| {
@@ -271,7 +279,117 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  self.system_font_service_proxy.find_matching_font_templates(
                      Some(descriptor_to_match),
                      &family_descriptor.family,
-@@ -944,6 +1030,31 @@
+@@ -598,6 +685,38 @@
+             .fetch_sub(1, Ordering::SeqCst);
+     }
+ 
++    /// (kweb) None of the sources of this `@font-face` rule could be loaded: it is marked
++    /// failed, and the rule on standby that it overrode (the next one in the cascade with
++    /// the same family and descriptors, see `KnownFontFaceRule::standby`) is taken off
++    /// standby and returned, to be loaded.
++    fn take_standby_after_failure(
++        &self,
++        failed: &ServoArc<FontFaceRuleInfo>,
++    ) -> Option<ServoArc<FontFaceRuleInfo>> {
++        let family = failed.descriptors.font_family.as_ref()?;
++        let mut known = self.known_font_face_rules.lock();
++        let faces = known.contents.get_mut(&family.name)?;
++        let failed_entry = faces
++            .iter_mut()
++            .find(|face| ServoArc::ptr_eq(&face.font_face_rule_entry, failed))?;
++        failed_entry.failed = true;
++        let failed_index = failed.cascade_index.load(Ordering::SeqCst);
++        let next = faces
++            .iter_mut()
++            .filter(|face| {
++                face.standby &&
++                    face.font_face_rule_entry.cascade_index.load(Ordering::SeqCst) >
++                        failed_index &&
++                    font_face_rules_conflict(
++                        &face.font_face_rule_entry.descriptors,
++                        &failed.descriptors,
++                    )
++            })
++            .min_by_key(|face| face.font_face_rule_entry.cascade_index.load(Ordering::SeqCst))?;
++        next.standby = false;
++        Some(next.font_face_rule_entry.clone())
++    }
++
+     /// Returns true iff a `@font-face` rule is part of the active set.
+     ///
+     /// A font face rule might be removed from this set if its stylesheet is removed for example.
+@@ -671,6 +790,11 @@
+                     .add_new_template(family_name, new_template);
+                 self.font_context
+                     .invalidate_font_groups_after_web_font_load();
++                // (kweb) See `FontFaceRuleInfo::load_state`.
++                initiator
++                    .font_face_rule
++                    .load_state
++                    .store(WEB_FONT_LOADED, Ordering::SeqCst);
+ 
+                 // Note: We intentionally do not call decrement_count_of_loading_fonts_by_one here.
+                 // That is handled in the callback, which avoids document.fonts.ready being resolved
+@@ -689,16 +813,39 @@
+         let family_name = self.css_font_face_descriptors.family_name.clone();
+         match self.initiator {
+             WebFontLoadInitiator::Stylesheet(initiator) => {
+-                if self
+-                    .font_context
+-                    .number_of_loading_web_fonts
+-                    .fetch_sub(1, Ordering::SeqCst) ==
+-                    1
++                // (kweb) See `FontFaceRuleInfo::load_state`.
++                initiator
++                    .font_face_rule
++                    .load_state
++                    .store(WEB_FONT_FAILED, Ordering::SeqCst);
++                // (kweb) The rule this one overrode, if there is one, is loaded now
++                // (`KnownFontFaceRule::standby`); before this load is counted done, so
++                // `document.fonts.ready` waits for that one too.
++                if let Some(webview_id) = self.webview_id &&
++                    self.font_context.is_font_active(&initiator.font_face_rule) &&
++                    let Some(next) = self
++                        .font_context
++                        .take_standby_after_failure(&initiator.font_face_rule)
+                 {
+-                    // This was the last loading font - we must inform the script thread that the load
+-                    // has finished because this an opportunity to resolve document.fonts.ready.
+-                    (initiator.callback)(WebFontLoadEvent::UnblockedFontReadyPromise);
++                    debug!(
++                        "@font-face {family_name}: no font could be loaded, the rule it overrode instead"
++                    );
++                    self.font_context.load_single_font_face_rule(
++                        webview_id,
++                        next,
++                        initiator.callback.clone(),
++                        &self.document_context,
++                    );
+                 }
++                self.font_context
++                    .number_of_loading_web_fonts
++                    .fetch_sub(1, Ordering::SeqCst);
++                // This may have been the last loading font - we must inform the script thread that the load
++                // has finished because this an opportunity to resolve document.fonts.ready.
++                //
++                // (kweb) Told each time, also when other fonts still load: the face of this
++                // rule in `document.fonts` is now "error".
++                (initiator.callback)(WebFontLoadEvent::UnblockedFontReadyPromise);
+             },
+             WebFontLoadInitiator::Script(callback) => {
+                 self.font_context.decrement_count_of_loading_fonts_by_one();
+@@ -748,6 +895,10 @@
+         };
+ 
+         let css_font_face_descriptors = CSSFontFaceDescriptors::from(&font_face_rule.descriptors);
++        // (kweb) See `FontFaceRuleInfo::load_state`.
++        font_face_rule
++            .load_state
++            .store(WEB_FONT_LOADING, Ordering::SeqCst);
+ 
+         let initiator = FontFaceRuleInitiator {
+             font_face_rule: font_face_rule.clone(),
+@@ -944,6 +1095,31 @@
          true
      }
  
@@ -303,7 +421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      pub fn add_template_to_font_context(
          &self,
          family_name: LowercaseFontFamilyName,
-@@ -1359,7 +1470,14 @@
+@@ -1359,7 +1535,14 @@
          );
  
          let font_data = match fontsan::process(&font_data) {
@@ -319,6 +437,113 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
              Err(error) => {
                  debug!(
                      "Sanitiser rejected web font url={:?} with {error:?}",
+@@ -1476,6 +1659,14 @@
+     #[conditional_malloc_size_of]
+     font_face_rule_entry: ServoArc<FontFaceRuleInfo>,
+     generation: bool,
++    /// (kweb) A rule that one with higher priority overrides (the same family and
++    /// descriptors): not loaded unless that one's font can't be (see
++    /// [`FontContext::take_standby_after_failure`]). Servo dropped it, and a family
++    /// whose later rule pointed at fonts that were not there (404, a shop's icon font,
++    /// 2026-12-14) had no font at all; Firefox and Chromium use the earlier rule then.
++    standby: bool,
++    /// (kweb) None of this rule's sources could be loaded: it overrides nothing.
++    failed: bool,
+ }
+ 
+ #[derive(Clone, MallocSizeOf)]
+@@ -1563,6 +1754,10 @@
+                     // has lower priority than the one currently being inserted.
+                     continue;
+                 }
++                // (kweb) A rule whose font could not be loaded overrides nothing.
++                if known_font_face.failed {
++                    continue;
++                }
+                 if font_face_rules_conflict(
+                     &known_font_face.font_face_rule_entry.descriptors,
+                     &borrowed_rule.descriptors,
+@@ -1577,13 +1772,32 @@
+                 // This @font-face rule was already present in the cascade prior to this update.
+                 // But if during this update we inserted a rule with higher priority that overrides this one
+                 // then we should not update its generation so it will be dropped at the end.
++                //
++                // (kweb) Such a rule is kept on standby (`KnownFontFaceRule::standby`): its
++                // font is dropped, and loaded again if the overriding rule's fails.
++                let entry = &mut known_font_faces_for_family[index_of_existing_entry_for_this_rule];
+                 if conflicting_declaration_with_higher_priority_exists {
+-                    let stale_rule =
+-                        known_font_faces_for_family.remove(index_of_existing_entry_for_this_rule);
+-                    difference
+-                        .removed_font_faces
+-                        .push(stale_rule.font_face_rule_entry);
++                    if !entry.standby {
++                        entry.standby = true;
++                        entry.failed = false;
++                        difference
++                            .removed_font_faces
++                            .push(entry.font_face_rule_entry.clone());
++                    }
++                    entry.generation = self.generation;
++                    entry
++                        .font_face_rule_entry
++                        .cascade_index
++                        .store(cascade_index, Ordering::SeqCst);
++                    number_of_unchanged_rules += 1;
+                 } else {
++                    // (kweb) Nothing overrides a rule on standby any longer: it is loaded.
++                    if entry.standby {
++                        entry.standby = false;
++                        difference
++                            .added_font_faces
++                            .push(entry.font_face_rule_entry.clone());
++                    }
+                     number_of_unchanged_rules += 1;
+ 
+                     let previous_cascade_index_of_this_rule = known_font_faces_for_family
+@@ -1598,7 +1812,24 @@
+                 }
+             } else if conflicting_declaration_with_higher_priority_exists {
+                 // This (new) rule does not apply to the document because another rule with higher cascade priority
+-                // overrides it. We can simply ignore this declaration.
++                // overrides it.
++                //
++                // (kweb) Unless that one's font can't be loaded: kept on standby.
++                let font_face_rule_entry = ServoArc::new(FontFaceRuleInfo {
++                    cascade_index: AtomicUsize::new(cascade_index),
++                    descriptors: borrowed_rule.descriptors.clone(),
++                    rule: rule_with_origin.rule,
++                    load_state: AtomicU8::new(WEB_FONT_UNLOADED),
++                });
++                difference
++                    .standby_font_faces
++                    .push(font_face_rule_entry.clone());
++                known_font_faces_for_family.push(KnownFontFaceRule {
++                    font_face_rule_entry,
++                    generation: self.generation,
++                    standby: true,
++                    failed: false,
++                });
+                 continue;
+             } else {
+                 // This is a new rule that does not conflict with anything that previously existed, so insert it.
+@@ -1606,6 +1837,7 @@
+                     cascade_index: AtomicUsize::new(cascade_index),
+                     descriptors: borrowed_rule.descriptors.clone(),
+                     rule: rule_with_origin.rule,
++                    load_state: AtomicU8::new(WEB_FONT_UNLOADED),
+                 });
+                 difference
+                     .added_font_faces
+@@ -1613,6 +1845,8 @@
+                 known_font_faces_for_family.push(KnownFontFaceRule {
+                     font_face_rule_entry,
+                     generation: self.generation,
++                    standby: false,
++                    failed: false,
+                 });
+             }
+         }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/font.rs b/servo-fonts/font.rs
 --- a/servo-fonts/font.rs
 +++ b/servo-fonts/font.rs

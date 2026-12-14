@@ -10703,7 +10703,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/fontface.rs b/servo-script/dom/css/fontface.rs
 --- a/servo-script/dom/css/fontface.rs
 +++ b/servo-script/dom/css/fontface.rs
-@@ -50,6 +50,11 @@
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use std::cell::{Cell, Ref, RefCell};
++use std::sync::atomic::Ordering;
+ 
+ use cssparser::Parser;
+ use dom_struct::dom_struct;
+@@ -14,6 +15,7 @@
+ use script_bindings::cell::DomRefCell;
+ use script_bindings::domstring::TracedDOMString;
+ use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
++use fonts_traits::{WEB_FONT_FAILED, WEB_FONT_LOADED, WEB_FONT_LOADING};
+ use servo_arc::Arc as ServoArc;
+ use style::error_reporting::ParseErrorReporter;
+ use style::font_face::SourceList;
+@@ -50,6 +52,11 @@
      #[no_trace = "Does not contain managed objects"]
      descriptors: DomRefCell<FontFaceDescriptors>,
  
@@ -10715,7 +10731,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A reference to the [`FontFaceSet`] that this `FontFace` is a member of, if it has been
      /// added to one. `None` otherwise. The spec suggests that a `FontFace` can be a member of
      /// multiple `FontFaceSet`s, but this doesn't seem to be the case in practice, as the
-@@ -77,6 +82,10 @@
+@@ -77,6 +84,10 @@
      #[no_trace]
      #[conditional_malloc_size_of]
      css_font_face_rule: DomRefCell<Option<ServoArc<FontFaceRuleInfo>>>,
@@ -10726,7 +10742,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  /// Given the various font face descriptors, construct the equivalent `@font-face` css rule as a
-@@ -231,6 +240,18 @@
+@@ -231,6 +242,18 @@
      }
  }
  
@@ -10745,7 +10761,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl FontFace {
      /// Construct a [`FontFace`] to be used in the case of failure in parsing the
      /// font face descriptors.
-@@ -267,9 +288,11 @@
+@@ -267,9 +290,11 @@
                      weight: DOMString::new(),
                      width: DOMString::new(),
                  }),
@@ -10757,7 +10773,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }),
              global,
              proto,
-@@ -291,6 +314,7 @@
+@@ -291,6 +316,7 @@
  
              // Set font face’s corresponding attributes to the serialization of the parsed values.
              descriptors: DomRefCell::new(serialize_parsed_descriptors(descriptors)),
@@ -10765,7 +10781,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              font_face_set: MutNullableDom::default(),
              family_name: DomRefCell::new(family_name.traced()),
-@@ -298,6 +322,7 @@
+@@ -298,6 +324,7 @@
              template: RefCell::default(),
              font_status_promise: font_status_promise.to_traced(),
              css_font_face_rule: Default::default(),
@@ -10773,9 +10789,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -336,12 +361,14 @@
+@@ -334,14 +361,17 @@
+     ) -> Self {
+         Self {
              reflector: Reflector::new(),
-             status: Cell::new(FontFaceLoadStatus::Loading),
+-            status: Cell::new(FontFaceLoadStatus::Loading),
++            // (kweb) "unloaded" until `sync_with_css_rule` (`FontFaceRuleInfo::load_state`).
++            status: Cell::new(FontFaceLoadStatus::Unloaded),
              descriptors: DomRefCell::new(descriptors),
 +            variant: DomRefCell::new("normal".to_owned()),
              font_face_set: MutNullableDom::default(),
@@ -10788,7 +10808,55 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -452,8 +479,7 @@
+@@ -398,6 +428,47 @@
+         self.css_font_face_rule.borrow()
+     }
+ 
++    /// (kweb) The face of a `@font-face` rule takes the status of the rule's font as it
++    /// loads (`FontFaceRuleInfo::load_state`): "loading", then "loaded" (its `loaded`
++    /// promise fulfilled) or "error" (rejected). Servo left these faces "loading" for
++    /// good, and `document.fonts.check()` false. A face that has loaded or failed stays
++    /// so. Returns whether the status changed; the set's lists are the caller's
++    /// (`FontFaceSet::update_css_connected_faces`).
++    pub(super) fn sync_with_css_rule(&self, cx: &mut JSContext) -> bool {
++        let status = {
++            let rule = self.css_font_face_rule();
++            let Some(rule) = rule.as_ref() else {
++                return false;
++            };
++            match rule.load_state.load(Ordering::SeqCst) {
++                WEB_FONT_LOADING => FontFaceLoadStatus::Loading,
++                WEB_FONT_LOADED => FontFaceLoadStatus::Loaded,
++                WEB_FONT_FAILED => FontFaceLoadStatus::Error,
++                _ => FontFaceLoadStatus::Unloaded,
++            }
++        };
++        let current = self.status.get();
++        if status == current ||
++            matches!(
++                current,
++                FontFaceLoadStatus::Loaded | FontFaceLoadStatus::Error
++            ) ||
++            status == FontFaceLoadStatus::Unloaded
++        {
++            return false;
++        }
++        self.status.set(status);
++        match status {
++            FontFaceLoadStatus::Loaded => self.font_status_promise.resolve_native(cx, &self),
++            FontFaceLoadStatus::Error => {
++                self.failed_to_fetch.set(true);
++                self.font_status_promise.reject_error(cx, network_error());
++            },
++            _ => {},
++        }
++        true
++    }
++
+     /// Return true if the `FontFace` is [css-connected] *and* was created by the provided
+     /// `@font-face` rule.
+     ///
+@@ -452,8 +523,7 @@
          } else {
              // Step 2. Otherwise, reject font face’s [[FontStatusPromise]] with a DOMException named "SyntaxError"
              // and set font face’s status attribute to "error".
@@ -10798,7 +10866,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.status.set(FontFaceLoadStatus::Error);
  
              // For each FontFaceSet font face is in:
-@@ -471,6 +497,17 @@
+@@ -471,6 +541,17 @@
          self.font_face_set.set(Some(font_face_set));
      }
  
@@ -10816,7 +10884,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(super) fn template(&self) -> Option<(LowercaseFontFamilyName, FontTemplate)> {
          self.template.borrow().clone()
      }
-@@ -570,6 +607,44 @@
+@@ -570,6 +651,44 @@
          self.validate_and_set_descriptors(new_descriptors)
      }
  
@@ -10861,7 +10929,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-featuresettings>
      fn FeatureSettings(&self) -> DOMString {
          self.descriptors.borrow().feature_settings.clone()
-@@ -684,7 +759,8 @@
+@@ -684,7 +803,8 @@
                              // [[FontStatusPromise]] with a DOMException whose name is "NetworkError"
                              // and set font face’s status attribute to "error".
                              font_face.status.set(FontFaceLoadStatus::Error);
@@ -10871,7 +10939,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          }
                          Some(template) => {
                              // Step 5.2. Otherwise, font face now represents the loaded font;
-@@ -803,6 +879,9 @@
+@@ -803,6 +923,9 @@
              return font_face;
          }
  
@@ -10881,7 +10949,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 2. If the source argument was a BufferSource, set font face’s internal
          // [[Data]] slot to the passed argument.
          // Step 3. If font face’s [[Data]] slot is not null, queue a task to run the following steps
-@@ -819,19 +898,12 @@
+@@ -819,19 +942,12 @@
                  get_buffer_source_copy(buffer.into())
              },
          };
@@ -11106,7 +11174,55 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  let Some(window) = DomRoot::downcast::<Window>(self.global()) else {
                      return;
                  };
-@@ -106,9 +157,62 @@
+@@ -99,16 +150,110 @@
+         }
+     }
+ 
++    /// (kweb) The faces of `@font-face` rules take the status of their rules' fonts
++    /// (`FontFace::sync_with_css_rule`), and go into the set's lists of loaded and failed
++    /// fonts (for `loadingdone` and `loadingerror`) as they finish.
++    pub(crate) fn update_css_connected_faces(&self, cx: &mut JSContext) {
++        let faces: Vec<DomRoot<FontFace>> = self
++            .set_entries
++            .borrow()
++            .iter()
++            .filter(|face| face.is_css_connected())
++            .map(|face| face.as_rooted())
++            .collect();
++        for face in faces {
++            if !face.sync_with_css_rule(cx) {
++                continue;
++            }
++            match face.Status() {
++                FontFaceLoadStatus::Loading => self.switch_to_loading(cx),
++                FontFaceLoadStatus::Loaded => {
++                    self.loaded_fonts.borrow_mut().push(Dom::from_ref(&*face))
++                },
++                FontFaceLoadStatus::Error => {
++                    self.failed_fonts.borrow_mut().push(Dom::from_ref(&*face))
++                },
++                _ => {},
++            }
++        }
++    }
++
++    /// (kweb) Whether a face in the set is connected to this `@font-face` rule.
++    pub(crate) fn has_face_for_font_face_rule(&self, rule: &ServoArc<FontFaceRuleInfo>) -> bool {
++        self.set_entries
++            .borrow()
++            .iter()
++            .any(|face| face.is_connected_to_font_face_rule(rule))
++    }
++
+     /// Fulfill the font ready promise, returning true if it was not already fulfilled beforehand.
+     pub(crate) fn fulfill_ready_promise_if_needed(&self, cx: &mut JSContext) -> bool {
++        // (kweb) The faces of `@font-face` rules as their fonts are now, first.
++        if self.promise.borrow().is_fulfilled() {
++            return false;
++        }
++        self.update_css_connected_faces(cx);
+         let promise = self.promise.borrow();
+         if promise.is_fulfilled() {
              return false;
          }
          promise.resolve_native(cx, self);
@@ -11169,7 +11285,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn waiting_to_fullfill_promise(&self) -> bool {
          !self.promise.borrow().is_fulfilled()
      }
-@@ -127,16 +231,50 @@
+@@ -127,16 +272,50 @@
              return false;
          };
          set_entries.remove(index);
@@ -11221,7 +11337,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 3. If font face set’s [[ReadyPromise]] slot currently holds a fulfilled
          // promise, replace it with a fresh pending promise.
-@@ -146,7 +284,9 @@
+@@ -146,7 +325,9 @@
          }
  
          // Step 4. Queue a task to fire a font load event named loading at font face set.
@@ -11232,7 +11348,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Runs the CSS cascade to ensure that new `@font-face` rules have
-@@ -201,7 +341,13 @@
+@@ -201,10 +382,26 @@
          for font in self.set_entries.borrow().iter() {
              let font_face_rule = font.css_font_face_rule();
              let Some(font_face_rule) = font_face_rule.as_ref() else {
@@ -11247,7 +11363,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  continue;
              };
  
-@@ -275,6 +421,18 @@
++            // (kweb) A rule on standby, which one with higher priority overrides
++            // (`WebFontSetDifference::standby_font_faces`), is not one whose font would be used.
++            if font_face_rule
++                .load_state
++                .load(std::sync::atomic::Ordering::SeqCst) ==
++                fonts_traits::WEB_FONT_UNLOADED
++            {
++                continue;
++            }
++
+             if font_face_rule
+                 .descriptors
+                 .font_family
+@@ -275,6 +472,18 @@
  
  impl FontFaceSetMethods<crate::DomTypeHolder> for FontFaceSet {
      /// <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-ready>
@@ -11266,7 +11395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn Ready(&self, cx: &mut JSContext) -> RootedPromise {
          if self.promise.borrow().is_fulfilled() {
              // There may be pending style changes that cause new web fonts to start loading,
-@@ -335,6 +493,7 @@
+@@ -335,6 +544,7 @@
          // Step 1. Remove all non-CSS-connected items from the FontFaceSet’s set entries,
          // its [[LoadedFonts]] list, and its [[FailedFonts]] list.
          self.set_entries.borrow_mut().clear();
@@ -11274,7 +11403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // TODO Step 2. If the FontFaceSet’s [[LoadingFonts]] list is non-empty, remove all items from it,
          // then switch the FontFaceSet to loaded.
-@@ -396,6 +555,16 @@
+@@ -396,6 +606,16 @@
                      return;
                  };
  
@@ -11291,7 +11420,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 4.1. For all of the font faces in the font face list, call their load()
                  // method.
                  // Step 4.2. Resolve promise with the result of waiting for all of the
-@@ -427,6 +596,21 @@
+@@ -427,6 +647,21 @@
          load_promise
      }
  
@@ -51217,7 +51346,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
          self.last_activation_timestamp.set(time);
      }
-@@ -3924,10 +4988,8 @@
+@@ -3859,14 +4923,26 @@
+ 
+         if !changed_web_fonts.added_font_faces.is_empty() {
+             fonts.switch_to_loading(cx);
++        }
+ 
+-            for new_web_font in changed_web_fonts.added_font_faces {
+-                if let Some(font_face) = FontFace::new_for_web_font(cx, self.upcast(), new_web_font)
+-                {
+-                    fonts.add(cx, font_face);
+-                }
++        // (kweb) Also the rules on standby (overridden, loaded only if the rule that
++        // overrides them can't be): "unloaded" faces, as in Firefox and Chromium. A rule
++        // that comes off standby has its face already.
++        for new_web_font in changed_web_fonts
++            .added_font_faces
++            .into_iter()
++            .chain(changed_web_fonts.standby_font_faces)
++        {
++            if fonts.has_face_for_font_face_rule(&new_web_font) {
++                continue;
++            }
++            if let Some(font_face) = FontFace::new_for_web_font(cx, self.upcast(), new_web_font) {
++                fonts.add(cx, font_face);
+             }
+         }
++
++        // (kweb) The new faces take the status of their rules' fonts.
++        fonts.update_css_connected_faces(cx);
+     }
+ 
+     /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
+@@ -3924,10 +5000,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -51228,7 +51389,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,12 +5051,112 @@
+@@ -3989,14 +5063,114 @@
              }
          }
  
@@ -51306,9 +51467,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            self.Document().add_rendering_update_reason(
 +                crate::dom::document::RenderingUpdateReason::SvgSerializationPending,
 +            );
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// (kweb) See `svgs_missing_references`.
 +    /// (kweb) An `<svg>` element is drawn from the picture at this address from now on.
 +    pub(crate) fn svg_picture_taken(&self, url: &ServoUrl) {
@@ -51337,16 +51498,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let mut watched = self.svgs_missing_references.borrow_mut();
 +        if watched.iter().any(|other| **other == *svg) {
 +            return;
-         }
++        }
 +        // (A page that refers to ids it never has does not grow this without end.)
 +        if watched.len() >= 1024 {
 +            watched.remove(0);
 +        }
 +        watched.push(Dom::from_ref(svg));
-     }
- 
++    }
++
      #[expect(unsafe_code)]
-@@ -4150,8 +5312,10 @@
+     fn handle_accessibility_actions(
+         &self,
+@@ -4150,8 +5324,10 @@
              script_chan: control_chan,
          };
  
@@ -51357,7 +51520,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5350,7 @@
+@@ -4186,6 +5362,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -51365,7 +51528,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4196,6 +5361,7 @@
+@@ -4196,6 +5373,7 @@
              viewport_details_at_last_resize_steps: Cell::new(viewport_details),
              viewport_details: Cell::new(viewport_details),
              layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),
@@ -51373,7 +51536,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              current_state: Cell::new(WindowState::Alive),
              #[cfg(feature = "devtools")]
              devtools_marker_sender: Default::default(),
-@@ -4211,8 +5377,33 @@
+@@ -4211,8 +5389,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -51407,7 +51570,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5412,19 @@
+@@ -4221,11 +5424,19 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -51427,7 +51590,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5434,7 @@
+@@ -4235,6 +5446,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -51435,7 +51598,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +5707,43 @@
+@@ -4507,6 +5719,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -53887,7 +54050,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          for (doc_id, doc) in self.documents.borrow().iter() {
              if let Some(pipeline_id) = pipeline_id &&
                  pipeline_id == doc_id &&
-@@ -1943,6 +2258,16 @@
+@@ -1879,6 +2194,13 @@
+                 if event == WebFontLoadEvent::LoadedSuccessfully {
+                     self.handle_web_font_loaded(cx.no_gc(), pipeline_id)
+                 }
++                // (kweb) The faces of `@font-face` rules in `document.fonts` take the
++                // status of their fonts (`FontFaceSet::update_css_connected_faces`): a
++                // failed load is told each time too.
++                let document = self.documents.borrow().find_document(pipeline_id);
++                if let Some(document) = document {
++                    document.Fonts(cx).update_css_connected_faces(cx);
++                }
+             },
+             ScriptThreadMessage::IFrameLoadFinished {
+                 target: browsing_context_id,
+@@ -1943,6 +2265,16 @@
              msg @ ScriptThreadMessage::ExitScriptThread => {
                  panic!("should have handled {:?} already", msg)
              },
@@ -53904,7 +54081,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              ScriptThreadMessage::SetScrollStates(pipeline_id, scroll_states) => {
                  self.handle_set_scroll_states(pipeline_id, scroll_states)
              },
-@@ -2022,6 +2347,15 @@
+@@ -2022,6 +2354,15 @@
              return;
          };
  
@@ -53920,7 +54097,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.profile_event(
              ScriptThreadEventCategory::SetScrollState,
              Some(pipeline_id),
-@@ -2032,6 +2366,15 @@
+@@ -2032,6 +2373,15 @@
              },
          );
  
@@ -53936,7 +54113,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          window
              .Document()
              .event_handler()
-@@ -2867,6 +3210,7 @@
+@@ -2867,6 +3217,7 @@
          match window {
              Some(window) => {
                  window.set_throttled(throttled);
@@ -53944,7 +54121,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return;
              },
              None => {
-@@ -3230,6 +3574,62 @@
+@@ -3230,6 +3581,62 @@
              return None;
          };
  
@@ -54007,7 +54184,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let load = self.incomplete_loads.borrow_mut().remove(idx);
          metadata.map(|meta| self.load(cx, meta, load, origin))
      }
-@@ -3255,6 +3655,10 @@
+@@ -3255,6 +3662,10 @@
          // Abort the parser, if any,
          // to prevent any further incoming networking messages from being handled.
          let document = self.documents.borrow_mut().remove(pipeline_id);
@@ -54018,7 +54195,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(document) = document {
              // We should never have a pipeline that's still an incomplete load, but also has a Document.
              debug_assert!(
-@@ -3269,11 +3673,22 @@
+@@ -3269,11 +3680,22 @@
                  parser.abort(cx, AbortReason::PipelineExited);
              }
  
@@ -54041,7 +54218,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Clear any active animations and unroot all of the associated DOM objects.
              debug!("{pipeline_id}: Clearing animations");
              document.animation_manager().clear();
-@@ -3326,9 +3741,89 @@
+@@ -3326,9 +3748,89 @@
          // or that have been dropped on other threads.
          LivePromiseReferences::expensive_prune_dropped_promises();
  
@@ -54131,7 +54308,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Handles a request to exit the script thread and shut down layout.
      fn handle_exit_script_thread_msg(&self, cx: &mut JSContext) {
          debug!("Exiting script thread.");
-@@ -3605,6 +4100,8 @@
+@@ -3605,6 +4107,8 @@
                  )
              },
          };
@@ -54140,7 +54317,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          #[cfg(feature = "devtools")]
          if self.senders.devtools_server_sender.is_some() {
              self.debugger_global.fire_add_debuggee(
-@@ -3615,6 +4112,13 @@
+@@ -3615,6 +4119,13 @@
              );
          }
  
@@ -54154,7 +54331,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut realm = enter_auto_realm(cx, &*window);
          let cx = &mut realm;
  
-@@ -3638,6 +4142,14 @@
+@@ -3638,6 +4149,14 @@
              Some(final_url.clone()),
          );
  
@@ -54169,7 +54346,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +4168,12 @@
+@@ -3656,6 +4175,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -54182,7 +54359,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -3702,6 +4220,20 @@
+@@ -3702,6 +4227,20 @@
              image_cache,
          );
  
@@ -54203,7 +54380,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 8. Let loadTimingInfo be a new document load timing info with its
          //   navigation start time set to navigationParams's response's timing
          //   info's start time.
-@@ -3873,6 +4405,8 @@
+@@ -3873,6 +4412,8 @@
  
          if incomplete.throttled {
              window.set_throttled(true);
@@ -54212,7 +54389,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          document
-@@ -4149,14 +4683,19 @@
+@@ -4149,14 +4690,19 @@
              self.start_synchronous_page_load(cx, incomplete, source_origin);
              return;
          }
@@ -54234,7 +54411,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              incomplete.webview_id(),
              incomplete.pipeline_id,
              incomplete.load_data.url.clone(),
-@@ -4165,6 +4704,10 @@
+@@ -4165,6 +4711,10 @@
              incomplete.target_snapshot_params,
              source_origin,
          );
@@ -54245,7 +54422,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.incomplete_parser_contexts
              .0
              .borrow_mut()
-@@ -4192,6 +4735,18 @@
+@@ -4192,6 +4742,18 @@
              return;
          };
  
@@ -54264,7 +54441,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match message {
              FetchResponseMsg::ProcessResponse(_request_id, metadata) => {
                  self.handle_fetch_metadata(cx, pipeline_id, metadata)
-@@ -4210,6 +4765,37 @@
+@@ -4210,6 +4772,37 @@
          }
      }
  
@@ -54302,7 +54479,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn handle_fetch_metadata(
          &self,
          cx: &mut JSContext,
-@@ -4231,6 +4817,10 @@
+@@ -4231,6 +4824,10 @@
          if let Some(&mut (_, ref mut ctxt)) = parser {
              ctxt.process_response(self, cx, fetch_metadata);
          }
@@ -54313,7 +54490,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn handle_fetch_chunk(&self, cx: &mut JSContext, pipeline_id: PipelineId, chunk: Bytes) {
-@@ -4616,18 +5206,68 @@
+@@ -4616,18 +5213,68 @@
              return;
          };
  
@@ -54389,7 +54566,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
-@@ -4805,3 +5445,114 @@
+@@ -4805,3 +5452,114 @@
      // TODO
      Some(browsing_context)
  }
