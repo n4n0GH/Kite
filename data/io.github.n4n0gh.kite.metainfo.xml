@@ -35,6 +35,12 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.11" date="2026-12-14">
+      <description>
+        <p>On KDE Plasma, private windows stay out of screenshots and screen recordings; Settings → Privacy can turn this off. Settings' search sits in a header like Discover's and keeps its matches marked, the find bar belongs to the tab it was opened on, and the menu bar shown with Alt stays while you use it.</p>
+        <p>kweb, Kite's own engine, is much faster on pages that use :has() in their CSS, plays YouTube smoothly when the graphics card decodes AV1, and lets go of finished video players. It gains gap decorations, full screen in embedded players and masks made of boxes, falls back to an earlier web font when a later one is missing, and no longer crashes drawing some clip paths.</p>
+      </description>
+    </release>
     <release version="1.0.10" date="2026-12-14">
       <description>
         <p>In kweb, Cloudflare's "Verify you are human" check lets Kite through instead of asking again and again. kweb also gains find in page, subgrids (Discourse no longer calls it outdated), Back that works in GitHub and Reddit, and Loop, Save and Play entries in a video's menu.</p>
