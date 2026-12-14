@@ -66,6 +66,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender
              }
          };
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/quad.rs b/webrender/src/quad.rs
+--- a/webrender/src/quad.rs
++++ b/webrender/src/quad.rs
+@@ -1366,6 +1366,17 @@
+         return QuadRenderStrategy::Indirect;
+     }
+ 
++    // (kweb) An image mask (kweb's clip of a polygon that is not convex, see
++    // servo-layout's `polygon_mask`) is done by the indirect path's clip task; the
++    // tiled path's classifier panicked on one ("bug: image clips unexpected in this
++    // path"): Firefox puts image masks on pictures only.
++    for i in 0 .. clip_chain.clips_range.count {
++        let clip_instance = clip_store.get_instance_from_range(&clip_chain.clips_range, i);
++        if let ClipItemKind::Image { .. } = interned_clips[clip_instance.handle].item.kind {
++            return QuadRenderStrategy::Indirect;
++        }
++    }
++
+     if prim_is_scale_offset && clip_chain.clips_range.count == 1 {
+         let clip_instance = clip_store.get_instance_from_range(&clip_chain.clips_range, 0);
+         let clip_node = &interned_clips[clip_instance.handle];
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/texture_cache.rs b/webrender/src/texture_cache.rs
 --- a/webrender/src/texture_cache.rs
 +++ b/webrender/src/texture_cache.rs
