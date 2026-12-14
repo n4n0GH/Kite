@@ -110,6 +110,11 @@ fn main() {
     // (KWEB_CONTAINER=name: a view of that container.)
     let container = std::env::var("KWEB_CONTAINER").ok();
     let view = engine.new_view(width, height, scale, &url, None, std::env::var_os("KWEB_PRIVATE").is_some(), container.as_deref());
+    // (For tracing a site's scripts, read by the engine itself: KWEB_JS_DUMP=<folder> for
+    // every script compiled and every string made into code, a file each; KWEB_WORKER_PRELUDE=
+    // <file> run in every worker before its own script, and what workers are sent and post
+    // on standard error; KWEB_NET_ERRORS=1 for every request ending in a network error and
+    // why, a refused one included.)
     // (KWEB_NET: each request as it is answered, with the headers sent and the cookies
     // the answer sets; KWEB_NET=full for all the answer's headers too.)
     let net = std::env::var("KWEB_NET").ok();

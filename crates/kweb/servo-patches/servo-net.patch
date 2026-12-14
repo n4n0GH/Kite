@@ -587,7 +587,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/fetch/methods.rs b/servo-net/fetch/methods.rs
 --- a/servo-net/fetch/methods.rs
 +++ b/servo-net/fetch/methods.rs
-@@ -925,6 +925,10 @@
+@@ -825,6 +825,17 @@
+         response = Response::network_error(error);
+     }
+ 
++    // kweb, for tracing (KWEB_NET_ERRORS set, never by Kite): every request that ends in
++    // a network error, and why, on standard error; one refused before it was sent, by a
++    // Content Security Policy say, is in no network log.
++    static NET_ERRORS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    if *NET_ERRORS.get_or_init(|| std::env::var_os("KWEB_NET_ERRORS").is_some()) {
++        if let Some(error) = response.get_network_error() {
++            let url: String = request.current_url().as_str().chars().take(160).collect();
++            eprintln!("KWEBNETERROR {:?} {:?} {url} -> {error:?}", request.mode, request.destination);
++        }
++    }
++
+     // Step 19. If response is not a network error and any of the following returns blocked
+     let mut response_loaded = false;
+     let mut response = if !response.is_network_error() && !request.integrity_metadata.is_empty() {
+@@ -925,6 +936,10 @@
                          response.termination_reason = Some(TerminationReason::Fatal);
                      }
                      response.set_network_error(network_error);
@@ -598,7 +616,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
                      break;
                  },
-@@ -1246,7 +1250,13 @@
+@@ -1246,7 +1261,13 @@
      }
  
      // 1.2. request’s URL is a potentially trustworthy URL.
@@ -613,7 +631,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          return false;
      }
  
-@@ -1278,11 +1288,10 @@
+@@ -1278,11 +1299,10 @@
      }
  
      // 1.2. response’s url is a potentially trustworthy URL.

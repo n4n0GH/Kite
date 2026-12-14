@@ -49943,7 +49943,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  // Step 12. Obtain script by switching on options["type"]:
                  {
-@@ -939,7 +945,11 @@
+@@ -934,12 +940,21 @@
+         if let Ok(ports) =
+             structuredclone::read(cx, scope.upcast(), *msg.data, message.handle_mut())
+         {
++            // kweb, for tracing (KWEB_WORKER_PRELUDE set): what the worker is sent.
++            if crate::scripting::script_execution::kweb_worker_trace() {
++                let what = crate::dom::console::stringify_handle_value(cx, message.handle()).str().chars().take(300).collect::<String>();
++                eprintln!("KWEBWORKER in {} {what}", scope.get_url().as_str().chars().take(60).collect::<String>());
++            }
+             MessageEvent::dispatch_jsval(
+                 cx,
                  target,
                  scope.upcast(),
                  message.handle(),
@@ -49956,11 +49966,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  None,
                  ports,
              );
-@@ -1052,7 +1062,13 @@
+@@ -1052,7 +1067,19 @@
          message: HandleValue,
          transfer: CustomAutoRooterGuard<Vec<*mut JSObject>>,
      ) -> ErrorResult {
 -        let data = structuredclone::write(cx, message, Some(transfer))?;
++        // kweb, for tracing (KWEB_WORKER_PRELUDE set): what the worker posts, on standard
++        // error, as the console would show it.
++        if crate::scripting::script_execution::kweb_worker_trace() {
++            let what = crate::dom::console::stringify_handle_value(cx, message).str().chars().take(300).collect::<String>();
++            eprintln!("KWEBWORKER out {} {what}", self.upcast::<WorkerGlobalScope>().get_url().as_str().chars().take(60).collect::<String>());
++        }
 +        // (kweb) And so does the page with its worker.
 +        let data = structuredclone::write_for_this_process(
 +            cx,
@@ -50225,7 +50241,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/workers/workerglobalscope.rs b/servo-script/dom/workers/workerglobalscope.rs
 --- a/servo-script/dom/workers/workerglobalscope.rs
 +++ b/servo-script/dom/workers/workerglobalscope.rs
-@@ -1115,6 +1115,11 @@
+@@ -709,6 +709,25 @@
+             define_all_exposed_interfaces(cx, self.upcast());
+             // Step 9. Set inside settings's execution ready flag.
+             self.execution_ready.store(true, Ordering::Relaxed);
++            // kweb, for tracing a site's workers (KWEB_WORKER_PRELUDE=<file>, never set by
++            // Kite): the file is run in every worker before the worker's own script, in
++            // place of wrapping `Worker` in the page, which a page can see.
++            if let Some(file) = std::env::var_os("KWEB_WORKER_PRELUDE") {
++                if let Ok(source) = std::fs::read_to_string(&file) {
++                    let url = ServoUrl::parse("about:kweb-worker-prelude").unwrap();
++                    eprintln!("KWEBWORKER start {}", self.worker_url.borrow().as_str().chars().take(120).collect::<String>());
++                    let prelude = self.globalscope.create_a_classic_script(
++                        cx,
++                        source.into(),
++                        url,
++                        ScriptOptions::empty(),
++                        ScriptFetchOptions::default_classic_script(),
++                        None,
++                        1,
++                    );
++                    _ = self.globalscope.run_a_classic_script(cx, prelude, RethrowErrors::No, None);
++                }
++            }
+             match script {
+                 Script::Classic(script) => {
+                     _ = self.globalscope.run_a_classic_script(
+@@ -1115,6 +1134,11 @@
          self.upcast::<GlobalScope>().is_secure_context()
      }
  
@@ -55440,7 +55482,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/runtime/script_runtime.rs b/servo-script/runtime/script_runtime.rs
 --- a/servo-script/runtime/script_runtime.rs
 +++ b/servo-script/runtime/script_runtime.rs
-@@ -377,6 +377,12 @@
+@@ -377,7 +377,21 @@
      wrap_panic(&mut || {
          // SpiderMonkey provides null pointer when executing webassembly.
          let mut realm = CurrentRealm::assert(cx);
@@ -55451,12 +55493,66 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            return;
 +        }
          let global = GlobalScope::from_current_realm(&mut realm);
++        if crate::scripting::script_execution::kweb_js_dump_dir().is_some() && matches!(runtime_code, RuntimeCode::JS) {
++            let url = global.get_url();
++            let code = safely_convert_null_to_string(&realm, code_string);
++            let body = safely_convert_null_to_string(&realm, body_string);
++            let kind = if code.is_empty() { "function" } else { "eval" };
++            let text = if code.is_empty() { body } else { code };
++            crate::scripting::script_execution::kweb_dump_script(kind, url.as_str(), &text.str());
++        }
          let csp_list = global.get_csp_list();
  
+         // If we don't have any CSP checks to run, short-circuit all logic here
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/scripting/script_execution.rs b/servo-script/scripting/script_execution.rs
 --- a/servo-script/scripting/script_execution.rs
 +++ b/servo-script/scripting/script_execution.rs
-@@ -380,6 +380,30 @@
+@@ -46,6 +46,36 @@
+ #[derive(Clone, Copy, JSTraceable, MallocSizeOf)]
+ pub(crate) struct ScriptOptions(u8);
+ 
++/// The folder KWEB_JS_DUMP names, read once.
++pub(crate) fn kweb_js_dump_dir() -> Option<&'static std::path::PathBuf> {
++    static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
++    DIR.get_or_init(|| std::env::var_os("KWEB_JS_DUMP").map(Into::into)).as_ref()
++}
++
++/// Whether KWEB_WORKER_PRELUDE is set (see `WorkerGlobalScope::on_complete`), read once:
++/// then what workers are sent and post is written on standard error too.
++pub(crate) fn kweb_worker_trace() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("KWEB_WORKER_PRELUDE").is_some())
++}
++
++/// kweb, for tracing a site's scripts (KWEB_JS_DUMP=<folder>, never set by Kite): every
++/// script compiled, a worker's included, and every string made into code with `eval` or
++/// `Function`, written to a file of its own in that folder, with a line on standard error
++/// saying which. Nothing a page can see changes.
++pub(crate) fn kweb_dump_script(kind: &str, url: &str, text: &str) {
++    use std::sync::atomic::{AtomicUsize, Ordering};
++    static COUNT: AtomicUsize = AtomicUsize::new(0);
++    let Some(dir) = kweb_js_dump_dir() else {
++        return;
++    };
++    let n = COUNT.fetch_add(1, Ordering::Relaxed);
++    let file = dir.join(format!("{n:05}-{kind}.js"));
++    let _ = std::fs::write(&file, format!("// {kind} {url}\n{text}"));
++    let short: String = url.chars().take(120).collect();
++    eprintln!("KWEBDUMP {n:05} {kind} {} bytes {short}", text.len());
++}
++
+ bitflags! {
+     impl ScriptOptions: u8 {
+         /// <https://html.spec.whatwg.org/multipage/#muted-errors>
+@@ -176,6 +206,7 @@
+         if let Some(unminified_js_dir) = self.unminified_js_dir() {
+             unminify_js(&mut script_source, unminified_js_dir);
+         }
++        kweb_dump_script("script", url.as_str(), &script_source.source);
+         let mut source = transform_str_to_source_text(&script_source.source);
+ 
+         // TODO Step 1. If mutedErrors is true, then set baseURL to about:blank.
+@@ -380,6 +411,30 @@
              // Step 8. If preventErrorReporting is false, then upon rejection of evaluationPromise
              // with reason, report an exception given by reason for script's settings object's
              // global object.
@@ -55487,7 +55583,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let throw_result = unsafe {
                  ThrowOnModuleEvaluationFailure(
                      cx,
-@@ -465,3 +489,14 @@
+@@ -465,3 +520,14 @@
          }
      }
  }
