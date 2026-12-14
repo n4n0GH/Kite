@@ -161,8 +161,9 @@ native messaging hosts (KeePassXC's, say), importing from other browsers' profil
   one you'd like most first (Settings → Browsing).
 * **Crash reports:** a log of warnings and errors and a report of the last crash, kept on the
   computer (`~/.local/share/kite/logs/<profile>/`) and shown after a crash, with the system's
-  backtrace from `coredumpctl` where there is one. Addresses from private windows are scrambled
-  in both.
+  backtrace from `coredumpctl` where there is one. Once a private window has been opened, every
+  address in both is scrambled until Kite is closed, ordinary windows' too: much of what the
+  engines log can't be told to be of one window.
 * **Desktop:** Kirigami/Breeze UI following the KDE colour scheme and icon theme, KDE
   notifications, Chromium's overlay scrollbars shown when the pointer nears the edge, Screen
   Wake Lock through the desktop's screensaver inhibition.

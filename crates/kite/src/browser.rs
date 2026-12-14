@@ -183,6 +183,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "takeNewCrashReport"]
         fn take_new_crash_report(self: &Browser) -> bool;
+        /// A private window opened: from now on this run's log and crash report have
+        /// every address scrambled (`crash::note_private_window`).
+        #[qinvokable]
+        #[cxx_name = "notePrivateWindow"]
+        fn note_private_window(self: &Browser);
         /// The folder with the log and crash reports, as a file: URL.
         #[qinvokable]
         #[cxx_name = "logFolderUrl"]
@@ -1659,6 +1664,9 @@ impl qobject::Browser {
     }
     fn take_new_crash_report(&self) -> bool {
         crate::crash::take_new_report()
+    }
+    fn note_private_window(&self) {
+        crate::crash::note_private_window();
     }
     fn log_folder_url(&self) -> QString {
         q(crate::crash::dir().and_then(|d| url::Url::from_directory_path(d).ok()).map(|u| u.to_string()).unwrap_or_default())

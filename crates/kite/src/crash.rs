@@ -29,6 +29,27 @@ static CRASH_PATH: OnceLock<CString> = OnceLock::new();
 static NEW_REPORT: AtomicBool = AtomicBool::new(false);
 /// A `--private` Kite: every address in the log is scrambled.
 static PRIVATE: AtomicBool = AtomicBool::new(false);
+/// A private window was opened in this run: from then on every address in the log,
+/// and in a crash report, is scrambled too. What the engines log (kweb runs all views
+/// in one process, and most of what it logs can't be told to be of one window) names
+/// pages of private windows as well as others, so all lines are, to the end of the run.
+static PRIVATE_SEEN: AtomicBool = AtomicBool::new(false);
+
+/// A private window opened (QML, and kweb for a private view: see `scrambling`).
+pub fn note_private_window() {
+    if !PRIVATE_SEEN.swap(true, Relaxed) {
+        log::warn!("a private window opened: addresses in this log are scrambled from here on");
+    }
+}
+
+/// Whether addresses in what is logged now are scrambled.
+fn scrambling() -> bool {
+    #[cfg(feature = "kweb")]
+    if kweb::private_view_opened() {
+        return true;
+    }
+    PRIVATE.load(Relaxed) || PRIVATE_SEEN.load(Relaxed)
+}
 
 struct Sink {
     file: Option<LogFile>,
@@ -53,7 +74,7 @@ impl log::Log for Logger {
             return;
         }
         let message = record.args().to_string();
-        let message = if PRIVATE.load(Relaxed) { crashlog::scramble_urls(&message) } else { message };
+        let message = if scrambling() { crashlog::scramble_urls(&message) } else { message };
         self.inner.log(&log::Record::builder().args(format_args!("{message}")).level(record.level()).target(record.target()).module_path(record.module_path()).file(record.file()).line(record.line()).build());
         let line = format!("{} {:<5} {}: {message}", kite_core::util::local_time_fmt(std::time::SystemTime::now(), false, true), record.level(), record.target());
         let mut sink = self.sink.lock().unwrap_or_else(|e| e.into_inner());
@@ -154,7 +175,7 @@ fn add_system_view(dir: &std::path::Path) {
         };
         // (It has the command line: an address a private Kite was started with is
         // scrambled here as it is in that Kite's log.)
-        let text = if PRIVATE.load(Relaxed) { crashlog::scramble_urls(&text) } else { text };
+        let text = if scrambling() { crashlog::scramble_urls(&text) } else { text };
         let _ = crashlog::append_to_report(&dir, &format!("coredumpctl info {pid}"), &text);
     });
 }
@@ -203,6 +224,8 @@ fn install_panic_hook() {
                 backtrace::Backtrace::new()
             );
             backtrace::clear_symbol_cache();
+            // (A panic's message may name a page, as may what follows it in the report.)
+            let text = if scrambling() { crashlog::scramble_urls(&text) } else { text };
             // SAFETY: only hands free memory back to the system.
             unsafe { libc::malloc_trim(0) };
             // (Appended: a panic across the C++ boundary aborts, and the signal adds to it.)

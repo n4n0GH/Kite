@@ -135,10 +135,16 @@ pub fn is_native(report: &str) -> bool {
 /// random length (not the address's length, which could tell it apart).
 pub fn scramble_urls(text: &str) -> String {
     static URL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let re = URL.get_or_init(|| regex::Regex::new(r#"(?i)\b(?:[a-z][a-z0-9+.\-]*:)?[a-z][a-z0-9+.\-]*://[^\s"'<>()\[\]{}`]+|\b(?:data|blob|about|javascript|mailto):[^\s"'<>()\[\]{}`]+"#).unwrap());
+    // (Also an address as Rust's Debug writes a parsed one, as the engine logs some:
+    // `Url { scheme: "https", ..., host: Some(Domain("example.org")), path: "/a", ... }`,
+    // which has no `://`, and a host alone, `Domain("example.org")`.)
+    let re = URL.get_or_init(|| regex::Regex::new(r#"\bUrl \{ scheme: "[^"]*",[^}]*\}|\bDomain\("[^"]*"\)|(?i)\b(?:[a-z][a-z0-9+.\-]*:)?[a-z][a-z0-9+.\-]*://[^\s"'<>()\[\]{}`]+|\b(?:data|blob|about|javascript|mailto):[^\s"'<>()\[\]{}`]+"#).unwrap());
     re.replace_all(text, |c: &regex::Captures| {
         // (Punctuation ending a sentence isn't part of the address.)
         let m = &c[0];
+        if m.ends_with('}') || m.ends_with(')') {
+            return random_word();
+        }
         let kept = m.trim_end_matches(['.', ',', ';', ':', '!', '?']);
         random_word() + &m[kept.len()..]
     })
@@ -186,6 +192,19 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(d.join(LOG)).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    #[test]
+    fn addresses_are_scrambled_in_every_form_the_engines_log() {
+        let line = r#"Reporting CSP violations: [Violation { resource: Url(Url { scheme: "https", cannot_be_a_base: false, username: "", password: None, host: Some(Domain("secret.example")), port: None, path: "/a/b", query: Some("q=1"), fragment: None }), directive: "script-src" }]"#;
+        let out = scramble_urls(line);
+        assert!(!out.contains("secret.example") && !out.contains("/a/b") && !out.contains("q=1"), "{out}");
+        assert!(out.contains("directive: \"script-src\""), "the rest is kept: {out}");
+        let out = scramble_urls(r#"host Domain("secret.example") and https://secret.example/x?y=1, then data:text/plain,hi."#);
+        assert!(!out.contains("secret") && !out.contains("hi."), "{out}");
+        assert!(out.ends_with('.'), "{out}");
+        let out = scramble_urls("Warning at https://secret.example/a.js:3:4 unreachable code");
+        assert!(out.starts_with("Warning at url:") && out.ends_with(" unreachable code"), "{out}");
     }
 
     #[test]

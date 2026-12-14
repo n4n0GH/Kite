@@ -144,7 +144,7 @@ instead (`qml/ExtBridge.qml`).
 | `midi` | MIDI devices for Web MIDI, through ALSA's sequencer, loaded when needed |
 | `instance` | One Kite to a profile: what's started on an open profile hands its URLs to the Kite that has it, and ends |
 | `kwin`, `screensaver` | KWin scripting (picture-in-picture staying on top); screen inhibition |
-| `crashlog` | The log file and crash reports in `logs/<profile>/`; scrambling addresses from private windows |
+| `crashlog` | The log file and crash reports in `logs/<profile>/`; scrambling addresses (all of them once a private window has opened, see `kite/src/crash.rs`) |
 | `zmachine` | A Z-machine, version 3, and the story it runs, Zork I (`resources/zork1/`, MIT): the game behind the prompt of a crashed or failed tab's screen |
 | `filemanager` | Show in Folder: asking the file manager (`org.freedesktop.FileManager1`, which the Flatpak may talk to), or the portal from inside a sandbox that doesn't allow that, to open a file's folder with the file selected. With the portal, the connection is kept until the request has ended: xdg-desktop-portal stops answering if the caller leaves while the file manager is still starting. The activation token for its window on Wayland comes from `cpp/activation.cpp` |
 | `net` | Kite's own requests (lists, suggestions, add-ons, what extensions fetch through Kite): whose certificates they accept, how long they wait, and the way out they take. `Route` is that way, from "privacy.proxy": one answer for Chromium's switches, Kite's own client, the certificate lookup and yt-dlp. A proxy that is asked for and can't be used is no way out at all, never the direct one |

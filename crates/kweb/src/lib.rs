@@ -555,6 +555,15 @@ pub use net::kweb_observer::{Answered as NetworkExchange, Observed as NetworkEve
 /// The engine's logger towards its constellation, which learns of panics by it.
 pub(crate) static PANIC_LOGGER: std::sync::OnceLock<Box<dyn log::Log + Send + Sync>> = std::sync::OnceLock::new();
 
+/// Whether a private view was opened in this process (`Engine::new_view`): what the
+/// engine logs from then on may name its pages, and the embedder's log scrambles
+/// addresses (Kite's `crash::scrambling`).
+static PRIVATE_VIEW_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn private_view_opened() -> bool {
+    PRIVATE_VIEW_OPENED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Tells the engine that the thread this is called on is panicking: to be called from the
 /// program's panic hook, with what the panic said. If the thread is one that runs pages'
 /// script, its pages are closed and their views get [`Event::Crashed`]; a page whose
@@ -795,6 +804,9 @@ impl Engine {
     /// it opens, have that container's own cookies, storage and cache, kept in the
     /// profile's `containers/<name>` folder (not with `private`).
     pub fn new_view(&self, width: u32, height: u32, scale: f32, url: &str, dark: Option<bool>, private: bool, container: Option<&str>) -> View {
+        if private {
+            PRIVATE_VIEW_OPENED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let id = next_id();
         let shared = Shared::new();
         let _ = self.tx.send(Cmd::NewView {

@@ -1873,6 +1873,9 @@ QQC2.ApplicationWindow {
     }
 
     Component.onCompleted: {
+        // From now on this run's log scrambles every address (Browser.notePrivateWindow).
+        if (privateMode)
+            Browser.notePrivateWindow()
         if (app.setting("window.maximized") && !popupType) showMaximized()
     }
 }

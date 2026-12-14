@@ -34,6 +34,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender
  #if defined(WR_FEATURE_TEXTURE_EXTERNAL) && defined(PLATFORM_ANDROID)
  // On some Mali GPUs we have encountered crashes in glDrawElements when using
  // textureSize(samplerExternalOES) in a vertex shader without potentially
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/prepare.rs b/webrender/src/prepare.rs
+--- a/webrender/src/prepare.rs
++++ b/webrender/src/prepare.rs
+@@ -203,8 +203,13 @@
+ 
+         match clip_node.item.kind {
+             ClipItemKind::RoundedRectangle { .. } | ClipItemKind::Rectangle { .. } => {}
++            // (kweb) Image masks are not done on the quad path; the legacy one does
++            // them. Firefox puts its image masks on pictures only, and this panicked
++            // ("bug: image-masks not expected on rect/quads") when kweb's clip of a
++            // polygon that is not convex (an image mask, see servo-layout's
++            // `polygon_mask`) came to a rectangle of its own (a Kite tab, 2026-12-14).
+             ClipItemKind::Image { .. } => {
+-                panic!("bug: image-masks not expected on rect/quads");
++                return false;
+             }
+         }
+     }
+@@ -1923,8 +1928,12 @@
+             ClipItemKind::Rectangle { mode } => {
+                 (clip_instance.clip_rect, None, mode)
+             }
++            // (kweb) An image mask (kweb's clip of a polygon that is not convex) is
++            // not segmented on: the primitive is drawn whole, through the clip mask,
++            // which does image masks. This panicked ("bug: masks not supported on old
++            // segment path"), Firefox's image masks never coming here.
+             ClipItemKind::Image { .. } => {
+-                panic!("bug: masks not supported on old segment path");
++                return false;
+             }
+         };
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/texture_cache.rs b/webrender/src/texture_cache.rs
 --- a/webrender/src/texture_cache.rs
 +++ b/webrender/src/texture_cache.rs
