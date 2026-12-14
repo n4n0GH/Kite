@@ -1,17 +1,45 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/from_script_message.rs b/servo-constellation-traits/from_script_message.rs
 --- a/servo-constellation-traits/from_script_message.rs
 +++ b/servo-constellation-traits/from_script_message.rs
-@@ -811,6 +811,9 @@
+@@ -179,6 +179,13 @@
+ 
+     /// If this request is for the initial about:blank document.
+     pub is_initial_about_blank: bool,
++    /// (kweb) Whether the document's container lets it use full screen: true for a
++    /// top-level document; for a frame's, what the frame element said when the load
++    /// began (`allowfullscreen`, or `allow` naming `fullscreen`) and whether its own
++    /// document could. A frame from another site cannot reach its frame element, so
++    /// it is told; it was never allowed before.
++    /// <https://html.spec.whatwg.org/multipage/#allowed-to-use>
++    pub kweb_fullscreen_allowed: bool,
+ }
+ 
+ impl LoadData {
+@@ -219,6 +226,7 @@
+             creation_sandboxing_flag_set,
+             container_document_encoding: None,
+             is_initial_about_blank: false,
++            kweb_fullscreen_allowed: true,
+         }
+     }
+ 
+@@ -811,6 +819,15 @@
      ReplaceHistoryState(HistoryStateId, ServoUrl),
      /// Gets the length of the joint session history from the constellation.
      JointSessionHistoryLength(GenericSender<u32>),
 +    /// (kweb) The entries of the joint session history that belong to the sending
 +    /// document, and its own entry's history state: see [`SameDocumentEntries`].
 +    SameDocumentEntries(GenericSender<SameDocumentEntries>),
++    /// (kweb) This document, a frame's, entered (true) or left full screen: the frame
++    /// element in the parent document is to do the same.
++    KwebFrameFullscreen(bool),
++    /// (kweb) The document in this frame is to leave full screen: its frame element
++    /// has (<https://fullscreen.spec.whatwg.org/#exit-fullscreen>).
++    KwebExitFrameFullscreen(BrowsingContextId),
      /// Notification that this iframe should be removed.
      /// Returns a list of pipelines which were closed.
      RemoveIFrame(BrowsingContextId, GenericSender<Vec<PipelineId>>),
-@@ -920,3 +923,16 @@
+@@ -920,3 +937,16 @@
      /// [`BrowsingContextId`] as the starting point and in the given direction.
      Sequential(SequentialFocusDirection, Option<BrowsingContextId>),
  }

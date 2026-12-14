@@ -18732,6 +18732,132 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(form_control) = self.element.as_maybe_form_control() &&
              let Some(form_owner) = form_control.form_owner()
          {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/fullscreen/lib.rs b/servo-script/dom/fullscreen/lib.rs
+--- a/servo-script/dom/fullscreen/lib.rs
++++ b/servo-script/dom/fullscreen/lib.rs
+@@ -12,7 +12,6 @@
+ use crate::dom::bindings::codegen::Bindings::NodeBinding::GetRootNodeOptions;
+ use crate::dom::bindings::codegen::Bindings::NodeBinding::Node_Binding::NodeMethods;
+ use crate::dom::bindings::codegen::Bindings::ShadowRootBinding::ShadowRootMethods;
+-use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+ use crate::dom::bindings::error::Error;
+ use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
+@@ -27,7 +26,7 @@
+ use crate::dom::node::node::Node;
+ use crate::dom::promise::Promise;
+ use crate::dom::shadowroot::shadowroot::ShadowRoot;
+-use crate::dom::types::HTMLDialogElement;
++use crate::dom::types::{HTMLDialogElement, HTMLIFrameElement};
+ use crate::messaging::{CommonScriptMsg, MainThreadScriptMsg};
+ use crate::runtime::script_runtime::ScriptThreadEventCategory;
+ use crate::tasks::task::TaskOnce;
+@@ -203,22 +202,66 @@
+         promise
+     }
+ 
++    /// (kweb) A frame's document entered or left full screen: its frame element, in
++    /// the parent document (perhaps of another event loop), is to do the same.
++    pub(crate) fn kweb_tell_frame_element_fullscreen(&self, on: bool) {
++        if self.window().is_top_level() {
++            return;
++        }
++        let _ = self.window().as_global_scope().script_to_constellation_chan().send(
++            servo_constellation_traits::ScriptToConstellationMessage::KwebFrameFullscreen(on),
++        );
++    }
++
++    /// (kweb) The document in `frame` entered (`on`) or left full screen: `frame` does
++    /// the same in this document, which tells its own frame element in turn.
++    /// <https://fullscreen.spec.whatwg.org/#dom-element-requestfullscreen> step 12.
++    pub(crate) fn kweb_frame_fullscreen(
++        &self,
++        cx: &mut js::context::JSContext,
++        frame: &Element,
++        on: bool,
++    ) {
++        let current = self.fullscreen_element();
++        if on {
++            if current.as_deref() == Some(frame) {
++                return;
++            }
++            if let Some(other) = current {
++                other.set_fullscreen_state(cx.no_gc(), false);
++            }
++            frame.set_fullscreen_state(cx.no_gc(), true);
++            self.set_fullscreen_element(Some(frame));
++        } else {
++            if current.as_deref() != Some(frame) {
++                return;
++            }
++            frame.set_fullscreen_state(cx.no_gc(), false);
++            self.set_fullscreen_element(None);
++        }
++        self.upcast::<EventTarget>().fire_event_with_params(
++            cx,
++            atom!("fullscreenchange"),
++            EventBubbles::Bubbles,
++            EventCancelable::NotCancelable,
++            EventComposed::Composed,
++        );
++        self.kweb_tell_frame_element_fullscreen(on);
++    }
++
+     pub(crate) fn get_allow_fullscreen(&self) -> bool {
+         // https://html.spec.whatwg.org/multipage/#allowed-to-use
+         match self.browsing_context() {
+             // Step 1
+             None => false,
+             Some(_) => {
+-                // Step 2
+-                let window = self.window();
+-                if window.is_top_level() {
+-                    true
+-                } else {
+-                    // Step 3
+-                    window
+-                        .GetFrameElement()
+-                        .is_some_and(|el| el.has_attribute(&local_name!("allowfullscreen")))
+-                }
++                // Steps 2-3. (kweb) What the container said when the document's
++                // load began (`LoadData::kweb_fullscreen_allowed`): the frame element
++                // was asked through `frameElement`, which is null for a frame from
++                // another site, so no such frame could use full screen (players
++                // embedded from video sites showed no full-screen button), and
++                // `allow="fullscreen"` was not looked at.
++                self.window().container_allows_fullscreen()
+             },
+         }
+     }
+@@ -329,6 +372,8 @@
+             EventCancelable::NotCancelable,
+             EventComposed::Composed,
+         );
++        // (kweb) Step 12: the frames around the document are made full screen too.
++        document.kweb_tell_frame_element_fullscreen(true);
+ 
+         // Step 14.
+         // > Resolve promise with undefined.
+@@ -370,6 +415,19 @@
+             EventCancelable::NotCancelable,
+             EventComposed::Composed,
+         );
++        // (kweb) A frame that leaves full screen takes its document out of it (Escape
++        // ends the top document's, which is the frame); a frame's document that
++        // leaves it takes its frame element out.
++        if let Some(frame) = element.downcast::<HTMLIFrameElement>() &&
++            let Some(browsing_context_id) = frame.browsing_context_id()
++        {
++            let _ = document.window().as_global_scope().script_to_constellation_chan().send(
++                servo_constellation_traits::ScriptToConstellationMessage::KwebExitFrameFullscreen(
++                    browsing_context_id,
++                ),
++            );
++        }
++        document.kweb_tell_frame_element_fullscreen(false);
+ 
+         // Step 16
+         // > Resolve promise with undefined.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/geometry/domrectreadonly.rs b/servo-script/dom/geometry/domrectreadonly.rs
 --- a/servo-script/dom/geometry/domrectreadonly.rs
 +++ b/servo-script/dom/geometry/domrectreadonly.rs
@@ -20212,7 +20338,64 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::bindings::codegen::Bindings::HTMLIFrameElementBinding::HTMLIFrameElementMethods;
  use crate::dom::bindings::codegen::Bindings::WindowBinding::Window_Binding::WindowMethods;
  use crate::dom::bindings::codegen::UnionTypes::TrustedHTMLOrString;
-@@ -429,7 +432,11 @@
+@@ -147,6 +150,47 @@
+         Some(url)
+     }
+ 
++    /// (kweb) Whether a document this frame loads from `url` may use full screen
++    /// (<https://html.spec.whatwg.org/multipage/#allowed-to-use>, with the permissions
++    /// policy's container policy): its own document may, and the frame says so with
++    /// `allowfullscreen` (everyone) or `allow` naming `fullscreen` with an allowlist
++    /// that takes the document's origin (none given is the frame's source: `url`).
++    /// Without either, full screen's default allowlist, `'self'`: a document of the
++    /// frame element's own origin (as Chromium; `about:` documents take it).
++    fn allows_fullscreen(&self, url: &ServoUrl) -> bool {
++        if !self.owner_document().get_allow_fullscreen() {
++            return false;
++        }
++        let element = self.upcast::<Element>();
++        if element.has_attribute(&local_name!("allowfullscreen")) {
++            return true;
++        }
++        let allow = element.get_string_attribute(&local_name!("allow")).to_string();
++        let own_origin = self.owner_document().origin().immutable().clone();
++        let names_fullscreen = allow
++            .split(';')
++            .any(|directive| directive.split_ascii_whitespace().next() == Some("fullscreen"));
++        if !names_fullscreen {
++            return url.scheme() == "about" || url.origin() == own_origin;
++        }
++        allow.split(';').any(|directive| {
++            let mut words = directive.split_ascii_whitespace();
++            if words.next() != Some("fullscreen") {
++                return false;
++            }
++            let list: Vec<&str> = words.collect();
++            if list.is_empty() {
++                return true;
++            }
++            list.iter().any(|item| match *item {
++                "*" | "'src'" => true,
++                "'self'" => url.origin() == own_origin,
++                "'none'" => false,
++                origin => ServoUrl::parse(origin).is_ok_and(|o| o.origin() == url.origin()),
++            })
++        })
++    }
++
+     pub(crate) fn navigate_or_reload_child_browsing_context(
+         &self,
+         cx: &mut JSContext,
+@@ -175,6 +219,8 @@
+         target_snapshot_params: TargetSnapshotParams,
+     ) {
+         let document = self.owner_document();
++        // (kweb) Whether the document this loads may use full screen.
++        load_data.kweb_fullscreen_allowed = self.allows_fullscreen(&load_data.url);
+ 
+         {
+             let load_blocker = &self.load_blocker;
+@@ -429,7 +475,11 @@
              // Step 1.1. Set element's current navigation was lazy loaded boolean to false.
              self.current_navigation_was_lazy_loaded.set(false);
              // Step 1.2. If the will lazy load element steps given element return true, then:
@@ -20225,7 +20408,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 1.2.1. Set element's lazy load resumption steps to the rest of this algorithm
                  // starting with the step labeled navigate to the srcdoc resource.
                  self.lazy_load_resumption_steps
-@@ -827,6 +834,29 @@
+@@ -827,6 +877,29 @@
          if let Some(child_document) = self.GetContentDocument() {
              child_document.set_iframe_load_in_progress(false);
          }
@@ -20255,7 +20438,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Parse the `sandbox` attribute value given the [`Attr`]. This sets the `sandboxing_flag_set`
-@@ -947,6 +977,16 @@
+@@ -947,6 +1020,16 @@
  }
  
  impl HTMLIFrameElementMethods<crate::DomTypeHolder> for HTMLIFrameElement {
@@ -20272,7 +20455,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#dom-iframe-src
      make_url_getter!(Src, "src");
  
-@@ -1017,6 +1057,17 @@
+@@ -1017,6 +1100,17 @@
              .and_then(|id| self.script_window_proxies.find_window_proxy(id))
      }
  
@@ -49455,7 +49638,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Global static data related to the DOM.
      dom_static: GlobalStaticData,
  
-@@ -412,6 +459,88 @@
+@@ -382,6 +429,10 @@
+     #[no_trace]
+     layout_blocker: Cell<LayoutBlocker>,
+ 
++    /// (kweb) Whether this window's container lets its documents use full screen
++    /// (`LoadData::kweb_fullscreen_allowed`); a top-level window's always does.
++    kweb_fullscreen_allowed: Cell<bool>,
++
+     /// A channel to notify webdriver if there is a navigation
+     #[no_trace]
+     webdriver_load_status_sender: RefCell<Option<GenericSender<WebDriverLoadStatus>>>,
+@@ -412,6 +463,88 @@
      /// layout, they also add an etry to [`Self::pending_layout_images`].
      #[no_trace]
      pending_image_callbacks: DomRefCell<FxHashMap<PendingImageId, Vec<PendingImageCallback>>>,
@@ -49544,7 +49738,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      /// All of the elements that have an outstanding image request that was
      /// initiated by layout during a reflow. They are stored in the [`ScriptThread`]
-@@ -428,6 +557,19 @@
+@@ -428,6 +561,19 @@
          HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
      >,
  
@@ -49564,7 +49758,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -440,6 +582,16 @@
+@@ -440,6 +586,16 @@
      /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
      paint_worklet: MutNullableDom<Worklet>,
  
@@ -49581,7 +49775,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Flag to identify whether mutation observers are present(true)/absent(false)
      exists_mut_observer: Cell<bool>,
  
-@@ -453,6 +605,16 @@
+@@ -453,6 +609,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -49598,7 +49792,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -462,6 +624,11 @@
+@@ -462,6 +628,11 @@
      /// no longer active or when the `WebView` that contains them is hidden.
      throttled: Cell<bool>,
  
@@ -49610,7 +49804,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A shared marker for the validity of any cached layout values. A value of true
      /// indicates that any such values remain valid; any new layout that invalidates
      /// those values will cause the marker to be set to false.
-@@ -492,6 +659,9 @@
+@@ -492,6 +663,9 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -49620,7 +49814,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -524,6 +694,11 @@
+@@ -524,6 +698,11 @@
  }
  
  impl Window {
@@ -49632,7 +49826,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
          Weak::upgrade(&self.weak_script_thread)
              .expect("Weak reference should always be upgradable when a ScriptThread is running")
-@@ -533,6 +708,11 @@
+@@ -533,6 +712,11 @@
          self.webview_state.id
      }
  
@@ -49644,7 +49838,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn webview_state(&self) -> Rc<WebViewState> {
          self.webview_state.clone()
      }
-@@ -571,6 +751,10 @@
+@@ -571,6 +755,10 @@
          self.stop_geolocation_watches();
          self.as_global_scope()
              .remove_web_messaging_and_dedicated_workers_infra();
@@ -49655,7 +49849,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.current_state.set(WindowState::Zombie);
          self.as_global_scope()
              .task_manager()
-@@ -818,6 +1002,14 @@
+@@ -818,6 +1006,14 @@
          no_gc: &NoGC,
          response: RasterizationCompleteResponse,
      ) {
@@ -49670,7 +49864,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut images = self.pending_images_for_rasterization.borrow_mut();
          let nodes = images.entry((response.image_id, response.requested_size));
          let nodes = match nodes {
-@@ -830,6 +1022,30 @@
+@@ -830,6 +1026,30 @@
          nodes.remove();
      }
  
@@ -49701,7 +49895,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn pending_image_notification(
          &self,
          response: PendingImageResponse,
-@@ -863,6 +1079,23 @@
+@@ -863,6 +1083,23 @@
          &self.paint_api
      }
  
@@ -49725,7 +49919,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -904,6 +1137,11 @@
+@@ -904,6 +1141,11 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#nav-stop>
@@ -49737,7 +49931,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn stop_loading(&self, cx: &mut JSContext) {
          // 1. Let document be navigable's active document.
          let document = self.Document();
-@@ -1579,6 +1817,11 @@
+@@ -1579,6 +1821,11 @@
          self.Document().history(cx)
      }
  
@@ -49749,7 +49943,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1692,7 +1935,15 @@
+@@ -1692,7 +1939,15 @@
              return None;
          }
          // Step 7.
@@ -49766,7 +49960,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1897,6 +2148,12 @@
+@@ -1897,6 +2152,12 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -49779,7 +49973,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2290,61 @@
+@@ -2033,10 +2294,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -49841,7 +50035,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2352,14 @@
+@@ -2044,6 +2356,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -49856,7 +50050,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2497,10 @@
+@@ -2181,7 +2501,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -49868,7 +50062,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2250,6 +2569,15 @@
+@@ -2250,6 +2573,15 @@
          self.client_window().min.x
      }
  
@@ -49884,7 +50078,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#ref-for-dom-window-screenleft>
      fn ScreenLeft(&self) -> i32 {
          self.client_window().min.x
-@@ -2367,6 +2695,19 @@
+@@ -2367,6 +2699,19 @@
          self.as_global_scope().is_secure_context()
      }
  
@@ -49904,7 +50098,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
      fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
          if name.is_empty() {
-@@ -2534,6 +2875,25 @@
+@@ -2534,6 +2879,25 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -49930,7 +50124,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +2991,488 @@
+@@ -2631,11 +2995,488 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -50421,7 +50615,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3498,8 @@
+@@ -2661,6 +3502,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -50430,7 +50624,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2800,7 +3639,7 @@
+@@ -2800,7 +3643,7 @@
          // layout runs, so that the map can gather their elements in DOM order.
          document.id_map().resolve_all(cx.no_gc(), document.upcast());
  
@@ -50439,7 +50633,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let should_update_accessibility_tree = matches!(
              reflow_goal,
              ReflowGoal::UpdateTheRendering | ReflowGoal::LayoutQuery(QueryMsg::AccessKitNodeQuery)
-@@ -2827,6 +3666,7 @@
+@@ -2827,6 +3670,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -50447,7 +50641,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2840,6 +3680,9 @@
+@@ -2840,6 +3684,9 @@
              highlighted_dom_node: document.highlighted_dom_node().map(|node| node.to_opaque()),
              frame_focused: self.webview_state().has_system_focus.get() &&
                  document.focus_handler().has_focus(),
@@ -50457,7 +50651,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              halt_lcp: self.has_dispatched_scroll_event.get() ||
                  self.has_dispatched_input_event.get(),
              paint_timing_eligible: document.paint_timing_eligible(),
-@@ -2848,7 +3691,27 @@
+@@ -2848,7 +3695,27 @@
              accessibility,
          };
  
@@ -50486,7 +50680,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +3726,35 @@
+@@ -2863,11 +3730,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -50524,7 +50718,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +3775,51 @@
+@@ -2888,6 +3779,51 @@
  
          document.update_animations_post_reflow();
  
@@ -50576,7 +50770,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +3999,28 @@
+@@ -3067,6 +4003,28 @@
          );
      }
  
@@ -50605,7 +50799,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +4078,26 @@
+@@ -3124,14 +4082,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -50633,7 +50827,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +4128,41 @@
+@@ -3162,6 +4132,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -50675,7 +50869,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3252,6 +4253,9 @@
+@@ -3252,6 +4257,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -50685,10 +50879,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3663,6 +4667,25 @@
+@@ -3663,6 +4671,35 @@
          self.parent_info.is_none()
      }
  
++    /// (kweb) Whether this window's container lets it use full screen: see the field.
++    pub(crate) fn container_allows_fullscreen(&self) -> bool {
++        self.is_top_level() || self.kweb_fullscreen_allowed.get()
++    }
++
++    /// (kweb) What the load of this window's document said of its container.
++    pub(crate) fn set_container_allows_fullscreen(&self, allowed: bool) {
++        self.kweb_fullscreen_allowed.set(allowed);
++    }
++
 +    /// (kweb) Notes where this window's viewport is in the view, from a mouse event:
 +    /// see the field.
 +    pub(crate) fn note_corner_in_view(
@@ -50711,7 +50915,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +4801,28 @@
+@@ -3778,6 +4815,28 @@
          self.throttled.get()
      }
  
@@ -50740,7 +50944,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3794,6 +4839,11 @@
+@@ -3794,6 +4853,11 @@
          self.navigation_start.get()
      }
  
@@ -50752,7 +50956,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
          self.last_activation_timestamp.set(time);
      }
-@@ -3924,10 +4974,8 @@
+@@ -3924,10 +4988,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -50763,7 +50967,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,14 +5037,114 @@
+@@ -3989,12 +5051,112 @@
              }
          }
  
@@ -50841,9 +51045,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            self.Document().add_rendering_update_reason(
 +                crate::dom::document::RenderingUpdateReason::SvgSerializationPending,
 +            );
-         }
-     }
- 
++        }
++    }
++
 +    /// (kweb) See `svgs_missing_references`.
 +    /// (kweb) An `<svg>` element is drawn from the picture at this address from now on.
 +    pub(crate) fn svg_picture_taken(&self, url: &ServoUrl) {
@@ -50872,18 +51076,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let mut watched = self.svgs_missing_references.borrow_mut();
 +        if watched.iter().any(|other| **other == *svg) {
 +            return;
-+        }
+         }
 +        // (A page that refers to ids it never has does not grow this without end.)
 +        if watched.len() >= 1024 {
 +            watched.remove(0);
 +        }
 +        watched.push(Dom::from_ref(svg));
-+    }
-+
+     }
+ 
      #[expect(unsafe_code)]
-     fn handle_accessibility_actions(
-         &self,
-@@ -4150,8 +5298,10 @@
+@@ -4150,8 +5312,10 @@
              script_chan: control_chan,
          };
  
@@ -50894,7 +51096,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5336,7 @@
+@@ -4186,6 +5350,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -50902,7 +51104,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4211,8 +5362,33 @@
+@@ -4196,6 +5361,7 @@
+             viewport_details_at_last_resize_steps: Cell::new(viewport_details),
+             viewport_details: Cell::new(viewport_details),
+             layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),
++            kweb_fullscreen_allowed: Cell::new(true),
+             current_state: Cell::new(WindowState::Alive),
+             #[cfg(feature = "devtools")]
+             devtools_marker_sender: Default::default(),
+@@ -4211,8 +5377,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -50936,7 +51146,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5397,19 @@
+@@ -4221,11 +5412,19 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -50956,7 +51166,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5419,7 @@
+@@ -4235,6 +5434,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -50964,7 +51174,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +5692,43 @@
+@@ -4507,6 +5707,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -53416,7 +53626,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          for (doc_id, doc) in self.documents.borrow().iter() {
              if let Some(pipeline_id) = pipeline_id &&
                  pipeline_id == doc_id &&
-@@ -2022,6 +2337,15 @@
+@@ -1943,6 +2258,16 @@
+             msg @ ScriptThreadMessage::ExitScriptThread => {
+                 panic!("should have handled {:?} already", msg)
+             },
++            // (kweb) The document in a frame of this pipeline's document entered or
++            // left full screen.
++            ScriptThreadMessage::KwebFrameFullscreen(pipeline_id, browsing_context_id, on) => {
++                let document = self.documents.borrow().find_document(pipeline_id);
++                if let Some(document) = document &&
++                    let Some(frame) = document.iframes().element(browsing_context_id)
++                {
++                    document.kweb_frame_fullscreen(cx, frame.upcast(), on);
++                }
++            },
+             ScriptThreadMessage::SetScrollStates(pipeline_id, scroll_states) => {
+                 self.handle_set_scroll_states(pipeline_id, scroll_states)
+             },
+@@ -2022,6 +2347,15 @@
              return;
          };
  
@@ -53432,7 +53659,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.profile_event(
              ScriptThreadEventCategory::SetScrollState,
              Some(pipeline_id),
-@@ -2032,6 +2356,15 @@
+@@ -2032,6 +2366,15 @@
              },
          );
  
@@ -53448,7 +53675,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          window
              .Document()
              .event_handler()
-@@ -2867,6 +3200,7 @@
+@@ -2867,6 +3210,7 @@
          match window {
              Some(window) => {
                  window.set_throttled(throttled);
@@ -53456,7 +53683,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return;
              },
              None => {
-@@ -3230,6 +3564,62 @@
+@@ -3230,6 +3574,62 @@
              return None;
          };
  
@@ -53519,7 +53746,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let load = self.incomplete_loads.borrow_mut().remove(idx);
          metadata.map(|meta| self.load(cx, meta, load, origin))
      }
-@@ -3255,6 +3645,10 @@
+@@ -3255,6 +3655,10 @@
          // Abort the parser, if any,
          // to prevent any further incoming networking messages from being handled.
          let document = self.documents.borrow_mut().remove(pipeline_id);
@@ -53530,7 +53757,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(document) = document {
              // We should never have a pipeline that's still an incomplete load, but also has a Document.
              debug_assert!(
-@@ -3269,11 +3663,22 @@
+@@ -3269,11 +3673,22 @@
                  parser.abort(cx, AbortReason::PipelineExited);
              }
  
@@ -53553,7 +53780,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Clear any active animations and unroot all of the associated DOM objects.
              debug!("{pipeline_id}: Clearing animations");
              document.animation_manager().clear();
-@@ -3326,9 +3731,89 @@
+@@ -3326,9 +3741,89 @@
          // or that have been dropped on other threads.
          LivePromiseReferences::expensive_prune_dropped_promises();
  
@@ -53643,7 +53870,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Handles a request to exit the script thread and shut down layout.
      fn handle_exit_script_thread_msg(&self, cx: &mut JSContext) {
          debug!("Exiting script thread.");
-@@ -3615,6 +4100,13 @@
+@@ -3605,6 +4100,8 @@
+                 )
+             },
+         };
++        // (kweb) Whether its container lets it use full screen.
++        window.set_container_allows_fullscreen(incomplete.load_data.kweb_fullscreen_allowed);
+         #[cfg(feature = "devtools")]
+         if self.senders.devtools_server_sender.is_some() {
+             self.debugger_global.fire_add_debuggee(
+@@ -3615,6 +4112,13 @@
              );
          }
  
@@ -53657,7 +53893,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut realm = enter_auto_realm(cx, &*window);
          let cx = &mut realm;
  
-@@ -3638,6 +4130,14 @@
+@@ -3638,6 +4142,14 @@
              Some(final_url.clone()),
          );
  
@@ -53672,7 +53908,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +4156,12 @@
+@@ -3656,6 +4168,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -53685,7 +53921,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -3702,6 +4208,20 @@
+@@ -3702,6 +4220,20 @@
              image_cache,
          );
  
@@ -53706,7 +53942,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 8. Let loadTimingInfo be a new document load timing info with its
          //   navigation start time set to navigationParams's response's timing
          //   info's start time.
-@@ -3873,6 +4393,8 @@
+@@ -3873,6 +4405,8 @@
  
          if incomplete.throttled {
              window.set_throttled(true);
@@ -53715,7 +53951,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          document
-@@ -4149,14 +4671,19 @@
+@@ -4149,14 +4683,19 @@
              self.start_synchronous_page_load(cx, incomplete, source_origin);
              return;
          }
@@ -53737,7 +53973,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              incomplete.webview_id(),
              incomplete.pipeline_id,
              incomplete.load_data.url.clone(),
-@@ -4165,6 +4692,10 @@
+@@ -4165,6 +4704,10 @@
              incomplete.target_snapshot_params,
              source_origin,
          );
@@ -53748,7 +53984,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.incomplete_parser_contexts
              .0
              .borrow_mut()
-@@ -4192,6 +4723,18 @@
+@@ -4192,6 +4735,18 @@
              return;
          };
  
@@ -53767,7 +54003,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match message {
              FetchResponseMsg::ProcessResponse(_request_id, metadata) => {
                  self.handle_fetch_metadata(cx, pipeline_id, metadata)
-@@ -4210,6 +4753,37 @@
+@@ -4210,6 +4765,37 @@
          }
      }
  
@@ -53805,7 +54041,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn handle_fetch_metadata(
          &self,
          cx: &mut JSContext,
-@@ -4231,6 +4805,10 @@
+@@ -4231,6 +4817,10 @@
          if let Some(&mut (_, ref mut ctxt)) = parser {
              ctxt.process_response(self, cx, fetch_metadata);
          }
@@ -53816,7 +54052,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn handle_fetch_chunk(&self, cx: &mut JSContext, pipeline_id: PipelineId, chunk: Bytes) {
-@@ -4616,18 +5194,68 @@
+@@ -4616,18 +5206,68 @@
              return;
          };
  
@@ -53837,7 +54073,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            ));
 +            return;
 +        }
- 
++
 +        // kweb: the script may name a world and ask for the frames as well (dom/worlds.rs).
 +        let (world, all_frames, format, script) = crate::dom::worlds::evaluation_target(&script);
 +        if all_frames {
@@ -53854,7 +54090,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                let _ = crate::dom::worlds::run_in_world(cx, &frame, world, script, "", None);
 +            }
 +        }
-+
+ 
 +        let global_scope = window.as_global_scope();
          rooted!(&in(cx) let mut return_value = UndefinedValue());
 -        if let Err(err) = global_scope.evaluate_js_on_global(
@@ -53892,7 +54128,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
-@@ -4805,3 +5433,114 @@
+@@ -4805,3 +5445,114 @@
      // TODO
      Some(browsing_context)
  }
@@ -54933,6 +55169,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        sink(webview_id, url, certificate, reason);
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/messaging.rs b/servo-script/messaging.rs
+--- a/servo-script/messaging.rs
++++ b/servo-script/messaging.rs
+@@ -99,6 +99,7 @@
+                 ScriptThreadMessage::Reload(id, ..) => Some(*id),
+                 ScriptThreadMessage::PaintMetric(id, ..) => Some(*id),
+                 ScriptThreadMessage::ExitFullScreen(id, ..) => Some(*id),
++                ScriptThreadMessage::KwebFrameFullscreen(id, ..) => Some(*id),
+                 ScriptThreadMessage::MediaSessionAction(..) => None,
+                 #[cfg(feature = "webgpu")]
+                 ScriptThreadMessage::SetWebGPUPort(..) => None,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/navigation.rs b/servo-script/navigation.rs
 --- a/servo-script/navigation.rs
 +++ b/servo-script/navigation.rs
@@ -55028,10 +55275,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // Step 16. Let traversable be navigable's traversable navigable.
      // TODO
      // Step 17. Append the following session history synchronous navigation steps involving navigable to traversable:
-@@ -375,6 +404,29 @@
+@@ -375,6 +404,34 @@
      mut load_data: LoadData,
  ) {
      let document = window.Document();
++    // (kweb) A frame's next document may use full screen as this one could: what its
++    // frame element allowed (`LoadData::kweb_fullscreen_allowed`).
++    if !window.is_top_level() {
++        load_data.kweb_fullscreen_allowed = window.container_allows_fullscreen();
++    }
 +    // (kweb) KWEB_NAV_TRACE.
 +    crate::scripting::script_execution::kweb_nav_trace(
 +        "script",
@@ -55058,7 +55310,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      // <https://html.spec.whatwg.org/multipage/#process-a-navigate-fetch>
      if force_reload {
-@@ -457,6 +509,40 @@
+@@ -457,6 +514,40 @@
          return;
      }
  

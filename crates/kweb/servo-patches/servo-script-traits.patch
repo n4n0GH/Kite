@@ -1,0 +1,14 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-traits/lib.rs b/servo-script-traits/lib.rs
+--- a/servo-script-traits/lib.rs
++++ b/servo-script-traits/lib.rs
+@@ -183,6 +183,10 @@
+     ResizeInactive(PipelineId, ViewportDetails),
+     /// Window switched from fullscreen mode.
+     ExitFullScreen(PipelineId),
++    /// (kweb) The document in the given frame of this pipeline's document entered
++    /// (true) or left full screen: the frame element is to do the same.
++    /// <https://fullscreen.spec.whatwg.org/#dom-element-requestfullscreen> step 12.
++    KwebFrameFullscreen(PipelineId, BrowsingContextId, bool),
+     /// Notifies the script that the document associated with this pipeline should 'unload'.
+     UnloadDocument(PipelineId),
+     /// Notifies the script that a pipeline should be closed.
