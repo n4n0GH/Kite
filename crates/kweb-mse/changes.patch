@@ -73,7 +73,16 @@ diff -ruN gst-mse/kweb/mse/gstappendpipeline-private.h changed/kweb/mse/gstappen
 diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
 --- gst-mse/kweb/mse/gstmediasource.c
 +++ changed/kweb/mse/gstmediasource.c
-@@ -446,6 +446,7 @@
+@@ -170,6 +170,8 @@
+     if (buf == NULL) {
+       break;
+     }
++    /* kweb: its feeds end (see kweb_source_buffer_cancel_feeds). */
++    kweb_source_buffer_cancel_feeds (buf);
+     gst_object_unparent (GST_OBJECT_CAST (buf));
+     gst_object_unref (buf);
+   }
+@@ -446,6 +448,7 @@
    self->active_buffers = kweb_source_buffer_list_new ();
    self->ready_state = DEFAULT_READY_STATE;
    self->duration = DEFAULT_DURATION;
@@ -81,7 +90,7 @@ diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
    reset_live_seekable_range (self);
    self->element = NULL;
    self->event_queue =
-@@ -480,6 +481,7 @@
+@@ -480,6 +483,7 @@
    }
  
    self->element = gst_object_ref (element);
@@ -89,7 +98,7 @@ diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
    kweb_mse_src_attach (element, self);
  
    self->ready_state = KWEB_MEDIA_SOURCE_READY_STATE_OPEN;
-@@ -488,6 +490,74 @@
+@@ -488,6 +492,74 @@
    schedule_event (self, ON_SOURCE_OPEN);
  }
  
@@ -164,7 +173,7 @@ diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
  static void
  detach_unlocked (KwebMediaSource * self)
  {
-@@ -611,11 +681,9 @@
+@@ -611,11 +683,9 @@
  {
    g_return_val_if_fail (KWEB_IS_MEDIA_SOURCE (self), DEFAULT_READY_STATE);
  
@@ -179,7 +188,7 @@ diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
  }
  
  /**
-@@ -632,12 +700,23 @@
+@@ -632,12 +702,23 @@
  {
    g_return_val_if_fail (KWEB_IS_MEDIA_SOURCE (self), DEFAULT_POSITION);
  
@@ -206,7 +215,7 @@ diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
    return position;
  }
  
-@@ -716,6 +795,11 @@
+@@ -716,6 +797,11 @@
      return;
    }
  
@@ -218,7 +227,7 @@ diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
    GPtrArray *all_tracks = g_ptr_array_new ();
  
    for (guint i = 0;; i++) {
-@@ -729,11 +813,10 @@
+@@ -729,11 +815,10 @@
      gst_object_unref (buf);
    }
  
@@ -232,7 +241,7 @@ diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
    g_ptr_array_unref (all_tracks);
  }
  
-@@ -758,6 +841,12 @@
+@@ -758,6 +843,12 @@
    if (current == max) {
      return;
    }
@@ -245,7 +254,16 @@ diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
    GST_DEBUG_OBJECT (self, "updating %" GST_TIMEP_FORMAT "=>%" GST_TIMEP_FORMAT,
        &current, &max);
    kweb_media_source_set_duration (self, max, NULL);
-@@ -1012,6 +1101,32 @@
+@@ -935,6 +1026,8 @@
+ 
+   if (kweb_source_buffer_get_updating (buffer))
+     kweb_source_buffer_teardown (buffer);
++  /* kweb: its feeds end (see kweb_source_buffer_cancel_feeds). */
++  kweb_source_buffer_cancel_feeds (buffer);
+ 
+   kweb_source_buffer_list_remove (self->active_buffers, buffer);
+ 
+@@ -1012,6 +1105,32 @@
        decode_error (self);
        break;
      default:
@@ -278,7 +296,7 @@ diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
        update_duration (self);
        abort_all_source_buffers (self);
        break;
-@@ -1146,15 +1261,17 @@
+@@ -1146,15 +1265,17 @@
  {
    g_return_if_fail (KWEB_IS_MEDIA_SOURCE (self));
  
@@ -947,9 +965,14 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
  void
  kweb_mse_src_detach (KwebMseSrc * self)
  {
-@@ -1360,7 +1565,9 @@
+@@ -1359,8 +1564,14 @@
+     all_received_init_segment &= kweb_source_buffer_has_init_segment (buf);
      gst_object_unref (buf);
    }
++  /* kweb: the list was never let go of: every media source's list of source buffers,
++   * and the thread of its event queue, stayed to the end of the process (one for
++   * every video a page such as YouTube played through a media source). */
++  gst_object_unref (buffers);
    if (!all_received_init_segment) {
 -    return;
 +    /* kweb: this returned with the lock held, so that with a second source buffer
@@ -958,7 +981,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
    }
    set_ready_state (self, MAX (self->ready_state,
            KWEB_MSE_SRC_READY_STATE_HAVE_METADATA));
-@@ -1456,6 +1663,65 @@
+@@ -1456,6 +1667,65 @@
    return has_data;
  }
  
@@ -1024,7 +1047,7 @@ diff -ruN gst-mse/kweb/mse/gstmsesrc.c changed/kweb/mse/gstmsesrc.c
  static void
  update_ready_state (KwebMseSrc * self)
  {
-@@ -1469,11 +1735,20 @@
+@@ -1469,11 +1739,20 @@
      goto done;
    }
  
@@ -1085,7 +1108,17 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    AppendToBufferTask *append_to_buffer_task;
    KwebAppendPipeline *append_pipeline;
    KwebMseEventQueue *event_queue;
-@@ -202,7 +209,9 @@
+@@ -164,6 +171,9 @@
+   gboolean processed_init_segment;
+   GHashTable *track_buffers;
+   GHashTable *track_feeds;
++  /* kweb: its media source let go of it: its feeds are not started again
++   * (kweb_source_buffer_cancel_feeds). Under the tracks lock. */
++  gboolean feeds_cancelled;
+ 
+   Callbacks callbacks;
+ };
+@@ -202,7 +212,9 @@
    SourceBufferEvent event;
  } SourceBufferEventItem;
  
@@ -1096,7 +1129,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  #define DEFAULT_APPEND_MODE KWEB_SOURCE_BUFFER_APPEND_MODE_SEGMENTS
  
  static GParamSpec *properties[N_PROPS];
-@@ -230,6 +239,7 @@
+@@ -230,6 +242,7 @@
  static void append_to_buffer_task_free (AppendToBufferTask * task);
  static void track_feed_task (TrackFeedTask * feed);
  static void clear_track_feed (TrackFeedTask * feed);
@@ -1104,7 +1137,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  static void stop_track_feed (TrackFeedTask * feed);
  static void start_track_feed (TrackFeedTask * feed);
  static void reset_track_feed (TrackFeedTask * feed);
-@@ -247,6 +257,8 @@
+@@ -247,6 +260,8 @@
  static void on_eos (KwebAppendPipeline * pipeline, KwebMediaSourceTrack * track,
      gpointer user_data);
  static void on_error (KwebAppendPipeline * pipeline, gpointer user_data);
@@ -1113,7 +1146,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  static void on_new_sample (KwebAppendPipeline * pipeline,
      KwebMediaSourceTrack * track, GstSample * sample, gpointer user_data);
  static void on_received_init_segment (KwebAppendPipeline * pipeline,
-@@ -321,6 +333,7 @@
+@@ -321,6 +336,7 @@
      .duration_changed = on_duration_changed,
      .eos = on_eos,
      .error = on_error,
@@ -1121,7 +1154,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
      .new_sample = on_new_sample,
      .received_init_segment = on_received_init_segment,
    };
-@@ -402,6 +415,8 @@
+@@ -402,6 +418,8 @@
    g_hash_table_unref (self->track_buffers);
    g_hash_table_unref (self->track_feeds);
    g_mutex_clear (&self->tracks_lock);
@@ -1130,7 +1163,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  
    G_OBJECT_CLASS (kweb_source_buffer_parent_class)->finalize (object);
  }
-@@ -704,6 +719,21 @@
+@@ -704,6 +722,21 @@
    GST_OBJECT_LOCK (self);
    append_error_unlocked (self);
    GST_OBJECT_UNLOCK (self);
@@ -1152,7 +1185,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  }
  
  static KwebMediaSourceTrackBuffer *
-@@ -741,7 +771,9 @@
+@@ -741,7 +774,9 @@
      KwebMediaSourceTrackBuffer * track_buffer, KwebSourceBuffer * self)
  {
    TrackFeedTask *feed = g_new0 (TrackFeedTask, 1);
@@ -1163,7 +1196,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    g_rec_mutex_init (&feed->lock);
    gst_task_set_lock (task, &feed->lock);
    const gchar *track_id = kweb_media_source_track_get_id (track);
-@@ -756,10 +788,31 @@
+@@ -756,10 +791,31 @@
    g_hash_table_insert (self->track_feeds, track, feed);
  }
  
@@ -1195,7 +1228,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    g_rec_mutex_clear (&feed->lock);
    gst_object_unref (feed->track);
    g_weak_ref_clear (&feed->parent);
-@@ -772,6 +825,8 @@
+@@ -772,6 +828,8 @@
    g_return_if_fail (feed != NULL);
    kweb_media_source_track_flush (feed->track);
    g_atomic_int_set (&feed->cancelled, TRUE);
@@ -1204,7 +1237,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    gst_task_join (feed->task);
  }
  
-@@ -809,6 +864,9 @@
+@@ -809,6 +867,9 @@
    return end <= self->append_window_end;
  }
  
@@ -1214,7 +1247,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  static void
  on_new_sample (KwebAppendPipeline * pipeline, KwebMediaSourceTrack * track,
      GstSample * sample, gpointer user_data)
-@@ -822,7 +880,8 @@
+@@ -822,7 +883,8 @@
  #endif
  
    GST_OBJECT_LOCK (self);
@@ -1224,7 +1257,17 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    GST_OBJECT_UNLOCK (self);
  
    TRACKS_LOCK (self);
-@@ -876,10 +935,39 @@
+@@ -833,7 +895,8 @@
+         kweb_media_source_track_get_id (track), gst_sample_get_buffer (sample));
+     kweb_media_source_track_buffer_add (track_buffer, sample);
+     TrackFeedTask *feed = get_track_feed_unlocked (self, track);
+-    start_track_feed (feed);
++    if (!self->feeds_cancelled)
++      start_track_feed (feed);
+   }
+   TRACKS_UNLOCK (self);
+ }
+@@ -876,10 +939,39 @@
      KwebMediaSourceTrackBuffer *buffer = KWEB_MEDIA_SOURCE_TRACK_BUFFER (value);
      kweb_media_source_track_buffer_process_init_segment (buffer, enabled);
      kweb_media_source_track_buffer_set_group_start (buffer,
@@ -1265,7 +1308,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  static void
  on_received_init_segment (KwebAppendPipeline * pipeline, gpointer user_data)
  {
-@@ -938,6 +1026,9 @@
+@@ -938,6 +1030,9 @@
    self->size = 0;
    self->pending_data = NULL;
    g_cond_init (&self->pending_data_cond);
@@ -1275,7 +1318,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    self->processed_init_segment = FALSE;
    self->event_queue =
        kweb_mse_event_queue_new ((KwebMseEventQueueCallback) dispatch_event, self);
-@@ -1486,6 +1577,45 @@
+@@ -1486,6 +1581,45 @@
      GstClockTime end, GError ** error)
  {
    g_return_val_if_fail (KWEB_IS_SOURCE_BUFFER (self), FALSE);
@@ -1321,7 +1364,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    return TRUE;
  }
  
-@@ -1498,13 +1628,13 @@
+@@ -1498,13 +1632,13 @@
   * Returns: The current timestamp offset as a #GstClockTime
   * Since: 1.24
   */
@@ -1337,7 +1380,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    GST_OBJECT_UNLOCK (self);
  
    return timestamp_offset;
-@@ -1525,8 +1655,8 @@
+@@ -1525,8 +1659,8 @@
   * Since: 1.24
   */
  gboolean
@@ -1348,7 +1391,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  {
    g_return_val_if_fail (KWEB_IS_SOURCE_BUFFER (self), FALSE);
  
-@@ -1554,7 +1684,7 @@
+@@ -1554,7 +1688,7 @@
    g_hash_table_iter_init (&iter, self->track_buffers);
    for (gpointer value; g_hash_table_iter_next (&iter, NULL, &value);) {
      KwebMediaSourceTrackBuffer *buffer = value;
@@ -1357,7 +1400,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    }
    TRACKS_UNLOCK (self);
  
-@@ -1734,6 +1864,10 @@
+@@ -1734,6 +1868,10 @@
    gst_task_stop (task->task);
    g_atomic_int_set (&task->cancelled, TRUE);
    g_cond_signal (&task->parent->pending_data_cond);
@@ -1368,7 +1411,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  }
  
  static void
-@@ -1761,11 +1895,16 @@
+@@ -1761,11 +1899,16 @@
    }
  
    if (!GST_IS_BUFFER (pending_data)) {
@@ -1386,7 +1429,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    GstFlowReturn result = kweb_append_pipeline_append (self->append_pipeline,
        pending_data);
  
-@@ -1775,6 +1914,30 @@
+@@ -1775,6 +1918,30 @@
      goto done;
    }
  
@@ -1417,7 +1460,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    append_successful_unlocked (self, is_ended_unlocked (self));
  
  done:
-@@ -1878,8 +2041,17 @@
+@@ -1878,8 +2045,17 @@
  
      GST_TRACE_OBJECT (self, "%s: resume after %u samples",
          track_id, g_hash_table_size (acc.processed_samples));
@@ -1437,7 +1480,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    }
    g_clear_pointer (&acc.processed_samples, g_hash_table_unref);
    g_value_unset (&start_dts_value);
-@@ -1935,6 +2107,19 @@
+@@ -1935,6 +2111,19 @@
    g_return_val_if_fail (KWEB_IS_SOURCE_BUFFER (self), FALSE);
    g_return_val_if_fail (GST_IS_BUFFER (buf), FALSE);
  
@@ -1457,7 +1500,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    GST_OBJECT_LOCK (self);
    TRACKS_LOCK (self);
  
-@@ -1956,12 +2141,7 @@
+@@ -1956,12 +2145,7 @@
      open_parent_unlocked (self);
    }
  
@@ -1470,7 +1513,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  
    evict_coded_frames_unlocked (self, buffer_size, self->size_limit, position,
        duration);
-@@ -2077,11 +2257,32 @@
+@@ -2077,11 +2261,32 @@
    return buffered;
  }
  
@@ -1504,7 +1547,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    TRACKS_UNLOCK (self);
    return buffered;
  }
-@@ -2130,6 +2331,14 @@
+@@ -2130,6 +2335,14 @@
  kweb_source_buffer_is_range_buffered (KwebSourceBuffer * self, GstClockTime start,
      GstClockTime end)
  {
@@ -1519,6 +1562,51 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    GHashTableIter iter;
    gboolean buffered = TRUE;
    TRACKS_LOCK (self);
+@@ -2164,6 +2377,32 @@
+   return kweb_append_pipeline_get_duration (self->append_pipeline);
+ }
+ 
++/* kweb: a source buffer its media source lets go of (removed, or emptied out when the
++ * media source is detached from its player) has its feeds told to end. A feed holds
++ * the source buffer while it runs, and with a stream that is not ended (YouTube's
++ * are not while they play) it runs for ever, waiting a quarter of a second at a time
++ * for more: the source buffer was never disposed of, which is what ends its feeds,
++ * and every video a page had played kept its append pipeline, its feeds and their
++ * threads to the end of the process. Told to end, a feed lets go of the source
++ * buffer, and whoever lets go last disposes of it, which frees the feeds. */
++void
++kweb_source_buffer_cancel_feeds (KwebSourceBuffer * self)
++{
++  g_return_if_fail (KWEB_IS_SOURCE_BUFFER (self));
++  g_mutex_lock (&self->tracks_lock);
++  self->feeds_cancelled = TRUE;
++  GHashTableIter iter;
++  gpointer value;
++  g_hash_table_iter_init (&iter, self->track_feeds);
++  while (g_hash_table_iter_next (&iter, NULL, &value)) {
++    TrackFeedTask *feed = value;
++    g_atomic_int_set (&feed->cancelled, TRUE);
++    kweb_media_source_track_buffer_wake (feed->buffer);
++    gst_task_stop (feed->task);
++  }
++  g_mutex_unlock (&self->tracks_lock);
++}
++
+ void
+ kweb_source_buffer_teardown (KwebSourceBuffer * self)
+ {
+@@ -2208,6 +2447,11 @@
+ 
+   const gchar *track_id = kweb_media_source_track_get_id (track);
+   GST_DEBUG_OBJECT (self, "%s: seeking", track_id);
++  /* kweb: not one its media source let go of (kweb_source_buffer_cancel_feeds). */
++  if (self->feeds_cancelled) {
++    stop_track_feed (feed);
++    return;
++  }
+   reset_track_feed (feed);
+   GST_DEBUG_OBJECT (self, "%s: restarted track feed", track_id);
+ }
 diff -ruN gst-mse/kweb/mse/gstsourcebuffer.h changed/kweb/mse/gstsourcebuffer.h
 --- gst-mse/kweb/mse/gstsourcebuffer.h
 +++ changed/kweb/mse/gstsourcebuffer.h
@@ -1536,3 +1624,16 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.h changed/kweb/mse/gstsourcebuffer.h
  
  KWEB_MSE_API
  gboolean kweb_source_buffer_set_append_window_start (KwebSourceBuffer * self,
+diff -ruN gst-mse/kweb/mse/gstsourcebuffer-private.h changed/kweb/mse/gstsourcebuffer-private.h
+--- gst-mse/kweb/mse/gstsourcebuffer-private.h
++++ changed/kweb/mse/gstsourcebuffer-private.h
+@@ -46,6 +46,9 @@
+ KWEB_MSE_PRIVATE
+ void kweb_source_buffer_teardown (KwebSourceBuffer * self);
+ 
++/* kweb */
++void kweb_source_buffer_cancel_feeds (KwebSourceBuffer * self);
++
+ KWEB_MSE_PRIVATE
+ gboolean kweb_source_buffer_has_init_segment (KwebSourceBuffer * self);
+ 

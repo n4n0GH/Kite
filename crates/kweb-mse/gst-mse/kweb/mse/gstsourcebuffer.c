@@ -171,6 +171,9 @@ struct _KwebSourceBuffer
   gboolean processed_init_segment;
   GHashTable *track_buffers;
   GHashTable *track_feeds;
+  /* kweb: its media source let go of it: its feeds are not started again
+   * (kweb_source_buffer_cancel_feeds). Under the tracks lock. */
+  gboolean feeds_cancelled;
 
   Callbacks callbacks;
 };
@@ -892,7 +895,8 @@ on_new_sample (KwebAppendPipeline * pipeline, KwebMediaSourceTrack * track,
         kweb_media_source_track_get_id (track), gst_sample_get_buffer (sample));
     kweb_media_source_track_buffer_add (track_buffer, sample);
     TrackFeedTask *feed = get_track_feed_unlocked (self, track);
-    start_track_feed (feed);
+    if (!self->feeds_cancelled)
+      start_track_feed (feed);
   }
   TRACKS_UNLOCK (self);
 }
@@ -2373,6 +2377,32 @@ kweb_source_buffer_get_duration (KwebSourceBuffer * self)
   return kweb_append_pipeline_get_duration (self->append_pipeline);
 }
 
+/* kweb: a source buffer its media source lets go of (removed, or emptied out when the
+ * media source is detached from its player) has its feeds told to end. A feed holds
+ * the source buffer while it runs, and with a stream that is not ended (YouTube's
+ * are not while they play) it runs for ever, waiting a quarter of a second at a time
+ * for more: the source buffer was never disposed of, which is what ends its feeds,
+ * and every video a page had played kept its append pipeline, its feeds and their
+ * threads to the end of the process. Told to end, a feed lets go of the source
+ * buffer, and whoever lets go last disposes of it, which frees the feeds. */
+void
+kweb_source_buffer_cancel_feeds (KwebSourceBuffer * self)
+{
+  g_return_if_fail (KWEB_IS_SOURCE_BUFFER (self));
+  g_mutex_lock (&self->tracks_lock);
+  self->feeds_cancelled = TRUE;
+  GHashTableIter iter;
+  gpointer value;
+  g_hash_table_iter_init (&iter, self->track_feeds);
+  while (g_hash_table_iter_next (&iter, NULL, &value)) {
+    TrackFeedTask *feed = value;
+    g_atomic_int_set (&feed->cancelled, TRUE);
+    kweb_media_source_track_buffer_wake (feed->buffer);
+    gst_task_stop (feed->task);
+  }
+  g_mutex_unlock (&self->tracks_lock);
+}
+
 void
 kweb_source_buffer_teardown (KwebSourceBuffer * self)
 {
@@ -2417,6 +2447,11 @@ seek_track_buffer_unlocked (KwebMediaSourceTrack * track,
 
   const gchar *track_id = kweb_media_source_track_get_id (track);
   GST_DEBUG_OBJECT (self, "%s: seeking", track_id);
+  /* kweb: not one its media source let go of (kweb_source_buffer_cancel_feeds). */
+  if (self->feeds_cancelled) {
+    stop_track_feed (feed);
+    return;
+  }
   reset_track_feed (feed);
   GST_DEBUG_OBJECT (self, "%s: restarted track feed", track_id);
 }

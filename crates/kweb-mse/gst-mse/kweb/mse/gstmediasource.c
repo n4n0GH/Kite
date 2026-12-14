@@ -170,6 +170,8 @@ empty_buffers (KwebMediaSource * self)
     if (buf == NULL) {
       break;
     }
+    /* kweb: its feeds end (see kweb_source_buffer_cancel_feeds). */
+    kweb_source_buffer_cancel_feeds (buf);
     gst_object_unparent (GST_OBJECT_CAST (buf));
     gst_object_unref (buf);
   }
@@ -1024,6 +1026,8 @@ kweb_media_source_remove_source_buffer (KwebMediaSource * self,
 
   if (kweb_source_buffer_get_updating (buffer))
     kweb_source_buffer_teardown (buffer);
+  /* kweb: its feeds end (see kweb_source_buffer_cancel_feeds). */
+  kweb_source_buffer_cancel_feeds (buffer);
 
   kweb_source_buffer_list_remove (self->active_buffers, buffer);
 

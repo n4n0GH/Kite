@@ -1554,13 +1554,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/clip.rs b/servo-layout/display_list/clip.rs
 --- a/servo-layout/display_list/clip.rs
 +++ b/servo-layout/display_list/clip.rs
-@@ -45,6 +45,16 @@
+@@ -45,6 +45,19 @@
      pub rect: LayoutRect,
      pub parent_scroll_node_id: ScrollTreeNodeId,
      pub parent_clip_id: ClipId,
 +    /// (kweb) A clip path's polygon that is not convex: `rect` is its bounds, and it is
 +    /// clipped by as a mask (`polygon_mask`).
 +    pub polygon: Option<ClipPolygon>,
++    /// (kweb) Whether what is inside the rectangle is cut away, not what is outside it
++    /// (the hole of a mask made of boxes, see `add_for_box_masks`).
++    pub clip_out: bool,
 +}
 +
 +/// (kweb) See [`Clip::polygon`].
@@ -1571,11 +1574,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  /// A simple vector of [`Clip`] that is built during `StackingContextTree` construction.
-@@ -72,10 +82,65 @@
+@@ -72,10 +85,66 @@
              rect,
              parent_scroll_node_id,
              parent_clip_id,
 +            polygon: None,
++            clip_out: false,
 +        });
 +        id
 +    }
@@ -2068,17 +2072,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn visit_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>) {
          Fragment::Box(fragment.box_fragment.clone()).hit_test(state, self);
      }
-@@ -221,10 +264,30 @@
+@@ -221,8 +264,28 @@
  
  impl Clip {
      fn contains(&self, point: LayoutPoint) -> bool {
+-        rounded_rect_contains_point(self.rect, &self.radii, point)
 +        if let Some(polygon) = &self.polygon {
 +            return polygon_contains_point(&polygon.corners, polygon.evenodd, point);
 +        }
-         rounded_rect_contains_point(self.rect, &self.radii, point)
-     }
- }
- 
++        rounded_rect_contains_point(self.rect, &self.radii, point) != self.clip_out
++    }
++}
++
 +/// (kweb) Whether a polygon that is not convex holds the point (a clip path's polygon,
 +/// see `Clip::polygon`): by crossings of a ray to the right.
 +fn polygon_contains_point(corners: &[(f32, f32)], evenodd: bool, point: LayoutPoint) -> bool {
@@ -2092,13 +2097,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                winding += if y1 > y0 { 1 } else { -1 };
 +            }
 +        }
-+    }
+     }
 +    if evenodd { winding % 2 != 0 } else { winding != 0 }
-+}
-+
+ }
+ 
  impl Fragment {
-     pub(crate) fn hit_test(&self, state: &TraversalState, hit_test: &mut HitTest) -> bool {
-         let Some(tag) = self.tag() else {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/mod.rs b/servo-layout/display_list/mod.rs
 --- a/servo-layout/display_list/mod.rs
 +++ b/servo-layout/display_list/mod.rs
@@ -2590,7 +2593,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn pipeline_id(&self) -> wr::PipelineId {
          self.paint_info.pipeline_id
      }
-@@ -386,7 +764,24 @@
+@@ -386,7 +764,33 @@
          );
  
          let spatial_id = self.spatial_id(clip.parent_scroll_node_id);
@@ -2612,19 +2615,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                &[],
 +                if evenodd { wr::FillRule::Evenodd } else { wr::FillRule::Nonzero },
 +            )
++        } else if clip.clip_out {
++            self.wr().define_clip_rounded_rect(
++                spatial_id,
++                ComplexClipRegion {
++                    rect: clip.rect,
++                    radii: clip.radii,
++                    mode: ClipMode::ClipOut,
++                },
++            )
 +        } else if clip.radii.is_zero() {
              self.wr().define_clip_rect(spatial_id, clip.rect)
          } else {
              self.wr().define_clip_rounded_rect(
-@@ -434,6 +829,7 @@
+@@ -434,6 +838,8 @@
              rect,
              parent_scroll_node_id: state.spatial_id,
              parent_clip_id: state.clip_id,
 +            polygon: None,
++            clip_out: false,
          }))
      }
  
-@@ -499,10 +895,13 @@
+@@ -499,10 +905,13 @@
          let mix_blend_mode;
          let mut filters: Vec<_>;
          let mut stacking_context_flags = StackingContextFlags::empty();
@@ -2638,7 +2651,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
                  mix_blend_mode = effects.mix_blend_mode.to_webrender();
  
-@@ -516,7 +915,8 @@
+@@ -516,7 +925,8 @@
  
                  // WebRender only uses the stacking context to apply certain effects. If we don't
                  // actually need to create a stacking context, just avoid creating one.
@@ -2648,7 +2661,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      effects.filter.0.is_empty() &&
                      effects.backdrop_filter.0.is_empty() &&
                      effects.opacity == 1.0 &&
-@@ -540,6 +940,23 @@
+@@ -540,6 +950,23 @@
                          effects.opacity,
                      ));
                  }
@@ -2672,7 +2685,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              // WebRender only needs a stacking context at the root when the root stacking
              // context itself is a blend container.
-@@ -574,7 +991,7 @@
+@@ -574,7 +1001,7 @@
              &[], // filter_datas
              wr::RasterSpace::Screen,
              stacking_context_flags,
@@ -2681,7 +2694,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          true
-@@ -591,7 +1008,9 @@
+@@ -591,7 +1018,9 @@
          // for fragments that paint their entire border rectangle.
          wr::CommonItemProperties {
              clip_rect,
@@ -2692,7 +2705,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              clip_chain_id: self.clip_chain_id(state.clip_id),
              flags: style.webrender_primitive_flags(),
          }
-@@ -828,6 +1247,54 @@
+@@ -828,6 +1257,54 @@
  }
  
  impl PaintTraversalHandler for DisplayListBuilder<'_> {
@@ -2747,7 +2760,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// A tuple composed of the number of real WebRender stacking contexts pushed
      /// and the previous `Self::current_reference_frame_scroll_node_id` value of
      /// the `DisplayListBuilder` when a stacking context was visited (or `None` if
-@@ -878,7 +1345,8 @@
+@@ -878,7 +1355,8 @@
              return;
          };
  
@@ -2757,7 +2770,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn visit_iframe(&mut self, state: &TraversalState, fragment: &Arc<IFrameFragment>) {
-@@ -924,26 +1392,46 @@
+@@ -924,26 +1402,46 @@
          }
  
          let image_rendering = style.get_inherited_box().image_rendering.to_webrender();
@@ -2812,7 +2825,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
              if self
                  .paint_timing_handler
-@@ -1024,8 +1512,25 @@
+@@ -1024,8 +1522,25 @@
          Fragment::build_display_list_for_text_fragment(fragment, self, state, &line_box_rect);
      }
  
@@ -2839,7 +2852,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// This is an implementation of step 3 from:
-@@ -1169,6 +1674,75 @@
+@@ -1169,6 +1684,75 @@
          state: &TraversalState,
          line_box_rect: &PhysicalRect<Au>,
      ) {
@@ -2915,7 +2928,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // NB: The order of painting text components (CSS Text Decoration Module Level 3) is:
          // shadows, underline, overline, text, text-emphasis, and then line-through.
          let rect = fragment.base.rect().translate(state.origin.to_vector());
-@@ -1187,7 +1761,7 @@
+@@ -1187,7 +1771,7 @@
          }
  
          let parent_style = fragment.style();
@@ -2924,7 +2937,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Gecko gets the text bounding box based on the ink overflow bounds. Since
          // we don't need to calculate this yet (as we do not implement `contain:
          // paint`), we just need to make sure these boundaries are big enough to
-@@ -1199,6 +1773,21 @@
+@@ -1199,6 +1783,21 @@
              .to_webrender();
          let common = builder.common_properties(state, glyph_bounds, &parent_style);
  
@@ -2946,7 +2959,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
          // back).
          let shadows = &parent_style.get_inherited_text().text_shadow;
-@@ -1235,14 +1824,126 @@
+@@ -1235,14 +1834,126 @@
              );
          }
  
@@ -3081,7 +3094,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if builder
              .paint_timing_handler
-@@ -1338,10 +2039,17 @@
+@@ -1338,10 +2049,17 @@
  
              let (color, style, y_offset, height) = match text_decoration_line {
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
@@ -3100,7 +3113,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1468,6 +2176,86 @@
+@@ -1468,6 +2186,86 @@
          );
      }
  
@@ -3187,7 +3200,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      // TODO: This caret/text selection implementation currently does not account for vertical text
      // and RTL text properly.
      fn build_display_list_for_text_selection(
-@@ -1477,8 +2265,34 @@
+@@ -1477,8 +2275,34 @@
          line_box_rect: &PhysicalRect<Au>,
      ) {
          let run_data = &fragment.run_data;
@@ -3224,7 +3237,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          // The selection character range is in pre-transformed character offsets, so use the
-@@ -1575,7 +2389,7 @@
+@@ -1575,7 +2399,7 @@
              return;
          }
  
@@ -3233,7 +3246,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              return;
          }
  
-@@ -1594,32 +2408,7 @@
+@@ -1594,32 +2418,7 @@
          )
          .to_webrender();
  
@@ -3267,7 +3280,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  }
  
-@@ -1764,6 +2553,7 @@
+@@ -1764,6 +2563,7 @@
          if !self.fragment.is_table_grid_with_collapsed_borders() {
              self.build_border(builder, state);
          }
@@ -3275,7 +3288,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let overflow = self
              .fragment
-@@ -1823,7 +2613,8 @@
+@@ -1823,7 +2623,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -3285,7 +3298,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1866,12 +2657,21 @@
+@@ -1866,12 +2667,21 @@
          }
  
          let current_color = style.get_color();
@@ -3308,7 +3321,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut common = builder.common_properties(state, self.border_rect, style);
          if let Some(clip_chain_id) = self.border_edge_clip(builder, state, false) {
-@@ -1880,6 +2680,42 @@
+@@ -1880,6 +2690,42 @@
          builder.wr().push_backdrop_filter(&common, &filters, &[]);
      }
  
@@ -3351,7 +3364,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1924,9 +2760,184 @@
+@@ -1924,9 +2770,184 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -3536,7 +3549,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2040,8 +3051,13 @@
+@@ -2040,8 +3061,13 @@
                  ResolvedImage::Image { image, size, url } => {
                      // FIXME: https://drafts.csswg.org/css-images-4/#the-image-resolution
                      let dppx = 1.0;
@@ -3552,7 +3565,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      let layer =
                          background::layout_layer(self, painter, builder, state, index, intrinsic);
  
-@@ -2255,8 +3271,17 @@
+@@ -2255,8 +3281,17 @@
              return;
          }
  
@@ -3572,7 +3585,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2388,7 +3413,58 @@
+@@ -2388,7 +3423,58 @@
          true
      }
  
@@ -3631,7 +3644,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.fragment.style();
          let outline = style.get_outline();
          if outline.outline_style.none_or_hidden() {
-@@ -2421,7 +3497,10 @@
+@@ -2421,7 +3507,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -3643,7 +3656,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
-@@ -2742,7 +3821,7 @@
+@@ -2742,7 +3831,7 @@
  }
  
  impl BoxFragment {
@@ -4667,7 +4680,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let clip_id = with_style.build_clip_frame_if_necessary(
              stacking_context_tree,
-@@ -822,16 +1212,45 @@
+@@ -822,16 +1212,55 @@
              &containing_block.rect,
          );
  
@@ -4718,10 +4731,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                spatial_id,
 +            ),
 +        };
++
++        // (kweb) A mask whose layers are opaque fills of boxes (`box_mask_region`) as clips.
++        let clip_id = add_clips_for_box_masks(
++            stacking_context_tree,
++            with_style,
++            containing_block.rect.origin,
++            spatial_id.unwrap_or(containing_block.scroll_node_id),
++            clip_id.unwrap_or(containing_block.clip_id),
++        )
++        .or(clip_id);
  
          let containing_block = if clip_id.is_some() || spatial_id.is_some() {
              if let Some(clip_id) = clip_id {
-@@ -875,9 +1294,15 @@
+@@ -875,9 +1304,15 @@
              child_stacking_context.sort();
          }
  
@@ -4740,7 +4763,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          parent_stacking_context
              .children
              .append(&mut stolen_children);
-@@ -885,6 +1310,40 @@
+@@ -885,6 +1320,40 @@
  }
  
  impl BoxFragmentWithStyle<'_> {
@@ -4781,7 +4804,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_stacking_context_tree_for_children(
          &self,
          stacking_context_tree: &mut StackingContextTree,
-@@ -893,6 +1352,9 @@
+@@ -893,6 +1362,9 @@
          stacking_context: &mut StackingContext,
          parent_info: &StackingContextParentInfo,
      ) {
@@ -4791,7 +4814,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.style();
          let establishes_containing_block_for_all_descendants =
              style.establishes_containing_block_for_all_descendants(self.base.flags);
-@@ -933,6 +1395,28 @@
+@@ -933,6 +1405,28 @@
              }
          }
  
@@ -4820,7 +4843,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let new_perspective_node = self.build_perspective_frame_if_necessary(
              stacking_context_tree,
              containing_block,
-@@ -967,6 +1451,10 @@
+@@ -967,6 +1461,10 @@
          };
  
          let parent_info_for_children = parent_info.for_children(self, new_perspective_node);
@@ -4831,7 +4854,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for child in &self.children {
              child.build_stacking_context_tree(
                  stacking_context_tree,
-@@ -1077,35 +1565,59 @@
+@@ -1077,35 +1575,59 @@
  
          // Non-scrollable overflow path
          if overflow.x == ComputedOverflow::Clip || overflow.y == ComputedOverflow::Clip {
@@ -4914,7 +4937,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      offset_radii(builder.border_radius(), offsets_from_border)
                  } else if overflow.x != ComputedOverflow::Clip {
                      let max = LayoutRect::max_rect();
-@@ -1167,6 +1679,16 @@
+@@ -1167,6 +1689,16 @@
                  x_sensitivity.remove(ScrollType::Touch);
                  y_sensitivity.remove(ScrollType::Touch);
              },
@@ -4931,7 +4954,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              TouchAction::Auto => {},
          }
          let sensitivity = AxesScrollSensitivity {
-@@ -1181,6 +1703,18 @@
+@@ -1181,6 +1713,18 @@
              scroll_frame_rect,
              sensitivity,
              touch_action,
@@ -4950,7 +4973,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          Some(OverflowFrameData {
-@@ -1388,6 +1922,23 @@
+@@ -1388,6 +1932,23 @@
      ) -> Option<LayoutTransform> {
          let style = self.style();
          let list = &style.get_box().transform;
@@ -4974,7 +4997,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let length_rect = au_rect_to_length_rect(border_rect);
          // https://drafts.csswg.org/css-transforms-2/#individual-transforms
          let rotate = match style.get_rotate() {
-@@ -1416,10 +1967,6 @@
+@@ -1416,10 +1977,6 @@
          let transform_base = list
              .to_transform_3d_matrix(Some(&length_rect.to_untyped()))
              .ok()?;
@@ -4985,7 +5008,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let transform_origin = &style.get_box().transform_origin;
          let transform_origin_x = transform_origin
-@@ -1432,7 +1979,53 @@
+@@ -1432,7 +1989,53 @@
              .to_f32_px();
          let transform_origin_z = transform_origin.depth.px();
  
@@ -5040,6 +5063,145 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Returns the 4D matrix representing this fragment's perspective.
+@@ -1534,3 +2137,138 @@
+         Size2D::new(rect.size.width.into(), rect.size.height.into()),
+     )
+ }
++
++/// (kweb) What a mask shows, where its layers are opaque fills (gradients whose colours
++/// are all opaque, filling their box), each clipped to the border, padding or content
++/// box: the bands between those boxes (bit 2: border to padding, bit 1: padding to
++/// content, bit 0: the content box), combined layer by layer from the bottom up as
++/// `mask-composite` says (add: either, subtract: the layer's without what is below,
++/// intersect: both, exclude: one of the two). That is how pages draw a ring, the border
++/// box without the content box (YouTube's live ring round a channel's picture: two
++/// layers of `linear-gradient(#fff 0 0)`, `mask-clip: content-box, border-box`,
++/// `mask-composite: exclude`). None where a layer is anything else: such a mask is not
++/// done (as before, the element is painted without it, or by the special case of a
++/// plain colour masked by pictures in `build_masked_background`).
++fn box_mask_region(style: &style::properties::ComputedValues) -> Option<u8> {
++    use style::values::computed::image::Image;
++    use style::values::generics::image::{GenericGradient, GradientFlags, GradientItem};
++    use style::values::specified::background::{BackgroundClip, BackgroundRepeatKeyword};
++    use style::values::specified::svg::{MaskComposite, MaskMode};
++    let svg = style.get_svg();
++    let images = &svg.mask_image.0;
++    if images.iter().all(|image| matches!(image, Image::None)) {
++        return None;
++    }
++    let colors = super::style_for_colors(style);
++    let opaque = |color: &style::values::computed::Color, luminance: bool| {
++        let color = colors.resolve_color(color);
++        color.alpha >= 1.0 &&
++            (!luminance || {
++                let rgb = color.to_color_space(style::color::ColorSpace::Srgb);
++                rgb.components.0 >= 1.0 && rgb.components.1 >= 1.0 && rgb.components.2 >= 1.0
++            })
++    };
++    let layer = |index: usize| -> Option<u8> {
++        let image = &images[index];
++        let luminance = matches!(
++            super::background::get_cyclic(&svg.mask_mode.0, index),
++            MaskMode::Luminance
++        );
++        let filled = match image {
++            Image::None => return Some(0),
++            Image::Gradient(gradient) => match gradient.as_ref() {
++                GenericGradient::Linear { items, flags, .. } |
++                GenericGradient::Radial { items, flags, .. }
++                    if !flags.contains(GradientFlags::REPEATING) => items.iter().all(|item| match item {
++                    GradientItem::SimpleColorStop(color) |
++                    GradientItem::ComplexColorStop { color, .. } => opaque(color, luminance),
++                    GradientItem::InterpolationHint(_) => true,
++                }),
++                GenericGradient::Conic { items, flags, .. }
++                    if !flags.contains(GradientFlags::REPEATING) => items.iter().all(|item| match item {
++                    GradientItem::SimpleColorStop(color) |
++                    GradientItem::ComplexColorStop { color, .. } => opaque(color, luminance),
++                    GradientItem::InterpolationHint(_) => true,
++                }),
++                _ => false,
++            },
++            _ => false,
++        };
++        if !filled {
++            return None;
++        }
++        // (A layer that repeats fills its clip box whatever its size and place.)
++        let repeat = super::background::get_cyclic(&svg.mask_repeat.0, index);
++        if !matches!(repeat.0, BackgroundRepeatKeyword::Repeat | BackgroundRepeatKeyword::Round) ||
++            !matches!(repeat.1, BackgroundRepeatKeyword::Repeat | BackgroundRepeatKeyword::Round)
++        {
++            return None;
++        }
++        Some(match super::background::get_cyclic(&svg.mask_clip.0, index) {
++            BackgroundClip::ContentBox | BackgroundClip::FillBox => 0b001,
++            BackgroundClip::PaddingBox => 0b011,
++            BackgroundClip::BorderBox | BackgroundClip::StrokeBox | BackgroundClip::ViewBox => 0b111,
++            _ => return None,
++        })
++    };
++    let last = images.len() - 1;
++    let mut region = layer(last)?;
++    for index in (0..last).rev() {
++        let source = layer(index)?;
++        region = match super::background::get_cyclic(&svg.mask_composite.0, index) {
++            MaskComposite::Add => source | region,
++            MaskComposite::Subtract => source & !region,
++            MaskComposite::Intersect => source & region,
++            MaskComposite::Exclude => source ^ region,
++        } & 0b111;
++    }
++    Some(region)
++}
++
++/// (kweb) The clips of a mask made of boxes (`box_mask_region`): one band or a run of
++/// them, the outer box clipped in and a hole clipped out, each with the corners
++/// `border-radius` gives that box. Two bands apart (the border band and the content box
++/// without the padding between) are not done.
++fn add_clips_for_box_masks(
++    stacking_context_tree: &mut StackingContextTree,
++    with_style: &BoxFragmentWithStyle<'_>,
++    containing_block_origin: PhysicalPoint<Au>,
++    parent_scroll_node_id: ScrollTreeNodeId,
++    parent_clip_id: ClipId,
++) -> Option<ClipId> {
++    let region = box_mask_region(with_style.style())?;
++    let builder = BuilderForBoxFragment::new(with_style, containing_block_origin);
++    let radii = builder.border_radius();
++    let mut to_padding = SideOffsets2D::new_all_same(0.0);
++    to_padding -= with_style.border.to_webrender();
++    let mut to_content = SideOffsets2D::new_all_same(0.0);
++    to_content -= (with_style.border + with_style.padding).to_webrender();
++    let boxes = [
++        (builder.border_rect, radii),
++        (*builder.padding_rect(), offset_radii(radii, to_padding)),
++        (*builder.content_rect(), offset_radii(radii, to_content)),
++    ];
++    // Bands from the outside in: 0 border, 1 padding, 2 content.
++    let bands: Vec<usize> = (0..3).filter(|band| region & (0b100 >> band) != 0).collect();
++    let clip_store = &mut stacking_context_tree.clip_store;
++    let Some((&first, &last)) = bands.first().zip(bands.last()) else {
++        // Nothing shows.
++        return Some(clip_store.add(
++            BorderRadius::zero(),
++            LayoutRect::zero(),
++            parent_scroll_node_id,
++            parent_clip_id,
++        ));
++    };
++    if last - first + 1 != bands.len() {
++        return None;
++    }
++    let (outer, outer_radii) = boxes[first];
++    let mut clip_id = clip_store.add(outer_radii, outer, parent_scroll_node_id, parent_clip_id);
++    if last < 2 {
++        let (inner, inner_radii) = boxes[last + 1];
++        clip_id = clip_store.add(inner_radii, inner, parent_scroll_node_id, clip_id);
++        clip_store.0[clip_id.0].clip_out = true;
++    }
++    Some(clip_id)
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/tree_cull.rs b/servo-layout/display_list/tree_cull.rs
 --- a/servo-layout/display_list/tree_cull.rs
 +++ b/servo-layout/display_list/tree_cull.rs

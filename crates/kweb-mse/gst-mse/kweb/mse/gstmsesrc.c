@@ -1564,6 +1564,10 @@ update_ready_state_for_init_segment (KwebMseSrc * self)
     all_received_init_segment &= kweb_source_buffer_has_init_segment (buf);
     gst_object_unref (buf);
   }
+  /* kweb: the list was never let go of: every media source's list of source buffers,
+   * and the thread of its event queue, stayed to the end of the process (one for
+   * every video a page such as YouTube played through a media source). */
+  gst_object_unref (buffers);
   if (!all_received_init_segment) {
     /* kweb: this returned with the lock held, so that with a second source buffer
      * whatever took the lock next waited for ever. */

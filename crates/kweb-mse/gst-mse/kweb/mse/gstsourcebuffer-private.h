@@ -46,6 +46,9 @@ KwebSourceBuffer * kweb_source_buffer_new_with_callbacks (
 KWEB_MSE_PRIVATE
 void kweb_source_buffer_teardown (KwebSourceBuffer * self);
 
+/* kweb */
+void kweb_source_buffer_cancel_feeds (KwebSourceBuffer * self);
+
 KWEB_MSE_PRIVATE
 gboolean kweb_source_buffer_has_init_segment (KwebSourceBuffer * self);
 
