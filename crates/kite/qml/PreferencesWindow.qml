@@ -184,51 +184,104 @@ ManagerWindow {
         if (searchWords.length) for (const e of searchIndex) if (searchMatches(e)) counts[e.page] = (counts[e.page] || 0) + 1
         return counts
     }
-    // A page opened from a search shows its first match (or, from the command palette,
-    // a given text): it is scrolled to and marked for a moment once the page is there.
-    property string highlightQuery: ""
+    // A page opened from a search marks all its matches (or, from the command palette,
+    // a given text) and is scrolled to the first. The marks stay, following the search
+    // as it is typed, on this page and on others opened while searching, until the
+    // search is cleared or the window closed: a flash of the first match alone left
+    // the others unseen.
+    property string highlightQuery: ""   // a page to be scrolled to its first match
+    property string markQuery: ""        // what the marks on the shown page are of
+    property var marks: []
     function showHighlightOnLoad(query) {
         highlightQuery = query
+        markQuery = query
         if (pageLoader.status === Loader.Ready) Qt.callLater(highlightNow)
     }
     function openFromSearch(key) {
         const query = searchText
         if (w.page === key) showHighlightOnLoad(query)
-        else { highlightQuery = query; w.page = key }
+        else { highlightQuery = query; markQuery = query; w.page = key }
     }
     // Opens a page showing a text of it (Main.showPreferences, the command palette).
     function showSetting(key, text) {
         highlightQuery = text
+        markQuery = text
         if (w.page === key && pageLoader.status === Loader.Ready) Qt.callLater(highlightNow)
         else w.page = key
     }
-    function highlightNow() {
-        const query = highlightQuery
-        highlightQuery = ""
-        if (!query || !pageLoader.item) return
+    onSearchTextChanged: {
+        if (!searchText) { markQuery = ""; clearMarks() }
+        else if (markQuery) { markQuery = searchText; remark.restart() }
+    }
+    Timer { id: remark; interval: 250; onTriggered: w.markMatches() }
+    function clearMarks() {
+        // (Those of a page that was left are gone with it.)
+        for (const mark of marks) { try { if (mark && typeof mark.destroy === "function") mark.destroy() } catch (e) {} }
+        marks = []
+    }
+    // The items of the shown page whose text matches the query, in the page's order.
+    function matchingItems(query) {
+        if (!query || !pageLoader.item) return []
         const words = query.toLowerCase().split(/\s+/).filter(word => word.length > 0)
         // The anchors of this page's matches, in the index's order (the page's).
         const anchors = searchIndex.filter(e => e.page === w.page && e.kind !== "page" && words.every(word => e.text.toLowerCase().includes(word)))
             .map(e => (e.anchor || e.text).toLowerCase())
         const norm = t => String(t).replace(/&/g, "").trim().replace(/:$/, "").toLowerCase()
         const wanted = t => anchors.length ? anchors.includes(norm(t)) : words.every(word => norm(t).includes(word))
-        let found = null
+        const found = []
         const walk = item => {
-            if (found || !item || !item.visible) return
-            if (typeof item.text === "string" && item.text && wanted(item.text)) { found = item; return }
+            if (!item || !item.visible || item === searchFlash) return
+            if (typeof item.text === "string" && item.text && wanted(item.text)) { found.push(item); return }
             for (const child of item.children) walk(child)
         }
         walk(pageLoader.item)
-        if (!found) return
+        return found
+    }
+    function markMatches() {
+        clearMarks()
+        marks = matchingItems(markQuery).map(item => searchMark.createObject(item))
+        return marks.length ? marks[0].parent : null
+    }
+    function highlightNow() {
+        const query = highlightQuery
+        highlightQuery = ""
+        if (!query) return
+        if (!markQuery) markQuery = query
+        if (!markMatches()) return
+        const mark = marks[0]
         const flick = sp.flickable
-        const at = found.mapToItem(flick.contentItem, 0, 0)
+        const at = mark.mapToItem(flick.contentItem, 0, 0)
         flick.contentY = Math.max(0, Math.min(at.y - flick.height / 4, flick.contentHeight - flick.height))
+        // The first one flashes once as well, to be found at a glance.
         searchFlash.parent = flick.contentItem
-        searchFlash.x = at.x - Kirigami.Units.smallSpacing
-        searchFlash.y = at.y - Kirigami.Units.smallSpacing
-        searchFlash.width = found.width + 2 * Kirigami.Units.smallSpacing
-        searchFlash.height = found.height + 2 * Kirigami.Units.smallSpacing
+        searchFlash.x = at.x
+        searchFlash.y = at.y
+        searchFlash.width = mark.width
+        searchFlash.height = mark.height
         searchFlashFade.restart()
+    }
+    // A mark: on the matching item itself (its child, below its content), so that it
+    // moves with it as the page is laid out anew.
+    Component {
+        id: searchMark
+        Rectangle {
+            // Around the text a label shows (a form's labels are as tall as their row),
+            // else around the whole item.
+            readonly property bool isText: typeof parent.contentWidth === "number" && parent.horizontalAlignment !== undefined
+            readonly property real textWidth: isText ? Math.min(parent.contentWidth, parent.width) : parent.width
+            readonly property real textHeight: isText ? Math.min(parent.contentHeight, parent.height) : parent.height
+            x: (!isText ? 0 : parent.horizontalAlignment === Text.AlignRight ? parent.width - textWidth
+                : parent.horizontalAlignment === Text.AlignHCenter ? (parent.width - textWidth) / 2 : 0) - Kirigami.Units.smallSpacing
+            y: (!isText ? 0 : parent.verticalAlignment === Text.AlignBottom ? parent.height - textHeight
+                : parent.verticalAlignment === Text.AlignVCenter ? (parent.height - textHeight) / 2 : 0) - Kirigami.Units.smallSpacing
+            width: textWidth + 2 * Kirigami.Units.smallSpacing
+            height: textHeight + 2 * Kirigami.Units.smallSpacing
+            z: -1
+            radius: Kirigami.Units.cornerRadius
+            color: Qt.alpha(Kirigami.Theme.highlightColor, 0.18)
+            border.color: Qt.alpha(Kirigami.Theme.highlightColor, 0.7)
+            border.width: 1
+        }
     }
     Rectangle {
         id: searchFlash
@@ -249,8 +302,17 @@ ManagerWindow {
     globalDrawer: Kirigami.GlobalDrawer {
         modal: false
         width: Kirigami.Units.gridUnit * 12
-        header: Kirigami.SearchField {
+        // The search field in a header of the window's colour with a small margin, as
+        // tall as the page's title bar to the right of it (as Discover's: a Kirigami
+        // application header, whose heights are kept the same).
+        header: Kirigami.AbstractApplicationHeader {
+            leftPadding: Kirigami.Units.smallSpacing
+            rightPadding: Kirigami.Units.smallSpacing
+            topPadding: Kirigami.Units.smallSpacing
+            bottomPadding: Kirigami.Units.smallSpacing
+          Kirigami.SearchField {
             id: searchField
+            width: parent.width
             placeholderText: "Search settings…"
             // (Only Enter opens a page: not a pause in typing, which changed the page
             // under the user's hands.)
@@ -262,6 +324,7 @@ ManagerWindow {
                 if (first) w.openFromSearch(first.key)
             }
             Keys.onEscapePressed: event => { if (text) { clear(); event.accepted = true } else event.accepted = false }
+          }
         }
         actions: w.pages.map(p => pageAction.createObject(w, {title: p.title, iconName: p.icon, key: p.key}))
     }
@@ -279,7 +342,9 @@ ManagerWindow {
             icon.name: w.pageLocked(key) ? "object-locked" : iconName
             checked: w.page === key
             visible: w.searchWords.length ? matches > 0 : (key !== "adblock" || !!w.get("adblock.enabled") || w.page === key)
-            onTriggered: w.searchWords.length ? w.openFromSearch(key) : (w.page = key)
+            // (Without a search, a text the command palette marked is not marked on
+            // other pages.)
+            onTriggered: { if (w.searchWords.length) w.openFromSearch(key); else { w.markQuery = ""; w.page = key } }
         }
     }
 
@@ -334,7 +399,7 @@ ManagerWindow {
             width: w.columnWidthIn(sp)
             x: w.columnXIn(sp)
             // (A page opened from a search: its match is shown once it is laid out.)
-            onLoaded: if (w.highlightQuery) Qt.callLater(w.highlightNow)
+            onLoaded: if (w.highlightQuery) Qt.callLater(w.highlightNow); else if (w.markQuery) Qt.callLater(w.markMatches)
             enabled: !w.pageLocked(w.page)
             sourceComponent: {
                 switch (w.page) {
