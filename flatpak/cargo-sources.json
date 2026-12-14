@@ -9011,19 +9011,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/servo-script-webcrypto/servo-script-webcrypto-0.8.0.crate",
-    "sha256": "c57ab02cc56817713f0a8a18a125c90604f66d20479a2cd6e572874b2b5c4d7b",
-    "dest": "cargo/vendor/servo-script-webcrypto-0.8.0"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"c57ab02cc56817713f0a8a18a125c90604f66d20479a2cd6e572874b2b5c4d7b\", \"files\": {}}",
-    "dest": "cargo/vendor/servo-script-webcrypto-0.8.0",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/servo-storage-traits/servo-storage-traits-0.8.0.crate",
     "sha256": "e74add8ac3dcd4bd29c91f6f06e4aaeb9d047e903d74d3324d4dbfe8d3447640",
     "dest": "cargo/vendor/servo-storage-traits-0.8.0"

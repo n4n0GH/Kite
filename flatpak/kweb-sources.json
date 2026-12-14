@@ -169,14 +169,14 @@
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-script-webcrypto/servo-script-webcrypto-0.8.0.crate",
-    "sha256": "c57ab02cc56817713f0a8a18a125c90604f66d20479a2cd6e572874b2b5c4d7b",
+    "url": "https://static.crates.io/crates/taffy/taffy-0.15.1.crate",
+    "sha256": "31f7bd2d97198df05186f93a3a3c306845f40e8b3c22bf9279cdd7e5cf5fea7d",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/taffy/taffy-0.15.1.crate",
-    "sha256": "31f7bd2d97198df05186f93a3a3c306845f40e8b3c22bf9279cdd7e5cf5fea7d",
+    "url": "https://static.crates.io/crates/servo-script-webcrypto/servo-script-webcrypto-0.8.0.crate",
+    "sha256": "c57ab02cc56817713f0a8a18a125c90604f66d20479a2cd6e572874b2b5c4d7b",
     "dest": "kweb-sources"
   },
   {
