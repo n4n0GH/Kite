@@ -1,0 +1,77 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webcrypto/subtlecrypto.rs b/servo-script-webcrypto/subtlecrypto.rs
+--- a/servo-script-webcrypto/subtlecrypto.rs
++++ b/servo-script-webcrypto/subtlecrypto.rs
+@@ -785,34 +785,33 @@
+         let promise = D::Promise::new_in_realm(cx);
+ 
+         // Step 7. Return promise and perform the remaining steps in parallel.
++        // (kweb) In parallel indeed: on a thread shared by all globals, as browsers do, not
++        // in a task on this thread. A page that times many digests in many workers at once
++        // (Cloudflare's check) otherwise saw each worker hash as fast as its own thread
++        // can, which no browser does.
+         let this = Trusted::new(self);
+         let trusted_promise = promise.to_trusted();
+-        self.global_from_reflector()
+-            .queue_dom_manipulation_task_source(task!(digest_: move |cx| {
++        self.global_from_reflector().queue_crypto_task_after_parallel(
++            // Step 8. If the following steps or referenced procedures say to throw an error,
++            // queue a global task on the crypto task source, given realm's global object, to
++            // reject promise with the returned error; and then terminate the algorithm.
++            // Step 9. Let digest be the result of performing the digest operation specified by
++            // normalizedAlgorithm using algorithm, with data as message.
++            move || normalized_algorithm.digest(&data),
++            // Step 10. Queue a global task on the crypto task source, given realm's global
++            // object, to perform the remaining steps.
++            move |digest| task!(digest_: move |cx| {
+                 let subtle = this.root();
+                 let promise = &trusted_promise.root(cx);
+-
+-                // Step 8. If the following steps or referenced procedures say to throw an error,
+-                // queue a global task on the crypto task source, given realm's global object, to
+-                // reject promise with the returned error; and then terminate the algorithm.
+-
+-                // Step 9. Let digest be the result of performing the digest operation specified by
+-                // normalizedAlgorithm using algorithm, with data as message.
+-                let digest = match normalized_algorithm.digest(&data) {
+-                    Ok(digest) => digest,
+-                    Err(error) => {
+-                        subtle.reject_promise_with_error(promise, error);
+-                        return;
+-                    }
+-                };
+-
+-                // Step 10. Queue a global task on the crypto task source, given realm's global
+-                // object, to perform the remaining steps.
+-                // Step 11. Let result be the result of creating an ArrayBuffer in realm,
+-                // containing digest.
+-                // Step 12. Resolve promise with result.
+-                subtle.resolve_promise_with_data(promise, digest.into());
+-            }));
++                match digest {
++                    // Step 11. Let result be the result of creating an ArrayBuffer in realm,
++                    // containing digest.
++                    // Step 12. Resolve promise with result.
++                    Ok(digest) => subtle.resolve_promise_with_data(promise, digest.into()),
++                    Err(error) => subtle.reject_promise_with_error(promise, error),
++                }
++            }),
++        );
+         promise
+     }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webcrypto/traits.rs b/servo-script-webcrypto/traits.rs
+--- a/servo-script-webcrypto/traits.rs
++++ b/servo-script-webcrypto/traits.rs
+@@ -34,4 +34,12 @@
+ pub trait WebCryptoGlobalTrait<D: DomTypes>: Sized + DomObject {
+     fn queue_crypto_task_source(&self, task: impl TaskOnce + 'static);
+     fn queue_dom_manipulation_task_source(&self, task: impl TaskOnce + 'static);
++    /// kweb: runs `work` in parallel, on a thread shared by all globals, and then
++    /// queues the task `then` makes of its result on the crypto task source, as the
++    /// standard's "perform the remaining steps in parallel" says.
++    fn queue_crypto_task_after_parallel<T: Send + 'static, K: TaskOnce + 'static>(
++        &self,
++        work: impl FnOnce() -> T + Send + 'static,
++        then: impl FnOnce(T) -> K + Send + 'static,
++    );
+ }

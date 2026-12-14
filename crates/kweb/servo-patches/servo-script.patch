@@ -39104,6 +39104,51 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        changed
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webcrypto/mod.rs b/servo-script/dom/webcrypto/mod.rs
+--- a/servo-script/dom/webcrypto/mod.rs
++++ b/servo-script/dom/webcrypto/mod.rs
+@@ -34,4 +34,41 @@
+             .dom_manipulation_task_source()
+             .queue(task);
+     }
++
++    fn queue_crypto_task_after_parallel<T: Send + 'static, K: TaskOnce + 'static>(
++        &self,
++        work: impl FnOnce() -> T + Send + 'static,
++        then: impl FnOnce(T) -> K + Send + 'static,
++    ) {
++        let source = self.task_manager().crypto_task_source().to_sendable();
++        in_parallel(Box::new(move || {
++            let result = work();
++            source.queue(then(result));
++        }));
++    }
++}
++
++/// kweb: the thread Web Crypto's "in parallel" steps run on, one shared by all pages and
++/// workers. Measured with twenty workers hashing at once (`cfcheck/site/powrate.html`),
++/// Firefox, Chromium and Ladybird each do in all what one thread does; kweb, which hashed
++/// on each worker's own thread, did nine times Firefox, and with a pool of two or four
++/// threads still two to three times Chromium. Cloudflare's check times exactly that.
++#[cfg(feature = "subtlecrypto")]
++fn in_parallel(job: Box<dyn FnOnce() + Send>) {
++    use std::sync::LazyLock;
++    type Job = Box<dyn FnOnce() + Send>;
++    static THREAD: LazyLock<crossbeam_channel::Sender<Job>> = LazyLock::new(|| {
++        let (sender, receiver) = crossbeam_channel::unbounded::<Job>();
++        std::thread::Builder::new()
++            .name("WebCrypto".to_owned())
++            .spawn(move || {
++                for job in receiver {
++                    // (A panic in one operation is not to take the thread with it.)
++                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
++                }
++            })
++            .expect("a Web Crypto thread");
++        sender
++    });
++    let _ = THREAD.send(job);
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/extensions/ext/angleinstancedarrays.rs b/servo-script/dom/webgl/extensions/ext/angleinstancedarrays.rs
 --- a/servo-script/dom/webgl/extensions/ext/angleinstancedarrays.rs
 +++ b/servo-script/dom/webgl/extensions/ext/angleinstancedarrays.rs
