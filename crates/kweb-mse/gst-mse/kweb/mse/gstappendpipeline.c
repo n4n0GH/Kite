@@ -744,6 +744,44 @@ background_task_cleanup (gpointer ptr)
   g_free (task);
 }
 
+/* kweb: parsebin answers a parser's caps question with what the decoders in the
+ * registry take, so with a hardware AV1 decoder ranked first (vaav1dec takes
+ * alignment=frame) av1parse cut each temporal unit into frames, all but the first
+ * without a timestamp: the source buffer got samples it could not place, and the
+ * video played in jerks or stopped. A source buffer's samples are the container's,
+ * a temporal unit each; the playback pipeline's own parser cuts them for its
+ * decoder. */
+static gboolean
+on_autoplug_query (GstElement * parsebin, GstPad * pad, GstElement * child,
+    GstQuery * query, gpointer user_data)
+{
+  if (GST_QUERY_TYPE (query) != GST_QUERY_CAPS || child == NULL) {
+    return FALSE;
+  }
+  GstElementFactory *factory = gst_element_get_factory (child);
+  if (factory == NULL
+      || g_strcmp0 (GST_OBJECT_NAME (factory), "av1parse") != 0) {
+    return FALSE;
+  }
+  GstCaps *filter = NULL;
+  gst_query_parse_caps (query, &filter);
+  GstCaps *caps = gst_caps_from_string
+      ("video/x-av1, stream-format=(string)obu-stream, alignment=(string)tu");
+  if (filter != NULL) {
+    GstCaps *both =
+        gst_caps_intersect_full (filter, caps, GST_CAPS_INTERSECT_FIRST);
+    gst_caps_unref (caps);
+    caps = both;
+  }
+  if (gst_caps_is_empty (caps)) {
+    gst_caps_unref (caps);
+    return FALSE;
+  }
+  gst_query_set_caps_result (query, caps);
+  gst_caps_unref (caps);
+  return TRUE;
+}
+
 static void
 kweb_append_pipeline_init (KwebAppendPipeline * self)
 {
@@ -771,6 +809,8 @@ kweb_append_pipeline_init (KwebAppendPipeline * self)
 
   g_signal_connect_object (parsebin, "pad-added", G_CALLBACK (on_pad_added),
       self, 0);
+  g_signal_connect (parsebin, "autoplug-query", G_CALLBACK (on_autoplug_query),
+      NULL);
 
   self->received_init_segment = FALSE;
   self->encountered_error = FALSE;

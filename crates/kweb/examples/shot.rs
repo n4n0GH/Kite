@@ -90,6 +90,11 @@ fn main() {
             .join(",");
         kweb::set_languages((!languages.is_empty()).then_some((languages, header)));
     }
+    // (KWEB_HW_DECODE=0: video decoded by the processor, as Kite's setting "In kweb,
+    // decode video with the graphics card" off.)
+    if std::env::var("KWEB_HW_DECODE").is_ok_and(|v| v == "0") {
+        kweb::set_hardware_video_decoding(false);
+    }
     // (KWEB_DNT=1: Do Not Track and Global Privacy Control said, as Kite says them by
     // default.)
     if std::env::var_os("KWEB_DNT").is_some() {
