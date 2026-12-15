@@ -9388,7 +9388,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              );
  
              // Step 6
-@@ -453,6 +509,42 @@
+@@ -453,6 +509,49 @@
      enabled_longhands
  });
  
@@ -9415,6 +9415,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            {
 +                continue;
 +            }
++            // (CSS Animation Triggers, which Firefox does not have.)
++            if name.starts_with("timeline-trigger-") ||
++                name.starts_with("event-trigger-") ||
++                matches!(*name, "animation-trigger" | "trigger-scope")
++            {
++                continue;
++            }
 +            if name.starts_with("overflow-clip-margin-") {
 +                if !names.contains(&"overflow-clip-margin") {
 +                    names.push("overflow-clip-margin");
@@ -9431,7 +9438,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  enum PotentiallyParsedPropertyId {
      Parsed(PropertyId),
      NotParsed(DOMString),
-@@ -468,7 +560,11 @@
+@@ -468,7 +567,11 @@
          if self.readonly {
              // Readonly style declarations are used for getComputedStyle.
              // TODO: include custom properties whose computed value is not the guaranteed-invalid value.
@@ -9444,7 +9451,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
          self.owner.with_block(|pdb| pdb.declarations().len() as u32)
      }
-@@ -566,31 +662,27 @@
+@@ -566,31 +669,27 @@
          }
      }
  
@@ -9489,7 +9496,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
          self.owner.with_block(|pdb| {
              let declaration = pdb.declarations().get(index as usize)?;
-@@ -630,13 +722,11 @@
+@@ -630,13 +729,11 @@
                  &base_url,
                  Some(window.css_error_reporter()),
                  quirks_mode,

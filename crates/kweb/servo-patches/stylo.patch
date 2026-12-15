@@ -1740,7 +1740,123 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-scope"
  affects = ""
-@@ -474,7 +476,7 @@
+@@ -317,6 +319,115 @@
+ spec = "https://drafts.csswg.org/css-transitions/#propdef-animation-timing-function"
+ affects = ""
+ 
++[animation-trigger]
++type = "AnimationTrigger"
++initial = "computed::AnimationTrigger::none()"
++struct = "ui"
++vector = {}
++animation_type = "none"
++# (kweb) CSS Animation Triggers: parsed and computed, no effect yet.
++spec = "https://drafts.csswg.org/animation-triggers-1/#propdef-animation-trigger"
++rule_types_allowed = ["style", "scope"]
++affects = ""
++
++[event-trigger-name]
++type = "TimelineName"
++initial = "computed::TimelineName::none()"
++struct = "ui"
++vector = {}
++animation_type = "none"
++# (kweb) CSS Animation Triggers: parsed and computed, no effect yet.
++spec = "https://drafts.csswg.org/animation-triggers-1/#propdef-event-trigger-name"
++rule_types_allowed = ["style", "scope"]
++affects = ""
++
++[event-trigger-source]
++type = "EventTriggerSource"
++initial = "computed::EventTriggerSource::none()"
++struct = "ui"
++vector = {}
++animation_type = "none"
++# (kweb) CSS Animation Triggers: parsed and computed, no effect yet.
++spec = "https://drafts.csswg.org/animation-triggers-1/#propdef-event-trigger-source"
++rule_types_allowed = ["style", "scope"]
++affects = ""
++
++[timeline-trigger-name]
++type = "TimelineName"
++initial = "computed::TimelineName::none()"
++struct = "ui"
++vector = {}
++animation_type = "none"
++# (kweb) CSS Animation Triggers: parsed and computed, no effect yet.
++spec = "https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger-name"
++rule_types_allowed = ["style", "scope"]
++affects = ""
++
++[timeline-trigger-source]
++type = "TimelineTriggerSource"
++initial = "computed::TimelineTriggerSource::auto()"
++struct = "ui"
++vector = {}
++animation_type = "none"
++# (kweb) CSS Animation Triggers: parsed and computed, no effect yet.
++spec = "https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger-source"
++rule_types_allowed = ["style", "scope"]
++affects = ""
++
++[timeline-trigger-activation-range-start]
++type = "AnimationRangeStart"
++initial = "computed::AnimationRangeStart::normal()"
++struct = "ui"
++vector = {}
++animation_type = "none"
++# (kweb) CSS Animation Triggers: parsed and computed, no effect yet.
++spec = "https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger-activation-range-start"
++rule_types_allowed = ["style", "scope"]
++affects = ""
++
++[timeline-trigger-activation-range-end]
++type = "AnimationRangeEnd"
++initial = "computed::AnimationRangeEnd::normal()"
++struct = "ui"
++vector = {}
++animation_type = "none"
++# (kweb) CSS Animation Triggers: parsed and computed, no effect yet.
++spec = "https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger-activation-range-end"
++rule_types_allowed = ["style", "scope"]
++affects = ""
++
++[timeline-trigger-active-range-start]
++type = "TimelineTriggerActiveRangeStart"
++initial = "computed::TimelineTriggerActiveRangeStart::auto()"
++struct = "ui"
++vector = {}
++animation_type = "none"
++# (kweb) CSS Animation Triggers: parsed and computed, no effect yet.
++spec = "https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger-active-range-start"
++rule_types_allowed = ["style", "scope"]
++affects = ""
++
++[timeline-trigger-active-range-end]
++type = "TimelineTriggerActiveRangeEnd"
++initial = "computed::TimelineTriggerActiveRangeEnd::auto()"
++struct = "ui"
++vector = {}
++animation_type = "none"
++# (kweb) CSS Animation Triggers: parsed and computed, no effect yet.
++spec = "https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger-active-range-end"
++rule_types_allowed = ["style", "scope"]
++affects = ""
++
++[trigger-scope]
++type = "ScopedName"
++initial = "computed::ScopedName::none()"
++struct = "ui"
++animation_type = "none"
++# (kweb) CSS Animation Triggers: parsed and computed, no effect yet.
++spec = "https://drafts.csswg.org/animation-triggers-1/#propdef-trigger-scope"
++rule_types_allowed = ["style", "scope"]
++affects = ""
++
+ [appearance]
+ type = "Appearance"
+ initial = "computed::Appearance::None"
+@@ -474,7 +585,7 @@
  type = "BreakBetween"
  initial = "computed::BreakBetween::Auto"
  struct = "box"
@@ -1749,7 +1865,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-break/#propdef-break-after"
  animation_type = "discrete"
  affects = "layout"
-@@ -483,7 +485,7 @@
+@@ -483,7 +594,7 @@
  type = "BreakBetween"
  initial = "computed::BreakBetween::Auto"
  struct = "box"
@@ -1758,7 +1874,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-break/#propdef-break-before"
  animation_type = "discrete"
  affects = "layout"
-@@ -492,7 +494,7 @@
+@@ -492,7 +603,7 @@
  type = "BreakWithin"
  initial = "computed::BreakWithin::Auto"
  struct = "box"
@@ -1767,7 +1883,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-break/#propdef-break-inside"
  animation_type = "discrete"
  affects = "layout"
-@@ -506,6 +508,50 @@
+@@ -506,6 +617,50 @@
  servo_restyle_damage = "rebuild_box"
  affects = "layout"
  
@@ -1818,7 +1934,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [caret-color]
  type = "color::CaretColor"
  initial = "generics::color::CaretColor::auto()"
-@@ -546,7 +592,7 @@
+@@ -546,7 +701,7 @@
  type = "FillRule"
  initial = "Default::default()"
  struct = "inherited_svg"
@@ -1827,7 +1943,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/masking.html#ClipRuleProperty"
  affects = "paint"
-@@ -589,32 +635,201 @@
+@@ -589,32 +744,201 @@
  affects = "layout"
  
  [column-rule-color]
@@ -2042,7 +2158,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [column-width]
  type = "length::NonNegativeLengthOrAuto"
  initial = "computed::length::NonNegativeLengthOrAuto::auto()"
-@@ -637,7 +852,7 @@
+@@ -637,7 +961,7 @@
  type = "ContainIntrinsicSize"
  initial = "computed::ContainIntrinsicSize::None"
  struct = "position"
@@ -2051,7 +2167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "contain-intrinsic-size"
  logical = true
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
-@@ -647,7 +862,7 @@
+@@ -647,7 +971,7 @@
  type = "ContainIntrinsicSize"
  initial = "computed::ContainIntrinsicSize::None"
  struct = "position"
@@ -2060,7 +2176,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "contain-intrinsic-size"
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
  affects = "layout"
-@@ -656,7 +871,7 @@
+@@ -656,7 +980,7 @@
  type = "ContainIntrinsicSize"
  initial = "computed::ContainIntrinsicSize::None"
  struct = "position"
@@ -2069,7 +2185,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "contain-intrinsic-size"
  logical = true
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
-@@ -666,7 +881,7 @@
+@@ -666,7 +990,7 @@
  type = "ContainIntrinsicSize"
  initial = "computed::ContainIntrinsicSize::None"
  struct = "position"
@@ -2078,7 +2194,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "contain-intrinsic-size"
  spec = "https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override"
  affects = "layout"
-@@ -702,9 +917,11 @@
+@@ -702,9 +1026,11 @@
  type = "ContentVisibility"
  initial = "computed::ContentVisibility::Visible"
  struct = "box"
@@ -2091,7 +2207,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  
  [counter-increment]
  type = "CounterIncrement"
-@@ -730,7 +947,7 @@
+@@ -730,7 +1056,7 @@
  type = "CounterSet"
  initial = "Default::default()"
  struct = "counters"
@@ -2100,7 +2216,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-lists-3/#propdef-counter-set"
  servo_restyle_damage = "rebuild_box"
-@@ -845,7 +1062,7 @@
+@@ -845,7 +1171,7 @@
  type = "Color"
  initial = "computed::Color::BLACK"
  struct = "svg"
@@ -2109,7 +2225,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.fxtf.org/filter-effects-1/#FloodColorProperty"
  affects = "paint"
  
-@@ -853,7 +1070,7 @@
+@@ -853,7 +1179,7 @@
  type = "Opacity"
  initial = "1.0"
  struct = "svg"
@@ -2118,7 +2234,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.fxtf.org/filter-effects-1/#FloodOpacityProperty"
  affects = "paint"
  
-@@ -887,14 +1104,16 @@
+@@ -887,14 +1213,16 @@
  spec = "https://drafts.csswg.org/css-fonts-3/#propdef-font-language-override"
  affects = "layout"
  
@@ -2136,7 +2252,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  
  [font-size]
  type = "FontSize"
-@@ -1245,7 +1464,7 @@
+@@ -1245,7 +1573,7 @@
  type = "Color"
  initial = "computed::Color::WHITE"
  struct = "svg"
@@ -2145,7 +2261,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.fxtf.org/filter-effects-1#LightingColorProperty"
  affects = "paint"
  
-@@ -1290,7 +1509,7 @@
+@@ -1290,7 +1618,7 @@
  type = "url::UrlOrNone"
  initial = "computed::url::UrlOrNone::none()"
  struct = "inherited_svg"
@@ -2154,7 +2270,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
  affects = "layout"
-@@ -1299,7 +1518,7 @@
+@@ -1299,7 +1627,7 @@
  type = "url::UrlOrNone"
  initial = "computed::url::UrlOrNone::none()"
  struct = "inherited_svg"
@@ -2163,7 +2279,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
  affects = "layout"
-@@ -1308,7 +1527,7 @@
+@@ -1308,7 +1636,7 @@
  type = "url::UrlOrNone"
  initial = "computed::url::UrlOrNone::none()"
  struct = "inherited_svg"
@@ -2172,7 +2288,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#VertexMarkerProperties"
  affects = "layout"
-@@ -1421,10 +1640,10 @@
+@@ -1421,10 +1749,10 @@
  type = "PositionOrAuto"
  initial = "computed::PositionOrAuto::auto()"
  struct = "box"
@@ -2185,7 +2301,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  boxed = true
  affects = "overflow"
  
-@@ -1432,10 +1651,10 @@
+@@ -1432,10 +1760,10 @@
  type = "LengthPercentage"
  initial = "computed::LengthPercentage::zero()"
  struct = "box"
@@ -2198,7 +2314,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  affects = "overflow"
  
  [offset-path]
-@@ -1445,17 +1664,17 @@
+@@ -1445,17 +1773,17 @@
  servo_pref = "layout.css.motion-path.enabled"
  flags = "CAN_ANIMATE_ON_COMPOSITOR SCROLL_LINKED_EFFECTIVE"
  spec = "https://drafts.fxtf.org/motion-1/#offset-path-property"
@@ -2219,7 +2335,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  boxed = true
  affects = "overflow"
  
-@@ -1463,10 +1682,10 @@
+@@ -1463,10 +1791,10 @@
  type = "OffsetRotate"
  initial = "computed::OffsetRotate::auto()"
  struct = "box"
@@ -2232,7 +2348,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  affects = "overflow"
  
  [opacity]
-@@ -1478,6 +1697,25 @@
+@@ -1478,6 +1806,25 @@
  servo_restyle_damage = "repaint"
  affects = "paint"
  
@@ -2258,7 +2374,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [order]
  type = "Integer"
  initial = "0"
-@@ -1526,7 +1764,8 @@
+@@ -1526,7 +1873,8 @@
  type = "OverflowAnchor"
  initial = "computed::OverflowAnchor::Auto"
  struct = "box"
@@ -2268,16 +2384,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  gecko_pref = "layout.css.scroll-anchoring.enabled"
  spec = "https://drafts.csswg.org/css-scroll-anchoring/#exclusion-api"
  animation_type = "discrete"
-@@ -1543,11 +1782,80 @@
+@@ -1543,11 +1891,80 @@
  servo_restyle_damage = "rebuild_box"
  affects = "layout"
  
 -[overflow-clip-margin]
 +[overflow-clip-margin-top]
- type = "OverflowClipMargin"
- initial = "computed::OverflowClipMargin::zero()"
- struct = "margin"
--spec = "https://drafts.csswg.org/css-overflow/#propdef-overflow-clip-margin"
++type = "OverflowClipMargin"
++initial = "computed::OverflowClipMargin::zero()"
++struct = "margin"
 +# (kweb) A side of its own (css-overflow-4); `overflow-clip-margin` sets all four.
 +logical_group = "overflow-clip-margin"
 +spec = "https://drafts.csswg.org/css-overflow-4/#propdef-overflow-clip-margin-top"
@@ -2293,9 +2408,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 +affects = "overflow"
 +
 +[overflow-clip-margin-bottom]
-+type = "OverflowClipMargin"
-+initial = "computed::OverflowClipMargin::zero()"
-+struct = "margin"
+ type = "OverflowClipMargin"
+ initial = "computed::OverflowClipMargin::zero()"
+ struct = "margin"
+-spec = "https://drafts.csswg.org/css-overflow/#propdef-overflow-clip-margin"
 +# (kweb) A side of its own (css-overflow-4); `overflow-clip-margin` sets all four.
 +logical_group = "overflow-clip-margin"
 +spec = "https://drafts.csswg.org/css-overflow-4/#propdef-overflow-clip-margin-bottom"
@@ -2351,7 +2467,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  affects = "overflow"
  
  [overflow-inline]
-@@ -1636,8 +1944,10 @@
+@@ -1636,8 +2053,10 @@
  [page]
  type = "PageName"
  initial = "computed::PageName::auto()"
@@ -2364,7 +2480,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-page-3/#using-named-pages"
  animation_type = "discrete"
  affects = "layout"
-@@ -1645,8 +1955,10 @@
+@@ -1645,8 +2064,10 @@
  [page-orientation]
  type = "PageOrientation"
  initial = "computed::PageOrientation::Upright"
@@ -2377,7 +2493,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-page-3/#page-orientation-prop"
  animation_type = "none"
  rule_types_allowed = ["page"]
-@@ -1656,7 +1968,7 @@
+@@ -1656,7 +2077,7 @@
  type = "SVGPaintOrder"
  initial = "computed::SVGPaintOrder::normal()"
  struct = "inherited_svg"
@@ -2386,7 +2502,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/painting.html#PaintOrder"
  affects = "paint"
-@@ -1715,7 +2027,8 @@
+@@ -1715,7 +2136,8 @@
  type = "PositionAnchor"
  initial = "computed::PositionAnchor::normal()"
  struct = "position"
@@ -2396,7 +2512,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  rule_types_allowed = ["style", "keyframe", "scope", "position-try"]
  spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-position-anchor"
-@@ -1744,7 +2057,8 @@
+@@ -1744,7 +2166,8 @@
  type = "PositionTryOrder"
  initial = "computed::PositionTryOrder::normal()"
  struct = "position"
@@ -2406,7 +2522,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-anchor-position-1/#position-try-order-property"
  affects = "layout"
-@@ -1753,7 +2067,8 @@
+@@ -1753,7 +2176,8 @@
  type = "PositionVisibility"
  initial = "computed::PositionVisibility::ANCHORS_VISIBLE"
  struct = "position"
@@ -2416,7 +2532,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-anchor-position-1/#propdef-position-visibility"
  affects = "layout"
-@@ -1762,7 +2077,7 @@
+@@ -1762,7 +2186,7 @@
  type = "PrintColorAdjust"
  initial = "computed::PrintColorAdjust::Economy"
  struct = "inherited_box"
@@ -2425,7 +2541,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  aliases = ["color-adjust"]
  spec = "https://drafts.csswg.org/css-color-adjust/#print-color-adjust"
  animation_type = "discrete"
-@@ -1781,11 +2096,13 @@
+@@ -1781,11 +2205,13 @@
  type = "Resize"
  initial = "computed::Resize::None"
  struct = "box"
@@ -2441,7 +2557,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  
  [right]
  type = "Inset"
-@@ -1833,16 +2150,46 @@
+@@ -1833,16 +2259,46 @@
  type = "ScrollSnapAlign"
  initial = "computed::ScrollSnapAlign::none()"
  struct = "box"
@@ -2490,7 +2606,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-stop"
  animation_type = "discrete"
  affects = "paint"
-@@ -1851,7 +2198,7 @@
+@@ -1851,7 +2307,7 @@
  type = "ScrollSnapType"
  initial = "computed::ScrollSnapType::none()"
  struct = "box"
@@ -2499,7 +2615,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#scroll-snap-type"
  animation_type = "discrete"
  affects = "paint"
-@@ -1922,7 +2269,7 @@
+@@ -1922,7 +2378,7 @@
  type = "ScrollbarGutter"
  initial = "computed::ScrollbarGutter::AUTO"
  struct = "box"
@@ -2508,7 +2624,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-overflow-3/#scrollbar-gutter-property"
  affects = "layout"
-@@ -1931,7 +2278,7 @@
+@@ -1931,7 +2387,7 @@
  type = "Opacity"
  initial = "0.0"
  struct = "box"
@@ -2517,7 +2633,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-shapes/#shape-image-threshold-property"
  affects = "layout"
  
-@@ -1939,7 +2286,7 @@
+@@ -1939,7 +2395,7 @@
  type = "NonNegativeLengthPercentage"
  initial = "computed::NonNegativeLengthPercentage::zero()"
  struct = "box"
@@ -2526,7 +2642,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-shapes/#shape-margin-property"
  affects = "layout"
  
-@@ -1947,15 +2294,17 @@
+@@ -1947,15 +2403,17 @@
  type = "basic_shape::ShapeOutside"
  initial = "generics::basic_shape::ShapeOutside::None"
  struct = "box"
@@ -2547,7 +2663,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-page-3/#page-size-prop"
  animation_type = "none"
  rule_types_allowed = ["page"]
-@@ -1965,7 +2314,7 @@
+@@ -1965,7 +2423,7 @@
  type = "Color"
  initial = "computed::Color::BLACK"
  struct = "svg"
@@ -2556,7 +2672,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/pservers.html#StopColorProperties"
  affects = "paint"
  
-@@ -1973,7 +2322,7 @@
+@@ -1973,7 +2431,7 @@
  type = "Opacity"
  initial = "1.0"
  struct = "svg"
@@ -2565,7 +2681,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/pservers.html#StopOpacityProperty"
  affects = "paint"
  
-@@ -2107,7 +2456,7 @@
+@@ -2107,7 +2565,7 @@
  type = "TransformBox"
  initial = "computed::TransformBox::ViewBox"
  struct = "box"
@@ -2574,7 +2690,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-transforms/#transform-box"
  animation_type = "discrete"
  affects = "overflow"
-@@ -2262,7 +2611,8 @@
+@@ -2262,7 +2720,8 @@
  type = "ScrollAxis"
  initial = "computed::ScrollAxis::default()"
  struct = "ui"
@@ -2584,7 +2700,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2274,7 +2624,8 @@
+@@ -2274,7 +2733,8 @@
  type = "TimelineName"
  initial = "computed::TimelineName::none()"
  struct = "ui"
@@ -2594,7 +2710,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2286,7 +2637,8 @@
+@@ -2286,7 +2746,8 @@
  type = "ScrollAxis"
  initial = "computed::ScrollAxis::default()"
  struct = "ui"
@@ -2604,7 +2720,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2298,7 +2650,8 @@
+@@ -2298,7 +2759,8 @@
  type = "ViewTimelineInset"
  initial = "computed::ViewTimelineInset::default()"
  struct = "ui"
@@ -2614,7 +2730,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2310,7 +2663,8 @@
+@@ -2310,7 +2772,8 @@
  type = "TimelineName"
  initial = "computed::TimelineName::none()"
  struct = "ui"
@@ -2624,7 +2740,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  vector = { need_index = true }
  animation_type = "none"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -2327,6 +2681,17 @@
+@@ -2327,6 +2790,17 @@
  spec = "https://drafts.csswg.org/css-view-transitions-2/#view-transition-class-prop"
  affects = ""
  
@@ -2642,7 +2758,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [view-transition-name]
  type = "ViewTransitionName"
  initial = "computed::ViewTransitionName::none()"
-@@ -2340,7 +2705,7 @@
+@@ -2340,7 +2814,7 @@
  type = "VectorEffect"
  initial = "computed::VectorEffect::none()"
  struct = "svg"
@@ -2651,7 +2767,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/coords.html#VectorEffects"
  affects = "layout"
-@@ -2525,6 +2890,36 @@
+@@ -2525,6 +2999,36 @@
  animation_type = "discrete"
  affects = "overflow"
  
@@ -2688,7 +2804,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [forced-color-adjust]
  type = "ForcedColorAdjust"
  initial = "computed::ForcedColorAdjust::Auto"
-@@ -2547,7 +2942,8 @@
+@@ -2547,7 +3051,8 @@
  type = "HyphenateLimitChars"
  initial = "computed::HyphenateLimitChars::auto()"
  struct = "inherited_text"
@@ -2698,7 +2814,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-text-4/#hyphenate-char-limits"
  affects = "layout"
  boxed = true
-@@ -2615,7 +3011,7 @@
+@@ -2615,7 +3120,7 @@
  type = "TextDecorationSkipInk"
  initial = "computed::TextDecorationSkipInk::Auto"
  struct = "inherited_text"
@@ -2707,7 +2823,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-skip-ink-property"
  affects = "overflow"
-@@ -3374,7 +3770,7 @@
+@@ -3374,7 +3879,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2716,7 +2832,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-top"
-@@ -3384,7 +3780,7 @@
+@@ -3384,7 +3889,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2725,7 +2841,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-right"
-@@ -3394,7 +3790,7 @@
+@@ -3394,7 +3899,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2734,7 +2850,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-bottom"
-@@ -3404,7 +3800,7 @@
+@@ -3404,7 +3909,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2743,7 +2859,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-left"
-@@ -3414,7 +3810,7 @@
+@@ -3414,7 +3919,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2752,7 +2868,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.4"
-@@ -3425,7 +3821,7 @@
+@@ -3425,7 +3930,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2761,7 +2877,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.5"
-@@ -3436,7 +3832,7 @@
+@@ -3436,7 +3941,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2770,7 +2886,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.6"
-@@ -3447,7 +3843,7 @@
+@@ -3447,7 +3952,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2779,7 +2895,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.7"
-@@ -3548,7 +3944,7 @@
+@@ -3548,7 +4053,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2788,7 +2904,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-top"
-@@ -3558,7 +3954,7 @@
+@@ -3558,7 +4063,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2797,7 +2913,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-right"
-@@ -3568,7 +3964,7 @@
+@@ -3568,7 +4073,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2806,7 +2922,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-bottom"
-@@ -3578,7 +3974,7 @@
+@@ -3578,7 +4083,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2815,7 +2931,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-left"
-@@ -3588,7 +3984,7 @@
+@@ -3588,7 +4093,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2824,7 +2940,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.4"
-@@ -3599,7 +3995,7 @@
+@@ -3599,7 +4104,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2833,7 +2949,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.5"
-@@ -3610,7 +4006,7 @@
+@@ -3610,7 +4115,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2842,7 +2958,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.6"
-@@ -3621,7 +4017,7 @@
+@@ -3621,7 +4126,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2851,7 +2967,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.7"
-@@ -3701,6 +4097,45 @@
+@@ -3701,6 +4206,45 @@
  type = "TopLayer"
  initial = "computed::TopLayer::None"
  
@@ -2897,7 +3013,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [-servo-top-layer]
  struct = "box"
  engine = "servo"
-@@ -3751,7 +4186,9 @@
+@@ -3751,7 +4295,9 @@
  
  [column-fill]
  struct = "column"
@@ -2908,7 +3024,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-multicol/#propdef-column-fill"
  animation_type = "discrete"
  affects = "layout"
-@@ -3826,7 +4263,8 @@
+@@ -3826,7 +4372,8 @@
  
  [math-shift]
  struct = "font"
@@ -2918,7 +3034,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://w3c.github.io/mathml-core/#the-math-shift"
  animation_type = "discrete"
  affects = "layout"
-@@ -3884,7 +4322,7 @@
+@@ -3884,7 +4431,7 @@
  
  [image-orientation]
  struct = "inherited_box"
@@ -2927,7 +3043,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-images/#propdef-image-orientation"
  animation_type = "discrete"
  affects = "layout"
-@@ -3893,7 +4331,7 @@
+@@ -3893,7 +4440,7 @@
  
  [text-anchor]
  struct = "inherited_svg"
@@ -2936,7 +3052,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/text.html#TextAnchorProperty"
  animation_type = "discrete"
  affects = "layout"
-@@ -3902,7 +4340,7 @@
+@@ -3902,7 +4449,7 @@
  
  [color-interpolation]
  struct = "inherited_svg"
@@ -2945,7 +3061,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3911,7 +4349,7 @@
+@@ -3911,7 +4458,7 @@
  
  [color-interpolation-filters]
  struct = "inherited_svg"
@@ -2954,7 +3070,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationFiltersProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3920,7 +4358,7 @@
+@@ -3920,7 +4467,7 @@
  
  [shape-rendering]
  struct = "inherited_svg"
@@ -2963,7 +3079,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ShapeRenderingProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3988,6 +4426,7 @@
+@@ -3988,6 +4535,7 @@
  spec = "https://drafts.csswg.org/css-ruby/#ruby-align-property"
  animation_type = "discrete"
  affects = "layout"
@@ -2971,7 +3087,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  type = "RubyAlign"
  initial = "computed::RubyAlign::SpaceAround"
  
-@@ -4074,6 +4513,17 @@
+@@ -4074,6 +4622,17 @@
  type = "BoxSizing"
  initial = "computed::BoxSizing::ContentBox"
  
@@ -2989,7 +3105,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [object-fit]
  struct = "position"
  spec = "https://drafts.csswg.org/css-images/#propdef-object-fit"
-@@ -4228,13 +4678,15 @@
+@@ -4228,13 +4787,15 @@
  type = "WindowShadow"
  initial = "computed::WindowShadow::Auto"
  
@@ -3006,7 +3122,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  type = "FieldSizing"
  initial = "computed::FieldSizing::Fixed"
  
-@@ -4325,7 +4777,8 @@
+@@ -4325,7 +4886,8 @@
  type = "ScopedName"
  initial = "computed::ScopedName::none()"
  struct = "ui"
@@ -3270,7 +3386,413 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  pub mod animation_range {
      pub use crate::properties::generated::shorthands::animation_range::*;
  
-@@ -2456,6 +2422,28 @@
+@@ -1876,6 +1842,405 @@
+     }
+ }
+ 
++// (kweb) CSS Animation Triggers (https://drafts.csswg.org/animation-triggers-1/):
++// parsed, no effect yet. What the range shorthands share.
++mod trigger_ranges {
++    use super::*;
++    use crate::values::generics::animation::{AnimationRangeEnd as GenericEnd, AnimationRangeStart as GenericStart};
++    use crate::values::specified::animation::AnimationRangeValue;
++    use crate::values::specified::length::EqualsPercentage;
++    use crate::values::specified::{
++        AnimationRangeEnd, AnimationRangeStart, LengthPercentage,
++        TimelineTriggerActiveRangeEnd as ActiveEnd, TimelineTriggerActiveRangeStart as ActiveStart,
++    };
++
++    /// The end a range has when only its start is given: after a timeline range name
++    /// that name at 100% (as `animation-range` has it), else `normal`.
++    fn end_after(start: &AnimationRangeStart) -> AnimationRangeEnd {
++        use crate::values::specified::animation::TimelineRangeName;
++        let name = if start.0.name.is_none() { TimelineRangeName::Normal } else { start.0.name };
++        GenericEnd(AnimationRangeValue::new(name, LengthPercentage::hundred_percent()))
++    }
++
++    /// The initial activation range, `normal normal`.
++    pub fn activation_initial() -> (AnimationRangeStart, AnimationRangeEnd) {
++        (
++            GenericStart(AnimationRangeValue::normal(LengthPercentage::zero_percent())),
++            GenericEnd(AnimationRangeValue::normal(LengthPercentage::hundred_percent())),
++        )
++    }
++
++    /// `<'timeline-trigger-activation-range-start'> <'…-end'>?`
++    pub fn activation(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<(AnimationRangeStart, AnimationRangeEnd), ParseError> {
++        let start = AnimationRangeStart::parse(context, input)?;
++        let end = input
++            .try_parse(|i| AnimationRangeEnd::parse(context, i))
++            .unwrap_or_else(|_| end_after(&start));
++        Ok((start, end))
++    }
++
++    /// `<'timeline-trigger-active-range-start'> <'…-end'>?`: an end left out is that of
++    /// a named start's range at 100%, else `auto`.
++    pub fn active(
++        context: &ParserContext,
++        input: &mut Parser,
++    ) -> Result<(ActiveStart, ActiveEnd), ParseError> {
++        let start = ActiveStart::parse(context, input)?;
++        let end = input.try_parse(|i| ActiveEnd::parse(context, i)).unwrap_or_else(|_| match start {
++            ActiveStart::Range(ref range) if !range.0.name.is_none() && !range.0.name.is_normal() => {
++                ActiveEnd::Range(end_after(range))
++            },
++            _ => ActiveEnd::Auto,
++        });
++        Ok((start, end))
++    }
++
++    pub fn activation_is_initial(start: &AnimationRangeStart, end: &AnimationRangeEnd) -> bool {
++        start.0.name.is_normal() && end.0.name.is_normal()
++    }
++
++    pub fn active_is_initial(start: &ActiveStart, end: &ActiveEnd) -> bool {
++        matches!(start, ActiveStart::Auto) && matches!(end, ActiveEnd::Auto)
++    }
++
++    pub fn activation_to_css<W: fmt::Write>(
++        start: &AnimationRangeStart,
++        end: &AnimationRangeEnd,
++        dest: &mut CssWriter<W>,
++    ) -> fmt::Result {
++        start.to_css(dest)?;
++        let can_omit_end = (start.0.name == end.0.name && end.0.lp.equals_percentage(1.0))
++            || (start.0.name.is_none() && end.0.name.is_normal());
++        if !can_omit_end {
++            dest.write_char(' ')?;
++            end.to_css(dest)?;
++        }
++        Ok(())
++    }
++
++    pub fn active_to_css<W: fmt::Write>(
++        start: &ActiveStart,
++        end: &ActiveEnd,
++        dest: &mut CssWriter<W>,
++    ) -> fmt::Result {
++        start.to_css(dest)?;
++        let can_omit_end = match (start, end) {
++            (ActiveStart::Range(s), ActiveEnd::Range(e)) => {
++                !s.0.name.is_none() && !s.0.name.is_normal() && s.0.name == e.0.name && e.0.lp.equals_percentage(1.0)
++            },
++            (ActiveStart::Range(s), ActiveEnd::Auto) => s.0.name.is_none() || s.0.name.is_normal(),
++            (ActiveStart::Auto, ActiveEnd::Auto) => true,
++            _ => false,
++        };
++        if !can_omit_end {
++            dest.write_char(' ')?;
++            end.to_css(dest)?;
++        }
++        Ok(())
++    }
++}
++
++// (kweb) CSS Animation Triggers.
++pub mod timeline_trigger_activation_range {
++    pub use crate::properties::generated::shorthands::timeline_trigger_activation_range::*;
++
++    use super::*;
++    use crate::properties::longhands::{
++        timeline_trigger_activation_range_end as end, timeline_trigger_activation_range_start as start,
++    };
++
++    pub fn parse_value(context: &ParserContext, input: &mut Parser) -> Result<Longhands, ParseError> {
++        let (mut starts, mut ends) = (Vec::with_capacity(1), Vec::with_capacity(1));
++        input.parse_comma_separated(|input| {
++            let (s, e) = trigger_ranges::activation(context, input)?;
++            starts.push(s);
++            ends.push(e);
++            Ok(())
++        })?;
++        Ok(expanded! {
++            timeline_trigger_activation_range_start: start::SpecifiedValue(starts.into()),
++            timeline_trigger_activation_range_end: end::SpecifiedValue(ends.into()),
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W: fmt::Write>(&self, dest: &mut CssWriter<W>) -> fmt::Result {
++            let starts = &self.timeline_trigger_activation_range_start.0;
++            let ends = &self.timeline_trigger_activation_range_end.0;
++            if starts.len() != ends.len() {
++                return Ok(());
++            }
++            for (i, (s, e)) in std::iter::zip(starts.iter(), ends.iter()).enumerate() {
++                if i != 0 {
++                    dest.write_str(", ")?;
++                }
++                trigger_ranges::activation_to_css(s, e, dest)?;
++            }
++            Ok(())
++        }
++    }
++}
++
++// (kweb) CSS Animation Triggers.
++pub mod timeline_trigger_active_range {
++    pub use crate::properties::generated::shorthands::timeline_trigger_active_range::*;
++
++    use super::*;
++    use crate::properties::longhands::{
++        timeline_trigger_active_range_end as end, timeline_trigger_active_range_start as start,
++    };
++
++    pub fn parse_value(context: &ParserContext, input: &mut Parser) -> Result<Longhands, ParseError> {
++        let (mut starts, mut ends) = (Vec::with_capacity(1), Vec::with_capacity(1));
++        input.parse_comma_separated(|input| {
++            let (s, e) = trigger_ranges::active(context, input)?;
++            starts.push(s);
++            ends.push(e);
++            Ok(())
++        })?;
++        Ok(expanded! {
++            timeline_trigger_active_range_start: start::SpecifiedValue(starts.into()),
++            timeline_trigger_active_range_end: end::SpecifiedValue(ends.into()),
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W: fmt::Write>(&self, dest: &mut CssWriter<W>) -> fmt::Result {
++            let starts = &self.timeline_trigger_active_range_start.0;
++            let ends = &self.timeline_trigger_active_range_end.0;
++            if starts.len() != ends.len() {
++                return Ok(());
++            }
++            for (i, (s, e)) in std::iter::zip(starts.iter(), ends.iter()).enumerate() {
++                if i != 0 {
++                    dest.write_str(", ")?;
++                }
++                trigger_ranges::active_to_css(s, e, dest)?;
++            }
++            Ok(())
++        }
++    }
++}
++
++// (kweb) CSS Animation Triggers.
++pub mod timeline_trigger_range {
++    pub use crate::properties::generated::shorthands::timeline_trigger_range::*;
++
++    use super::*;
++    use crate::properties::longhands::{
++        timeline_trigger_activation_range_end as activation_end,
++        timeline_trigger_activation_range_start as activation_start,
++        timeline_trigger_active_range_end as active_end, timeline_trigger_active_range_start as active_start,
++    };
++    use crate::values::specified::{TimelineTriggerActiveRangeEnd, TimelineTriggerActiveRangeStart};
++
++    pub fn parse_value(context: &ParserContext, input: &mut Parser) -> Result<Longhands, ParseError> {
++        let (mut a_starts, mut a_ends, mut b_starts, mut b_ends) = (vec![], vec![], vec![], vec![]);
++        input.parse_comma_separated(|input| {
++            let (s, e) = trigger_ranges::activation(context, input)?;
++            let (bs, be) = if input.try_parse(|i| i.expect_delim('/')).is_ok() {
++                trigger_ranges::active(context, input)?
++            } else {
++                (TimelineTriggerActiveRangeStart::Auto, TimelineTriggerActiveRangeEnd::Auto)
++            };
++            a_starts.push(s);
++            a_ends.push(e);
++            b_starts.push(bs);
++            b_ends.push(be);
++            Ok(())
++        })?;
++        Ok(expanded! {
++            timeline_trigger_activation_range_start: activation_start::SpecifiedValue(a_starts.into()),
++            timeline_trigger_activation_range_end: activation_end::SpecifiedValue(a_ends.into()),
++            timeline_trigger_active_range_start: active_start::SpecifiedValue(b_starts.into()),
++            timeline_trigger_active_range_end: active_end::SpecifiedValue(b_ends.into()),
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W: fmt::Write>(&self, dest: &mut CssWriter<W>) -> fmt::Result {
++            let a_starts = &self.timeline_trigger_activation_range_start.0;
++            let a_ends = &self.timeline_trigger_activation_range_end.0;
++            let b_starts = &self.timeline_trigger_active_range_start.0;
++            let b_ends = &self.timeline_trigger_active_range_end.0;
++            let n = a_starts.len();
++            if a_ends.len() != n || b_starts.len() != n || b_ends.len() != n {
++                return Ok(());
++            }
++            for i in 0..n {
++                if i != 0 {
++                    dest.write_str(", ")?;
++                }
++                trigger_ranges::activation_to_css(&a_starts[i], &a_ends[i], dest)?;
++                if !trigger_ranges::active_is_initial(&b_starts[i], &b_ends[i]) {
++                    dest.write_str(" / ")?;
++                    trigger_ranges::active_to_css(&b_starts[i], &b_ends[i], dest)?;
++                }
++            }
++            Ok(())
++        }
++    }
++}
++
++// (kweb) CSS Animation Triggers.
++pub mod timeline_trigger {
++    pub use crate::properties::generated::shorthands::timeline_trigger::*;
++
++    use super::*;
++    use crate::properties::longhands::{
++        timeline_trigger_activation_range_end as activation_end,
++        timeline_trigger_activation_range_start as activation_start,
++        timeline_trigger_active_range_end as active_end, timeline_trigger_active_range_start as active_start,
++        timeline_trigger_name as name, timeline_trigger_source as source,
++    };
++    use crate::values::specified::{
++        TimelineName, TimelineTriggerActiveRangeEnd, TimelineTriggerActiveRangeStart, TimelineTriggerSource,
++    };
++
++    pub fn parse_value(context: &ParserContext, input: &mut Parser) -> Result<Longhands, ParseError> {
++        let (mut names, mut sources) = (vec![], vec![]);
++        let (mut a_starts, mut a_ends, mut b_starts, mut b_ends) = (vec![], vec![], vec![], vec![]);
++        let none = input.try_parse(|i| -> Result<(), ParseError> {
++            i.expect_ident_matching("none")?;
++            i.expect_exhausted()?;
++            Ok(())
++        });
++        if none.is_ok() {
++            let (s, e) = trigger_ranges::activation_initial();
++            names.push(TimelineName::none());
++            sources.push(TimelineTriggerSource::auto());
++            a_starts.push(s);
++            a_ends.push(e);
++            b_starts.push(TimelineTriggerActiveRangeStart::Auto);
++            b_ends.push(TimelineTriggerActiveRangeEnd::Auto);
++        } else {
++            input.parse_comma_separated(|input| {
++                let n = name::single_value::parse(context, input)?;
++                let src = source::single_value::parse(context, input)?;
++                let (s, e) = input
++                    .try_parse(|i| trigger_ranges::activation(context, i))
++                    .unwrap_or_else(|_| trigger_ranges::activation_initial());
++                let (bs, be) = if input.try_parse(|i| i.expect_delim('/')).is_ok() {
++                    trigger_ranges::active(context, input)?
++                } else {
++                    (TimelineTriggerActiveRangeStart::Auto, TimelineTriggerActiveRangeEnd::Auto)
++                };
++                names.push(n);
++                sources.push(src);
++                a_starts.push(s);
++                a_ends.push(e);
++                b_starts.push(bs);
++                b_ends.push(be);
++                Ok(())
++            })?;
++        }
++        Ok(expanded! {
++            timeline_trigger_name: name::SpecifiedValue(names.into()),
++            timeline_trigger_source: source::SpecifiedValue(sources.into()),
++            timeline_trigger_activation_range_start: activation_start::SpecifiedValue(a_starts.into()),
++            timeline_trigger_activation_range_end: activation_end::SpecifiedValue(a_ends.into()),
++            timeline_trigger_active_range_start: active_start::SpecifiedValue(b_starts.into()),
++            timeline_trigger_active_range_end: active_end::SpecifiedValue(b_ends.into()),
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W: fmt::Write>(&self, dest: &mut CssWriter<W>) -> fmt::Result {
++            let names = &self.timeline_trigger_name.0;
++            let sources = &self.timeline_trigger_source.0;
++            let a_starts = &self.timeline_trigger_activation_range_start.0;
++            let a_ends = &self.timeline_trigger_activation_range_end.0;
++            let b_starts = &self.timeline_trigger_active_range_start.0;
++            let b_ends = &self.timeline_trigger_active_range_end.0;
++            let n = names.len();
++            if [sources.len(), a_starts.len(), a_ends.len(), b_starts.len(), b_ends.len()].iter().any(|l| *l != n) {
++                return Ok(());
++            }
++            let ranges_initial = |i: usize| {
++                trigger_ranges::activation_is_initial(&a_starts[i], &a_ends[i])
++                    && trigger_ranges::active_is_initial(&b_starts[i], &b_ends[i])
++            };
++            if n == 1 && names[0].value.is_none() && matches!(sources[0], TimelineTriggerSource::Auto) && ranges_initial(0) {
++                return dest.write_str("none");
++            }
++            for i in 0..n {
++                if i != 0 {
++                    dest.write_str(", ")?;
++                }
++                names[i].to_css(dest)?;
++                dest.write_char(' ')?;
++                sources[i].to_css(dest)?;
++                if !ranges_initial(i) {
++                    dest.write_char(' ')?;
++                    trigger_ranges::activation_to_css(&a_starts[i], &a_ends[i], dest)?;
++                    if !trigger_ranges::active_is_initial(&b_starts[i], &b_ends[i]) {
++                        dest.write_str(" / ")?;
++                        trigger_ranges::active_to_css(&b_starts[i], &b_ends[i], dest)?;
++                    }
++                }
++            }
++            Ok(())
++        }
++    }
++}
++
++// (kweb) CSS Animation Triggers.
++pub mod event_trigger {
++    pub use crate::properties::generated::shorthands::event_trigger::*;
++
++    use super::*;
++    use crate::properties::longhands::{event_trigger_name as name, event_trigger_source as source};
++    use crate::values::specified::{EventTriggerSource, TimelineName};
++
++    pub fn parse_value(context: &ParserContext, input: &mut Parser) -> Result<Longhands, ParseError> {
++        let (mut names, mut sources) = (vec![], vec![]);
++        let none = input.try_parse(|i| -> Result<(), ParseError> {
++            i.expect_ident_matching("none")?;
++            i.expect_exhausted()?;
++            Ok(())
++        });
++        if none.is_ok() {
++            names.push(TimelineName::none());
++            sources.push(EventTriggerSource::None);
++        } else {
++            input.parse_comma_separated(|input| {
++                names.push(name::single_value::parse(context, input)?);
++                sources.push(source::single_value::parse(context, input)?);
++                Ok(())
++            })?;
++        }
++        Ok(expanded! {
++            event_trigger_name: name::SpecifiedValue(names.into()),
++            event_trigger_source: source::SpecifiedValue(sources.into()),
++        })
++    }
++
++    impl<'a> ToCss for LonghandsToSerialize<'a> {
++        fn to_css<W: fmt::Write>(&self, dest: &mut CssWriter<W>) -> fmt::Result {
++            let names = &self.event_trigger_name.0;
++            let sources = &self.event_trigger_source.0;
++            if names.len() != sources.len() {
++                return Ok(());
++            }
++            if names.len() == 1 && names[0].value.is_none() && matches!(sources[0], EventTriggerSource::None) {
++                return dest.write_str("none");
++            }
++            for (i, (n, s)) in std::iter::zip(names.iter(), sources.iter()).enumerate() {
++                if i != 0 {
++                    dest.write_str(", ")?;
++                }
++                n.to_css(dest)?;
++                dest.write_char(' ')?;
++                s.to_css(dest)?;
++            }
++            Ok(())
++        }
++    }
++}
++
+ pub mod transition {
+     pub use crate::properties::generated::shorthands::transition::*;
+ 
+@@ -2456,6 +2821,28 @@
          let mut variant_caps = None;
          let mut weight = None;
          let mut width = None;
@@ -3299,7 +3821,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
          if let Ok(sys) = input.try_parse(|i| SystemFont::parse(context, i)) {
              return Ok(Longhands {
                  font_family: font_family::SpecifiedValue::system_font(sys),
-@@ -4173,3 +4161,1055 @@
+@@ -4173,3 +4560,1055 @@
          }
      }
  }
@@ -4488,7 +5010,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  sub_properties = ["marker-start", "marker-end", "marker-mid"]
  spec = "https://svgwg.org/svg2-draft/painting.html#MarkerShorthand"
  
-@@ -361,19 +375,22 @@
+@@ -361,23 +375,47 @@
  rule_types_allowed = ["style"]
  
  [scroll-timeline]
@@ -4514,7 +5036,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  sub_properties = ["animation-range-start", "animation-range-end"]
  spec = "https://drafts.csswg.org/scroll-animations-1/#animation-range"
  gecko_pref = "layout.css.scroll-driven-animations.enabled"
-@@ -475,11 +492,121 @@
+ 
++# (kweb) CSS Animation Triggers: parsed, no effect yet.
++[timeline-trigger-activation-range]
++sub_properties = ["timeline-trigger-activation-range-start", "timeline-trigger-activation-range-end"]
++spec = "https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger-activation-range"
++
++[timeline-trigger-active-range]
++sub_properties = ["timeline-trigger-active-range-start", "timeline-trigger-active-range-end"]
++spec = "https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger-active-range"
++
++[timeline-trigger-range]
++sub_properties = ["timeline-trigger-activation-range-start", "timeline-trigger-activation-range-end", "timeline-trigger-active-range-start", "timeline-trigger-active-range-end"]
++spec = "https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger-range"
++
++[timeline-trigger]
++sub_properties = ["timeline-trigger-name", "timeline-trigger-source", "timeline-trigger-activation-range-start", "timeline-trigger-activation-range-end", "timeline-trigger-active-range-start", "timeline-trigger-active-range-end"]
++spec = "https://drafts.csswg.org/animation-triggers-1/#propdef-timeline-trigger"
++
++[event-trigger]
++sub_properties = ["event-trigger-name", "event-trigger-source"]
++spec = "https://drafts.csswg.org/animation-triggers-1/#propdef-event-trigger"
++
+ [list-style]
+ sub_properties = ["list-style-position", "list-style-image", "list-style-type"]
+ spec = "https://drafts.csswg.org/css-lists/#propdef-list-style"
+@@ -475,11 +513,121 @@
  spec = "https://drafts.csswg.org/css-multicol/#propdef-columns"
  servo_pref = "layout.css.columns.enabled"
  
@@ -4639,7 +5186,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  
  [text-decoration]
  sub_properties = ["text-decoration-color", "text-decoration-line", "text-decoration-style", "text-decoration-thickness"]
-@@ -556,7 +683,6 @@
+@@ -556,7 +704,6 @@
  derive_serialize = true
  
  [-webkit-line-clamp]
@@ -9921,7 +10468,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/computed/mod.rs b/stylo/values/computed/mod.rs
 --- a/stylo/values/computed/mod.rs
 +++ b/stylo/values/computed/mod.rs
-@@ -53,7 +53,8 @@
+@@ -49,11 +49,17 @@
+ 
+ pub use self::align::{ContentDistribution, ItemPlacement, JustifyItems, SelfAlignment};
+ pub use self::angle::Angle;
++// (kweb) CSS Animation Triggers: computed as specified.
++pub use crate::values::specified::animation_trigger::{
++    AnimationTrigger, EventTriggerSource, TimelineTriggerActiveRangeEnd,
++    TimelineTriggerActiveRangeStart, TimelineTriggerSource,
++};
+ pub use self::animation::{
      AnimationComposition, AnimationDirection, AnimationDuration, AnimationFillMode,
      AnimationIterationCount, AnimationName, AnimationPlayState, AnimationRangeEnd,
      AnimationRangeStart, AnimationTimeline, ScrollAxis, TimelineName, TransitionBehavior,
@@ -9931,7 +10487,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  };
  pub use self::background::{
      BackgroundClip, BackgroundOrigin, BackgroundRepeat, BackgroundSize, ImageLayerAttachment,
-@@ -70,14 +71,15 @@
+@@ -70,14 +76,15 @@
      ContainIntrinsicSize, ContainerName, ContainerType, ContentVisibility, DirectionProperty,
      Display, DominantBaseline, Float, ImageOrientation, Isolation, LineClamp, MarginTrim, Orient,
      Overflow, OverflowAnchor, OverflowClipMargin, OverscrollBehavior, Perspective,
@@ -9949,7 +10505,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  pub use self::corner_shape::{CornerShape, CornerShapeRect};
  pub use self::counters::{Content, ContentItem, CounterIncrement, CounterReset, CounterSet};
  pub use self::easing::TimingFunction;
-@@ -116,8 +118,8 @@
+@@ -116,8 +123,8 @@
  pub use self::rect::NonNegativeLengthOrNumberRect;
  pub use self::resolution::Resolution;
  pub use self::svg::{
@@ -9960,7 +10516,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  };
  pub use self::svg::{SVGLength, SVGOpacity, SVGPaint, SVGPaintKind};
  pub use self::svg::{SVGPaintOrder, SVGStrokeDashArray, SVGWidth, VectorEffect};
-@@ -167,6 +169,7 @@
+@@ -167,6 +174,7 @@
  pub mod effects;
  pub mod flex;
  pub mod font;
@@ -9968,7 +10524,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  pub mod image;
  pub mod length;
  pub mod length_percentage;
-@@ -352,6 +355,14 @@
+@@ -352,6 +360,14 @@
          {
              included_cascade_flags.insert(RuleCascadeFlags::APPEARANCE_BASE);
          }
@@ -10538,6 +11094,434 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  impl IsTreeScoped for ViewTransitionNameKeyword {
      fn is_tree_scoped(&self) -> bool {
          self.0.0 != atom!("none")
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/animation_trigger.rs b/stylo/values/specified/animation_trigger.rs
+--- a/stylo/values/specified/animation_trigger.rs
++++ b/stylo/values/specified/animation_trigger.rs
+@@ -0,0 +1,424 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Values of CSS Animation Triggers
++//! (https://drafts.csswg.org/animation-triggers-1/). They are parsed and computed as
++//! specified; triggers have no effect yet: an animation runs as if it had none.
++
++use crate::Atom;
++use crate::OwnedSlice;
++use crate::derives::*;
++use crate::parser::{Parse, ParserContext};
++use crate::typed_om::ToTyped;
++use crate::values::DashedIdent;
++use crate::values::generics::animation::GenericAnimationTimeline;
++use crate::values::specified::animation::{AnimationRangeEnd, AnimationRangeStart, AnimationTimeline};
++use cssparser::{Parser, match_ignore_ascii_case};
++use std::fmt::{self, Write};
++use style_traits::{CssWriter, ParseError, SpecifiedValueInfo, StyleParseErrorKind, ToCss};
++
++/// Computed and resolved as specified.
++macro_rules! as_specified {
++    ($($ty:ty),*) => {$(
++        trivial_to_computed_value!($ty);
++        impl crate::values::resolved::ToResolvedValue for $ty {
++            type ResolvedValue = Self;
++            #[inline]
++            fn to_resolved_value(self, _: &crate::values::resolved::Context) -> Self {
++                self
++            }
++            #[inline]
++            fn from_resolved_value(resolved: Self) -> Self {
++                resolved
++            }
++        }
++        impl ToTyped for $ty {}
++    )*};
++}
++
++/// Writes items with a space between each.
++fn spaced<T: ToCss, W: Write>(items: &[T], dest: &mut CssWriter<W>) -> fmt::Result {
++    for (i, item) in items.iter().enumerate() {
++        if i > 0 {
++            dest.write_char(' ')?;
++        }
++        item.to_css(dest)?;
++    }
++    Ok(())
++}
++
++/// A value of `timeline-trigger-active-range-start`:
++/// `auto | normal | <length-percentage> | <timeline-range-name> <length-percentage>?`.
++#[derive(Clone, Debug, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToCss, ToShmem)]
++#[repr(C, u8)]
++pub enum TimelineTriggerActiveRangeStart {
++    /// `auto`
++    Auto,
++    /// A range value, as for `animation-range-start`.
++    Range(AnimationRangeStart),
++}
++
++impl TimelineTriggerActiveRangeStart {
++    /// The initial value, `auto`.
++    pub fn auto() -> Self {
++        Self::Auto
++    }
++}
++
++impl Parse for TimelineTriggerActiveRangeStart {
++    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
++        if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
++            return Ok(Self::Auto);
++        }
++        AnimationRangeStart::parse(context, input).map(Self::Range)
++    }
++}
++
++/// A value of `timeline-trigger-active-range-end`: as for the start, its percentage
++/// 100% when left out after a timeline range name.
++#[derive(Clone, Debug, MallocSizeOf, PartialEq, SpecifiedValueInfo, ToCss, ToShmem)]
++#[repr(C, u8)]
++pub enum TimelineTriggerActiveRangeEnd {
++    /// `auto`
++    Auto,
++    /// A range value, as for `animation-range-end`.
++    Range(AnimationRangeEnd),
++}
++
++impl TimelineTriggerActiveRangeEnd {
++    /// The initial value, `auto`.
++    pub fn auto() -> Self {
++        Self::Auto
++    }
++}
++
++impl Parse for TimelineTriggerActiveRangeEnd {
++    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
++        if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
++            return Ok(Self::Auto);
++        }
++        AnimationRangeEnd::parse(context, input).map(Self::Range)
++    }
++}
++
++/// A value of `timeline-trigger-source`:
++/// `none | auto | [ <dashed-ident> | <scroll()> | <view()> ]+`.
++#[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
++#[repr(C, u8)]
++pub enum TimelineTriggerSource {
++    /// `none`
++    None,
++    /// `auto`
++    Auto,
++    /// Timelines: names, `scroll()`, `view()`.
++    Timelines(OwnedSlice<AnimationTimeline>),
++}
++
++impl TimelineTriggerSource {
++    /// The initial value, `auto`.
++    pub fn auto() -> Self {
++        Self::Auto
++    }
++}
++
++impl Parse for TimelineTriggerSource {
++    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
++        if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
++            return Ok(Self::None);
++        }
++        if input.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
++            return Ok(Self::Auto);
++        }
++        let mut timelines = Vec::new();
++        loop {
++            // (`none` and `auto` are whole values, not timelines of a list.)
++            let next = input.try_parse(|i| {
++                let timeline = AnimationTimeline::parse(context, i)?;
++                let keyword = match timeline {
++                    GenericAnimationTimeline::Auto => true,
++                    GenericAnimationTimeline::Timeline(ref name) => name.value.is_none(),
++                    _ => false,
++                };
++                if keyword {
++                    return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
++                }
++                Ok(timeline)
++            });
++            match next {
++                Ok(timeline) => timelines.push(timeline),
++                Err(_) => break,
++            }
++        }
++        if timelines.is_empty() {
++            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
++        }
++        Ok(Self::Timelines(timelines.into()))
++    }
++}
++
++impl ToCss for TimelineTriggerSource {
++    fn to_css<W: Write>(&self, dest: &mut CssWriter<W>) -> fmt::Result {
++        match self {
++            Self::None => dest.write_str("none"),
++            Self::Auto => dest.write_str("auto"),
++            Self::Timelines(timelines) => spaced(timelines, dest),
++        }
++    }
++}
++
++impl SpecifiedValueInfo for TimelineTriggerSource {}
++
++/// An `<event-function>`: what an event trigger listens for.
++#[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
++#[repr(C, u8)]
++pub enum EventFunction {
++    /// `click()`
++    Click,
++    /// `dblclick()`
++    Dblclick,
++    /// `pointerenter()`
++    Pointerenter,
++    /// `pointerleave()`
++    Pointerleave,
++    /// `pointerup()`
++    Pointerup,
++    /// `pointerdown()`
++    Pointerdown,
++    /// `keypress( <string>? )`: the key, if one is named.
++    Keypress(Option<Atom>),
++    /// `focusin()`
++    Focusin,
++    /// `focusout()`
++    Focusout,
++    /// `input()`
++    Input,
++    /// `change()`
++    Change,
++}
++
++impl Parse for EventFunction {
++    fn parse(_: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
++        let function = input.expect_function()?.clone();
++        input.parse_nested_block(|i| {
++            let plain = match_ignore_ascii_case! { &function,
++                "click" => Self::Click,
++                "dblclick" => Self::Dblclick,
++                "pointerenter" => Self::Pointerenter,
++                "pointerleave" => Self::Pointerleave,
++                "pointerup" => Self::Pointerup,
++                "pointerdown" => Self::Pointerdown,
++                "focusin" => Self::Focusin,
++                "focusout" => Self::Focusout,
++                "input" => Self::Input,
++                "change" => Self::Change,
++                "keypress" => {
++                    let key = i.try_parse(|i| i.expect_string().map(|s| Atom::from(s.as_ref()))).ok();
++                    return Ok(Self::Keypress(key));
++                },
++                _ => return Err(ParseError::custom(StyleParseErrorKind::UnexpectedFunction)),
++            };
++            Ok(plain)
++        })
++    }
++}
++
++impl ToCss for EventFunction {
++    fn to_css<W: Write>(&self, dest: &mut CssWriter<W>) -> fmt::Result {
++        let name = match self {
++            Self::Click => "click",
++            Self::Dblclick => "dblclick",
++            Self::Pointerenter => "pointerenter",
++            Self::Pointerleave => "pointerleave",
++            Self::Pointerup => "pointerup",
++            Self::Pointerdown => "pointerdown",
++            Self::Keypress(_) => "keypress",
++            Self::Focusin => "focusin",
++            Self::Focusout => "focusout",
++            Self::Input => "input",
++            Self::Change => "change",
++        };
++        dest.write_str(name)?;
++        dest.write_char('(')?;
++        if let Self::Keypress(Some(key)) = self {
++            cssparser::serialize_string(&key.to_string(), dest)?;
++        }
++        dest.write_char(')')
++    }
++}
++
++/// A value of `event-trigger-source`:
++/// `none | <event-function>+ [ / <event-function>+ ]?`.
++#[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
++#[repr(C, u8)]
++pub enum EventTriggerSource {
++    /// `none`
++    None,
++    /// The events that enter the trigger and, after a slash, those that leave it.
++    Events {
++        /// The events before the slash.
++        enter: OwnedSlice<EventFunction>,
++        /// The events after the slash (none: the trigger is stateless).
++        exit: OwnedSlice<EventFunction>,
++    },
++}
++
++impl EventTriggerSource {
++    /// The initial value, `none`.
++    pub fn none() -> Self {
++        Self::None
++    }
++}
++
++fn parse_events(
++    context: &ParserContext,
++    input: &mut Parser,
++) -> Result<OwnedSlice<EventFunction>, ParseError> {
++    let mut events = Vec::new();
++    while let Ok(event) = input.try_parse(|i| EventFunction::parse(context, i)) {
++        events.push(event);
++    }
++    if events.is_empty() {
++        return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
++    }
++    Ok(events.into())
++}
++
++impl Parse for EventTriggerSource {
++    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
++        if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
++            return Ok(Self::None);
++        }
++        let enter = parse_events(context, input)?;
++        let exit = if input.try_parse(|i| i.expect_delim('/')).is_ok() {
++            parse_events(context, input)?
++        } else {
++            OwnedSlice::default()
++        };
++        Ok(Self::Events { enter, exit })
++    }
++}
++
++impl ToCss for EventTriggerSource {
++    fn to_css<W: Write>(&self, dest: &mut CssWriter<W>) -> fmt::Result {
++        match self {
++            Self::None => dest.write_str("none"),
++            Self::Events { enter, exit } => {
++                spaced(enter, dest)?;
++                if !exit.is_empty() {
++                    dest.write_str(" / ")?;
++                    spaced(exit, dest)?;
++                }
++                Ok(())
++            },
++        }
++    }
++}
++
++impl SpecifiedValueInfo for EventTriggerSource {}
++
++/// An `<animation-action>`: what a trigger does to an animation.
++#[derive(
++    Clone, Copy, Debug, Eq, MallocSizeOf, Parse, PartialEq, SpecifiedValueInfo, ToCss, ToShmem,
++)]
++#[repr(u8)]
++pub enum AnimationAction {
++    /// `none`
++    None,
++    /// `play`
++    Play,
++    /// `play-once`
++    PlayOnce,
++    /// `play-forwards`
++    PlayForwards,
++    /// `play-backwards`
++    PlayBackwards,
++    /// `pause`
++    Pause,
++    /// `reset`
++    Reset,
++    /// `replay`
++    Replay,
++}
++
++/// A trigger an animation follows: its name and the actions it takes.
++#[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
++pub struct AnimationTriggerAction {
++    /// The trigger's name.
++    pub name: DashedIdent,
++    /// What its activation (and its deactivation, if a second) does.
++    pub actions: OwnedSlice<AnimationAction>,
++}
++
++/// A value of `animation-trigger`:
++/// `none | [ <dashed-ident> <animation-action>+ ]+`.
++#[derive(Clone, Debug, MallocSizeOf, PartialEq, ToShmem)]
++#[repr(C, u8)]
++pub enum AnimationTrigger {
++    /// `none`
++    None,
++    /// The triggers the animation follows.
++    Triggers(OwnedSlice<AnimationTriggerAction>),
++}
++
++impl AnimationTrigger {
++    /// The initial value, `none`.
++    pub fn none() -> Self {
++        Self::None
++    }
++}
++
++impl Parse for AnimationTrigger {
++    fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
++        if input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
++            return Ok(Self::None);
++        }
++        let mut triggers = Vec::new();
++        while let Ok(name) = input.try_parse(|i| DashedIdent::parse(context, i)) {
++            let mut actions = Vec::new();
++            while let Ok(action) = input.try_parse(AnimationAction::parse) {
++                actions.push(action);
++            }
++            if actions.is_empty() {
++                return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
++            }
++            triggers.push(AnimationTriggerAction {
++                name,
++                actions: actions.into(),
++            });
++        }
++        if triggers.is_empty() {
++            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
++        }
++        Ok(Self::Triggers(triggers.into()))
++    }
++}
++
++impl ToCss for AnimationTrigger {
++    fn to_css<W: Write>(&self, dest: &mut CssWriter<W>) -> fmt::Result {
++        match self {
++            Self::None => dest.write_str("none"),
++            Self::Triggers(triggers) => {
++                for (i, trigger) in triggers.iter().enumerate() {
++                    if i > 0 {
++                        dest.write_char(' ')?;
++                    }
++                    trigger.name.to_css(dest)?;
++                    dest.write_char(' ')?;
++                    spaced(&trigger.actions, dest)?;
++                }
++                Ok(())
++            },
++        }
++    }
++}
++
++impl SpecifiedValueInfo for AnimationTrigger {}
++
++as_specified!(
++    TimelineTriggerActiveRangeStart,
++    TimelineTriggerActiveRangeEnd,
++    TimelineTriggerSource,
++    EventTriggerSource,
++    AnimationTrigger
++);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/background.rs b/stylo/values/specified/background.rs
 --- a/stylo/values/specified/background.rs
 +++ b/stylo/values/specified/background.rs
@@ -12366,7 +13350,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/mod.rs b/stylo/values/specified/mod.rs
 --- a/stylo/values/specified/mod.rs
 +++ b/stylo/values/specified/mod.rs
-@@ -31,7 +31,8 @@
+@@ -27,11 +27,16 @@
+ 
+ pub use self::align::{ContentDistribution, ItemPlacement, JustifyItems, SelfAlignment};
+ pub use self::angle::{AllowUnitlessZeroAngle, Angle, NoCalcAngle};
++pub use self::animation_trigger::{
++    AnimationTrigger, EventTriggerSource, TimelineTriggerActiveRangeEnd,
++    TimelineTriggerActiveRangeStart, TimelineTriggerSource,
++};
+ pub use self::animation::{
      AnimationComposition, AnimationDirection, AnimationDuration, AnimationFillMode,
      AnimationIterationCount, AnimationName, AnimationPlayState, AnimationRangeEnd,
      AnimationRangeStart, AnimationTimeline, ScrollAxis, TimelineName, TransitionBehavior,
@@ -12376,7 +13368,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  };
  pub use self::background::{
      BackgroundClip, BackgroundOrigin, BackgroundRepeat, BackgroundSize, ImageLayerAttachment,
-@@ -48,15 +49,16 @@
+@@ -48,15 +53,16 @@
      ContainIntrinsicSize, ContainerName, ContainerType, ContentVisibility, DirectionProperty,
      Display, DominantBaseline, Float, ImageOrientation, Isolation, LineClamp, MarginTrim, Orient,
      Overflow, OverflowAnchor, OverflowClipMargin, OverscrollBehavior, Perspective,
@@ -12395,7 +13387,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  pub use self::corner_shape::{CornerShape, CornerShapeRect, SuperellipseArg};
  pub use self::counters::{Content, ContentItem, CounterIncrement, CounterReset, CounterSet};
  pub use self::easing::TimingFunction;
-@@ -106,8 +108,8 @@
+@@ -106,8 +112,8 @@
  pub use self::rect::NonNegativeLengthOrNumberRect;
  pub use self::resolution::{NoCalcResolution, Resolution};
  pub use self::svg::{
@@ -12406,7 +13398,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  };
  pub use self::svg::{SVGLength, SVGOpacity, SVGPaint};
  pub use self::svg::{SVGPaintOrder, SVGStrokeDashArray, SVGWidth, VectorEffect};
-@@ -121,7 +123,7 @@
+@@ -121,7 +127,7 @@
  pub use self::text::{InitialLetter, LetterSpacing, LineBreak, TextAlign, TextIndent};
  pub use self::text::{OverflowWrap, TextEmphasisPosition, TextEmphasisStyle, WordBreak};
  pub use self::text::{TextAlignKeyword, TextDecorationLine, TextOverflow, WordSpacing};
@@ -12415,7 +13407,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  pub use self::text::{TextBoxEdge, TextBoxTrim};
  pub use self::text::{
      TextDecorationInset, TextDecorationLength, TextDecorationSkipInk, TextJustify, TextTransform,
-@@ -156,6 +158,7 @@
+@@ -141,6 +147,8 @@
+ pub mod align;
+ pub mod angle;
+ pub mod animation;
++// (kweb) CSS Animation Triggers: parsed, no effect yet.
++pub mod animation_trigger;
+ pub mod background;
+ pub mod basic_shape;
+ pub mod border;
+@@ -156,6 +164,7 @@
  pub mod flex;
  pub mod font;
  pub mod frequency;
