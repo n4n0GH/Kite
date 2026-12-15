@@ -36,9 +36,10 @@ FocusScope {
     property bool prettyChosen: false
     // The latest text asked for: an answer to an earlier one is dropped.
     property int asked: 0
-    // (More than this is slow to lay out; colours up to the less.)
+    // (More than this is slow to lay out: a text not laid out, whose lines can be very
+    // long; laid out, its blocks of lines are made as they come into sight.)
     readonly property int most: 400000
-    readonly property int mostColoured: 200000
+    readonly property int mostLaidOut: 4000000
     property string filter: ""
     // A line to go to once the text it is in has come (openAt).
     property int wantLine: 0
@@ -152,8 +153,9 @@ FocusScope {
         let text = raw
         if (pretty && kind === "script") text = Pretty.script(raw)
         else if (pretty && kind === "sheet") text = Pretty.sheet(raw)
-        note = text.length > most ? "Shown: the first " + most.toLocaleString(Qt.locale("en_US"), "f", 0) + " of " + text.length.toLocaleString(Qt.locale("en_US"), "f", 0) + " characters." : text === "" ? "It is empty." : ""
-        body = text.length > most ? text.substring(0, most) : text
+        const limit = pretty ? mostLaidOut : most
+        note = text.length > limit ? "Shown: the first " + limit.toLocaleString(Qt.locale("en_US"), "f", 0) + " of " + text.length.toLocaleString(Qt.locale("en_US"), "f", 0) + " characters." : text === "" ? "It is empty." : ""
+        body = text.length > limit ? text.substring(0, limit) : text
     }
     function show(i) {
         if (i < 0 || i >= list.length) return
@@ -396,7 +398,6 @@ FocusScope {
                 dev: src.dev
                 text: src.body
                 kind: src.current >= 0 && src.current < src.list.length ? src.kindOf(src.list[src.current]) : ""
-                mostColoured: src.mostColoured
             }
         }
     }

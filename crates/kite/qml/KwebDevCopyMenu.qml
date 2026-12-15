@@ -15,8 +15,11 @@ QQC2.Menu {
     property var items: []
     // (The selection when the menu opened: choosing an entry can take it away.)
     property string picked: ""
-    function show(target, items) {
+    // Whether Select All is offered (not where the text is in parts, as long code is).
+    property bool selectable: true
+    function show(target, items, selectable) {
         m.target = target || null
+        m.selectable = selectable !== false
         m.picked = target && target.selectedText ? target.selectedText : ""
         m.items = items || []
         popup()
@@ -43,13 +46,13 @@ QQC2.Menu {
         onObjectRemoved: (i, item) => m.removeItem(item)
     }
     QQC2.MenuSeparator {
-        visible: m.target !== null
+        visible: m.target !== null && m.selectable
         height: visible ? implicitHeight : 0
     }
     QQC2.MenuItem {
         text: "Select All"
         icon.name: "edit-select-all"
-        visible: m.target !== null
+        visible: m.target !== null && m.selectable
         height: visible ? implicitHeight : 0
         onTriggered: {
             m.target.forceActiveFocus()
