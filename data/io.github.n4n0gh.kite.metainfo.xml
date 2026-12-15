@@ -35,6 +35,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.12" date="2026-12-15">
+      <description>
+        <p>In kweb, Kite's own engine, YouTube and other sites that stream AV1 video play smoothly again when the graphics card decodes it, instead of stuttering or stopping after the first picture.</p>
+      </description>
+    </release>
     <release version="1.0.11" date="2026-12-14">
       <description>
         <p>On KDE Plasma, private windows stay out of screenshots and screen recordings; Settings → Privacy can turn this off. Settings' search sits in a header like Discover's and keeps its matches marked, the find bar belongs to the tab it was opened on, and the menu bar shown with Alt stays while you use it.</p>
