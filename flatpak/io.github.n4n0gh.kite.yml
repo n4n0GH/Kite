@@ -34,6 +34,12 @@ finish-args:
   # The settings of Plasma's global theme (the icon theme, say), which aren't in
   # kdeglobals (that one the runtime lets be read); main.rs has KDE's libraries look here.
   - --filesystem=xdg-config/kdedefaults:ro
+  # The user's Kvantum theme, for users with the Kvantum style: the runtime can't
+  # load the host's styles, but with the org.kde.KStyle.Kvantum extension
+  # installed, Kvantum draws Kite (and its styled tabs) with the theme chosen here.
+  - --filesystem=xdg-config/Kvantum:ro
+  # The Hello style's settings, for users with Hello (built in below).
+  - --filesystem=xdg-config/hellorc:ro
   # The password manager's keys, in KWallet.
   - --talk-name=org.kde.kwalletd6
   - --talk-name=org.kde.kwalletd5
@@ -85,6 +91,38 @@ modules:
       - type: file
         url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp
         sha256: e51e69e89489f199530f13d32a4342da3ddb2cf34842f364603a066db05afbf3
+
+  # The Hello application style (github.com/n4n0GH/hello), for users whose desktop
+  # uses it: the runtime has only Breeze, and can't load the host's styles, so
+  # without this Kite would draw with Breeze. Only the style is built; the rest of
+  # Hello (window decoration, Plasma theme, colours, icons) belongs to the desktop.
+  # The latest release is pinned: flatpak/update-hello.py moves it to a newer one.
+  # Releases up to v2.2.1 don't have the Qt 6 style yet and so build nothing:
+  # CMake's own install, unlike ninja's, takes nothing to install without failing.
+  - name: hello
+    buildsystem: simple
+    build-commands:
+      - >-
+        cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/app -DCMAKE_INSTALL_LIBDIR=lib
+        -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DWITH_APPLICATION_STYLE=ON
+        -DWITH_COLOR_SCHEME=OFF -DWITH_PLASMA_THEME=OFF -DWITH_WINDOW_DECORATION=OFF -DWITH_ICONS=OFF
+      - cmake --build build
+      - cmake --install build
+    # The style's own settings program, which Kite has no use for.
+    cleanup:
+      - /bin/hello-settings6
+      - /lib/plugins/kstyle_config
+      - /share/applications/hellostyleconfig.desktop
+      - /share/icons/hicolor/scalable/apps/hello-settings.svgz
+      - /share/config.kcfg
+    sources:
+      - type: git
+        url: https://github.com/n4n0GH/hello.git
+        tag: v2.3.0
+        commit: b4a7966539e7cd47a8bbab0ac49f5fe51bdcc410
+        x-checker-data:
+          type: git
+          tag-pattern: ^v([\d.]+)$
 
   - name: kite
     buildsystem: simple
