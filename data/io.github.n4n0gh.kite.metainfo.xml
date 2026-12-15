@@ -35,6 +35,12 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.1" date="2026-12-15">
+      <description>
+        <p>Kite's Flatpak draws with the Hello application style when the desktop uses Hello; before, it always drew with Breeze, tabs included. It may also read your Kvantum theme, for when Flathub's Kvantum style is built for the runtime Kite uses.</p>
+        <p>In kweb, Kite's own engine, a picture shown in an object element takes the size the page gives it instead of lying over what is below it, elements moved by a hover animation go back when the pointer leaves, and placeholder text styled for Firefox or Chrome keeps its colour.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-15">
       <description>
         <p>The developer tools of kweb, Kite's own engine, gain a font viewer, which shows the fonts an element's text is drawn with and changes their size, weight and axes as you drag, and measuring over the page, as PixelSnap does: distances to the edges around the pointer, boxes that shrink to what they hold, and the space between two elements. The console says where each line was written, in a script's original files where it has a source map, the network list sorts and resizes its columns, and everything in the tools can be copied with the right button.</p>
