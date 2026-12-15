@@ -951,6 +951,9 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
+        // (What Kite shows as loading follows these and the navigations below: a tab
+        // that never stops loading, work.txt 2026-12-15.)
+        nav_trace(format_args!("load state for Kite: {status:?}"));
         self.shared.push(Event::Load(match status {
             LoadStatus::Started => Load::Started,
             LoadStatus::HeadParsed => Load::Showing,
@@ -1032,6 +1035,7 @@ impl WebViewDelegate for Delegate {
             return;
         }
         // (Addresses a server answers: only those end in a page or in being called off.)
+        nav_trace(format_args!("navigation asked: {} (the view's own page: {})", request.url.as_str(), request.main_frame));
         if request.main_frame && matches!(request.url.scheme(), "http" | "https") {
             *self.shared.navigating.lock().unwrap() = Some(request.url.as_str().to_owned());
             self.shared.push(Event::Navigating(request.url.as_str().to_owned()));
@@ -1040,6 +1044,7 @@ impl WebViewDelegate for Delegate {
     }
 
     fn notify_navigation_called_off(&self, _: WebView) {
+        nav_trace(format_args!("navigation called off"));
         self.shared.navigating.lock().unwrap().take();
         self.shared.push(Event::NavigationCalledOff);
     }

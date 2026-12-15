@@ -20371,6 +20371,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#dom-body-bgcolor
      make_getter!(BgColor, "bgcolor");
  
+@@ -128,7 +136,13 @@
+ 
+         let window = self.owner_window();
+         window.prevent_layout_until_load_event();
+-        if window.is_top_level() {
++        // (kweb: only for the page's own document while it loads. Not for a `<body>` a
++        // script puts in after it has loaded, nor for one in a document a script made
++        // (`DOMParser`, `createHTMLDocument`: no browsing context, never "loaded"), as
++        // claude.ai's app does: the embedder then showed the page as loading again, and
++        // with the load done nothing ended that, work.txt 2026-12-15.)
++        let document = self.owner_document();
++        if window.is_top_level() && document.has_browsing_context() && !document.completely_loaded() {
+             window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
+                 window.webview_id(),
+                 LoadStatus::HeadParsed,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/document_structure/htmldocument.rs b/servo-script/dom/html/document_structure/htmldocument.rs
 --- a/servo-script/dom/html/document_structure/htmldocument.rs
 +++ b/servo-script/dom/html/document_structure/htmldocument.rs
@@ -53448,6 +53463,78 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +    asked
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/document_loader.rs b/servo-script/event_loop/document_loader.rs
+--- a/servo-script/event_loop/document_loader.rs
++++ b/servo-script/event_loop/document_loader.rs
+@@ -129,6 +129,18 @@
+             load,
+             self.blocking_loads.len()
+         );
++        // (kweb) KWEB_NAV_TRACE: what holds back a document's load event (a tab that
++        // never stops loading).
++        if crate::scripting::script_execution::kweb_nav_tracing() {
++            crate::scripting::script_execution::kweb_nav_trace(
++                "script",
++                format_args!(
++                    "load event waits for {} (now {} kinds)",
++                    trace_load(&load),
++                    self.blocking_loads.len() + 1
++                ),
++            );
++        }
+         self.blocking_loads
+             .entry(load)
+             .and_modify(|load_number| *load_number += 1)
+@@ -152,6 +164,23 @@
+         if *entry == 0 {
+             self.blocking_loads.remove(load);
+         }
++        // (kweb) KWEB_NAV_TRACE.
++        if crate::scripting::script_execution::kweb_nav_tracing() {
++            let left = if self.blocking_loads.len() <= 3 {
++                let left: Vec<String> = self.blocking_loads.keys().map(trace_load).collect();
++                format!(": {}", left.join(", "))
++            } else {
++                String::new()
++            };
++            crate::scripting::script_execution::kweb_nav_trace(
++                "script",
++                format_args!(
++                    "load event no longer waits for {} ({} kinds left{left})",
++                    trace_load(load),
++                    self.blocking_loads.len(),
++                ),
++            );
++        }
+     }
+ 
+     pub(crate) fn is_blocked(&self) -> bool {
+@@ -186,3 +215,25 @@
+         &self.resource_threads
+     }
+ }
++
++/// (kweb) A load for KWEB_NAV_TRACE: its kind and address, cut to 200 characters
++/// (data: addresses are long).
++fn trace_load(load: &LoadType) -> String {
++    let (kind, url) = match load {
++        LoadType::Image(url) => ("picture", Some(url)),
++        LoadType::Script(url) => ("script", Some(url)),
++        LoadType::Subframe(url) => ("frame", Some(url)),
++        LoadType::Stylesheet(url) => ("style sheet", Some(url)),
++        LoadType::PageSource(url) => ("page source", Some(url)),
++        LoadType::Media => ("media", None),
++    };
++    let Some(url) = url else {
++        return kind.to_owned();
++    };
++    let url = url.as_str();
++    if url.chars().count() > 200 {
++        format!("{kind} {}…", url.chars().take(200).collect::<String>())
++    } else {
++        format!("{kind} {url}")
++    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/mod.rs b/servo-script/event_loop/mod.rs
 --- a/servo-script/event_loop/mod.rs
