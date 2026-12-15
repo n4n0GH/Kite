@@ -72,7 +72,8 @@ fn main() {
     };
     let builder = if kweb {
         // (The header has the QML type KwebView, for moc.)
-        builder.cpp_file("cpp/kwebview.h").cpp_file("cpp/kwebview.cpp")
+        // (And the QML type PixelEdges, for the developer tools' measuring.)
+        builder.cpp_file("cpp/kwebview.h").cpp_file("cpp/kwebview.cpp").cpp_file("cpp/pixeledges.h").cpp_file("cpp/pixeledges.cpp")
     } else {
         builder
     };

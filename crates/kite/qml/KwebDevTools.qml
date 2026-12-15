@@ -184,10 +184,11 @@ FocusScope {
     }
     Component.onCompleted: { sync(); syncGuides() }
     // (Another document: what was being chosen in the last one is over.)
-    onGenerationChanged: { picking = false; hideBox() }
+    onGenerationChanged: { picking = false; hideBox(); if (measurer) measurer.moved() }
     Component.onDestruction: {
         hideBox()
         if (guides) { guides.destroy(); guides = null }
+        if (measurer) { measurer.destroy(); measurer = null }
         // Nothing of the tools stays in the page.
         if (page) page.runJavaScript("Object.prototype.hasOwnProperty.call(globalThis,'__kdt')&&__kdt.bye()", world)
     }
@@ -336,7 +337,33 @@ FocusScope {
         if (guidesOn && p && !guides) guides = guidesComponent.createObject(p)
     }
     onGuidesOnChanged: syncGuides()
-    onPageChanged: syncGuides()
+    onPageChanged: { syncGuides(); syncMeasure() }
+
+    // ---- measuring over the page ----
+    // PixelSnap's way (KwebDevMeasure.qml): distances to the edges around the pointer,
+    // a box drawn around what is in it, the gaps between two elements. While it is on,
+    // the pointer is the tool's.
+    property bool measuring: false
+    property var measurer: null
+    function setMeasuring(on) {
+        if (on === measuring) return
+        if (on) setPicking(false)
+        measuring = on
+        syncMeasure()
+    }
+    function syncMeasure() {
+        const p = page
+        if (measurer && (!measuring || measurer.parent !== p)) { measurer.destroy(); measurer = null }
+        if (measuring && p && !measurer) measurer = measureComponent.createObject(p)
+    }
+    Component {
+        id: measureComponent
+        KwebDevMeasure {
+            dev: tools
+            mono: tools.mono
+            onDone: tools.setMeasuring(false)
+        }
+    }
     Component {
         id: guidesComponent
         KwebDevGuides {
@@ -470,6 +497,7 @@ FocusScope {
     property bool picking: false
     function setPicking(on) {
         if (on === picking) return
+        if (on) setMeasuring(false)
         picking = on
         if (!on) hideBox()
         call("pick", [on], r => { if (on && r !== true) picking = false })
@@ -576,6 +604,17 @@ FocusScope {
                     onClicked: guidesMenu.popup(guidesButton, 0, guidesButton.height)
                     QQC2.ToolTip.text: text
                     QQC2.ToolTip.visible: hovered && !guidesMenu.visible
+                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                }
+                QQC2.ToolButton {
+                    id: measureButton
+                    icon.name: "snap-guideline"
+                    text: "Measure: from the pointer to the edges around it; drag a box around something; click an element, then point at another for the space between them"
+                    display: QQC2.AbstractButton.IconOnly
+                    down: tools.measuring
+                    onClicked: tools.setMeasuring(!tools.measuring)
+                    QQC2.ToolTip.text: text
+                    QQC2.ToolTip.visible: hovered
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 }
                 QQC2.ToolButton {

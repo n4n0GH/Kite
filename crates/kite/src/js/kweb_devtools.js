@@ -398,6 +398,15 @@
   let markedNode = 0;
   function mark(x, y) { markedNode = nodeAt(x, y); return markedNode; }
   function marked() { const id = markedNode; markedNode = 0; return id; }
+  // The box of the element at a place of the page's window (the measuring tool's
+  // "between elements"), with the node's number and name.
+  function boxAt(x, y) {
+    const id = nodeAt(x, y);
+    const n = id ? nodeOf(id) : null;
+    const b = n ? boxOf(n) : null;
+    if (b) b.id = id;
+    return b;
+  }
   // Where a frame's document begins, in its parent's window.
   function inside(frame) {
     const r = frame.getBoundingClientRect();
@@ -1259,6 +1268,7 @@
     mark: (x, y) => text(mark(x, y)),
     marked: () => text(marked()),
     box: id => { const n = nodeOf(id); return text(n ? boxOf(n) : null); },
+    boxAt: (x, y) => text(boxAt(x, y)),
     detail: id => text(detail(id)),
     computed: id => text(computed(id)),
     setDecl: (rid, id, name, value, important) => text(setDecl(rid, id, name, value, important)),
