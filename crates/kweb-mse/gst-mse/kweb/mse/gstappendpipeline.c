@@ -469,6 +469,9 @@ error:
   return GST_PAD_PROBE_HANDLED;
 }
 
+static GstPadProbeReturn av1_caps_query_probe (GstPad * pad,
+    GstPadProbeInfo * info, gpointer user_data);
+
 static AddTrackResult
 add_track (KwebAppendPipeline * self, GstPad * pad, GstStream * stream,
     GstCaps * caps, Track * added_track)
@@ -501,6 +504,11 @@ add_track (KwebAppendPipeline * self, GstPad * pad, GstStream * stream,
   gst_bin_add (GST_BIN (self->pipeline), GST_ELEMENT (appsink));
   gst_element_sync_state_with_parent (GST_ELEMENT (appsink));
 
+  if (type == GST_STREAM_TYPE_VIDEO) {
+    gst_pad_add_probe (pad,
+        GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM | GST_PAD_PROBE_TYPE_PUSH,
+        av1_caps_query_probe, NULL, NULL);
+  }
   GstPad *appsink_pad =
       gst_element_get_static_pad (GST_ELEMENT (appsink), "sink");
   GstPadLinkReturn link_result = gst_pad_link (pad, appsink_pad);
@@ -744,25 +752,18 @@ background_task_cleanup (gpointer ptr)
   g_free (task);
 }
 
-/* kweb: parsebin answers a parser's caps question with what the decoders in the
- * registry take, so with a hardware AV1 decoder ranked first (vaav1dec takes
- * alignment=frame) av1parse cut each temporal unit into frames, all but the first
- * without a timestamp: the source buffer got samples it could not place, and the
- * video played in jerks or stopped. A source buffer's samples are the container's,
- * a temporal unit each; the playback pipeline's own parser cuts them for its
- * decoder. */
-static gboolean
-on_autoplug_query (GstElement * parsebin, GstPad * pad, GstElement * child,
-    GstQuery * query, gpointer user_data)
+/* kweb: AV1 from a source buffer is kept in temporal units. parsebin answers a
+ * parser's caps question with what the decoders in the registry take, and av1parse
+ * (GStreamer 1.26) asks with a filter made of them, a hardware decoder's
+ * alignment=frame first (vaav1dec): av1parse then cut each temporal unit into frames,
+ * all but the first without a timestamp, and the source buffer got samples it could
+ * not place: the video played in jerks or stopped after its first picture. A source
+ * buffer's samples are the container's, a temporal unit each; the playback
+ * pipeline's own parser cuts them for its decoder. Returns the answer for an AV1
+ * caps question, or NULL for any other. */
+static GstCaps *
+av1_temporal_unit_caps (GstQuery * query)
 {
-  if (GST_QUERY_TYPE (query) != GST_QUERY_CAPS || child == NULL) {
-    return FALSE;
-  }
-  GstElementFactory *factory = gst_element_get_factory (child);
-  if (factory == NULL
-      || g_strcmp0 (GST_OBJECT_NAME (factory), "av1parse") != 0) {
-    return FALSE;
-  }
   GstCaps *filter = NULL;
   gst_query_parse_caps (query, &filter);
   GstCaps *caps = gst_caps_from_string
@@ -775,11 +776,57 @@ on_autoplug_query (GstElement * parsebin, GstPad * pad, GstElement * child,
   }
   if (gst_caps_is_empty (caps)) {
     gst_caps_unref (caps);
+    return NULL;
+  }
+  return caps;
+}
+
+/* Asked while parsebin has not exposed the parser's pad yet. */
+static gboolean
+on_autoplug_query (GstElement * parsebin, GstPad * pad, GstElement * child,
+    GstQuery * query, gpointer user_data)
+{
+  if (GST_QUERY_TYPE (query) != GST_QUERY_CAPS || child == NULL) {
+    return FALSE;
+  }
+  GstElementFactory *factory = gst_element_get_factory (child);
+  if (factory == NULL
+      || g_strcmp0 (GST_OBJECT_NAME (factory), "av1parse") != 0) {
+    return FALSE;
+  }
+  GstCaps *caps = av1_temporal_unit_caps (query);
+  if (caps == NULL) {
     return FALSE;
   }
   gst_query_set_caps_result (query, caps);
   gst_caps_unref (caps);
   return TRUE;
+}
+
+/* Asked once the pad is exposed and linked to its appsink, which takes anything:
+ * av1parse negotiates again then (the link's reconfigure) and, with no answer here,
+ * takes its filter's first choice. Only questions about AV1 are answered. */
+static GstPadProbeReturn
+av1_caps_query_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
+{
+  GstQuery *query = GST_PAD_PROBE_INFO_QUERY (info);
+  if (GST_QUERY_TYPE (query) != GST_QUERY_CAPS) {
+    return GST_PAD_PROBE_OK;
+  }
+  GstCaps *filter = NULL;
+  gst_query_parse_caps (query, &filter);
+  if (filter == NULL || gst_caps_is_empty (filter) || gst_caps_is_any (filter)
+      || !gst_structure_has_name (gst_caps_get_structure (filter, 0),
+          "video/x-av1")) {
+    return GST_PAD_PROBE_OK;
+  }
+  GstCaps *caps = av1_temporal_unit_caps (query);
+  if (caps == NULL) {
+    return GST_PAD_PROBE_OK;
+  }
+  gst_query_set_caps_result (query, caps);
+  gst_caps_unref (caps);
+  return GST_PAD_PROBE_HANDLED;
 }
 
 static void
