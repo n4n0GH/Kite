@@ -6485,21 +6485,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              .count()
              + self
                  .transitions
-@@ -1296,6 +1637,13 @@
+@@ -1296,6 +1637,19 @@
      {
          for animation in self.animations.iter_mut() {
              if animation.is_cancelled_in_new_style(new_style) {
 +                // (kweb) The element's style is worked out again without it: the
 +                // style at hand was made while the animation still counted, and an
-+                // animation that nothing ticks (one that a scroll moves) kept its last
-+                // values on the element for good.
-+                if animation.state != AnimationState::Canceled && animation.scroll.is_some() {
++                // animation that nothing ticks kept its last values on the element for
++                // good. Not ticked: one that a scroll moves, one that has ended and
++                // keeps its last values (`animation-fill-mode: forwards` or `both`),
++                // one that is paused. (gsmarena.com's header icons, moved by an
++                // animation of `:hover` with `fill-mode: both`, stayed moved when the
++                // pointer had left.)
++                if animation.state != AnimationState::Canceled &&
++                    (animation.scroll.is_some() || !animation.state.needs_to_be_ticked())
++                {
 +                    self.dirty = true;
 +                }
                  animation.state = AnimationState::Canceled;
              }
          }
-@@ -1334,11 +1682,33 @@
+@@ -1334,11 +1688,33 @@
              self.apply_active_animations(context, &mut before_change_style);
          }
  
@@ -6533,7 +6539,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          );
  
          // Cancel any non-finished transitions that have properties which no
-@@ -1388,6 +1758,19 @@
+@@ -1388,6 +1764,19 @@
          else {
              return;
          };
@@ -6553,7 +6559,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          let timing_function = style.transition_timing_function_mod(index);
          let duration = style.transition_duration_mod(index).seconds() as f64;
-@@ -1766,6 +2149,7 @@
+@@ -1766,6 +2155,7 @@
      old_style: &ComputedValues,
      new_style: &Arc<ComputedValues>,
      animation_state: &mut ElementAnimationSet,
@@ -6561,7 +6567,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  ) -> PropertyDeclarationIdSet {
      // See <https://www.w3.org/TR/css-transitions-1/#transitions>
      // "If a property is specified multiple times in the value of transition-property
-@@ -1785,6 +2169,8 @@
+@@ -1785,6 +2175,8 @@
      transition_properties.reverse();
  
      let mut properties_that_transition = PropertyDeclarationIdSet::default();
@@ -6570,7 +6576,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      for transition in transition_properties {
          let physical_property = transition
              .property
-@@ -1795,6 +2181,31 @@
+@@ -1795,6 +2187,31 @@
          }
  
          properties_that_transition.insert(physical_property);
@@ -6602,7 +6608,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          animation_state.start_transition_if_applicable(
              context,
              &physical_property,
-@@ -1807,6 +2218,101 @@
+@@ -1807,6 +2224,101 @@
      properties_that_transition
  }
  
@@ -6704,7 +6710,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  /// Triggers animations for a given node looking at the animation property
  /// values.
  pub fn maybe_start_animations<E>(
-@@ -1826,7 +2332,16 @@
+@@ -1826,7 +2338,16 @@
          };
  
          debug!("maybe_start_animations: name={}", name);
@@ -6722,7 +6728,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          if duration == 0. {
              continue;
          }
-@@ -1840,7 +2355,11 @@
+@@ -1840,7 +2361,11 @@
          // NB: This delay may be negative, meaning that the animation may be created
          // in a state where we have advanced one or more iterations or even that the
          // animation begins in a finished state.
@@ -6735,7 +6741,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          let iteration_count = style.animation_iteration_count_mod(i);
          let iteration_state = if iteration_count.0.is_infinite() {
-@@ -1864,9 +2383,19 @@
+@@ -1864,9 +2389,19 @@
          let started_at = now + delay;
          let starting_progress = (now - started_at) / duration;
          let state = match style.animation_play_state_mod(i) {
@@ -6757,7 +6763,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          // Determine the set of animating properties. This is not equivalent to the set of changed properties
          // when one changed property overrides another. (For example, "block-size" with writing-mode: initial
-@@ -1893,6 +2422,7 @@
+@@ -1893,6 +2428,7 @@
              number_of_animating_properties,
          );
  
@@ -6765,7 +6771,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          let mut new_animation = Animation {
              name: name.clone(),
              properties_changed: keyframe_animation.properties_changed.clone(),
-@@ -1907,6 +2437,12 @@
+@@ -1907,6 +2443,12 @@
              current_direction: initial_direction,
              number_of_animating_properties,
              is_new: true,
@@ -6778,7 +6784,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          };
  
          // If we started with a negative delay, make sure we iterate the animation if
-@@ -1922,6 +2458,19 @@
+@@ -1922,6 +2464,19 @@
              }
  
              if new_animation.name == existing_animation.name {
@@ -8494,7 +8500,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              "before" => Before,
              "after" => After,
              "backdrop" => Backdrop,
-@@ -702,6 +1288,8 @@
+@@ -702,9 +1288,14 @@
              "first-letter" => FirstLetter,
              "first-line" if crate::pref!("layout.css.first-line.enabled") => FirstLine,
              "marker" => Marker,
@@ -8503,7 +8509,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              "details-content" => DetailsContent,
              "color-swatch" => ColorSwatch,
              "placeholder" => Placeholder,
-@@ -757,7 +1345,16 @@
++            // (kweb) Firefox's other names for it, which it reads as `::placeholder`
++            // (gsmarena.com's search field had only these for its white text).
++            "-moz-placeholder" | "-webkit-input-placeholder" => Placeholder,
+             "-servo-text-control-inner-container" => {
+                 if !self.in_user_agent_stylesheet() {
+                     return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))
+@@ -757,7 +1348,16 @@
                  }
                  ServoTableWrapper
              },
@@ -8521,7 +8533,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          };
  
-@@ -1006,33 +1603,28 @@
+@@ -1006,33 +1606,28 @@
  
          let mut current_tag_subtag = tag_subtags.next();
  

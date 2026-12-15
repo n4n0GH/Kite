@@ -22173,7 +22173,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use std::default::Default;
  
  use dom_struct::dom_struct;
-@@ -11,22 +12,152 @@
+@@ -11,22 +12,175 @@
  use pixels::RasterImage;
  use script_bindings::cell::DomRefCell;
  use servo_arc::Arc;
@@ -22203,6 +22203,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use crate::dom::html::htmliframeelement::HTMLIFrameElement;
 +use crate::dom::html::htmlimageelement::HTMLImageElement;
 +use crate::dom::html::htmlslotelement::HTMLSlotElement;
++use crate::dom::html::htmlstyleelement::HTMLStyleElement;
  use crate::dom::node::virtualmethods::VirtualMethods;
 -use crate::dom::node::{Node, NodeTraits};
 +use crate::dom::node::{ChildrenMutation, Node, NodeTraits};
@@ -22240,6 +22241,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +/// The fallback content is shown by assigning the element's children to the slot, and
 +/// hidden by leaving the slot empty.
 +///
++/// (kweb) While it shows a document or a picture, the element is laid out as an inline
++/// picture is, as browsers lay out an `<object>` that shows one: a box of the size the
++/// page's style or the element's `width` and `height` give it, else of the size of what it
++/// shows (300 by 150 for a document, an SVG document's own size and proportions where it
++/// can be read), and the iframe or picture fills that box. The sheet in the tree says so
++/// with `:host`, which the page's style and the attributes override. (The iframe kept the
++/// size of its own, 300 by 150, whatever the size of the element: gsmarena.com's logo, an
++/// SVG `<object>` sized by a style sheet, was drawn larger than its box and lay over the
++/// links below it.)
++///
 +/// The iframe also does the fetching: what the resource is cannot be known before it
 +/// has arrived, so it is loaded into the iframe, out of sight, and `frame_loaded` looks
 +/// at what came.
@@ -22247,6 +22258,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 +struct ShadowTree {
 +    root: Dom<ShadowRoot>,
++    /// (kweb) The element's own layout while it shows a document or a picture.
++    style: Dom<HTMLStyleElement>,
 +    fallback: Dom<HTMLSlotElement>,
 +    /// In the tree while a document is shown or the resource is loading.
 +    frame: Dom<HTMLIFrameElement>,
@@ -22255,12 +22268,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +}
 +
 +/// The inner iframe while the resource loads, and while it shows a document. (An iframe
-+/// has a border of its own; an object has none.)
++/// has a border of its own; an object has none.) Shown, it fills the element's box, as the
++/// picture does.
 +const FRAME_LOADING: &str = "border: none; display: none";
-+const FRAME_SHOWN: &str = "border: none";
++const FRAME_SHOWN: &str = "border: none; display: block; width: 100%; height: 100%";
++const IMAGE_SHOWN: &str = "display: block; width: 100%; height: 100%";
 +
 +impl UAShadowRoot<ShadowTree> for HTMLObjectElement {
 +    fn store_for_shadow_tree(&self, cx: &mut JSContext, shadow_root: DomRoot<ShadowRoot>) {
++        let style = self.create_element_in_ua_shadowroot(cx, local_name!("style"));
++        let style = DomRoot::downcast::<HTMLStyleElement>(style).unwrap();
++        shadow_root
++            .upcast::<Node>()
++            .AppendChild(cx, style.upcast::<Node>())
++            .unwrap();
++
 +        let fallback = self.create_element_in_ua_shadowroot(cx, local_name!("slot"));
 +        let fallback = DomRoot::downcast::<HTMLSlotElement>(fallback).unwrap();
 +        shadow_root
@@ -22279,6 +22301,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .safe_borrow_mut(cx.no_gc())
 +            .insert(ShadowTree {
 +                root: shadow_root.as_traced(),
++                style: style.as_traced(),
 +                fallback: fallback.as_traced(),
 +                frame: frame.as_traced(),
 +                image: image.as_traced(),
@@ -22329,31 +22352,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[dom_struct]
  pub(crate) struct HTMLObjectElement {
      htmlelement: HTMLElement,
-@@ -35,6 +166,8 @@
+@@ -35,6 +189,11 @@
      image: DomRefCell<Option<Arc<RasterImage>>>,
      form_owner: MutNullableDom<HTMLFormElement>,
      validity_state: MutNullableDom<ValidityState>,
 +    shadow_tree: DomRefCell<Option<ShadowTree>>,
 +    content: Cell<Content>,
++    /// (kweb) The `:host` declarations of the size of what is shown, while a document or
++    /// a picture is (`lay_out_as`).
++    natural_size: DomRefCell<Option<String>>,
  }
  
  impl HTMLObjectElement {
-@@ -48,6 +181,8 @@
+@@ -48,6 +207,9 @@
              image: DomRefCell::new(None),
              form_owner: Default::default(),
              validity_state: Default::default(),
 +            shadow_tree: Default::default(),
 +            content: Cell::new(Content::Fallback),
++            natural_size: DomRefCell::new(None),
          }
      }
  
-@@ -69,27 +204,249 @@
+@@ -69,27 +231,355 @@
      }
  }
  
 -trait ProcessDataURL {
 -    fn process_data_url(&self);
 -}
+-
+-impl ProcessDataURL for &HTMLObjectElement {
+-    // Makes the local `data` member match the status of the `data` attribute and starts
+-    /// prefetching the image. This method must be called after `data` is changed.
+-    fn process_data_url(&self) {
 +impl HTMLObjectElement {
 +    /// The address of what this element is to show, as far as its attributes tell: none
 +    /// without a `data` attribute, with a `type` that is neither a document's nor a
@@ -22363,7 +22395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// and decides by what arrives; so does this, in `frame_loaded`. An address's ending
 +    /// says nothing: a file named like a picture can be a page.
 +    fn resource_address(&self) -> Option<ServoUrl> {
-+        let element = self.upcast::<Element>();
+         let element = self.upcast::<Element>();
 +        let data = element.get_attribute_string_value(&local_name!("data"))?;
 +        if data.trim().is_empty() {
 +            return None;
@@ -22421,7 +22453,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        fallback.Assign(cx, vec![]);
 +        image.upcast::<Node>().remove_self(cx);
 +        self.content.set(Content::Loading);
-+
++        self.lay_out_as(cx, None);
+ 
+-        // TODO: support other values
+-        if let (None, Some(_uri)) = (
+-            element.get_attribute_string_value(&local_name!("type")),
+-            element.get_attribute_string_value(&local_name!("data")),
+-        ) {
+-            // TODO(gw): Prefetch the image here.
 +        let frame_element = frame.upcast::<Element>();
 +        frame_element.set_string_attribute(
 +            cx,
@@ -22435,11 +22474,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                .unwrap();
 +        }
 +    }
- 
--impl ProcessDataURL for &HTMLObjectElement {
--    // Makes the local `data` member match the status of the `data` attribute and starts
--    /// prefetching the image. This method must be called after `data` is changed.
--    fn process_data_url(&self) {
++
 +    /// Shows the element's children, and lets go of a document or picture that was shown.
 +    fn show_fallback(&self, cx: &mut JSContext) {
 +        self.content.set(Content::Fallback);
@@ -22449,6 +22484,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if self.shadow_tree.borrow().is_none() {
 +            return;
 +        }
++        self.lay_out_as(cx, None);
 +        let (_, fallback, frame, image) = self.tree(cx);
 +
 +        // (Taking the iframe out of the tree destroys its browsing context.)
@@ -22466,27 +22502,59 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        fallback.Assign(cx, children);
 +    }
 +
-+    /// The iframe or picture inside takes the size the element's attributes give.
-+    /// (A size the element has by a style sheet does not reach it.)
-+    fn size(&self, cx: &mut JSContext, inner: &Element) {
-         let element = self.upcast::<Element>();
-+        for name in [local_name!("width"), local_name!("height")] {
-+            match element.get_attribute_string_value(&name) {
-+                // (As a dimension: that is the form layout reads these sizes in.)
-+                Some(value) => inner.set_attribute(cx, &name, AttrValue::from_dimension(value)),
-+                None => {
-+                    inner.remove_attribute(cx, &ns!(), &name);
-+                },
-+            }
-+        }
++    /// (kweb) Lays the element out as what it shows: `host` is the `:host` rule's
++    /// declarations, none for the fallback content or while the resource loads.
++    fn lay_out_as(&self, cx: &mut JSContext, host: Option<&str>) {
++        *self.natural_size.borrow_mut() = host.map(str::to_owned);
++        self.restyle_host(cx);
 +    }
- 
--        // TODO: support other values
--        if let (None, Some(_uri)) = (
--            element.get_attribute_string_value(&local_name!("type")),
--            element.get_attribute_string_value(&local_name!("data")),
--        ) {
--            // TODO(gw): Prefetch the image here.
++
++    /// Writes the `:host` rule: the size of what is shown, and over it the size the
++    /// `width` and `height` attributes give. (Those are presentational hints of the
++    /// element too, but hints come before every rule of an author in the cascade, the
++    /// ones of this tree included; a style sheet of the page still comes after this.)
++    fn restyle_host(&self, cx: &mut JSContext) {
++        let Some(style) = self
++            .shadow_tree
++            .borrow()
++            .as_ref()
++            .map(|tree| DomRoot::from_ref(&*tree.style))
++        else {
++            return;
++        };
++        let text = match self.natural_size.borrow().as_deref() {
++            None => String::new(),
++            Some(natural) => {
++                let element = self.upcast::<Element>();
++                let mut given = String::new();
++                for name in [local_name!("width"), local_name!("height")] {
++                    let Some(value) = element.get_attribute_string_value(&name) else {
++                        continue;
++                    };
++                    match AttrValue::from_dimension(value).as_dimension() {
++                        LengthOrPercentageOrAuto::Length(length) => {
++                            given += &format!(" {name}: {}px;", length.to_f32_px())
++                        },
++                        LengthOrPercentageOrAuto::Percentage(fraction) => {
++                            given += &format!(" {name}: {}%;", fraction * 100.0)
++                        },
++                        LengthOrPercentageOrAuto::Auto => {},
++                    }
++                }
++                format!(
++                    ":host {{ display: inline-block; {}; {given} }}",
++                    natural.trim_end_matches(';')
++                )
++            },
++        };
++        if style.upcast::<Node>().GetTextContent().is_some_and(|now| *now.str() == *text) {
++            return;
++        }
++        style
++            .upcast::<Node>()
++            .set_text_content_for_element(cx, Some(DOMString::from(text)));
++    }
++
 +    /// The iframe of the shadow tree, while it shows a document or loads the resource.
 +    fn frame(&self) -> Option<DomRoot<HTMLIFrameElement>> {
 +        if !matches!(self.content.get(), Content::Loading | Content::Document) {
@@ -22510,6 +22578,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            return;
 +        };
 +
++        let mut natural = None;
 +        let (failed, is_document, is_image) = match frame.GetContentDocument() {
 +            Some(document) => {
 +                // The empty document an iframe starts with is not the one asked for.
@@ -22517,6 +22586,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    return;
 +                }
 +                let type_ = document.ContentType();
++                natural = svg_natural_size(&document);
 +                (
 +                    document.shows_load_error() ||
 +                        document.status_code().is_some_and(|status| status >= 400),
@@ -22537,7 +22607,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            self.upcast::<EventTarget>().fire_event(cx, atom!("error"));
 +        } else if is_document {
 +            self.content.set(Content::Document);
-+            self.size(cx, frame.upcast());
++            self.lay_out_as(cx, Some(&natural.unwrap_or_else(|| "width: 300px; height: 150px;".into())));
 +            frame.upcast::<Element>().set_string_attribute(
 +                cx,
 +                &local_name!("style"),
@@ -22548,7 +22618,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            let (root, _, _, image) = self.tree(cx);
 +            self.content.set(Content::Image);
 +            frame.upcast::<Node>().remove_self(cx);
-+            self.size(cx, image.upcast());
++            self.lay_out_as(cx, Some(""));
++            image.upcast::<Element>().set_string_attribute(
++                cx,
++                &local_name!("style"),
++                DOMString::from_static(IMAGE_SHOWN),
++            );
 +            image.upcast::<Element>().set_string_attribute(
 +                cx,
 +                &local_name!("src"),
@@ -22565,6 +22640,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  }
  
++/// (kweb) The `:host` declarations for an SVG document's own size: its root's `width`
++/// and `height` where they are lengths, and the proportions of its `viewBox` (else of
++/// those two). What is not known is 300 by 150, as for any document. None for a document
++/// that is not SVG.
++fn svg_natural_size(document: &Document) -> Option<String> {
++    let root = document.GetDocumentElement()?;
++    if *root.namespace() != ns!(svg) || *root.local_name() != local_name!("svg") {
++        return None;
++    }
++    let attribute = |name: &LocalName| root.get_attribute_string_value_with_namespace(&ns!(), name);
++    let width = attribute(&local_name!("width")).and_then(|v| css_pixels(&v));
++    let height = attribute(&local_name!("height")).and_then(|v| css_pixels(&v));
++    let view_box = attribute(&LocalName::from("viewBox")).and_then(|v| {
++        let n: Vec<f64> = v
++            .split(|c: char| c.is_whitespace() || c == ',')
++            .filter(|p| !p.is_empty())
++            .map(|p| p.parse::<f64>())
++            .collect::<Result<_, _>>()
++            .ok()?;
++        (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0).then(|| (n[2], n[3]))
++    });
++    let ratio = view_box.or(width.zip(height));
++    let mut css = match (width, height) {
++        (Some(w), _) => format!("width: {w}px; "),
++        (None, Some(_)) if ratio.is_some() => "width: auto; ".into(),
++        (None, _) => "width: 300px; ".into(),
++    };
++    css += &match height {
++        Some(h) => format!("height: {h}px;"),
++        None if ratio.is_some() => "height: auto;".into(),
++        None => "height: 150px;".into(),
++    };
++    if let Some((w, h)) = ratio {
++        css += &format!(" aspect-ratio: {w} / {h};");
++    }
++    Some(css)
++}
++
++/// A length of an SVG root's `width` or `height` in CSS pixels; None for a percentage,
++/// a length relative to a font, or what is not a length.
++fn css_pixels(value: &str) -> Option<f64> {
++    let value = value.trim();
++    let split = value
++        .find(|c: char| c.is_ascii_alphabetic() || c == '%')
++        .unwrap_or(value.len());
++    let (number, unit) = value.split_at(split);
++    let number: f64 = number.trim().parse().ok()?;
++    let scale = match unit.to_ascii_lowercase().as_str() {
++        "" | "px" => 1.0,
++        "in" => 96.0,
++        "cm" => 96.0 / 2.54,
++        "mm" => 96.0 / 25.4,
++        "pt" => 4.0 / 3.0,
++        "pc" => 16.0,
++        _ => return None,
++    };
++    (number > 0.0).then_some(number * scale)
++}
++
  impl HTMLObjectElementMethods<crate::DomTypeHolder> for HTMLObjectElement {
 +    // (kweb) Attributes the standard has this element reflect.
 +    make_getter!(Name, "name");
@@ -22610,7 +22744,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#dom-object-type
      make_getter!(Type, "type");
  
-@@ -189,11 +546,26 @@
+@@ -189,11 +679,15 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          match *attr.local_name() {
@@ -22625,22 +22759,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    self.update_content(cx);
                  }
              },
-+            local_name!("width") | local_name!("height") => match self.content.get() {
-+                Content::Document => {
-+                    if let Some(frame) = self.frame() {
-+                        self.size(cx, frame.upcast());
-+                    }
-+                },
-+                Content::Image => {
-+                    let (_, _, _, image) = self.tree(cx);
-+                    self.size(cx, image.upcast());
-+                },
-+                Content::Fallback | Content::Loading => {},
-+            },
++            local_name!("width") | local_name!("height") => self.restyle_host(cx),
              local_name!("form") => {
                  self.form_attribute_mutated(cx, mutation);
              },
-@@ -201,6 +573,15 @@
+@@ -201,6 +695,15 @@
          }
      }
  
