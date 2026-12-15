@@ -51454,7 +51454,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3663,6 +4671,35 @@
+@@ -3389,6 +4397,12 @@
+         self.layout().hit_test(flags, point)
+     }
+ 
++    /// (kweb) See `Layout::query_used_fonts`: after a layout brought up to date.
++    pub(crate) fn query_used_fonts(&self, node: &Node) -> String {
++        self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
++        self.layout.borrow().query_used_fonts(node.to_trusted_node_address())
++    }
++
+     pub(crate) fn query_effective_overflow(&self, node: &Node) -> Option<AxesOverflow> {
+         self.layout_reflow_deprecated(QueryMsg::EffectiveOverflow);
+         self.query_effective_overflow_without_reflow(node)
+@@ -3663,6 +4677,35 @@
          self.parent_info.is_none()
      }
  
@@ -51490,7 +51503,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +4815,28 @@
+@@ -3778,6 +4821,28 @@
          self.throttled.get()
      }
  
@@ -51519,7 +51532,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3794,6 +4853,11 @@
+@@ -3794,6 +4859,11 @@
          self.navigation_start.get()
      }
  
@@ -51531,7 +51544,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
          self.last_activation_timestamp.set(time);
      }
-@@ -3859,14 +4923,26 @@
+@@ -3859,14 +4929,26 @@
  
          if !changed_web_fonts.added_font_faces.is_empty() {
              fonts.switch_to_loading(cx);
@@ -51563,7 +51576,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
-@@ -3924,10 +5000,8 @@
+@@ -3924,10 +5006,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -51574,7 +51587,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,14 +5063,114 @@
+@@ -3989,14 +5069,114 @@
              }
          }
  
@@ -51694,7 +51707,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[expect(unsafe_code)]
      fn handle_accessibility_actions(
          &self,
-@@ -4150,8 +5324,10 @@
+@@ -4150,8 +5330,10 @@
              script_chan: control_chan,
          };
  
@@ -51705,7 +51718,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5362,7 @@
+@@ -4186,6 +5368,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -51713,7 +51726,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4196,6 +5373,7 @@
+@@ -4196,6 +5379,7 @@
              viewport_details_at_last_resize_steps: Cell::new(viewport_details),
              viewport_details: Cell::new(viewport_details),
              layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),
@@ -51721,7 +51734,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              current_state: Cell::new(WindowState::Alive),
              #[cfg(feature = "devtools")]
              devtools_marker_sender: Default::default(),
-@@ -4211,8 +5389,33 @@
+@@ -4211,8 +5395,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -51755,7 +51768,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5424,19 @@
+@@ -4221,11 +5430,19 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -51775,7 +51788,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5446,7 @@
+@@ -4235,6 +5452,7 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -51783,7 +51796,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +5719,43 @@
+@@ -4507,6 +5725,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -52252,7 +52265,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worlds.rs b/servo-script/dom/worlds.rs
 --- a/servo-script/dom/worlds.rs
 +++ b/servo-script/dom/worlds.rs
-@@ -0,0 +1,657 @@
+@@ -0,0 +1,689 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -52714,6 +52727,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    true
 +}
 +
++/// `__kwebUsedFonts(element)` in a world (the developer tools' font viewer): the fonts
++/// the text in the element is drawn with, as JSON text (`Layout::query_used_fonts`);
++/// null for what is no element of a document of this thread.
++#[expect(unsafe_code)]
++unsafe extern "C" fn used_fonts(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) -> bool {
++    use js::jsval::NullValue;
++    use js::rust::HandleValue;
++    use script_bindings::conversions::root_from_handlevalue;
++
++    use crate::dom::element::Element;
++    use crate::dom::node::NodeTraits;
++
++    let args = unsafe { CallArgs::from_vp(vp, argc) };
++    args.rval().set(NullValue());
++    let Some(cx) = NonNull::new(cx) else {
++        return true;
++    };
++    let mut cx = unsafe { JSContext::from_ptr(cx) };
++    if argc < 1 {
++        return true;
++    }
++    let Ok(element) = root_from_handlevalue::<Element>(&mut cx, unsafe { HandleValue::from_raw(args.get(0)) }) else {
++        return true;
++    };
++    let text = element.owner_window().query_used_fonts(element.upcast());
++    rooted!(&in(&mut cx) let mut value = UndefinedValue());
++    text.to_jsval(&mut cx, value.handle_mut());
++    args.rval().set(value.get());
++    true
++}
++
 +/// `__kwebAskToSave(url, name)` in a world: the next response to the window's going to
 +/// `url` is saved, not shown (as for a link with `download`, crate::downloads), under
 +/// `name` if one is given. For the embedder's "Save Link/Picture As": the world then
@@ -52766,6 +52810,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebAskToSave".as_ptr(), Some(ask_to_save), 2, 0);
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebGlide".as_ptr(), Some(glide), 4, 0);
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebPerformance".as_ptr(), Some(performance), 0, 0);
++        JS_DefineFunction(&mut realm, object.handle(), c"__kwebUsedFonts".as_ptr(), Some(used_fonts), 1, 0);
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebFind".as_ptr(), Some(find), 3, 0);
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebFindActivate".as_ptr(), Some(find_activate), 2, 0);
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebFindClear".as_ptr(), Some(find_clear), 1, 0);

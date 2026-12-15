@@ -2852,7 +2852,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// This is an implementation of step 3 from:
-@@ -1169,6 +1684,75 @@
+@@ -1169,6 +1684,76 @@
          state: &TraversalState,
          line_box_rect: &PhysicalRect<Au>,
      ) {
@@ -2901,6 +2901,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                run_data: fragment.run_data.clone(),
 +                font_metrics: fragment.font_metrics.clone(),
 +                font_key: fragment.font_key,
++                font: fragment.font.clone(),
 +                glyphs: fragment.glyphs.clone(),
 +                justification_adjustment: fragment.justification_adjustment,
 +                character_range_in_dom_node: fragment.character_range_in_dom_node.clone(),
@@ -2928,7 +2929,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // NB: The order of painting text components (CSS Text Decoration Module Level 3) is:
          // shadows, underline, overline, text, text-emphasis, and then line-through.
          let rect = fragment.base.rect().translate(state.origin.to_vector());
-@@ -1187,7 +1771,7 @@
+@@ -1187,7 +1772,7 @@
          }
  
          let parent_style = fragment.style();
@@ -2937,7 +2938,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Gecko gets the text bounding box based on the ink overflow bounds. Since
          // we don't need to calculate this yet (as we do not implement `contain:
          // paint`), we just need to make sure these boundaries are big enough to
-@@ -1199,6 +1783,21 @@
+@@ -1199,6 +1784,21 @@
              .to_webrender();
          let common = builder.common_properties(state, glyph_bounds, &parent_style);
  
@@ -2959,7 +2960,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
          // back).
          let shadows = &parent_style.get_inherited_text().text_shadow;
-@@ -1235,14 +1834,126 @@
+@@ -1235,14 +1835,126 @@
              );
          }
  
@@ -3094,7 +3095,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if builder
              .paint_timing_handler
-@@ -1338,10 +2049,17 @@
+@@ -1338,10 +2050,17 @@
  
              let (color, style, y_offset, height) = match text_decoration_line {
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
@@ -3113,7 +3114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1468,6 +2186,86 @@
+@@ -1468,6 +2187,86 @@
          );
      }
  
@@ -3200,7 +3201,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      // TODO: This caret/text selection implementation currently does not account for vertical text
      // and RTL text properly.
      fn build_display_list_for_text_selection(
-@@ -1477,8 +2275,34 @@
+@@ -1477,8 +2276,34 @@
          line_box_rect: &PhysicalRect<Au>,
      ) {
          let run_data = &fragment.run_data;
@@ -3237,7 +3238,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          // The selection character range is in pre-transformed character offsets, so use the
-@@ -1575,7 +2399,7 @@
+@@ -1575,7 +2400,7 @@
              return;
          }
  
@@ -3246,7 +3247,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              return;
          }
  
-@@ -1594,32 +2418,7 @@
+@@ -1594,32 +2419,7 @@
          )
          .to_webrender();
  
@@ -3280,7 +3281,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  }
  
-@@ -1764,6 +2563,7 @@
+@@ -1764,6 +2564,7 @@
          if !self.fragment.is_table_grid_with_collapsed_borders() {
              self.build_border(builder, state);
          }
@@ -3288,7 +3289,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let overflow = self
              .fragment
-@@ -1823,7 +2623,8 @@
+@@ -1823,7 +2624,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -3298,7 +3299,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1866,12 +2667,21 @@
+@@ -1866,12 +2668,21 @@
          }
  
          let current_color = style.get_color();
@@ -3321,7 +3322,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut common = builder.common_properties(state, self.border_rect, style);
          if let Some(clip_chain_id) = self.border_edge_clip(builder, state, false) {
-@@ -1880,6 +2690,42 @@
+@@ -1880,6 +2691,42 @@
          builder.wr().push_backdrop_filter(&common, &filters, &[]);
      }
  
@@ -3364,7 +3365,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1924,9 +2770,184 @@
+@@ -1924,9 +2771,184 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -3549,7 +3550,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2040,8 +3061,13 @@
+@@ -2040,8 +3062,13 @@
                  ResolvedImage::Image { image, size, url } => {
                      // FIXME: https://drafts.csswg.org/css-images-4/#the-image-resolution
                      let dppx = 1.0;
@@ -3565,7 +3566,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      let layer =
                          background::layout_layer(self, painter, builder, state, index, intrinsic);
  
-@@ -2255,8 +3281,17 @@
+@@ -2255,8 +3282,17 @@
              return;
          }
  
@@ -3585,7 +3586,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2388,7 +3423,58 @@
+@@ -2388,7 +3424,58 @@
          true
      }
  
@@ -3644,7 +3645,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.fragment.style();
          let outline = style.get_outline();
          if outline.outline_style.none_or_hidden() {
-@@ -2421,7 +3507,10 @@
+@@ -2421,7 +3508,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -3656,7 +3657,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
-@@ -2742,7 +3831,7 @@
+@@ -2742,7 +3832,7 @@
  }
  
  impl BoxFragment {
@@ -8016,7 +8017,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          self.current_state.inline_advance += inline_advance;
          self.current_state
-@@ -714,6 +722,9 @@
+@@ -710,10 +718,14 @@
+                     run_data: text_item.text_fragment_run_data,
+                     font_metrics: font_metrics.clone(),
+                     font_key,
++                    font: text_item.info.font_info.font.clone(),
+                     glyphs: text_item.text,
                      justification_adjustment: self.justification_adjustment,
                      character_range_in_dom_node: text_item.character_range_in_dom_node,
                      is_empty_for_text_cursor: text_item.is_empty_for_text_cursor,
@@ -8026,7 +8032,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  })),
                  content_rect,
              ));
-@@ -952,6 +963,227 @@
+@@ -952,6 +964,227 @@
      }
  }
  
@@ -8254,7 +8260,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub(super) struct TextRunLineItem {
      pub text_fragment_run_data: Arc<SharedTextRunData>,
      pub info: FontAndScriptInfo,
-@@ -963,6 +1195,9 @@
+@@ -963,6 +1196,9 @@
      /// Whether or not this [`TextFragment`] is an empty fragment added for the
      /// benefit of placing a text cursor on an otherwise empty editable line.
      pub is_empty_for_text_cursor: bool,
@@ -8264,7 +8270,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  impl TextRunLineItem {
-@@ -1106,3 +1341,64 @@
+@@ -1106,3 +1342,64 @@
          }
      }
  }
@@ -12283,7 +12289,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  impl LayoutRootFragment {
      pub(crate) fn inner(&self) -> AtomicRef<'_, Fragment> {
          AtomicRef::map(self.fragment.borrow(), |fragment| {
-@@ -107,6 +113,26 @@
+@@ -97,6 +103,10 @@
+     #[conditional_malloc_size_of]
+     pub font_metrics: Arc<FontMetrics>,
+     pub font_key: FontInstanceKey,
++    /// (kweb) The font the text is drawn in, for the developer tools' font viewer
++    /// (`query_used_fonts`).
++    #[ignore_malloc_size_of = "the font context's"]
++    pub font: fonts::FontRef,
+     #[conditional_malloc_size_of]
+     pub glyphs: Vec<Arc<ShapedTextSlice>>,
+     /// Extra space to add for each justification opportunity.
+@@ -107,6 +117,26 @@
      /// Whether or not this [`TextFragment`] is an empty fragment added for the
      /// benefit of placing a text cursor on an otherwise empty editable line.
      pub is_empty_for_text_cursor: bool,
@@ -12310,7 +12327,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(MallocSizeOf)]
-@@ -117,7 +143,15 @@
+@@ -117,7 +147,15 @@
      /// selected.
      pub selected_style: SharedStyle,
      pub clip: PhysicalRect<Au>,
@@ -12326,7 +12343,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub showing_broken_image_icon: bool,
      pub url: Option<ServoUrl>,
      pub load_time: Option<CrossProcessInstant>,
-@@ -172,6 +206,77 @@
+@@ -172,6 +210,77 @@
          }
      }
  
@@ -12404,7 +12421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub fn tag(&self) -> Option<Tag> {
          self.base().and_then(|base| base.tag)
      }
-@@ -410,9 +515,110 @@
+@@ -410,9 +519,110 @@
              Fragment::IFrame(fragment) => &fragment.style,
              Fragment::Float(fragment) => &fragment.style,
          };
@@ -12515,7 +12532,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn retrieve_box_fragment(&self) -> Option<RefOrAtomicRef<'_, Arc<BoxFragment>>> {
          match self {
              Fragment::LayoutRoot(layout_root_fragment) => Some(RefOrAtomicRef::AtomicRef(
-@@ -433,6 +639,15 @@
+@@ -433,6 +643,15 @@
  
  impl TextFragment {
      pub(crate) fn style<'a>(&'a self) -> AtomicRef<'a, ServoArc<ComputedValues>> {
@@ -13763,7 +13780,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[servo_tracing::instrument(skip_all)]
      fn query_resolved_font_style(
          &self,
-@@ -665,7 +1111,16 @@
+@@ -658,6 +1104,16 @@
+     }
+ 
+     #[servo_tracing::instrument(skip_all)]
++    fn query_used_fonts(&self, node: TrustedNodeAddress) -> String {
++        with_layout_state(|| {
++            if self.fragment_tree.borrow().is_none() {
++                return "[]".to_owned();
++            }
++            let node = unsafe { ServoLayoutNode::new(&node) };
++            crate::query::process_used_fonts_query(node)
++        })
++    }
++
+     fn query_effective_overflow(&self, node: TrustedNodeAddress) -> Option<AxesOverflow> {
+         with_layout_state(|| {
+             let node = unsafe { ServoLayoutNode::new(&node) };
+@@ -665,7 +1121,16 @@
          })
      }
  
@@ -13781,7 +13815,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
      fn collect_reports(&self, reports: &mut Vec<Report>, ops: &mut MallocSizeOfOps) {
          // TODO: Measure more than just display list, stylist, and font context.
-@@ -754,6 +1209,7 @@
+@@ -754,6 +1219,7 @@
          &mut self,
          scroll_states: &FxHashMap<ExternalScrollId, LayoutVector2D>,
      ) {
@@ -13789,7 +13823,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut stacking_context_tree = self.stacking_context_tree.borrow_mut();
          let Some(stacking_context_tree) = stacking_context_tree.as_mut() else {
              warn!("Received scroll offsets before finishing layout.");
-@@ -765,6 +1221,26 @@
+@@ -765,6 +1231,26 @@
              .scroll_tree
              .set_all_scroll_offsets(scroll_states);
  
@@ -13816,7 +13850,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Accessibility node bounds are relative to the viewport origin, so a renderer scroll
          // makes every one of them stale without any reflow occurring. Requesting an accessibility
          // update schedules a rendering update and prevents that update's reflow from being skipped,
-@@ -785,6 +1261,9 @@
+@@ -785,6 +1271,9 @@
              .borrow_mut()
              .as_mut()
              .and_then(|tree| tree.paint_info.scroll_tree.scroll_offset(id))
@@ -13826,7 +13860,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn needs_new_display_list(&self) -> bool {
-@@ -795,6 +1274,210 @@
+@@ -795,6 +1284,210 @@
          self.need_new_display_list.set(true);
      }
  
@@ -14037,7 +14071,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// <https://drafts.css-houdini.org/css-properties-values-api-1/#the-registerproperty-function>
      fn stylist_mut(&mut self) -> &mut Stylist {
          &mut self.stylist
-@@ -808,6 +1491,18 @@
+@@ -808,6 +1501,18 @@
              return;
          }
  
@@ -14056,7 +14090,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.set_force_accessibility_update_if_active();
          let mut accessibility_tree = self.accessibility_tree.borrow_mut();
          if accessibility_tree.is_none() {
-@@ -848,6 +1543,25 @@
+@@ -848,6 +1553,25 @@
      }
  }
  
@@ -14082,7 +14116,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  impl LayoutThread {
      fn new(config: LayoutConfig) -> LayoutThread {
          // Let webrender know about this pipeline by sending an empty display list.
-@@ -875,8 +1589,10 @@
+@@ -875,8 +1599,10 @@
                  device_size: config.viewport_details.device_size.cast_unit(),
                  device_pixel_ratio: Scale::new(config.viewport_details.hidpi_scale_factor.get()),
                  prefers_color_scheme: config.theme.into(),
@@ -14095,7 +14129,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
          );
  
-@@ -896,6 +1612,7 @@
+@@ -896,6 +1622,7 @@
              time_profiler_chan: config.time_profiler_chan,
              embedder_chan: config.embedder_chan.clone(),
              registered_painters: RegisteredPaintersImpl(Default::default()),
@@ -14103,7 +14137,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              image_cache: config.image_cache,
              font_context: config.font_context,
              have_added_user_agent_stylesheets: false,
-@@ -903,16 +1620,49 @@
+@@ -903,16 +1630,49 @@
              last_display_list_was_empty: Cell::new(true),
              device_has_changed: false,
              need_containing_block_calculation: Cell::new(false),
@@ -14153,7 +14187,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              paint_timing_handler: Default::default(),
              pending_container_timing_records: Default::default(),
              user_stylesheets: config.user_stylesheets,
-@@ -937,7 +1687,8 @@
+@@ -937,7 +1697,8 @@
              stylist: &self.stylist,
              options: GLOBAL_STYLE_DATA.options.clone(),
              guards,
@@ -14163,7 +14197,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
-@@ -1098,6 +1849,8 @@
+@@ -1098,6 +1859,8 @@
      )]
      fn handle_reflow(&mut self, mut reflow_request: ReflowRequest) -> Option<ReflowResult> {
          self.maybe_print_reflow_event(&reflow_request);
@@ -14172,7 +14206,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if self.can_skip_reflow_request_entirely(&reflow_request) {
              // We can skip layout, but we might need to update a scroll node.
-@@ -1109,6 +1862,10 @@
+@@ -1109,6 +1872,10 @@
                  });
          }
  
@@ -14183,7 +14217,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let document = unsafe { ServoLayoutNode::new(&reflow_request.document) };
          let document = unsafe { document.dangerous_style_node() }
              .as_document()
-@@ -1122,9 +1879,11 @@
+@@ -1122,9 +1889,11 @@
              origin: reflow_request.origin.clone(),
              image_cache: self.image_cache.clone(),
              resolved_images_cache: self.resolved_images_cache.clone(),
@@ -14195,7 +14229,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animating_images: reflow_request.animating_images.clone(),
              animation_timeline_value: reflow_request.animation_timeline_value,
          });
-@@ -1146,11 +1905,56 @@
+@@ -1146,11 +1915,56 @@
                  accessibility_damage.as_mut(),
              );
  
@@ -14256,7 +14290,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          if self.handle_update_scroll_node_request(&reflow_request) {
              reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
-@@ -1172,12 +1976,27 @@
+@@ -1172,12 +1986,27 @@
          {
              fragment_tree.print();
          }
@@ -14284,7 +14318,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let lcp_candidate = self
              .paint_timing_handler
-@@ -1187,10 +2006,13 @@
+@@ -1187,10 +2016,13 @@
              .unwrap_or_default();
  
          Some(ReflowResult {
@@ -14298,7 +14332,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              iframe_sizes: Some(iframe_sizes),
              reflow_statistics,
              changed_web_fonts,
-@@ -1203,6 +2025,30 @@
+@@ -1203,6 +2035,30 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -14329,7 +14363,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
-@@ -1245,6 +2091,33 @@
+@@ -1245,6 +2101,33 @@
              self.have_added_user_agent_stylesheets = true;
          }
  
@@ -14363,7 +14397,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if reflow_request.stylesheets_changed() {
              self.stylist
                  .force_stylesheet_origins_dirty(Origin::Author.into());
-@@ -1254,21 +2127,24 @@
+@@ -1254,21 +2137,24 @@
  
          let invalidation_set = self.stylist.flush(guards);
  
@@ -14403,7 +14437,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          StylistStylesheetUpdate {
              invalidation_set,
-@@ -1285,11 +2161,16 @@
+@@ -1285,11 +2171,16 @@
          image_resolver: &Arc<ImageResolver>,
          mut accessibility_damage: Option<&mut AccessibilityDamageMap<'dom>>,
      ) -> (ReflowPhasesRun, IFrameSizes, WebFontSetDifference) {
@@ -14420,7 +14454,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let shared_locks = document.shared_style_locks();
          let user_agent_stylesheets = get_ua_stylesheets(&shared_locks.ua_or_user);
-@@ -1326,12 +2207,53 @@
+@@ -1326,12 +2217,53 @@
              .invalidation_set
              .process_style(dangerous_root_element, Some(&snapshot_map));
  
@@ -14474,7 +14508,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let layout_context = LayoutContext {
              style_context: self.build_shared_style_context(
                  guards,
-@@ -1351,6 +2273,13 @@
+@@ -1351,6 +2283,13 @@
              parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
              parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
              device_size: reflow_request.viewport_details.device_size.cast_unit(),
@@ -14488,7 +14522,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let restyle = reflow_request
-@@ -1360,6 +2289,7 @@
+@@ -1360,6 +2299,7 @@
  
          let recalc_style_traversal;
          let dirty_root;
@@ -14496,7 +14530,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          {
              let _span = profile_traits::trace_span!("Styling").entered();
  
-@@ -1386,8 +2316,10 @@
+@@ -1386,8 +2326,10 @@
              dirty_root = driver::traverse_dom(&recalc_style_traversal, token, rayon_pool).as_node();
          }
  
@@ -14508,7 +14542,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              LayoutDamage::Relayout
          } else {
              LayoutDamage::empty()
-@@ -1415,12 +2347,56 @@
+@@ -1415,12 +2357,56 @@
              }
          };
  
@@ -14565,7 +14599,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut insert_accessibility_damage_if_necessary = |node: ServoLayoutNode<'dom>| {
              if let Some(map) = accessibility_damage.as_mut() {
-@@ -1534,16 +2510,44 @@
+@@ -1534,16 +2520,44 @@
          self.build_stacking_context_tree(reflow_request.viewport_details)
      }
  
@@ -14614,7 +14648,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          // This will be done during `StackingContextTree::new` below
          self.need_containing_block_calculation.set(false);
-@@ -1557,17 +2561,59 @@
+@@ -1557,17 +2571,59 @@
              self.id.into(),
              !self.have_ever_generated_display_list.get(),
              &self.debug,
@@ -14677,7 +14711,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if self.debug.is_enabled(DiagnosticsLoggingOption::ScrollTree) {
              new_stacking_context_tree
-@@ -1618,6 +2664,17 @@
+@@ -1618,6 +2674,17 @@
          // ensuring that the Epoch is passed to any method that can creates `StackingContextTree`.
          stacking_context_tree.paint_info.epoch = reflow_request.epoch;
  
@@ -14695,7 +14729,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut paint_timing_handler = self.paint_timing_handler.borrow_mut();
          // This ensures that we only create the PaintTimingHandler once per layout thread.
          let paint_timing_handler = match paint_timing_handler.as_mut() {
-@@ -1633,6 +2690,8 @@
+@@ -1633,6 +2700,8 @@
              },
          };
  
@@ -14704,7 +14738,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let built_display_list = DisplayListBuilder::build(
              stacking_context_tree,
              fragment_tree,
-@@ -1643,7 +2702,15 @@
+@@ -1643,7 +2712,15 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
@@ -14720,7 +14754,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
          stacking_context_tree.paint_info.paint_timing_report = paint_timing_handler
-@@ -1684,6 +2751,7 @@
+@@ -1684,6 +2761,7 @@
          self.need_new_display_list.set(false);
          self.previously_highlighted_dom_node
              .set(reflow_request.highlighted_dom_node);
@@ -14728,7 +14762,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          true
      }
  
-@@ -1692,6 +2760,19 @@
+@@ -1692,6 +2770,19 @@
          external_scroll_id: ExternalScrollId,
          offset: LayoutVector2D,
      ) -> bool {
@@ -14748,7 +14782,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut stacking_context_tree = self.stacking_context_tree.borrow_mut();
          let Some(stacking_context_tree) = stacking_context_tree.as_mut() else {
              return false;
-@@ -1713,6 +2794,24 @@
+@@ -1713,6 +2804,24 @@
                  external_scroll_id,
              );
  
@@ -14773,7 +14807,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -1728,6 +2827,249 @@
+@@ -1728,6 +2837,249 @@
          }
      }
  
@@ -15023,7 +15057,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Returns profiling information which is passed to the time profiler.
      fn profiler_metadata(&self) -> Option<TimerMetadata> {
          Some(TimerMetadata {
-@@ -1788,17 +3130,114 @@
+@@ -1788,17 +3140,114 @@
          })
      }
  
@@ -15144,7 +15178,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.need_containing_block_calculation.set(false)
      }
  }
-@@ -1816,6 +3255,44 @@
+@@ -1816,6 +3265,44 @@
      })
  }
  
@@ -15189,7 +15223,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  fn get_ua_stylesheets(shared_lock: &SharedRwLock) -> Rc<UserAgentStylesheets> {
      // There is an assumption here that there is only a single ScriptThread per thread, which
      // is currently the case in Servo. If this were to change, these user agent stylesheets
-@@ -1851,15 +3328,25 @@
+@@ -1851,15 +3338,25 @@
              .get_or_init(|| {
                  // FIXME: presentational-hints.css should be at author origin with zero specificity.
                  //        (Does it make a difference?)
@@ -15221,7 +15255,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
                  let html_mode_stylesheet =
                      parse_ua_stylesheet(shared_lock, "html-mode.css", HTML_MODE_CSS);
-@@ -1951,7 +3438,7 @@
+@@ -1951,7 +3448,7 @@
          _vertical: bool,
          font: &Font,
          base_size: CSSPixelLength,
@@ -15230,7 +15264,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> FontMetrics {
          let font_context = &self.0;
          let font_group = self
-@@ -1991,17 +3478,46 @@
+@@ -1991,17 +3488,46 @@
              })
              .map(CSSPixelLength::from);
  
@@ -15279,7 +15313,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length {
          Length::new(match generic {
              GenericFontFamily::Monospace => pref!(fonts_default_monospace_size),
-@@ -2117,12 +3633,14 @@
+@@ -2117,12 +3643,14 @@
                  QueryMsg::NodesFromPointQuery => {
                      Self::StackingContextTreeConstruction | Self::DisplayListConstruction
                  },
@@ -20109,7 +20143,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub(crate) fn process_effective_overflow_query(node: ServoLayoutNode<'_>) -> Option<AxesOverflow> {
      let fragments = node.fragments_for_pseudo(None);
      let box_fragment = fragments.first()?.retrieve_box_fragment()?;
-@@ -1671,3 +2021,178 @@
+@@ -1671,3 +2021,324 @@
          AuOrAuto::LengthPercentage(sides.left),
      )
  }
@@ -20287,6 +20321,152 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    result.fixed |= found_above & FIXED != 0;
 +    result.left_out |= found_above & LEFT_OUT != 0;
 +    result
++}
++
++/// (kweb) The fonts the text in an element (and the elements in it) is drawn with, for
++/// the developer tools' font viewer, as JSON: a list of faces, each with its names,
++/// where it is from, the sizes it is drawn at, how many characters it drew and its
++/// variation axes. The faces that drew most come first.
++pub(crate) fn process_used_fonts_query(node: ServoLayoutNode<'_>) -> String {
++    struct Used {
++        description: fonts::FontDescription,
++        sizes: Vec<f32>,
++        characters: usize,
++    }
++    fn walk(fragment: &Fragment, found: &mut Vec<Used>, seen: &mut Vec<(*const fonts::Font, usize)>) {
++        match fragment {
++            Fragment::Text(text) => {
++                if text.is_empty_for_text_cursor {
++                    return;
++                }
++                let characters: usize = text
++                    .glyphs
++                    .iter()
++                    .map(|slice| slice.character_count().0 as usize)
++                    .sum();
++                let pointer: *const fonts::Font = &**text.font;
++                let index = match seen.iter().find(|(font, _)| *font == pointer) {
++                    Some((_, index)) => *index,
++                    None => {
++                        let description = text.font.description();
++                        // (The same face at another size is another font: one entry.)
++                        let index = found
++                            .iter()
++                            .position(|used| {
++                                let other = &used.description;
++                                other.full_name == description.full_name &&
++                                    other.family == description.family &&
++                                    other.location == description.location &&
++                                    other.weight == description.weight &&
++                                    other.style == description.style &&
++                                    other.width == description.width &&
++                                    other.variations == description.variations
++                            })
++                            .unwrap_or_else(|| {
++                                found.push(Used {
++                                    description,
++                                    sizes: vec![],
++                                    characters: 0,
++                                });
++                                found.len() - 1
++                            });
++                        seen.push((pointer, index));
++                        index
++                    },
++                };
++                let used = &mut found[index];
++                let size = text.font.descriptor.pt_size.to_f32_px();
++                if !used.sizes.iter().any(|known| (known - size).abs() < 0.01) {
++                    used.sizes.push(size);
++                }
++                used.characters += characters;
++            },
++            Fragment::Box(inner) | Fragment::Float(inner) => {
++                for child in inner.children.iter() {
++                    walk(child, found, seen);
++                }
++            },
++            Fragment::Positioning(inner) => {
++                for child in inner.children.iter() {
++                    walk(child, found, seen);
++                }
++            },
++            _ => {},
++        }
++    }
++    fn string(text: &str) -> String {
++        let mut out = String::with_capacity(text.len() + 2);
++        out.push('"');
++        for character in text.chars() {
++            match character {
++                '"' => out.push_str("\\\""),
++                '\\' => out.push_str("\\\\"),
++                character if (character as u32) < 0x20 => {
++                    out.push_str(&format!("\\u{:04x}", character as u32))
++                },
++                character => out.push(character),
++            }
++        }
++        out.push('"');
++        out
++    }
++    fn number(value: f32) -> String {
++        if value.is_finite() {
++            format!("{}", (value * 1000.).round() / 1000.)
++        } else {
++            "0".to_owned()
++        }
++    }
++
++    let mut found = vec![];
++    let mut seen = vec![];
++    for fragment in node.fragments_for_pseudo(None).iter() {
++        walk(fragment, &mut found, &mut seen);
++    }
++    found.sort_by(|a, b| b.characters.cmp(&a.characters));
++    let faces: Vec<String> = found
++        .iter()
++        .map(|used| {
++            let d = &used.description;
++            let mut sizes = used.sizes.clone();
++            sizes.sort_by(|a, b| a.total_cmp(b));
++            let axes: Vec<String> = d
++                .axes
++                .iter()
++                .map(|axis| {
++                    format!(
++                        "{{\"tag\":{},\"name\":{},\"min\":{},\"default\":{},\"max\":{}}}",
++                        string(&axis.tag),
++                        string(&axis.name),
++                        number(axis.min),
++                        number(axis.default),
++                        number(axis.max)
++                    )
++                })
++                .collect();
++            let variations: Vec<String> = d
++                .variations
++                .iter()
++                .map(|(tag, value)| format!("[{},{}]", string(tag), number(*value)))
++                .collect();
++            format!(
++                "{{\"family\":{},\"name\":{},\"source\":{},\"location\":{},\"webFont\":{},\"weight\":{},\"width\":{},\"style\":{},\"sizes\":[{}],\"characters\":{},\"axes\":[{}],\"variations\":[{}]}}",
++                string(&d.family),
++                string(&d.full_name),
++                string(d.source),
++                string(&d.location),
++                d.web_font,
++                number(d.weight),
++                number(d.width),
++                string(&d.style),
++                sizes.iter().map(|size| number(*size)).collect::<Vec<_>>().join(","),
++                used.characters,
++                axes.join(","),
++                variations.join(","),
++            )
++        })
++        .collect();
++    format!("[{}]", faces.join(","))
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/replaced.rs b/servo-layout/replaced.rs
 --- a/servo-layout/replaced.rs

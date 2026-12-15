@@ -1163,6 +1163,43 @@
     }, {error: 'It could not be fetched.'});
   }
 
+  // ---- fonts: the font viewer ----
+  // The faces an element's text is drawn with (the engine's own list: what was
+  // drawn, fallbacks included), with the element's font properties and a bit of its
+  // text for the previews. With `all`, the faces of the whole document.
+  const FONT_PROPS = ['font-family', 'font-size', 'line-height', 'letter-spacing', 'font-weight', 'font-style', 'font-stretch', 'font-variation-settings', 'font-optical-sizing'];
+  function fonts(id, all) {
+    const n = all ? doc.documentElement : nodeOf(id);
+    if (!n || n.nodeType !== 1 || typeof g.__kwebUsedFonts !== 'function') return null;
+    const out = {faces: attempt(() => JSON.parse(g.__kwebUsedFonts(n)), null) || []};
+    if (!all) {
+      const cs = attempt(() => n.ownerDocument.defaultView.getComputedStyle(n), null);
+      out.props = {};
+      for (const p of FONT_PROPS) out.props[p] = cs ? attempt(() => cs.getPropertyValue(p), '') : '';
+      out.sample = clip(String(attempt(() => n.innerText || n.textContent || '', '')).replace(/\s+/g, ' ').trim(), 80);
+    }
+    return out;
+  }
+  // A web font's file, for a preview of it in the tools: fetched by the page (from
+  // its cache, as the font was), said later as {ev: 'fontData', req, data: a data:
+  // address} or {…, error}.
+  const MAX_FONT = 8 * 1024 * 1024;
+  function fontData(url, req) {
+    return attempt(() => {
+      win.fetch(url, {cache: 'force-cache', credentials: 'same-origin'})
+        .then(r => r.ok ? r.arrayBuffer() : Promise.reject(new Error('HTTP ' + r.status)))
+        .then(b => {
+          if (b.byteLength > MAX_FONT) throw new Error('too large');
+          const bytes = new Uint8Array(b);
+          let bin = '';
+          for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+          say({ev: 'fontData', req: req, data: 'data:application/font;base64,' + win.btoa(bin)});
+        })
+        .catch(e => say({ev: 'fontData', req: req, error: attempt(() => String(e && e.message || e), 'failed')}));
+      return {wait: true};
+    }, {error: 'It could not be fetched.'});
+  }
+
   // ---- completing what is typed in the console ----
   // The names a value has, for the console's completion: from a kept value (the page's
   // global, handed over by the console) along `path`, the names of what that leads to,
@@ -1251,6 +1288,8 @@
     sourceText: (kind, i, req, pretty) => text(sourceText(kind, i, req, pretty)),
     sourceMap: (kind, i, url, req) => text(sourceMap(kind, i, url, req)),
     fetchText: (url, req) => text(fetchText(url, req)),
+    fonts: (id, all) => text(fonts(id, all)),
+    fontData: (url, req) => text(fontData(url, req)),
     // The tools are closed: nothing stays behind.
     bye: () => {
       pick(false);

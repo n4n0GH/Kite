@@ -61,7 +61,7 @@ FocusScope {
     onShownChanged: refresh()
     Connections {
         target: el.dev
-        function onGenerationChanged() { el.refresh() }
+        function onGenerationChanged() { fontsView.clear(); el.refresh() }
         function onSaid(m) { if (m.ev === "dom") el.changed(m) }
     }
     // Reads the tree when it is looked at and isn't this document's.
@@ -188,6 +188,7 @@ FocusScope {
         selected = nid
         info = null
         computedStyle = null
+        fontsView.info = null
         problem = ""
         describe()
     }
@@ -202,6 +203,7 @@ FocusScope {
             side.contentItem.contentY = y
         })
         readComputed()
+        fontsView.read()
     }
     function readComputed() {
         const nid = selected
@@ -1162,6 +1164,15 @@ FocusScope {
                                     }
                                 }
                             }
+                        }
+
+                        // The fonts the text is drawn with, and the font properties as sliders.
+                        SideHeading { visible: fontsView.visible; text: "Fonts" }
+                        KwebDevFonts {
+                            id: fontsView
+                            Layout.fillWidth: true
+                            dev: el.dev
+                            el: el
                         }
 
                         SideHeading { id: computedHeading; visible: !!el.computedStyle; text: "Computed" }

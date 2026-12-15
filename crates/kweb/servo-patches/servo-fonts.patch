@@ -906,7 +906,142 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Get the [`FontBaseline`] for this font.
      pub fn baseline(&self) -> Option<FontBaseline> {
          self.shaper.get_or_init(|| Shaper::new(self)).baseline()
-@@ -802,6 +1009,22 @@
+@@ -733,6 +940,94 @@
+             .ok_or(NoUsableFamilyName)
+     }
+ 
++    /// (kweb) A string of the font's `name` table (in English if it has that), as
++    /// for the family name above.
++    fn name_string(&self, name_id: NameId) -> Option<String> {
++        let name_table = self.table_for_tag(NAME)?;
++        let name_table = NameTable::read(read_fonts::FontData::new(name_table.buffer())).ok()?;
++        let mut best_rank = -1;
++        let mut best_string = None;
++        for (index, name_record) in name_table
++            .name_record()
++            .iter()
++            .filter(|name_record| name_record.name_id() == name_id)
++            .enumerate()
++        {
++            let localized_string = LocalizedString::new(&name_table, name_record);
++            let rank = match (index, localized_string.language()) {
++                (_, Some("en-US")) => {
++                    best_string = Some(localized_string);
++                    break;
++                },
++                (_, Some("en")) => 2,
++                (_, None) => 1,
++                (0, _) => 0,
++                _ => continue,
++            };
++            if rank > best_rank {
++                best_rank = rank;
++                best_string = Some(localized_string);
++            }
++        }
++        best_string
++            .map(|best_string| best_string.chars().collect::<String>())
++            .filter(|string| !string.trim().is_empty())
++    }
++
++    /// (kweb) What the developer tools say of this font (their font viewer): its
++    /// names, where it is from, the face it was taken as and its variation axes.
++    pub fn description(&self) -> FontDescription {
++        let source = match &*self.identifier() {
++            FontIdentifier::Local(local) => ("system", local.path.to_string()),
++            FontIdentifier::Web(url) => ("web", url.as_str().to_owned()),
++            FontIdentifier::ArrayBuffer(_) => ("data", String::new()),
++        };
++        let style = &self.descriptor.style;
++        let style = if *style == FontStyle::NORMAL {
++            "normal".to_owned()
++        } else if *style == FontStyle::ITALIC {
++            "italic".to_owned()
++        } else {
++            format!("oblique {}deg", style.oblique_degrees())
++        };
++        let axes = self
++            .table_for_tag(FVAR)
++            .and_then(|table| {
++                let fvar = table.parse_as_specific_table::<Fvar<'_>>().ok()?;
++                let axes = fvar.axis_instance_arrays().ok()?;
++                Some(
++                    axes.axes()
++                        .iter()
++                        .map(|axis| FontAxisDescription {
++                            tag: axis.axis_tag().to_string(),
++                            name: self.name_string(axis.axis_name_id()).unwrap_or_default(),
++                            min: axis.min_value().to_f32(),
++                            default: axis.default_value().to_f32(),
++                            max: axis.max_value().to_f32(),
++                        })
++                        .collect(),
++                )
++            })
++            .unwrap_or_default();
++        FontDescription {
++            family: self.family_name().map(|name| name.to_string()).unwrap_or_default(),
++            full_name: self.name_string(NameId::FULL_NAME).unwrap_or_default(),
++            source: source.0,
++            location: source.1,
++            web_font: self.template.font_face_rule().is_some(),
++            weight: self.descriptor.weight.value(),
++            width: self.descriptor.width.to_percentage().0 * 100.,
++            style,
++            size: self.descriptor.pt_size.to_f32_px(),
++            axes,
++            variations: self
++                .variations()
++                .iter()
++                .map(|variation| (Tag::from_u32(variation.tag).to_string(), variation.value))
++                .collect(),
++        }
++    }
++
+     /// Return the font's declared family name:
+     ///  - Platform: fonts: A value from OpenType `name` table, or `None` if either the platform
+     ///    does not support that query or the font does not have a usable name.
+@@ -753,6 +1048,39 @@
+     }
+ }
+ 
++/// (kweb) See [`Font::description`].
++#[derive(Clone, Debug, Default)]
++pub struct FontDescription {
++    /// The family: that of the `@font-face` rule for a web font, else the font's own.
++    pub family: String,
++    /// The face's full name in its `name` table ("Noto Sans Bold").
++    pub full_name: String,
++    /// "system", "web" or "data" (made by script from an `ArrayBuffer`).
++    pub source: &'static str,
++    /// The file of a system font, the address of a web font.
++    pub location: String,
++    pub web_font: bool,
++    /// What it was asked for as: weight (1–1000), width (percent), style.
++    pub weight: f32,
++    pub width: f32,
++    pub style: String,
++    /// Its size in CSS pixels.
++    pub size: f32,
++    pub axes: Vec<FontAxisDescription>,
++    /// The values of the axes it is drawn with (tag, value).
++    pub variations: Vec<(String, f32)>,
++}
++
++/// (kweb) An axis of a variable font: its tag, its name in the font, its range.
++#[derive(Clone, Debug, Default)]
++pub struct FontAxisDescription {
++    pub tag: String,
++    pub name: String,
++    pub min: f32,
++    pub default: f32,
++    pub max: f32,
++}
++
+ #[derive(Clone, Debug, MallocSizeOf)]
+ pub struct FontRef(#[conditional_malloc_size_of] pub(crate) Arc<Font>);
+ 
+@@ -802,6 +1130,22 @@
      /// It's unclear if this is the right thing to do. Perhaps fallbacks should
      /// always be stored here as it's quite likely that they will be used again.
      fallbacks: RwLock<HashMap<FallbackKey, FontRef>>,
@@ -929,7 +1064,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  impl FontGroup {
-@@ -817,6 +1040,9 @@
+@@ -817,6 +1161,9 @@
              descriptor,
              families,
              fallbacks: Default::default(),
@@ -939,7 +1074,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          }
      }
  
-@@ -824,6 +1050,19 @@
+@@ -824,6 +1171,19 @@
      /// `codepoint`. If no such font is found, returns the first available font or fallback font
      /// (which will cause a "glyph not found" character to be rendered). If no font at all can be
      /// found, returns None.
@@ -959,7 +1094,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      pub fn find_by_codepoint(
          &self,
          font_context: &FontContext,
-@@ -839,12 +1078,27 @@
+@@ -839,12 +1199,27 @@
              _ => codepoint,
          };
  
@@ -972,12 +1107,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +        if plain_ascii && let Some(font) = self.found_ascii[codepoint as usize].get() {
 +            return self.small_caps_for(font.clone(), codepoint);
 +        }
-+
-+        let mut options = FallbackFontSelectionOptions::new(codepoint, next_codepoint, language);
-+        options.apply_font_variant_emoji(next_codepoint, self.variant_emoji);
  
 -        let should_look_for_small_caps = self.descriptor.variant == font_variant_caps::T::SmallCaps &&
 -            options.character.is_ascii_lowercase();
++        let mut options = FallbackFontSelectionOptions::new(codepoint, next_codepoint, language);
++        options.apply_font_variant_emoji(next_codepoint, self.variant_emoji);
++
 +        // (kweb) A font that makes up small capitals hands the letters concerned to
 +        // its smaller font.
 +        let is_small_letter = capital_of(options.character).is_some();
@@ -991,7 +1126,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  return font.synthesized_small_caps.clone();
              }
              Some(font)
-@@ -867,11 +1121,36 @@
+@@ -867,11 +1242,36 @@
          let char_in_template =
              |template: FontTemplateRef| template.char_in_unicode_range(options.character);
  
@@ -1033,7 +1168,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
              return font_or_synthesized_small_caps(font);
          }
  
-@@ -889,11 +1168,11 @@
+@@ -889,11 +1289,11 @@
              &char_in_template,
              &font_has_glyph_and_presentation,
          ) {
@@ -1410,7 +1545,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  #[expect(unsafe_code)]
  pub mod platform; // Public because integration tests need this
  mod shapers;
-@@ -28,7 +30,12 @@
+@@ -16,7 +18,10 @@
+ 
+ pub(crate) use font::*;
+ // These items are not meant to be part of the public API but are used for integration tests
+-pub use font::{Font, FontFamilyDescriptor, FontSearchScope, PlatformFontMethods};
++pub use font::{
++    Font, FontAxisDescription, FontDescription, FontFamilyDescriptor, FontSearchScope,
++    PlatformFontMethods,
++};
+ pub use font::{
+     FontBaseline, FontGroup, FontMetrics, FontRef, LAST_RESORT_GLYPH_ADVANCE, ShapingFlags,
+     ShapingOptions,
+@@ -28,7 +33,12 @@
  pub use font_store::FontTemplates;
  pub use fonts_traits::*;
  pub(crate) use glyph::*;
@@ -1424,7 +1571,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  use icu_locale_core::subtags::Language;
  pub use platform::font_list::fallback_font_families;
  pub(crate) use shapers::*;
-@@ -93,6 +100,34 @@
+@@ -93,6 +103,34 @@
              language,
          }
      }
