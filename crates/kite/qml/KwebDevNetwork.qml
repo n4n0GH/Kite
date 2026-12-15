@@ -40,6 +40,102 @@ FocusScope {
     property int doc: 0
     property int serial: 0
     property int selected: -1
+    // ---- sorting ----
+    // The column the list is sorted by ("" for the order the requests came in: name,
+    // method, kind, state, time, start) and which way. Rows are moved in the model;
+    // what needs the order they came in goes by their number (`n`).
+    property string sortBy: ""
+    property bool sortDown: false
+    // A click on a column's name: by it, then the other way, then as they came.
+    function sortColumn(col) {
+        if (sortBy !== col) { sortBy = col; sortDown = false }
+        else if (!sortDown) sortDown = true
+        else { sortBy = ""; sortDown = false }
+        resort()
+    }
+    function sortKey(r) {
+        switch (sortBy) {
+        case "name": return nameOf(r.url).toLowerCase()
+        case "method": return r.early ? "" : r.method
+        case "kind": return kindName(r.kind)
+        case "state": return r.blocked ? 2000 : r.error !== "" ? 1999 : r.status > 0 ? r.status : r.done || r.fin ? 1000 : 1998
+        // (Not known yet: last.)
+        case "time": return r.dur >= 0 ? r.dur : Infinity
+        case "start": return r.at
+        default: return r.n
+        }
+    }
+    function compareRows(a, b) {
+        if (sortBy !== "") {
+            const x = sortKey(a), y = sortKey(b)
+            // (What isn't known yet goes last, either way.)
+            if ((x === Infinity) !== (y === Infinity)) return x === Infinity ? 1 : -1
+            if (x < y) return sortDown ? 1 : -1
+            if (x > y) return sortDown ? -1 : 1
+        }
+        return a.n - b.n
+    }
+    // Moves a row, the chosen one's index with it.
+    function moveRow(from, to) {
+        if (from === to) return
+        reqs.move(from, to, 1)
+        if (selected === from) selected = to
+        else if (from < selected && selected <= to) selected--
+        else if (to <= selected && selected < from) selected++
+    }
+    // Puts row `i` where the order wants it (the rest being in order); its new index.
+    function placeRow(i) {
+        if (sortBy === "" && i === reqs.count - 1) return i
+        const r = reqs.get(i)
+        const at = k => reqs.get(k < i ? k : k + 1)
+        let lo = 0, hi = reqs.count - 1
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1
+            if (compareRows(r, at(mid)) < 0) hi = mid; else lo = mid + 1
+        }
+        moveRow(i, lo)
+        return lo
+    }
+    // The whole list in order again (another column, or as they came).
+    function resort() {
+        const rows = []
+        for (let i = 0; i < reqs.count; i++) rows.push(reqs.get(i))
+        const wanted = rows.slice().sort(compareRows).map(r => r.n)
+        const chosenN = selected >= 0 && selected < reqs.count ? reqs.get(selected).n : -1
+        const cur = rows.map(r => r.n)
+        for (let p = 0; p < wanted.length; p++) {
+            if (cur[p] === wanted[p]) continue
+            const at = cur.indexOf(wanted[p], p)
+            reqs.move(at, p, 1)
+            cur.splice(at, 1)
+            cur.splice(p, 0, wanted[p])
+        }
+        selected = chosenN >= 0 ? cur.indexOf(chosenN) : -1
+        rev++
+    }
+    // Rows whose sorted value changed, put in place once the change is done (an index
+    // held meanwhile stays right).
+    property var toPlace: []
+    function placeLater(n) {
+        if (toPlace.includes(n)) return
+        toPlace.push(n)
+        if (toPlace.length === 1) Qt.callLater(() => {
+            const ns = toPlace
+            toPlace = []
+            for (const m of ns) { const i = rowOfN(m); if (i >= 0) placeRow(i) }
+        })
+    }
+    function rowOfN(n) {
+        for (let i = 0; i < reqs.count; i++) if (reqs.get(i).n === n) return i
+        return -1
+    }
+    // The rows' indices in the order the requests came in.
+    function arrivalOrder() {
+        const out = []
+        for (let i = 0; i < reqs.count; i++) out.push(i)
+        if (sortBy !== "") out.sort((a, b) => reqs.get(a).n - reqs.get(b).n)
+        return out
+    }
     // Counts up when something of the chosen request changes (a list model's row
     // says nothing by itself).
     property int rev: 0
@@ -99,6 +195,7 @@ FocusScope {
     function put(i, values) {
         for (const role in values) reqs.setProperty(i, role, values[role])
         const r = reqs.get(i)
+        if (sortBy !== "") placeLater(r.n)
         if (r.doc === doc) spanEnd = Math.max(spanEnd, r.at + Math.max(r.dur, 0))
         if (i === selected) rev++
     }
@@ -109,13 +206,29 @@ FocusScope {
         r.hit = passes(r)
         const atEnd = view.atYEnd
         reqs.append(r)
+        // (Where the order wants it, when the list is sorted.)
+        const at = sortBy !== "" ? placeRow(reqs.count - 1) : reqs.count - 1
         spanEnd = Math.max(spanEnd, r.at + Math.max(r.dur, 0))
         if (r.blocked) blockedCount++
         else if (inPage(r.url)) inPageCount++
         else if (!r.done) waiting = true
-        if (reqs.count > 5000) { reqs.remove(0, 500); selected = selected >= 500 ? selected - 500 : -1 }
-        if (atEnd) Qt.callLater(view.positionViewAtEnd)
-        return reqs.count - 1
+        if (reqs.count > 5000) {
+            // (The oldest 500 go: the first rows, or in a sorted list those with the lowest numbers.)
+            if (sortBy === "") { reqs.remove(0, 500); selected = selected >= 500 ? selected - 500 : -1 }
+            else {
+                const cut = serial - 4500
+                for (let i = reqs.count - 1; i >= 0; i--) {
+                    if (reqs.get(i).n > cut) continue
+                    reqs.remove(i)
+                    if (selected === i) selected = -1
+                    else if (selected > i) selected--
+                }
+            }
+            if (sortBy === "") { if (atEnd) Qt.callLater(view.positionViewAtEnd); return reqs.count - 1 }
+            return rowOfN(r.n)
+        }
+        if (atEnd && sortBy === "") Qt.callLater(view.positionViewAtEnd)
+        return at
     }
     function clear() {
         reqs.clear()
@@ -134,20 +247,33 @@ FocusScope {
     }
     function rowAwaiting(e) {
         const u = e.url.split("#")[0]
-        for (let i = Math.max(0, reqs.count - 400); i < reqs.count; i++) {
-            const r = reqs.get(i)
-            if (r.nid === "" && !r.blocked && !r.early && r.method === e.method && r.url.split("#")[0] === u) return i
+        const fits = r => r.nid === "" && !r.blocked && !r.early && r.method === e.method && r.url.split("#")[0] === u
+        if (sortBy === "") {
+            for (let i = Math.max(0, reqs.count - 400); i < reqs.count; i++) if (fits(reqs.get(i))) return i
+            return -1
         }
-        return -1
+        // (Sorted: the one with the lowest number of the latest 400.)
+        let best = -1, bestN = Infinity
+        for (let i = 0; i < reqs.count; i++) {
+            const r = reqs.get(i)
+            if (r.n > serial - 400 && r.n < bestN && fits(r)) { best = i; bestN = r.n }
+        }
+        return best
     }
     // The latest request for an address that the server answered with "not modified".
     function rowNotModified(e) {
         const u = e.url.split("#")[0]
-        for (let i = reqs.count - 1; i >= Math.max(0, reqs.count - 400); i--) {
-            const r = reqs.get(i)
-            if (r.status === 304 && r.cnid === "" && r.url.split("#")[0] === u) return i
+        const fits = r => r.status === 304 && r.cnid === "" && r.url.split("#")[0] === u
+        if (sortBy === "") {
+            for (let i = reqs.count - 1; i >= Math.max(0, reqs.count - 400); i--) if (fits(reqs.get(i))) return i
+            return -1
         }
-        return -1
+        let best = -1, bestN = -1
+        for (let i = 0; i < reqs.count; i++) {
+            const r = reqs.get(i)
+            if (r.n > serial - 400 && r.n > bestN && fits(r)) { best = i; bestN = r.n }
+        }
+        return best
     }
     function reported(e) {
         const t = e.times || {}
@@ -245,7 +371,7 @@ FocusScope {
             const lists = {}, used = {}
             let left = 0
             for (const e of p.res) (lists[e.u] = lists[e.u] || []).push(e)
-            for (let i = 0; i < reqs.count; i++) {
+            for (const i of arrivalOrder()) {
                 const r = reqs.get(i)
                 if (r.blocked || r.doc !== doc || inPage(r.url)) continue
                 const u = r.url.split("#")[0]
@@ -389,10 +515,26 @@ FocusScope {
         return 10 * power
     }
     readonly property real span: Math.max(spanEnd, loadAt, 100) * 1.04
-    readonly property real methodWidth: Kirigami.Units.gridUnit * 3.2
-    readonly property real kindWidth: Kirigami.Units.gridUnit * 3.6
-    readonly property real stateWidth: Kirigami.Units.gridUnit * 4.2
-    readonly property real timeWidth: Kirigami.Units.gridUnit * 3.6
+    // The columns' widths: as dragged at their left edges (kept, devtools.netColumns),
+    // else these. The name takes what is left.
+    readonly property var savedWidths: dev.wt.app.setting("devtools.netColumns") || ({})
+    property real methodWidth: savedWidths.method || Kirigami.Units.gridUnit * 3.2
+    property real kindWidth: savedWidths.kind || Kirigami.Units.gridUnit * 3.6
+    property real stateWidth: savedWidths.state || Kirigami.Units.gridUnit * 4.2
+    property real timeWidth: savedWidths.time || Kirigami.Units.gridUnit * 3.6
+    // (0: a share of the list's width.)
+    property real lineChosen: savedWidths.line || 0
+    function setWidth(col, w) {
+        const v = Math.max(Kirigami.Units.gridUnit * 2, Math.round(w))
+        if (col === "method") methodWidth = v
+        else if (col === "kind") kindWidth = v
+        else if (col === "state") stateWidth = v
+        else if (col === "time") timeWidth = v
+        else if (col === "line") lineChosen = Math.max(Kirigami.Units.gridUnit * 4, v)
+    }
+    function keepWidths() {
+        Browser.setSetting("devtools.netColumns", JSON.stringify({method: methodWidth, kind: kindWidth, state: stateWidth, time: timeWidth, line: lineChosen}))
+    }
     // What of the columns there is room for: the name always.
     readonly property real listWidth: view.width
     readonly property bool showState: listWidth > Kirigami.Units.gridUnit * 9
@@ -400,8 +542,50 @@ FocusScope {
     readonly property bool showLine: listWidth > Kirigami.Units.gridUnit * 20
     readonly property bool showKind: listWidth > Kirigami.Units.gridUnit * 30
     readonly property bool showMethod: listWidth > Kirigami.Units.gridUnit * 34
-    readonly property real lineWidth: showLine ? Math.max(Kirigami.Units.gridUnit * 6, listWidth * 0.3) : 0
+    readonly property real lineWidth: !showLine ? 0 : lineChosen > 0 ? Math.min(lineChosen, listWidth * 0.7) : Math.max(Kirigami.Units.gridUnit * 6, listWidth * 0.3)
 
+    // A column's name over the list: a click sorts by it (▲ ascending, ▼ descending, a
+    // third click as they came), and its left edge is dragged to make it wider or
+    // narrower (the name, which takes what is left, gives or takes the room).
+    component HeadCell: Item {
+        id: cell
+        property string text
+        property string col
+        property bool alignRight: false
+        property bool resizable: true
+        implicitHeight: label.implicitHeight
+        QQC2.Label {
+            id: label
+            anchors.fill: parent
+            horizontalAlignment: cell.alignRight ? Text.AlignRight : Text.AlignLeft
+            elide: Text.ElideRight
+            font: Kirigami.Theme.smallFont
+            opacity: net.sortBy === cell.col ? 1 : 0.7
+            text: cell.text + (net.sortBy === cell.col ? (net.sortDown ? " ▼" : " ▲") : "")
+        }
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        TapHandler { onTapped: net.sortColumn(cell.col) }
+        Edge { visible: cell.resizable; col: cell.col; cellWidth: cell.width }
+    }
+    // The left edge of a column, to drag.
+    component Edge: Item {
+        id: edge
+        property string col
+        property real cellWidth
+        x: -Kirigami.Units.smallSpacing / 2 - width / 2
+        width: Kirigami.Units.smallSpacing + 6
+        height: parent.height
+        Rectangle { anchors.horizontalCenter: parent.horizontalCenter; width: 1; height: parent.height; color: Kirigami.Theme.textColor; opacity: 0.15 }
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.SplitHCursor
+            property real startX: 0
+            property real startWidth: 0
+            onPressed: m => { startX = mapToItem(net, m.x, 0).x; startWidth = edge.cellWidth }
+            onPositionChanged: m => { if (pressed) net.setWidth(edge.col, startWidth - (mapToItem(net, m.x, 0).x - startX)) }
+            onReleased: net.keepWidths()
+        }
+    }
     // A cell of the timeline: the bar of a request's steps, and the page's two moments.
     component Bars: Item {
         id: bars
@@ -736,16 +920,27 @@ FocusScope {
                         // (As wide as the rows under it: they keep clear of the list's scroll bar.)
                         width: parent.width - x * 2 - (viewBar.visible ? viewBar.width : 0)
                         spacing: Kirigami.Units.smallSpacing
-                        QQC2.Label { Layout.fillWidth: true; text: "Name"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
-                        QQC2.Label { visible: net.showMethod; Layout.preferredWidth: net.methodWidth; text: "Method"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
-                        QQC2.Label { visible: net.showKind; Layout.preferredWidth: net.kindWidth; text: "For"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
-                        QQC2.Label { visible: net.showState; Layout.preferredWidth: net.stateWidth; text: "State"; font: Kirigami.Theme.smallFont; opacity: 0.7 }
-                        QQC2.Label { visible: net.showTime; Layout.preferredWidth: net.timeWidth; text: "Took"; font: Kirigami.Theme.smallFont; opacity: 0.7; horizontalAlignment: Text.AlignRight }
+                        HeadCell { Layout.fillWidth: true; text: "Name"; col: "name"; resizable: false }
+                        HeadCell { visible: net.showMethod; Layout.preferredWidth: net.methodWidth; text: "Method"; col: "method" }
+                        HeadCell { visible: net.showKind; Layout.preferredWidth: net.kindWidth; text: "For"; col: "kind" }
+                        HeadCell { visible: net.showState; Layout.preferredWidth: net.stateWidth; text: "State"; col: "state" }
+                        HeadCell { visible: net.showTime; Layout.preferredWidth: net.timeWidth; text: "Took"; col: "time"; alignRight: true }
                         Item {
                             id: ruler
                             visible: net.showLine
                             Layout.preferredWidth: net.lineWidth
                             Layout.fillHeight: true
+                            // (A click sorts by when they started; the left edge sets its width.)
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            TapHandler { onTapped: net.sortColumn("start") }
+                            QQC2.Label {
+                                visible: net.sortBy === "start"
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                font: Kirigami.Theme.smallFont
+                                text: net.sortDown ? "▼" : "▲"
+                            }
+                            Edge { col: "line"; cellWidth: ruler.width; z: 1 }
                             clip: true
                             readonly property real each: net.niceStep(net.span)
                             Repeater {

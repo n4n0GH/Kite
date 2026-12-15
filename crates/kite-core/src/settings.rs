@@ -81,6 +81,7 @@ pub fn defaults() -> Map<String, Value> {
         "devtools.width": 520,
         "devtools.height": 320,
         // Rulers and layout grids over the page (kweb's developer tools).
+        "devtools.netColumns": {},            // the network list's column widths set by dragging (method, kind, state, time, line)
         "devtools.rulers": false,
         "devtools.columns": "off",            // "off" | "bootstrap" | "material" | "960-12" | "960-16" | "custom"
         "devtools.customColumns": "12 24 24 0", // columns, gutter, margin, widest (0: no limit)
