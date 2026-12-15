@@ -35,6 +35,12 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.0" date="2026-12-15">
+      <description>
+        <p>The developer tools of kweb, Kite's own engine, gain a font viewer, which shows the fonts an element's text is drawn with and changes their size, weight and axes as you drag, and measuring over the page, as PixelSnap does: distances to the edges around the pointer, boxes that shrink to what they hold, and the space between two elements. The console says where each line was written, in a script's original files where it has a source map, the network list sorts and resizes its columns, and everything in the tools can be copied with the right button.</p>
+        <p>In kweb, a click on a YouTube video pauses it again, claude.ai no longer loads forever and its thinking mark no longer races, and Settings lists kweb's cookies too.</p>
+      </description>
+    </release>
     <release version="1.0.12" date="2026-12-15">
       <description>
         <p>In kweb, Kite's own engine, YouTube and other sites that stream AV1 video play smoothly again when the graphics card decodes it, instead of stuttering or stopping after the first picture.</p>
