@@ -230,7 +230,10 @@ fn main() {
                     }
                 },
                 kweb::Event::History { can_go_back, can_go_forward } => println!("{at:>6} ms  history  back {can_go_back}, forward {can_go_forward}"),
-                kweb::Event::Console { level, message } => println!("{at:>6} ms  console  {level}: {message}"),
+                kweb::Event::Console { level, message, url, line, column } => {
+                    let place = if url.is_empty() { String::new() } else { format!("  [{url}:{line}:{column}]") };
+                    println!("{at:>6} ms  console  {level}: {message}{place}")
+                },
                 kweb::Event::Message { world, top, url, level, text } => {
                     println!("{at:>6} ms  world {world} ({}, {url})  {level}: {text}", if top { "top" } else { "frame" })
                 },

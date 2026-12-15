@@ -3245,6 +3245,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          js::rust::borrowed_error_report(cx, |cx, report| {
              let success = unsafe { JS_ErrorFromException(cx, object, report) };
              if !success {
+@@ -343,6 +377,35 @@
+ }
+ 
+ /// Report a pending exception, thereby clearing it.
++/// (kweb) The stack an Error object was made with, as text ("name@address:line:column"
++/// a line, each indented by four), from the engine's own record of it: its `stack`
++/// property is not read, which the page can have replaced by code of its own. None for
++/// anything else.
++#[expect(unsafe_code)]
++pub(crate) fn exception_stack_text(cx: &mut JSContext, object: HandleObject) -> Option<String> {
++    let stack = unsafe { js::rust::wrappers2::ExceptionStackOrNull(object) };
++    if stack.is_null() {
++        return None;
++    }
++    rooted!(&in(cx) let stack = stack);
++    rooted!(&in(cx) let mut text = std::ptr::null_mut::<js::jsapi::JSString>());
++    if !unsafe {
++        js::rust::wrappers2::BuildStackString(
++            cx,
++            std::ptr::null_mut(),
++            stack.handle(),
++            text.handle_mut(),
++            4,
++            js::jsapi::StackFormat::SpiderMonkey,
++        )
++    } {
++        return None;
++    }
++    let text = unsafe { jsstr_to_string(cx, NonNull::new(text.get())?) };
++    let text = text.trim_end();
++    (!text.is_empty()).then(|| text.to_owned())
++}
++
+ pub(crate) fn report_pending_exception(cx: &mut CurrentRealm) {
+     rooted!(&in(cx) let mut value = UndefinedValue());
+     if let Some(error_info) = error_info_from_pending_exception(cx, value.handle_mut()) {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/bindings/frozenarray.rs b/servo-script/dom/bindings/frozenarray.rs
 --- a/servo-script/dom/bindings/frozenarray.rs
 +++ b/servo-script/dom/bindings/frozenarray.rs
@@ -4021,7 +4057,56 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  /// <https://developer.mozilla.org/en-US/docs/Web/API/Console>
  #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
-@@ -572,22 +581,155 @@
+@@ -70,7 +79,7 @@
+         let prefix = global.current_group_label().unwrap_or_default();
+         let formatted_message = format!("{prefix}{message}");
+ 
+-        Self::send_to_embedder(global, level.clone(), formatted_message);
++        Self::send_to_embedder(global, level.clone(), placed(cx, formatted_message));
+ 
+         #[cfg(feature = "devtools")]
+         {
+@@ -148,7 +157,7 @@
+         let prefix = global.current_group_label().unwrap_or_default();
+         let formatted_message = format!("{prefix}{embedder_msg}");
+ 
+-        Self::send_to_embedder(global, level, formatted_message);
++        Self::send_to_embedder(global, level, placed(cx, formatted_message));
+     }
+ 
+     fn send_to_embedder(global: &GlobalScope, level: ConsoleLogLevel, message: String) {
+@@ -169,6 +178,30 @@
+     }
+ }
+ 
++/// (kweb) What the embedder is told of a console message's place begins with this, then
++/// the script's address, line and column and the message, apart by U+001F. Made anew
++/// for each run and shown to no script, so a page cannot pass off a place of its own.
++pub fn console_place_prefix() -> &'static str {
++    static PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
++    PREFIX.get_or_init(|| format!("kweb-at-{}:", uuid::Uuid::new_v4().simple()))
++}
++
++/// (kweb) A message with the place of the script that wrote it (the developer tools show
++/// it beside the line), where there is one.
++pub(crate) fn placed_at(filename: &str, line: u32, column: u32, message: String) -> String {
++    if filename.is_empty() {
++        return message;
++    }
++    format!("{}{filename}\u{1f}{line}\u{1f}{column}\u{1f}{message}", console_place_prefix())
++}
++
++fn placed(cx: &mut JSContext, message: String) -> String {
++    match js::rust::describe_scripted_caller(cx) {
++        Ok(caller) => placed_at(&caller.filename, caller.line, caller.col, message),
++        Err(()) => message,
++    }
++}
++
+ #[expect(unsafe_code)]
+ fn handle_value_to_string(cx: &mut JSContext, value: HandleValue) -> DOMString {
+     match std::ptr::NonNull::new(unsafe { JS_ValueToSource(cx, value) }) {
+@@ -572,22 +605,167 @@
      }
  }
  
@@ -4136,7 +4221,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
 +        match object_class {
 +            ESClass::Array | ESClass::Object => {},
-+            ESClass::Error => return describe_error(cx, obj.handle()),
++            ESClass::Error => {
++                // (kweb) An error logged by itself: its stack under it, as other
++                // browsers show it (not for one inside another value).
++                let described = describe_error(cx, obj.handle());
++                // (`parents` holds the error itself: more is a value it is inside.)
++                if parents.len() > 1 {
++                    return described;
++                }
++                return match crate::dom::bindings::error::exception_stack_text(cx, obj.handle()) {
++                    Some(stack) => format!("{described}\n{stack}").into(),
++                    None => described,
++                };
++            },
 +            ESClass::Date => {
 +                let mut msec = f64::NAN;
 +                if !unsafe { js::rust::wrappers2::DateGetMsecSinceEpoch(cx, obj.handle(), &mut msec) } {
@@ -4177,7 +4274,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut ids = IdVector::new(cx);
          if !GetPropertyKeys(
              cx,
-@@ -595,20 +737,21 @@
+@@ -595,20 +773,21 @@
              jsapi::JSITER_OWNONLY | jsapi::JSITER_SYMBOLS,
              ids.handle_mut(),
          ) {
@@ -4207,7 +4304,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rooted!(&in(cx) let id = *id);
              rooted!(&in(cx) let mut desc = PropertyDescriptor::default());
  
-@@ -620,12 +763,11 @@
+@@ -620,12 +799,11 @@
                  desc.handle_mut(),
                  &mut is_none,
              ) {
@@ -4223,7 +4320,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
  
              if !explicit_keys {
-@@ -639,7 +781,16 @@
+@@ -639,7 +817,16 @@
                      explicit_keys = false;
                  }
              }
@@ -4241,7 +4338,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if explicit_keys {
                  let key = if id.is_string() || id.is_symbol() || id.is_int() {
                      rooted!(&in(cx) let mut key_value = UndefinedValue());
-@@ -664,10 +815,18 @@
+@@ -664,10 +851,18 @@
              DOMString::from(format!("{{{}}}", itertools::join(props, ", ")))
          }
      }
@@ -4261,7 +4358,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value_bits = value.asBits_;
          if parents.contains(&value_bits) {
              return DOMString::from_static("[circular]");
-@@ -676,72 +835,31 @@
+@@ -676,72 +871,31 @@
              // This produces a better value than "(void 0)" from JS_ValueToSource.
              return DOMString::from_static("undefined");
          } else if !value.is_object() {
@@ -4351,7 +4448,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  /// Apply sprintf-style substitutions to console format arguments per the WHATWG Console spec.
-@@ -772,7 +890,8 @@
+@@ -772,7 +926,8 @@
              Some('s') => {
                  chars.next();
                  if arg_index < messages.len() {
@@ -4361,7 +4458,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      arg_index += 1;
                  } else {
                      result.push_str("%s");
-@@ -818,7 +937,10 @@
+@@ -818,7 +973,10 @@
              Some('c') => {
                  chars.next();
                  if arg_index < messages.len() {
@@ -4373,7 +4470,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
              },
              Some('%') => {
-@@ -854,6 +976,15 @@
+@@ -854,6 +1012,15 @@
      }
  }
  
@@ -4389,7 +4486,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  fn stringify_handle_values(cx: &mut JSContext, messages: &[HandleValue]) -> DOMString {
      DOMString::from(itertools::join(
          messages
-@@ -944,7 +1075,15 @@
+@@ -944,7 +1111,15 @@
  }
  
  impl ConsoleTable {
@@ -4406,7 +4503,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let has_values = self.rows.iter().any(|row| row.value.is_some());
  
          let mut headers = vec!["(index)".to_string()];
-@@ -973,7 +1112,12 @@
+@@ -973,7 +1148,12 @@
                  line
              })
              .collect();
@@ -4419,7 +4516,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let widths: Vec<usize> = (0..headers.len())
              .map(|i| {
                  std::iter::once(&headers[i])
-@@ -1004,6 +1148,7 @@
+@@ -1004,6 +1184,7 @@
      }
  }
  
@@ -4427,7 +4524,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  /// Calls `f(cx, key, value)` for each own enumerable string/index property of `obj`.
  /// Returns false if a JSAPI call failed (an exception may be pending).
  fn for_each_own_property(
-@@ -1011,6 +1156,10 @@
+@@ -1011,6 +1192,10 @@
      obj: HandleObject,
      mut f: impl FnMut(&mut JSContext, String, HandleValue),
  ) -> bool {
@@ -4438,7 +4535,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      let mut ids = IdVector::new(cx);
      // No JSITER_HIDDEN -> enumerable only; no JSITER_SYMBOLS -> skip symbols (like Chrome/Firefox).
      if !GetPropertyKeys(cx, obj, jsapi::JSITER_OWNONLY, ids.handle_mut()) {
-@@ -1024,11 +1173,18 @@
+@@ -1024,11 +1209,18 @@
          }
          let key = stringify_handle_value(cx, key.handle()).to_string();
  
@@ -4460,7 +4557,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          f(cx, key, value.handle());
      }
      true
-@@ -1154,12 +1310,10 @@
+@@ -1154,12 +1346,10 @@
              Console::send_to_devtools(global, Self::build_message(cx, level, arguments, None));
          }
  
@@ -4472,11 +4569,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -            ConsoleLogLevel::Table,
 -            format!("{prefix}\n{}", table.render()),
 -        );
-+        Self::send_to_embedder(global, ConsoleLogLevel::Table, table.to_json(&prefix.to_string()));
++        Self::send_to_embedder(global, ConsoleLogLevel::Table, placed(cx, table.to_json(&prefix.to_string())));
      }
  
      /// <https://developer.mozilla.org/en-US/docs/Web/API/Console/clear>
-@@ -1314,12 +1468,23 @@
+@@ -1314,12 +1504,23 @@
  
      /// <https://console.spec.whatwg.org/#group>
      fn Group(cx: &mut JSContext, global: &GlobalScope, messages: Vec<HandleValue>) {
@@ -4502,7 +4599,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://console.spec.whatwg.org/#groupend>
-@@ -1329,6 +1494,11 @@
+@@ -1329,6 +1530,11 @@
  
      /// <https://console.spec.whatwg.org/#count>
      fn Count(cx: &mut JSContext, global: &GlobalScope, label: DOMString) {
@@ -19624,7 +19721,52 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2816,6 +2855,15 @@
+@@ -2475,12 +2514,41 @@
+         error_info: ErrorInfo,
+         value: HandleValue,
+     ) {
++        // (kweb: "Uncaught …" with its place, which the developer tools show beside it,
++        // as other browsers' do; it read "Error at <file>:<line>:<column> …".)
+         self.send_to_embedder(EmbedderMsg::ShowConsoleApiMessage(
+             self.webview_id(),
+             ConsoleLogLevel::Error,
+-            format!(
+-                "Error at {}:{}:{} {}",
+-                error_info.filename, error_info.lineno, error_info.column, error_info.message
++            crate::dom::console::placed_at(
++                &error_info.filename,
++                error_info.lineno,
++                error_info.column,
++                // (What was thrown that is no Error comes as "uncaught exception: …"; an
++                // Error's message without its kind, which is put in front, as Firefox has it.)
++                {
++                    let message = error_info.message.strip_prefix("uncaught exception: ").unwrap_or(&error_info.message);
++                    let kind = if value.is_object() {
++                        rooted!(&in(cx) let object = value.to_object());
++                        crate::dom::bindings::error::ErrorInfo::native_error_kind(cx, object.handle())
++                    } else {
++                        None
++                    };
++                    // Its stack under it, from the engine's record of it (kweb).
++                    let stack = if value.is_object() {
++                        rooted!(&in(cx) let object = value.to_object());
++                        crate::dom::bindings::error::exception_stack_text(cx, object.handle())
++                    } else {
++                        None
++                    };
++                    let head = match kind {
++                        Some(kind) if !message.starts_with(kind) => format!("Uncaught {kind}: {message}"),
++                        _ => format!("Uncaught {message}"),
++                    };
++                    match stack {
++                        Some(stack) => format!("{head}\n{stack}"),
++                        None => head,
++                    }
++                },
+             ),
+         ));
+ 
+@@ -2816,6 +2884,15 @@
          }
      }
  
@@ -19640,7 +19782,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Returns the ["current"] global object.
      ///
      /// ["current"]: https://html.spec.whatwg.org/multipage/#current
-@@ -2867,6 +2915,7 @@
+@@ -2867,6 +2944,7 @@
              || {
                  EntryType::VARIANTS
                      .iter()
@@ -19648,7 +19790,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      .map(|t| DOMString::from(t.as_str()))
                      .collect()
              },
-@@ -2878,6 +2927,75 @@
+@@ -2878,6 +2956,75 @@
          self.inherited_secure_context
      }
  
@@ -19724,7 +19866,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#secure-context>
      pub(crate) fn is_secure_context(&self) -> bool {
          // This differs from the specification, but it seems that
-@@ -3043,7 +3161,7 @@
+@@ -3043,7 +3190,7 @@
                  .map(|js| js.get())
                  .collect::<Vec<_>>());
  
@@ -19733,7 +19875,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          structuredclone::read(cx, self, data, retval)?;
  
-@@ -3233,6 +3351,8 @@
+@@ -3233,6 +3380,8 @@
  ) -> DomRoot<GlobalScope> {
      unsafe {
          assert!(!global.is_null());
@@ -19742,7 +19884,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let clasp = get_object_class(global);
          assert_ne!(
              ((*clasp).flags & (JSCLASS_IS_DOMJSCLASS | JSCLASS_IS_GLOBAL)),
-@@ -3246,6 +3366,8 @@
+@@ -3246,6 +3395,8 @@
  #[expect(unsafe_code)]
  unsafe fn global_scope_from_global_static(global: *mut JSObject) -> DomRoot<GlobalScope> {
      assert!(!global.is_null());
@@ -55644,7 +55786,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  mod fetch;
  #[macro_use]
  mod dom;
-@@ -49,7 +54,18 @@
+@@ -49,7 +54,20 @@
  mod window_named_properties;
  mod xpath;
  
@@ -55656,6 +55798,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub use dom::html::links::visited::{add_visited_link, clear_visited_links};
 +pub use dom::html::links::user_opened::{UserLink, take_user_opened_link};
 +pub use dom::worlds::{WorldScript, set_world_scripts, world_message_prefix};
++// (kweb) The place of a console message (developer tools).
++pub use dom::console::console_place_prefix;
 +pub use dom::clipboard::clipboard::take_page_read as take_clipboard_page_read;
  pub use event_loop::script_thread::ScriptThread;
 +pub use event_loop::busy_script::stop_busy_script;
@@ -55663,7 +55807,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) use script_bindings::DomTypes;
  pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
  
-@@ -62,3 +78,15 @@
+@@ -62,3 +80,15 @@
  pub use crate::dom::serviceworker::serviceworker_manager::ServiceWorkerManager;
  pub use crate::engine::handle::JSEngineSetup;
  pub use crate::engine::init::init;

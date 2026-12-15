@@ -19,6 +19,28 @@ QQC2.ScrollView {
     property string text: ""
     property string kind: ""
     property int mostColoured: 200000
+    // More for the right button's menu, from the panel ({text, icon, copy | run}).
+    property var moreItems: []
+    // A line marked (from 1; 0: none), as one a console line points to.
+    property int markLine: 0
+
+    // Brings line `n` (from 1) into sight, a third of the way down, and marks it.
+    function goToLine(n) {
+        if (n <= 0) return
+        let at = 0
+        for (let i = 1; i < n && at >= 0; i++) {
+            at = text.indexOf("\n", at)
+            if (at >= 0) at++
+        }
+        if (at < 0) return
+        const r = code.positionToRectangle(at)
+        markLine = n
+        markBar.y = lines.topPadding + r.y
+        markBar.height = r.height
+        flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, markBar.y - flick.height / 3))
+        flick.contentX = 0
+    }
+    onTextChanged: markLine = 0
 
     readonly property string numbers: {
         const body = text
@@ -31,10 +53,26 @@ QQC2.ScrollView {
     }
 
     Flickable {
+        id: flick
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: lines.width
         contentHeight: lines.height
+        // (In here: a ScrollView takes a Flickable for its content only when that is all
+        // it holds.)
+        KwebDevCopyMenu { id: codeMenu }
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: codeMenu.show(code, [{text: "Copy All", icon: "edit-copy", copy: view.text}].concat(view.moreItems))
+        }
+        // (Behind the text.)
+        Rectangle {
+            id: markBar
+            visible: view.markLine > 0
+            x: 0
+            width: Math.max(flick.width, lines.width)
+            color: Qt.alpha(Kirigami.Theme.highlightColor, 0.25)
+        }
         Row {
             id: lines
             spacing: Kirigami.Units.largeSpacing

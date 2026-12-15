@@ -209,8 +209,9 @@ pub enum Event {
     Favicon,
     /// The page asked to be shown full screen, or to leave it.
     FullScreen(bool),
-    /// A line a page wrote to its console.
-    Console { level: &'static str, message: String },
+    /// A line a page wrote to its console, and where: the script's address, line and
+    /// column (an empty address where it is not known).
+    Console { level: &'static str, message: String, url: String, line: u32, column: u32 },
     /// What the network says of a request of this view's, while the view is watched
     /// ([`View::watch_network`]).
     Network(NetworkEvent),

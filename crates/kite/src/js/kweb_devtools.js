@@ -1089,6 +1089,80 @@
     }, {error: 'It is no longer there.'});
   }
 
+  // ---- source maps ----
+  // The map of a script or style sheet (one of the page's: kind and index; or any by
+  // its address, `url`, with kind "" and index -1), fetched as the page could, and said
+  // when it has come: {ev: "sourcemap", req, mapUrl, map: its JSON text}, {none: true}
+  // for one without a map, or {error}. Its address is the last "sourceMappingURL"
+  // comment in the text, or the answer's SourceMap header; a data: address holds the
+  // map itself.
+  const MAX_MAP = 12000000;
+  const mapComment = /(?:\/\/|\/\*)[#@][ \t]+sourceMappingURL=([^\s'"*]+)[ \t]*(?:\*\/)?[ \t]*$/gm;
+  function mapAddressIn(text) {
+    let m, last = '';
+    mapComment.lastIndex = 0;
+    while ((m = mapComment.exec(text)) !== null) last = m[1];
+    return last;
+  }
+  function decodeDataUrl(url) {
+    const comma = url.indexOf(',');
+    if (comma < 0) return '';
+    const head = url.slice(5, comma), body = url.slice(comma + 1);
+    if (/;base64$/i.test(head)) {
+      // (The world's own where it has them, else the page's.)
+      const decode64 = typeof atob === 'function' ? atob : win.atob.bind(win);
+      const Decoder = typeof TextDecoder === 'function' ? TextDecoder : win.TextDecoder;
+      const bytes = Uint8Array.from(decode64(body), c => c.charCodeAt(0));
+      return new Decoder().decode(bytes);
+    }
+    return decodeURIComponent(body);
+  }
+  function sourceMap(kind, i, url, req) {
+    return attempt(() => {
+      let text = null, base = url;
+      if (kind === 'script' && i >= 0) {
+        const s = doc.scripts[i];
+        if (!s.src) { text = s.text; base = doc.URL; } else base = s.src;
+      } else if (kind === 'sheet' && i >= 0) {
+        const s = doc.styleSheets[i];
+        if (!s.href) { text = s.ownerNode ? s.ownerNode.textContent : ''; base = doc.URL; } else base = s.href;
+      }
+      const fromText = (t, header) => {
+        const at = (header || '').trim() || mapAddressIn(t || '');
+        if (!at) { say({ev: 'sourcemap', req: req, none: true}); return; }
+        const mapUrl = attempt(() => new URL(at, base).href, '');
+        if (!mapUrl) { say({ev: 'sourcemap', req: req, error: 'The map\'s address can\'t be read: ' + at}); return; }
+        if (/^data:/i.test(mapUrl)) {
+          const map = attempt(() => decodeDataUrl(mapUrl), null);
+          if (map === null) say({ev: 'sourcemap', req: req, error: 'The map in the file can\'t be read.'});
+          else say({ev: 'sourcemap', req: req, mapUrl: base, map: clip(map, MAX_MAP)});
+          return;
+        }
+        win.fetch(mapUrl, {credentials: 'same-origin'})
+          .then(r => r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)))
+          .then(map => say({ev: 'sourcemap', req: req, mapUrl: mapUrl, map: clip(map, MAX_MAP)}),
+                e => say({ev: 'sourcemap', req: req, mapUrl: mapUrl, error: 'The map could not be fetched (' + mapUrl + '): ' + attempt(() => String(e && e.message || e), '')}));
+      };
+      if (text !== null) { fromText(text, ''); return {wait: true}; }
+      if (!base) return {none: true};
+      win.fetch(base, {cache: 'force-cache', credentials: 'same-origin'})
+        .then(r => r.text().then(t => fromText(t, r.headers.get('SourceMap') || r.headers.get('X-SourceMap'))))
+        .catch(e => say({ev: 'sourcemap', req: req, error: 'The file could not be read: ' + attempt(() => String(e && e.message || e), '')}));
+      return {wait: true};
+    }, {error: 'It is no longer there.'});
+  }
+  // A file by its address (an original source a map names but doesn't hold), fetched
+  // as the page could: {ev: "fetched", req, text or error}.
+  function fetchText(url, req) {
+    return attempt(() => {
+      win.fetch(url, {cache: 'force-cache', credentials: 'same-origin'})
+        .then(r => r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)))
+        .then(t => say({ev: 'fetched', req: req, text: clip(t, MAX_SOURCE)}),
+              e => say({ev: 'fetched', req: req, error: 'It could not be fetched (' + url + '): ' + attempt(() => String(e && e.message || e), '')}));
+      return {wait: true};
+    }, {error: 'It could not be fetched.'});
+  }
+
   // ---- completing what is typed in the console ----
   // The names a value has, for the console's completion: from a kept value (the page's
   // global, handed over by the console) along `path`, the names of what that leads to,
@@ -1175,6 +1249,8 @@
     stats: () => text(stats()),
     sources: () => text(sources()),
     sourceText: (kind, i, req, pretty) => text(sourceText(kind, i, req, pretty)),
+    sourceMap: (kind, i, url, req) => text(sourceMap(kind, i, url, req)),
+    fetchText: (url, req) => text(fetchText(url, req)),
     // The tools are closed: nothing stays behind.
     bye: () => {
       pick(false);

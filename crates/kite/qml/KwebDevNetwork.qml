@@ -441,6 +441,9 @@ FocusScope {
         delegate: Item {
             id: line
             required property var modelData
+            required property int index
+            // (The right button: the line, its parts, or all under its heading.)
+            TapHandler { acceptedButtons: Qt.RightButton; onTapped: net.linesMenu(lines.model, line.index, line.heading || line.note ? null : value) }
             readonly property bool heading: modelData.h !== undefined
             readonly property bool note: modelData.note !== undefined
             width: lines.width - (linesBar.visible ? linesBar.width : 0)
@@ -1247,6 +1250,30 @@ FocusScope {
             QQC2.Label { visible: net.dclAt > 0; font: Kirigami.Theme.smallFont; color: "#2196f3"; text: "DOM ready " + net.ms(net.dclAt) }
             QQC2.Label { visible: net.loadAt > 0; font: Kirigami.Theme.smallFont; color: "#f44336"; text: "Loaded " + net.ms(net.loadAt) }
         }
+    }
+    // The right button on a line of name and value (headers, initiator): the value, the
+    // name, the line, or all lines under its heading as "name: value".
+    KwebDevCopyMenu { id: linesCopy }
+    function linesMenu(model, index, target) {
+        const all = model || []
+        const r = all[index] || {}
+        let from = index
+        while (from > 0 && all[from].h === undefined) from--
+        let to = index + 1
+        while (to < all.length && all[to].h === undefined) to++
+        const section = all.slice(from, to).filter(l => l.n !== undefined).map(l => l.n + ": " + (l.v !== undefined ? l.v : "")).join("\n")
+        const items = []
+        if (r.n !== undefined) {
+            items.push({text: "Copy Value", icon: "edit-copy", copy: r.v !== undefined ? String(r.v) : ""})
+            items.push({text: "Copy Name", icon: "edit-copy", copy: r.n})
+            items.push({text: "Copy Line", icon: "edit-copy", copy: r.n + ": " + (r.v !== undefined ? r.v : "")})
+        } else if (r.note !== undefined) {
+            items.push({text: "Copy Note", icon: "edit-copy", copy: r.note})
+        }
+        // ("Copy Response headers", without the count the heading shows.)
+        const part = all[from] && all[from].h !== undefined ? String(all[from].h).replace(/ \(\d+\)$/, "") : ""
+        items.push({text: part !== "" ? "Copy " + part : "Copy All", icon: "edit-copy", copy: section})
+        linesCopy.show(target, items)
     }
     QQC2.Menu {
         id: menu

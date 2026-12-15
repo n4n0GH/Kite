@@ -24,6 +24,30 @@ FocusScope {
     required property var dev
     property bool shown: false
     function takeFocus() { forceActiveFocus() }
+    // The figures' tiles, for copying all of them.
+    property var tiles: []
+    KwebDevCopyMenu { id: figureCopy }
+    // `one`: the figure the right button was on ("" for none).
+    function figureMenu(one) {
+        // (The background below a figure gets the same press after it: its menu stays.)
+        if (one === "" && figureCopy.visible) return
+        const items = []
+        if (one !== "") items.push({text: "Copy Figure", icon: "edit-copy", copy: one})
+        items.push({text: "Copy All Figures", icon: "edit-copy", copy: allFigures()})
+        figureCopy.show(null, items)
+    }
+    // Every figure shown, a line each, as the part shows them.
+    function allFigures() {
+        const out = tiles.map(t => t.title + ": " + t.value)
+        if (now) {
+            out.push("Elements: " + Perf.count(now.nodes))
+            out.push("Frames in it: " + Perf.count(now.iframes))
+            out.push("Loaded: " + Perf.count(now.resources) + (now.resources === 1 ? " file, " : " files, ") + Perf.bytes(now.transferred) + " over the network")
+            out.push("Kite in all, processor: " + (rateNow ? Perf.percent(rateNow.kite) + " of one core (" + now.cores + " cores)" : "–"))
+            out.push("Kite in all, memory: " + Perf.bytes(now.rssKb * 1024))
+        }
+        return out.join("\n")
+    }
 
     // The last sample, the rates since the one before, and the history of each figure.
     property var last: null
@@ -74,6 +98,9 @@ FocusScope {
         property real least: 1
         property string unit: ""
         property int decimals: 0
+        Component.onCompleted: perf.tiles.push(tile)
+        // (The right button: this figure, or all of them.)
+        TapHandler { acceptedButtons: Qt.RightButton; onTapped: perf.figureMenu(tile.title + ": " + tile.value) }
         Layout.fillWidth: true
         // (The tiles of a row as tall as each other, their graphs at the bottom.)
         Layout.fillHeight: true
@@ -167,7 +194,11 @@ FocusScope {
         }
     }
 
-    Rectangle { anchors.fill: parent; color: Kirigami.Theme.backgroundColor }
+    Rectangle {
+        anchors.fill: parent
+        color: Kirigami.Theme.backgroundColor
+        TapHandler { acceptedButtons: Qt.RightButton; onTapped: perf.figureMenu("") }
+    }
     QQC2.ScrollView {
         id: scroller
         anchors.fill: parent

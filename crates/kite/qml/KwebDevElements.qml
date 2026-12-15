@@ -311,6 +311,49 @@ FocusScope {
         setDecl({rid: rid, n: text.substring(0, at).trim()}, text.substring(at + 1))
     }
 
+    // ---- the right button's menu on the side ----
+    KwebDevCopyMenu { id: sideCopy }
+    // A declaration as written in a rule.
+    function declText(d) { return d.n + ": " + d.v + (d.i ? " !important" : "") + ";" }
+    // The rule a row of the styles is in: its selector and its declarations (those
+    // switched off left out), as CSS.
+    function ruleText(index) {
+        const rows = styleRows
+        let head = index
+        while (head >= 0 && rows[head].kind !== "head") head--
+        if (head < 0) return ""
+        const decls = []
+        for (let i = head + 1; i < rows.length && rows[i].kind === "decl"; i++)
+            if (rows[i].on) decls.push("  " + declText(rows[i]))
+        return rows[head].text + " {\n" + decls.join("\n") + (decls.length ? "\n" : "") + "}"
+    }
+    function styleMenu(index) {
+        const r = styleRows[index]
+        if (!r) return
+        const items = []
+        if (r.kind === "decl") {
+            items.push({text: "Copy Declaration", icon: "edit-copy", copy: declText(r)})
+            items.push({text: "Copy Name", icon: "edit-copy", copy: r.n})
+            items.push({text: "Copy Value", icon: "edit-copy", copy: r.v})
+        } else if (r.kind === "head") {
+            items.push({text: "Copy Selector", icon: "edit-copy", copy: r.text})
+            if (r.src) items.push({text: "Copy Source", icon: "edit-copy", copy: r.src})
+        } else if (r.kind === "within" || r.kind === "note") {
+            items.push({text: "Copy", icon: "edit-copy", copy: r.text})
+        }
+        if (r.kind === "decl" || r.kind === "head" || r.kind === "add") items.push({text: "Copy Rule", icon: "edit-copy", copy: ruleText(index)})
+        sideCopy.show(null, items)
+    }
+    // A property of the computed style ([name, value]).
+    function computedMenu(p) {
+        sideCopy.show(null, [
+            {text: "Copy Declaration", icon: "edit-copy", copy: p[0] + ": " + p[1] + ";"},
+            {text: "Copy Name", icon: "edit-copy", copy: p[0]},
+            {text: "Copy Value", icon: "edit-copy", copy: p[1]},
+            {text: "Copy All Computed", icon: "edit-copy", copy: (computedStyle || []).map(q => q[0] + ": " + q[1] + ";").join("\n")}
+        ])
+    }
+
     // The side's rows for the rules: the element's own style first, then each rule
     // that applies, strongest first.
     readonly property var styleRows: {
@@ -916,6 +959,8 @@ FocusScope {
                             required property var modelData
                             required property int index
                             readonly property string kind: modelData.kind
+                            // (The right button: the declaration, the rule.)
+                            TapHandler { acceptedButtons: Qt.RightButton; onTapped: el.styleMenu(decl.index) }
                             // Being rewritten: a declaration's value, or the line for a new one.
                             property bool editing: false
                                 Layout.fillWidth: true
@@ -1156,6 +1201,7 @@ FocusScope {
                                 id: prop
                                 required property var modelData
                                 property bool editing: false
+                                TapHandler { acceptedButtons: Qt.RightButton; onTapped: el.computedMenu(prop.modelData) }
                                 Layout.fillWidth: true
                                 implicitHeight: Math.max(Math.round(treeMetrics.height) + 2, propValue.implicitHeight + 2)
                                 Text {

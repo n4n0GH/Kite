@@ -80,6 +80,24 @@ FocusScope {
         problem = ""
         saved = ""
     }
+    // The right button on a row: an entry's name, value or both ("name=value"), and
+    // removing it; on a kind's heading, all of its entries, a line each.
+    KwebDevCopyMenu { id: rowCopy }
+    function rowMenu(r) {
+        const list = held[r.area] || []
+        if (r.kind === "group") {
+            rowCopy.show(null, [{text: "Copy All", icon: "edit-copy", copy: list.map(e => e[0] + "=" + e[1]).join("\n")}])
+            return
+        }
+        const e = list.find(x => x[0] === r.key)
+        if (!e) return
+        rowCopy.show(null, [
+            {text: "Copy Name", icon: "edit-copy", copy: e[0]},
+            {text: "Copy Value", icon: "edit-copy", copy: e[1]},
+            {text: "Copy Name and Value", icon: "edit-copy", copy: e[0] + "=" + e[1]},
+            {text: "Remove", icon: "edit-delete", run: () => remove(r.area, r.key)}
+        ])
+    }
     function remove(area, key) {
         dev.call("storageRemove", [area, key], r => answer(r, () => { selected = null }))
     }
@@ -154,6 +172,7 @@ FocusScope {
                     }
                     HoverHandler { id: hover }
                     TapHandler { enabled: !row.group; onTapped: { side.forceActiveFocus(); st.choose(row.modelData.area, row.modelData.key) } }
+                    TapHandler { acceptedButtons: Qt.RightButton; onTapped: st.rowMenu(row.modelData) }
                     // A kind's heading, how many it has, and a button to add one.
                     RowLayout {
                         visible: row.group

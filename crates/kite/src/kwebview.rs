@@ -708,7 +708,7 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
             kweb::Event::History { can_go_back, can_go_forward } => json!({"t": "history", "back": can_go_back, "forward": can_go_forward}),
             kweb::Event::Favicon => json!({"t": "favicon"}),
             kweb::Event::FullScreen(on) => json!({"t": "fullscreen", "on": on}),
-            kweb::Event::Console { level, message } => json!({"t": "console", "level": level, "message": message}),
+            kweb::Event::Console { level, message, url, line, column } => json!({"t": "console", "level": level, "message": message, "url": url, "line": line, "column": column}),
             kweb::Event::Diverted(url) => json!({"t": "divert", "url": url}),
             kweb::Event::LoadFailed { url, certificate, reason } => json!({"t": "loadfailed", "url": url, "certificate": certificate, "reason": reason}),
             kweb::Event::Request { url, method, kind, main_frame, blocked } => {

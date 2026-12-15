@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "designgrid.js" as Grid
+import "sourcemap.js" as SourceMap
 
 // Developer tools for a tab's page while kweb shows it (KwebPage.qml): a console, the
 // element tree with styles, the network's requests, storage and sources. QtWebEngine's
@@ -34,6 +35,53 @@ FocusScope {
     property string docToken: ""
     // What the script says by itself: {ev: "picked" | "hover" | "dom" | "settled" | "source", …}.
     signal said(var m)
+
+    // ---- source maps ----
+    // The maps of the page's scripts and style sheets, by the file's address (or
+    // "script#3" for one in the page): {state: "loading" | "ok" | "none" | "error",
+    // map (sourcemap.js's), error}. Loaded when the console or Sources asks, once each;
+    // forgotten with the document.
+    property var maps: ({})
+    property int mapsReq: 0
+    property var mapsAsked: ({})
+    // A map came (or turned out not to be there).
+    signal mapsUpdated()
+    function mapKey(kind, i, url) { return url !== "" ? url : kind + "#" + i }
+    // The map of a file by its address, or null (not loaded, or none).
+    function mapOf(url) {
+        const e = maps[url]
+        return e && e.state === "ok" ? e.map : null
+    }
+    // Loads a file's map: one of the page's (kind and index) or one by its address.
+    function loadMap(kind, i, url) {
+        const key = mapKey(kind, i, url)
+        if (maps[key]) return
+        maps[key] = {state: "loading", map: null, error: ""}
+        const req = ++mapsReq
+        mapsAsked[req] = key
+        call("sourceMap", [kind, i, url, req], r => {
+            if (!r) finishMap(req, {error: "The page didn't answer."})
+            else if (r.error || r.none) finishMap(req, r)
+        })
+    }
+    function finishMap(req, m) {
+        const key = mapsAsked[req]
+        if (key === undefined) return
+        delete mapsAsked[req]
+        const e = maps[key]
+        if (!e) return
+        if (m.map !== undefined) {
+            const map = SourceMap.parse(m.map, m.mapUrl)
+            e.state = map ? "ok" : "error"
+            e.map = map
+            e.error = map ? "" : "It is no source map."
+        } else {
+            e.state = m.none ? "none" : "error"
+            e.error = m.error || ""
+        }
+        mapsUpdated()
+    }
+    onSaid: m => { if (m.ev === "sourcemap") finishMap(m.req, m) }
     // The tab loads another page (a request for the page itself went out).
     signal navigating(string url)
 
@@ -97,6 +145,9 @@ FocusScope {
     function sync() {
         call("hello", [], r => {
             if (!r || r.token === docToken) return
+            // (Another document's maps are another's; the first the tools see is the one
+            // they were asked for in, answers to come included.)
+            if (docToken !== "") { maps = {}; mapsAsked = {} }
             docToken = r.token
             generation++
         })
@@ -440,6 +491,11 @@ FocusScope {
     function inspectMarked() {
         bar.currentIndex = 1
         call("marked", [], node => { if (node > 0) elements.reveal(node) })
+    }
+    // A script's place (a console line's): its file in Sources, at that line.
+    function openSource(url, line) {
+        bar.currentIndex = 4
+        sources.openAt(url, line)
     }
     // A node shown as a value in the console.
     function logNode(node) {

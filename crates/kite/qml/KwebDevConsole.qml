@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "consolecomplete.js" as Complete
+import "sourcemap.js" as SourceMap
 
 // The console of kweb's developer tools (KwebDevTools.qml): what the page writes to
 // its console, and a line to evaluate code in the page.
@@ -185,7 +186,8 @@ FocusScope {
     ListModel { id: log }
     function row(kind, text, more) {
         return Object.assign({kind: kind, level: "info", key: "", text: text, vt: "", depth: 0, oid: 0, owner: 0, lazy: false, sym: false,
-                              open: false, count: 1, nid: 0, dim: false, hit: true, table: ""}, more || {})
+                              open: false, count: 1, nid: 0, dim: false, hit: true, table: "", src: "", srcLine: 0, srcColumn: 0,
+                              mapped: "", origSrc: "", origLine: 0}, more || {})
     }
     function passes(r) {
         // (console.log goes with Info, as in other browsers' tools.)
@@ -195,6 +197,8 @@ FocusScope {
     function add(r) {
         const atEnd = view.atYEnd
         r.hit = passes(r)
+        askMaps(r)
+        Object.assign(r, mappedParts(r))
         log.append(r)
         // (Not without end: the oldest lines go, whole.)
         if (log.count > 4000) {
@@ -342,7 +346,10 @@ FocusScope {
     }
 
     // A line of the page's console.
-    function said(level, message) {
+    // `url`, `line`, `column`: where the script that wrote it is (an empty address where
+    // that isn't known), shown beside the line; a click opens it in Sources.
+    function said(level, message, url, line, column) {
+        const place = {src: url || "", srcLine: line || 0, srcColumn: column || 0}
         // console.table: the table as data ({group, headers, rows}), laid out as a table;
         // its text (for the filter and copying) the cells, a tab apart.
         if (level === "table") {
@@ -350,7 +357,7 @@ FocusScope {
             try { t = JSON.parse(message) } catch (e) {}
             if (t && Array.isArray(t.headers) && Array.isArray(t.rows)) {
                 const flat = [t.headers].concat(t.rows).map(r => r.join("\t")).join("\n")
-                add(row("table", flat, {level: "log", table: message}))
+                add(row("table", flat, Object.assign({level: "log", table: message}, place)))
                 return
             }
             level = "log"
@@ -359,19 +366,19 @@ FocusScope {
         else if (level === "warning") warnings++
         // The same line again counts up the one before.
         const last = log.count > 0 ? log.get(log.count - 1) : null
-        if (last && last.kind === "msg" && last.level === level && last.text === message) { log.setProperty(log.count - 1, "count", last.count + 1); return }
-        add(row("msg", message, {level: level}))
+        if (last && last.kind === "msg" && last.level === level && last.text === message && last.src === place.src && last.srcLine === place.srcLine) { log.setProperty(log.count - 1, "count", last.count + 1); return }
+        add(row("msg", message, Object.assign({level: level}, place)))
     }
     Connections {
         target: con.dev.page
         ignoreUnknownSignals: true
-        function onConsoleMessage(level, message) { con.said(level, message) }
+        function onConsoleMessage(level, message, url, line, column) { con.said(level, message, url, line, column) }
     }
     // What the page said before the tools were opened: its latest lines, which the
     // page's view keeps (KwebPage.consoleLines).
     Component.onCompleted: {
         const before = dev.page && dev.page.consoleLines ? dev.page.consoleLines : []
-        for (const l of before) said(l.level, l.text)
+        for (const l of before) said(l.level, l.text, l.url, l.line, l.column)
     }
     Connections {
         target: con.dev
@@ -395,6 +402,101 @@ FocusScope {
         }
     }
 
+    // ---- the right button's menu ----
+    KwebDevCopyMenu { id: copyMenu }
+    // A line's: what it says (a part of a value: the value and its name), where it was
+    // written, everything shown, and clearing. `target`: its text, for the selection.
+    function lineMenu(index, target) {
+        const r = log.get(index)
+        const items = []
+        if (r.kind === "prop") {
+            items.push({text: "Copy Value", icon: "edit-copy", copy: r.text})
+            if (r.key !== "") items.push({text: "Copy Name", icon: "edit-copy", copy: r.key})
+        } else {
+            items.push({text: "Copy Message", icon: "edit-copy", copy: r.mapped !== "" ? r.mapped : r.text})
+        }
+        // (In the original file where a source map knows it; where it ran too.)
+        if (r.origSrc !== "") {
+            items.push({text: "Copy Address", icon: "edit-copy", copy: r.origSrc + ":" + r.origLine})
+            items.push({text: "Open in Sources", icon: "document-open", run: () => dev.openSource(r.origSrc, r.origLine)})
+        }
+        if (r.src !== "") {
+            items.push({text: r.origSrc !== "" ? "Copy Address Where It Ran" : "Copy Address", icon: "edit-copy", copy: r.src + (r.srcLine > 0 ? ":" + r.srcLine : "")})
+            items.push({text: r.origSrc !== "" ? "Open Where It Ran" : "Open in Sources", icon: "document-open", run: () => dev.openSource(r.src, r.srcLine)})
+        }
+        items.push({text: "Copy All Messages", icon: "edit-copy", copy: allText()})
+        items.push({text: "Clear Console", icon: "edit-clear-all", run: () => clear()})
+        copyMenu.show(target, items)
+    }
+    // The lines shown (those the filter lets through), as text: what was evaluated
+    // after "›", what it gave after "‹", a line of the page with where it was written.
+    function allText() {
+        const out = []
+        for (let i = 0; i < log.count; i++) {
+            const r = log.get(i)
+            if (!r.hit || r.depth > 0) continue
+            const mark = r.kind === "in" ? "› " : r.kind === "out" ? "‹ " : ""
+            const place = r.origSrc !== "" ? "  (" + SourceMap.shortName(r.origSrc) + ":" + r.origLine + ")"
+                        : r.src !== "" ? "  (" + placeName(r.src) + (r.srcLine > 0 ? ":" + r.srcLine : "") + ")" : ""
+            out.push(mark + (r.mapped !== "" ? r.mapped : r.text) + place)
+        }
+        return out.join("\n")
+    }
+    // ---- source maps ----
+    // The files a line points to (its place, its stack's frames), whose maps are asked
+    // for: not the page itself, which has none of its own.
+    readonly property var frameAt: /@(.+):(\d+):(\d+)\s*$/
+    function filesOf(r) {
+        const out = []
+        if (r.src !== "") out.push(r.src)
+        if (r.kind === "msg" || r.kind === "err") {
+            for (const l of String(r.text).split("\n")) {
+                const m = l.match(frameAt)
+                if (m && !out.includes(m[1])) out.push(m[1])
+                if (out.length >= 8) break
+            }
+        }
+        const page = dev.page ? String(dev.page.url) : ""
+        return out.filter(u => u !== page && /^(https?|file):/i.test(u))
+    }
+    function askMaps(r) { for (const u of filesOf(r)) dev.loadMap("", -1, u) }
+    // A line in the original files where maps know them: its place, and its stack with
+    // each frame's original place after it.
+    function mappedParts(r) {
+        const out = {}
+        if (r.src !== "" && r.srcLine > 0) {
+            const at = SourceMap.lookup(dev.mapOf(r.src), r.srcLine, r.srcColumn)
+            if (at) { out.origSrc = at.source; out.origLine = at.line }
+        }
+        if ((r.kind === "msg" || r.kind === "err") && /@.+:\d+:\d+/.test(r.text)) {
+            const mapped = SourceMap.mapStack(r.text, u => dev.mapOf(u))
+            if (mapped !== r.text) out.mapped = mapped
+        }
+        return out
+    }
+    Connections {
+        target: con.dev
+        // Maps have come: the lines they know are shown in the original files.
+        function onMapsUpdated() {
+            for (let i = 0; i < log.count; i++) {
+                const r = log.get(i)
+                if (r.depth > 0 || (r.src === "" && r.kind !== "err" && r.kind !== "msg")) continue
+                const parts = con.mappedParts(r)
+                if (parts.origSrc !== undefined && (parts.origSrc !== r.origSrc || parts.origLine !== r.origLine)) {
+                    log.setProperty(i, "origSrc", parts.origSrc)
+                    log.setProperty(i, "origLine", parts.origLine)
+                }
+                if (parts.mapped !== undefined && parts.mapped !== r.mapped) log.setProperty(i, "mapped", parts.mapped)
+            }
+        }
+    }
+    // A script's address as shown beside a line: its file's name (the page's own for
+    // a script in the page).
+    function placeName(url) {
+        const m = String(url).match(/^[a-z][a-z0-9+.-]*:\/\/([^\/?#]*)([^?#]*)/i)
+        if (!m) return url
+        return m[2].split("/").filter(x => x !== "").pop() || m[1]
+    }
     // A value as text inside another's line.
     function inner(d) { return d.t === "string" ? JSON.stringify(d.s) : d.s }
     // The row of a value: `d` as the script describes it ({t, s, id, nid, n}).
@@ -433,7 +535,7 @@ FocusScope {
                 // The engine has written the same error to the page's console: once is enough.
                 for (let i = log.count - 1; i >= Math.max(0, from); i--) {
                     const l = log.get(i)
-                    if (l.kind === "msg" && l.level === "error" && l.count === 1 && l.text.startsWith("Error at") && l.text.endsWith(r.err.message)) { log.remove(i); errors--; break }
+                    if (l.kind === "msg" && l.level === "error" && l.count === 1 && l.text.startsWith("Uncaught") && l.text.endsWith(r.err.message)) { log.remove(i); errors--; break }
                 }
                 // (Where in the line that was typed says nothing.)
                 const stack = r.err.stack.trim().split("\n").filter(l => l !== "" && !/^@:\d+:\d+$/.test(l))
@@ -599,6 +701,11 @@ FocusScope {
                 required property bool dim
                 required property bool hit
                 required property string table
+                required property string src
+                required property int srcLine
+                required property string mapped
+                required property string origSrc
+                required property int origLine
                 readonly property bool bad: kind === "err" || (kind === "msg" && level === "error")
                 readonly property bool warn: kind === "msg" && level === "warning"
                 // console.info in light blue, console.debug in yellow, as their ground and
@@ -608,6 +715,8 @@ FocusScope {
                 readonly property color infoColor: Qt.rgba(0.35, 0.68, 1.0, 1)
                 readonly property color debugColor: Qt.rgba(0.93, 0.76, 0.08, 1)
                 width: view.width - (logBar.visible ? logBar.width : 0)
+                // (The right button anywhere on the line: its menu.)
+                TapHandler { acceptedButtons: Qt.RightButton; onTapped: con.lineMenu(line.index, line.kind === "table" ? null : value) }
                 height: !hit ? 0 : line.kind === "table" ? tableView.implicitHeight + 8 : Math.max(value.implicitHeight, keyLabel.implicitHeight) + 4
                 visible: hit
                 // Errors and warnings stand out by their ground too.
@@ -707,7 +816,8 @@ FocusScope {
                     visible: line.kind === "table"
                     x: Kirigami.Units.gridUnit * 1.5
                     y: 4
-                    width: line.width - x - Kirigami.Units.gridUnit
+                    // (Beside the place it was written, not under it.)
+                    width: line.width - x - Kirigami.Units.gridUnit - (badge.width > 0 ? badge.width + Kirigami.Units.smallSpacing : 0)
                     json: line.kind === "table" ? line.table : ""
                 }
                 TextEdit {
@@ -723,7 +833,7 @@ FocusScope {
                     textFormat: TextEdit.PlainText
                     font.family: con.dev.mono
                     font.italic: line.vt === "function" || line.kind === "note"
-                    text: line.text
+                    text: line.mapped !== "" ? line.mapped : line.text
                     color: line.bad ? Kirigami.Theme.negativeTextColor : line.lazy ? Kirigami.Theme.linkColor : line.kind === "note" ? Kirigami.Theme.disabledTextColor
                          : line.vt !== "" ? con.dev.valueColor(line.vt) : Kirigami.Theme.textColor
                     selectedTextColor: Kirigami.Theme.highlightedTextColor
@@ -745,6 +855,29 @@ FocusScope {
                     anchors.rightMargin: Kirigami.Units.gridUnit
                     y: 1
                     spacing: Kirigami.Units.smallSpacing
+                    // Where the line was written: the file's name and the line, the whole
+                    // address on hovering; a click opens it in Sources at that line.
+                    Text {
+                        id: placeLink
+                        visible: line.depth === 0 && line.src !== ""
+                        anchors.verticalCenter: parent.verticalCenter
+                        // (In the original file, where a source map knows it.)
+                        text: line.origSrc !== "" ? SourceMap.shortName(line.origSrc) + ":" + line.origLine
+                                                  : con.placeName(line.src) + (line.srcLine > 0 ? ":" + line.srcLine : "")
+                        textFormat: Text.PlainText
+                        font.family: con.dev.mono
+                        font.pointSize: Kirigami.Theme.smallFont.pointSize
+                        font.underline: placeHover.hovered
+                        color: Kirigami.Theme.linkColor
+                        elide: Text.ElideMiddle
+                        width: Math.min(implicitWidth, Kirigami.Units.gridUnit * 14)
+                        HoverHandler { id: placeHover; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: line.origSrc !== "" ? con.dev.openSource(line.origSrc, line.origLine) : con.dev.openSource(line.src, line.srcLine) }
+                        QQC2.ToolTip.text: (line.origSrc !== "" ? line.origSrc + ":" + line.origLine + "\n(ran at " : "")
+                                           + line.src + (line.srcLine > 0 ? ":" + line.srcLine : "") + (line.origSrc !== "" ? ")" : "")
+                        QQC2.ToolTip.visible: placeHover.hovered
+                        QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
                     // A node can be shown in the element tree.
                     QQC2.ToolButton {
                         visible: line.nid > 0

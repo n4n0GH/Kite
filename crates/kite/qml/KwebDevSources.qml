@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "sourcepretty.js" as Pretty
+import "sourcemap.js" as SourceMap
 
 // The sources of kweb's developer tools (KwebDevTools.qml): the page's markup as it is
 // now, its scripts and its style sheets, as text to read. A sidebar lists them in groups
@@ -39,8 +40,11 @@ FocusScope {
     readonly property int most: 400000
     readonly property int mostColoured: 200000
     property string filter: ""
+    // A line to go to once the text it is in has come (openAt).
+    property int wantLine: 0
 
-    readonly property var groups: [{k: "doc", title: "Page"}, {k: "script", title: "Script"}, {k: "sheet", title: "Style"}]
+    // (Original: the files the scripts' and style sheets' source maps were made from.)
+    readonly property var groups: [{k: "doc", title: "Page"}, {k: "script", title: "Script"}, {k: "sheet", title: "Style"}, {k: "orig", title: "Original"}]
     // The sidebar's rows: each group's heading, then its entries by name.
     readonly property var rows: {
         const out = [], f = filter.toLowerCase()
@@ -59,7 +63,55 @@ FocusScope {
             list = l || []
             listed = true
             if (list.length > 0) show(keep === undefined ? 0 : Math.max(0, Math.min(keep, list.length - 1)))
+            loadMaps()
         })
+    }
+    // ---- source maps: the original files ----
+    // (An address of a file, not what a script in the page is called.)
+    function isAddress(t) { return /^[a-z][a-z0-9+.-]*:/i.test(String(t)) }
+    // Asks for the maps of the scripts and style sheets listed (no more than 100).
+    function loadMaps() {
+        let n = 0
+        for (const s of list) {
+            if ((s.k !== "script" && s.k !== "sheet") || ++n > 100) continue
+            dev.loadMap(s.k, s.i, isAddress(s.s) ? s.s : "")
+        }
+        addOriginals()
+    }
+    // The list with the files the maps that have come name, under Original (each once).
+    function addOriginals() {
+        const base = list.filter(s => s.k !== "orig")
+        const seen = new Set()
+        const originals = []
+        for (const s of base) {
+            if (s.k !== "script" && s.k !== "sheet") continue
+            const key = dev.mapKey(s.k, s.i, isAddress(s.s) ? s.s : "")
+            const e = dev.maps[key]
+            if (!e || e.state !== "ok") continue
+            e.map.sources.forEach((url, idx) => {
+                if (seen.has(url)) return
+                seen.add(url)
+                originals.push({k: "orig", s: url, key: key, idx: idx})
+            })
+        }
+        const was = current >= 0 && current < list.length ? list[current] : null
+        if (originals.length === list.length - base.length && originals.every((o, j) => list[base.length + j].s === o.s)) return
+        list = base.concat(originals)
+        // (What was shown stays chosen.)
+        if (was && was.k === "orig") current = list.findIndex(s => s.k === "orig" && s.s === was.s)
+    }
+    Connections {
+        target: src.dev
+        function onMapsUpdated() { if (src.listed) src.addOriginals() }
+    }
+    // What highlights a file: an original's kind by its name.
+    function kindOf(s) {
+        if (!s) return ""
+        if (s.k !== "orig") return s.k
+        if (/\.(m?[jt]sx?|cjs|cts|mts)(\?|$)/i.test(s.s)) return "script"
+        if (/\.(css|scss|sass|less)(\?|$)/i.test(s.s)) return "sheet"
+        if (/\.(html?|vue|svelte)(\?|$)/i.test(s.s)) return "doc"
+        return ""
     }
     onShownChanged: if (shown && !listed) read()
     Connections {
@@ -74,7 +126,7 @@ FocusScope {
             if (src.shown) src.read()
         }
         function onSaid(m) {
-            if (m.ev !== "source" || m.req !== src.asked) return
+            if ((m.ev !== "source" && m.ev !== "fetched") || m.req !== src.asked) return
             if (m.error) src.note = m.error
             else src.take(m.text)
         }
@@ -82,9 +134,18 @@ FocusScope {
     // What came: laid out if it is to be (or if it looks minified and nothing was chosen).
     function take(text) {
         const kind = current >= 0 ? list[current].k : ""
+        // (An original is no minified file.)
+        if (kind === "orig" && !prettyChosen) pretty = false
         raw = text
-        if (!prettyChosen) pretty = kind !== "doc" && Pretty.looksMinified(text)
+        // (Going to a line: as it came, which is what the line counts.)
+        if (wantLine > 0) { pretty = false; prettyChosen = true }
+        else if (!prettyChosen) pretty = kind !== "doc" && kind !== "orig" && Pretty.looksMinified(text)
         layOut()
+        if (wantLine > 0) {
+            const n = wantLine
+            wantLine = 0
+            Qt.callLater(() => code.goToLine(n))
+        }
     }
     function layOut() {
         const kind = current >= 0 ? list[current].k : ""
@@ -96,6 +157,7 @@ FocusScope {
     }
     function show(i) {
         if (i < 0 || i >= list.length) return
+        code.markLine = 0
         current = i
         raw = ""
         body = ""
@@ -107,6 +169,18 @@ FocusScope {
     function fetchText() {
         const i = current
         const req = ++asked
+        // An original: the text the map holds, else the file fetched by its address.
+        if (list[i].k === "orig") {
+            const e = dev.maps[list[i].key]
+            const text = e && e.map ? e.map.contents[list[i].idx] : null
+            if (text !== null && text !== undefined) { take(text); return }
+            dev.call("fetchText", [list[i].s, req], r => {
+                if (req !== asked) return
+                if (!r) note = "The page didn't answer."
+                else if (r.error) note = r.error
+            })
+            return
+        }
         dev.call("sourceText", [list[i].k, list[i].i, req, list[i].k === "doc" && pretty], r => {
             if (req !== asked) return
             if (!r) note = "The page didn't answer."
@@ -120,8 +194,39 @@ FocusScope {
         if (current >= 0 && list[current].k === "doc") { note = "Reading…"; fetchText() }
         else layOut()
     }
+    // A script's place, from a console line: the source with that address (a script
+    // of its own, else the page it is in) at that line.
+    function openAt(url, line) {
+        if (!listed) {
+            dev.call("sources", [], l => {
+                list = l || []
+                listed = true
+                // (With the originals of the maps that are there: the console's.)
+                loadMaps()
+                openAt(url, line)
+            })
+            return
+        }
+        let i = list.findIndex(s => s.k === "script" && s.s === url)
+        if (i < 0) i = list.findIndex(s => s.s === url)
+        if (i < 0) {
+            note = "Not among the page's sources: " + url
+            return
+        }
+        const row = rows.findIndex(r => r.kind === "item" && r.at === i)
+        if (row >= 0) side.positionViewAtIndex(row, ListView.Contain)
+        if (i === current && raw !== "") {
+            if (pretty) { pretty = false; prettyChosen = true; layOut() }
+            Qt.callLater(() => code.goToLine(line))
+            return
+        }
+        wantLine = line
+        show(i)
+        prettyChosen = true
+    }
     // A source's name: its file's, or what it is (a script in the page).
     function name(s) {
+        if (s.k === "orig") return SourceMap.shortName(s.s)
         const m = String(s.s).match(/^[a-z][a-z0-9+.-]*:\/\/([^\/?#]*)([^?#]*)/i)
         if (!m) return s.s
         if (s.k === "doc") return m[2].split("/").filter(x => x !== "").pop() || m[1]
@@ -283,11 +388,14 @@ FocusScope {
                 text: src.note
             }
             KwebDevCode {
+                id: code
                 Layout.fillWidth: true
+                moreItems: src.current >= 0 && src.current < src.list.length && /^[a-z][a-z0-9+.-]*:/i.test(String(src.list[src.current].s))
+                           ? [{text: "Copy Address", icon: "edit-copy", copy: String(src.list[src.current].s)}] : []
                 Layout.fillHeight: true
                 dev: src.dev
                 text: src.body
-                kind: src.current >= 0 && src.current < src.list.length ? src.list[src.current].k : ""
+                kind: src.current >= 0 && src.current < src.list.length ? src.kindOf(src.list[src.current]) : ""
                 mostColoured: src.mostColoured
             }
         }
