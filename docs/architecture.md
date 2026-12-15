@@ -98,6 +98,10 @@ are a `KiteBuf`, released with `kite_buf_free`.
 | `cpp/glue.cpp` | `KiteSchemeHandler` (`kite:`, `moz-extension:`), `KiteInterceptor` (every request), cookie store hooks, DNS over HTTPS, the certificate lookup for `kite:certificate` |
 | `cpp/print.cpp` | Qt's print dialog, then CUPS through `lp` or `lpr` |
 | `cpp/profiles.cpp` | The profile picker (cards, and the dialog that crops a profile's picture), and the dialog asking for the parent password |
+| `cpp/pointerlock.cpp` | Pointer lock for pages on Wayland: the compositor locks the pointer and reports its moves (pointer-constraints, relative-pointer), which `js/pointerlock.js` hands to the page |
+| `cpp/activation.cpp` | An xdg-activation token for a window Kite asks another program to show (Show in Folder) |
+| `cpp/kwebview.cpp` | `KwebView`, a page shown by kweb as a Qt Quick item (only in a build with kweb) |
+| `cpp/pixeledges.cpp` | `PixelEdges`, the edges in a picture of a kweb page for the developer tools' measuring (only in a build with kweb) |
 
 ### Web pages and the browser
 

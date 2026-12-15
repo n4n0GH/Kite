@@ -4,7 +4,7 @@ Desktop features, compared on Linux (Kite's only platform).
 
 **Legend:** ✅ built in · ⚠️ partial, hidden or experimental, or only through an extension · ❌ no
 
-The **Kite** column reflects Kite 1.0.12 (2026-12-15).
+The **Kite** column reflects Kite 1.1.0 (2026-12-15).
 The **Chrome** and **Firefox** columns reflect their stable releases as known in mid-2026. Both
 ship changes every four weeks, so check the newest versions before relying on a single row.
 
@@ -46,11 +46,12 @@ ship changes every four weeks, so check the newest versions before relying on a 
 | Session restore | ✅ | ✅ | ✅ | Kite also keeps split view and tab groups. |
 | Named sessions | ✅ | ❌ | ❌ | Chrome and Firefox need an extension. Kite also sends single tabs to a saved session. |
 | Command palette (find any action or setting by typing) | ✅ | ⚠️ | ⚠️ | Kite: also switches settings. Chrome and Firefox: some actions from the address bar. |
+| Search in settings | ✅ | ✅ | ✅ | Kite: also the choices and hints of each setting. |
 | Unload inactive tabs (memory saver) | ✅ | ✅ | ✅ | Kite: after 10 minutes unseen by default (adjustable), or from the tab menu. |
 | Picture-in-picture video | ⚠️ | ✅ | ✅ | Kite: its own (address bar button, video menu, Ctrl+Shift+]); not for videos in frames, no page API. |
 | Profiles | ✅ | ✅ | ✅ | Kite: a picker at startup and a Profiles menu; each runs in its own process. |
 | Parental controls (child profiles) | ✅ | ⚠️ | ❌ | Kite: a child's profile blocks adult sites by lists, enforces safe search and takes a parent password to leave. Chrome: supervised accounts through Google's Family Link. Firefox: only follows the system's parental controls. |
-| Private windows | ✅ | ✅ | ✅ | Kite's are purple, bars and title bar, unless switched off. |
+| Private windows | ✅ | ✅ | ✅ | Kite's are purple, bars and title bar, unless switched off, and on KDE Plasma kept out of screenshots and screen recordings. |
 
 ## Address bar and navigation
 
@@ -183,7 +184,7 @@ ship changes every four weeks, so check the newest versions before relying on a 
 
 | Feature | Kite | Chrome | Firefox | Notes |
 |---|---|---|---|---|
-| Developer tools | ✅ | ✅ | ✅ | Kite has Chromium's DevTools; tabs shown by kweb have Kite's own, with rulers, layout grids, guides and device sizes. |
+| Developer tools | ✅ | ✅ | ✅ | Kite has Chromium's DevTools; tabs shown by kweb have Kite's own: console with source maps, elements with a font viewer, network, storage, sources, performance, rulers, layout grids, guides, measuring over the page (as PixelSnap does) and device sizes. No script debugger in kweb's. |
 | View page source | ✅ | ✅ | ✅ | |
 | Console logging to a terminal | ✅ | ⚠️ | ⚠️ | Kite routes page and extension consoles to `RUST_LOG`. |
 | Crash reports | ✅ | ✅ | ✅ | Kite keeps its log and the last crash on the computer and shows it after the crash; Chrome and Firefox send theirs to Google and Mozilla, if allowed. |

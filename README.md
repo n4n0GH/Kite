@@ -46,7 +46,9 @@ native messaging hosts (KeePassXC's, say), importing from other browsers' profil
   [Servo](https://servo.org), beside QtWebEngine. Turned on in Settings → Browsing, or for one tab
   from the command palette ("Switch this tab's engine"); the address bar shows which engine has the
   page. It takes Kite's settings, content blocking, extensions' content scripts, plugins, private
-  windows and containers, and has its own PDF viewer, WebGL, media controls and developer tools.
+  windows and containers, and has its own PDF viewer, WebGL, media controls and developer tools
+  (console with source maps, elements with a font viewer, network, storage, sources, performance,
+  rulers and grids, measuring over the page as PixelSnap does, device sizes).
   Sites it can't show yet can be left to QtWebEngine. The two keep cookies apart; "Copy
   QtWebEngine's cookies to kweb" (command palette, or Settings → Privacy → Cookies) logs kweb in
   to what QtWebEngine is logged in to. What works and what doesn't:
@@ -154,11 +156,16 @@ native messaging hosts (KeePassXC's, say), importing from other browsers' profil
 * **PDF documents:** shown in the tab by the engine's own viewer, with its page list, search,
   printing and saving; or downloaded instead, if you turn that off (Settings → Browsing).
 * **Settings:** laid out like System Settings, with changes waiting for Apply (or Cancel) at the
-  bottom; leaving a page with changes asks first. Spell checking uses the system's QtWebEngine
+  bottom; leaving a page with changes asks first. A search field (Ctrl+F) finds settings, their
+  choices and hints, plugins' and Parental Controls' too. Spell checking uses the system's QtWebEngine
   dictionaries, listed in Settings → Browsing.
 * **Languages for pages:** sites are asked for pages in your system's languages, as other browsers
   ask (`Accept-Language`, and `navigator.languages` for the page); or in the ones you list, the
   one you'd like most first (Settings → Browsing).
+* **Crashed tabs and failed loads** show a start-up screen like a PC's of the 1990s after its
+  self-test: what is known of the fault, and an `A:\>` prompt that reloads, goes back or elsewhere,
+  copies the report, and hides a game of Zork I (Settings → Appearance → Errors turns it off for the
+  plain message).
 * **Crash reports:** a log of warnings and errors and a report of the last crash, kept on the
   computer (`~/.local/share/kite/logs/<profile>/`) and shown after a crash, with the system's
   backtrace from `coredumpctl` where there is one. Once a private window has been opened, every
@@ -379,7 +386,9 @@ suggestions. Downloads are listed until the last private window closes, never sa
 you added, unless Settings → Privacy says to show pages from the history there too. Only extensions allowed there run or see anything (below). Things
 done on purpose are kept: bookmarks, site settings and
 content blocker exceptions. A private window's bars and title bar are purple, to tell it from the
-others (Settings → Privacy turns that off).
+others (Settings → Privacy turns that off). On KDE Plasma (KWin 6.4 or later) private windows are
+kept out of screenshots and screen recordings, as the title bar's "Hide from Screencast" does
+(Settings → Privacy → Private Windows).
 
 ## Reader view
 
