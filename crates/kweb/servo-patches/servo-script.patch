@@ -34,7 +34,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/animationeffect.rs b/servo-script/dom/animations/animationeffect.rs
 --- a/servo-script/dom/animations/animationeffect.rs
 +++ b/servo-script/dom/animations/animationeffect.rs
-@@ -64,6 +64,23 @@
+@@ -64,6 +64,25 @@
      easing_function: TimingFunction,
  }
  
@@ -46,6 +46,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    pub iterations: f64,
 +    pub direction: PlaybackDirection,
 +    pub fill: FillMode,
++    /// (kweb) The effect's easing, over each whole iteration (`animate(…, {easing})`).
++    pub easing: style::values::computed::TimingFunction,
 +}
 +
 +impl Timing {
@@ -58,7 +60,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl AnimationEffect {
      pub(crate) fn new_inherited(window: &Window) -> Self {
          Self {
-@@ -77,7 +94,9 @@
+@@ -77,7 +96,9 @@
                  start_delay: Default::default(),
                  end_delay: Default::default(),
                  fill_mode: FillMode::None,
@@ -69,7 +71,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  iteration_start: Default::default(),
                  iteration_duration: IterationDurationOrAuto::Auto,
                  playback_direction: PlaybackDirection::Normal,
-@@ -90,6 +109,58 @@
+@@ -90,6 +111,59 @@
          &self.window
      }
  
@@ -95,6 +97,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            iterations: specified.iteration_count,
 +            direction: specified.playback_direction,
 +            fill: specified.fill_mode,
++            easing: specified.easing_function.to_computed_value_without_context(),
 +        }
 +    }
 +
@@ -587,7 +590,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#animation-set-the-timeline-of-an-animation>
      fn set_the_timeline(&self, timeline: Option<&AnimationTimeline>) {
          // FIXME: Implement this fully
-@@ -62,6 +346,356 @@
+@@ -62,6 +346,358 @@
          // FIXME: Implement this fully
          self.associated_effect.set(effect);
      }
@@ -891,6 +894,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                at: 0.0,
 +                paused: false,
 +                scroll: Some(scroll_driven::of_script(timing.iterations)),
++                easing: timing.easing.clone(),
 +            });
 +        }
 +        if !(timing.duration > 0.0) || !(timing.iterations > 0.0) {
@@ -939,12 +943,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            at: at / pace / 1000.0,
 +            paused: self.hold_time.get().is_some() || rate == 0.0,
 +            scroll: None,
++            easing: timing.easing.clone(),
 +        })
 +    }
  }
  
  impl AnimationMethods<crate::DomTypeHolder> for Animation {
-@@ -69,12 +703,12 @@
+@@ -69,12 +705,12 @@
      fn Constructor(
          cx: &mut JSContext,
          window: &Window,
@@ -959,7 +964,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Run the procedure to set the timeline of an animation on animation passing timeline
          // as the new timeline; or, if the timeline argument is missing, passing the default document
-@@ -94,16 +728,33 @@
+@@ -94,16 +730,33 @@
          animation
      }
  
@@ -994,7 +999,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/web-animations-1/#dom-animation-animation-effect-timeline-timeline>
-@@ -112,9 +763,388 @@
+@@ -112,9 +765,388 @@
      }
  
      /// <https://drafts.csswg.org/web-animations-1/#dom-animation-animation-effect-timeline-timeline>
@@ -12985,7 +12990,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl AnimationManager {
-@@ -96,9 +113,324 @@
+@@ -96,9 +113,327 @@
              pending_events: Default::default(),
              timeline_value_at_last_dirty: Cell::new(0.0),
              image_callback_timer_id: Default::default(),
@@ -13045,6 +13050,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                                iterations: 1.0,
 +                                direction: PlaybackDirection::Normal,
 +                                fill: FillMode::Backwards,
++                                // (A style sheet's easing is its keyframes'.)
++                                easing: style::values::computed::TimingFunction::Keyword(style::values::generics::easing::TimingKeyword::Linear),
 +                            },
 +                        ));
 +                    }
@@ -13096,6 +13103,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                                Direction::AlternateReverse => PlaybackDirection::Alternate_reverse,
 +                            },
 +                            fill,
++                            easing: style::values::computed::TimingFunction::Keyword(style::values::generics::easing::TimingKeyword::Linear),
 +                        },
 +                    ));
 +                }
@@ -13310,7 +13318,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animating_images(&self) -> Arc<RwLock<AnimatingImages>> {
          self.animating_images.clone()
      }
-@@ -141,11 +473,29 @@
+@@ -141,11 +476,29 @@
          true
      }
  
@@ -13340,7 +13348,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.start_pending_animations(key, set, now, pipeline_id);
  
              // When necessary, iterate our running animations to the next iteration.
-@@ -247,18 +597,44 @@
+@@ -247,18 +600,44 @@
          }
      }
  
@@ -13389,7 +13397,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      return None;
                  }
  
-@@ -281,11 +657,16 @@
+@@ -281,11 +660,16 @@
                  }
              })
              .collect();
@@ -13406,7 +13414,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn root_nodes_with_newly_animating_images(&self) {
-@@ -407,6 +788,14 @@
+@@ -407,6 +791,14 @@
          for animation in set.animations.iter_mut() {
              if animation.state == AnimationState::Running && animation.has_ended(now) {
                  animation.state = AnimationState::Finished;
@@ -13421,7 +13429,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_animation_event(
                      key,
                      animation,
-@@ -420,6 +809,15 @@
+@@ -420,6 +812,15 @@
          for transition in set.transitions.iter_mut() {
              if transition.state == AnimationState::Running && transition.has_ended(now) {
                  transition.state = AnimationState::Finished;
@@ -13437,7 +13445,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_transition_event(
                      key,
                      transition,
-@@ -443,6 +841,15 @@
+@@ -443,6 +844,15 @@
      ) {
          for transition in &set.transitions {
              if transition.state == AnimationState::Canceled {
@@ -13453,7 +13461,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_transition_event(
                      key,
                      transition,
-@@ -454,7 +861,16 @@
+@@ -454,7 +864,16 @@
          }
  
          for animation in &set.animations {
@@ -13471,7 +13479,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_animation_event(
                      key,
                      animation,
-@@ -571,6 +987,10 @@
+@@ -571,6 +990,10 @@
          now: f64,
          pipeline_id: PipelineId,
      ) {
@@ -13482,7 +13490,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let iteration_index = match animation.iteration_state {
              KeyframesIterationState::Finite(current, _) |
              KeyframesIterationState::Infinite(current) => current,
-@@ -620,6 +1040,9 @@
+@@ -620,6 +1043,9 @@
          //
          // Take all of the events here, in case sending one of these events
          // triggers adding new events by forcing a layout.
