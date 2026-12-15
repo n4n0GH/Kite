@@ -35,6 +35,11 @@ Inside Flatpak's sandbox, a few things are off unless you allow them with Flatse
 native messaging hosts (KeePassXC's, say), importing from other browsers' profiles, Web MIDI
 (`--device=all`), and placing the picture-in-picture window on Wayland (`--talk-name=org.kde.KWin`).
 
+The sandbox can't load the application styles installed on your system, only its own: Breeze and Hello
+(built in). With any other style, the Flatpak draws with Breeze. It may read your Kvantum theme, for
+when Flathub's Kvantum style (`org.kde.KStyle.Kvantum`) is built for the KDE 6.11 runtime Kite uses;
+in December 2026 it goes up to 6.10.
+
 ## Features
 
 * **Tabs:** the tab bar above or below the address bar, below the page, or as a vertical
@@ -255,7 +260,8 @@ The manifest, `flatpak/io.github.n4n0gh.kite.yml`, builds on the KDE runtime and
 (the runtime has no QtWebEngine of its own), with Rust from the SDK's extension. The build is offline:
 `flatpak/cargo-sources.json` lists every crate, and has to be made again after `Cargo.lock` changes,
 with `flatpak/update-cargo-sources.py`. yt-dlp, for the YouTube Download plugin, is bundled, as nothing
-outside the sandbox can be run.
+outside the sandbox can be run. The Hello application style is built in, pinned to a release of Hello:
+`flatpak/update-hello.py` moves it to Hello's latest.
 
 Publishing a release on GitHub runs `.github/workflows/flatpak.yml`: it builds the Flatpak, attaches
 `kite.flatpak` to the release, and publishes the repository that installed copies update from to
