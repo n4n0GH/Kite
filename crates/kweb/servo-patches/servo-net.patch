@@ -2284,7 +2284,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          client: create_http_client(create_tls_config(
              ca_certificates.clone(),
              ignore_certificate_errors,
-@@ -623,6 +627,18 @@
+@@ -246,7 +250,56 @@
+         embedder_proxy,
+     };
+ 
+-    (Arc::new(http_state), Arc::new(private_http_state))
++    let http_state = Arc::new(http_state);
++    if let Some(config_dir) = config_dir {
++        start_jar_saver(Arc::downgrade(&http_state), config_dir.to_owned());
++    }
++    (http_state, Arc::new(private_http_state))
++}
++
++/// (kweb) Writes of a cookie jar to its folder, one at a time; folders whose jar was
++/// written for the last time (the resource thread's exit).
++static JAR_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
++static JARS_CLOSED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
++    std::sync::LazyLock::new(Default::default);
++
++/// (kweb) What of a jar is kept on disk: not the cookies of the session, which end
++/// with it, nor expired ones.
++fn jar_to_keep(jar: &CookieStorage) -> CookieStorage {
++    let mut kept = jar.clone();
++    kept.clear_session_cookies();
++    kept.remove_all_expired_cookies();
++    kept
++}
++
++/// (kweb) Writes the jar every three seconds when a cookie to keep has changed (not
++/// when only last-access times have), so a crash loses at most that much: the jar was
++/// written only at a clean exit. Ends with the state or at its exit's last write.
++fn start_jar_saver(state: Weak<HttpState>, dir: PathBuf) {
++    JARS_CLOSED.lock().unwrap_or_else(|e| e.into_inner()).remove(&dir);
++    let listed = |jar: &CookieStorage| serde_json::to_string(&jar_to_keep(jar).listing()).unwrap_or_default();
++    // (What the jar was read as: already on disk.)
++    let Some(mut written) = state.upgrade().map(|state| listed(&state.cookie_jar.read())) else {
++        return;
++    };
++    let _ = std::thread::Builder::new()
++        .name("kweb-cookie-saver".into())
++        .spawn(move || {
++            loop {
++                std::thread::sleep(std::time::Duration::from_secs(3));
++                let Some(state) = state.upgrade() else { break };
++                let _one = JAR_WRITES.lock().unwrap_or_else(|e| e.into_inner());
++                if JARS_CLOSED.lock().unwrap_or_else(|e| e.into_inner()).contains(&dir) {
++                    break;
++                }
++                let kept = jar_to_keep(&state.cookie_jar.read());
++                let now = serde_json::to_string(&kept.listing()).unwrap_or_default();
++                if now != written {
++                    crate::sealed::write_json(&kept, &dir, "cookie_jar.json");
++                    written = now;
++                }
++            }
++        });
+ }
+ 
+ impl ResourceChannelManager {
+@@ -623,6 +676,18 @@
                  cookie_jar.remove_all_expired_cookies();
                  sender.send_or_ignore(cookie_jar.cookie_site_descriptors());
              },
@@ -2303,7 +2361,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              CoreResourceMsg::GetHistoryState(history_state_id, consumer) => {
                  let history_states = http_state.history_states.read();
                  consumer.send_or_ignore(history_states.get(&history_state_id).cloned());
-@@ -665,9 +681,12 @@
+@@ -665,9 +730,16 @@
              CoreResourceMsg::Exit(sender) => {
                  if let Some(ref config_dir) = self.config_dir {
                      let auth_cache = http_state.auth_cache.read();
@@ -2311,11 +2369,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 -                    let jar = http_state.cookie_jar.read();
 -                    servo_base::write_json_to_file(&*jar, config_dir, "cookie_jar.json");
 +                    crate::sealed::write_json(&*auth_cache, config_dir, "auth_cache.json");
-+                    // (kweb: without the cookies of the session, which end with it.)
-+                    let mut jar = http_state.cookie_jar.write();
-+                    jar.clear_session_cookies();
-+                    jar.remove_all_expired_cookies();
-+                    crate::sealed::write_json(&*jar, config_dir, "cookie_jar.json");
++                    // (kweb: without the cookies of the session, which end with it; the
++                    // last write, so the saver writes no more.)
++                    let _one = JAR_WRITES.lock().unwrap_or_else(|e| e.into_inner());
++                    JARS_CLOSED
++                        .lock()
++                        .unwrap_or_else(|e| e.into_inner())
++                        .insert(config_dir.clone());
++                    let jar = jar_to_keep(&http_state.cookie_jar.read());
++                    crate::sealed::write_json(&jar, config_dir, "cookie_jar.json");
                      let hsts = http_state.hsts_list.read();
                      servo_base::write_json_to_file(&*hsts, config_dir, "hsts_list.json");
                  }
