@@ -168,6 +168,66 @@ pub(crate) fn clear_sites(hosts: Vec<String>) {
 }
 static PENDING_SITES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// kweb's cookies (of the profile, not of private windows or containers), as the
+/// cookie list in Settings shows them: from the engine, or from the jar it keeps if it
+/// hasn't started this run (read again only when the file changes: the list asks each
+/// second). Sites whose clearing waits for the engine are left out.
+pub(crate) fn cookies() -> Vec<kite_core::shared::Cookie> {
+    let listed = if STARTED.get().is_some() {
+        engine().cookies()
+    } else {
+        stored_cookies()
+    };
+    let pending = PENDING_SITES.lock().unwrap().iter().map(|h| crate::ffi::site_of(h)).filter(|s| !s.is_empty()).collect::<Vec<_>>();
+    listed
+        .into_iter()
+        .filter(|c| pending.is_empty() || !pending.contains(&crate::ffi::site_of(c.domain.trim_start_matches('.'))))
+        .map(|c| kite_core::shared::Cookie {
+            name: c.name,
+            value: c.value,
+            domain: c.domain,
+            path: c.path,
+            secure: c.secure,
+            http_only: c.http_only,
+            session: c.session,
+            expiration_date: c.expires,
+            same_site: c.same_site,
+        })
+        .collect()
+}
+
+fn kweb_dir() -> std::path::PathBuf {
+    app().shared.profile.root.join("kweb")
+}
+
+fn stored_cookies() -> Vec<kweb::Cookie> {
+    static CACHE: Mutex<Option<(Option<std::time::SystemTime>, Vec<kweb::Cookie>)>> = Mutex::new(None);
+    let dir = kweb_dir();
+    let changed = ["cookie_jar.json.sealed", "cookie_jar.json"]
+        .iter()
+        .filter_map(|name| std::fs::metadata(dir.join(name)).and_then(|m| m.modified()).ok())
+        .max();
+    let mut cache = CACHE.lock().unwrap();
+    match &*cache {
+        Some((when, cookies)) if *when == changed => cookies.clone(),
+        _ => {
+            let cookies = if changed.is_some() { kweb::Engine::stored_cookies(&dir) } else { Vec::new() };
+            *cache = Some((changed, cookies.clone()));
+            cookies
+        }
+    }
+}
+
+/// Forgets one of kweb's cookies (as `cookies` gave it): in the engine, or in the jar
+/// it keeps if it hasn't started this run.
+pub(crate) fn forget_cookie(domain: &str, path: &str, name: &str) {
+    if STARTED.get().is_some() {
+        engine().forget_cookie(domain, path, name);
+    } else {
+        kweb::Engine::forget_stored_cookie(&kweb_dir(), domain, path, name);
+    }
+}
+
 /// QtWebEngine's cookies (of the profile, not of private windows or containers) into
 /// kweb's jar, so what one is logged in to the other is too: now, or as kweb starts.
 /// Each as glue.cpp's `cookieJson` tells it. How many were handed over.

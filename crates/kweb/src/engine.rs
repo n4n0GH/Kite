@@ -477,6 +477,12 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     }
                     log::info!("kweb: {set} cookies put into the jar");
                 },
+                Cmd::Cookies(reply) => {
+                    let _ = reply.send(servo.site_data_manager().all_cookies());
+                },
+                Cmd::ForgetCookie { domain, path, name } => {
+                    servo.site_data_manager().forget_cookie(&domain, &path, &name);
+                },
                 Cmd::ClearSites(hosts) => {
                     let sites = servo.site_data_manager();
                     let all = StorageType::all();

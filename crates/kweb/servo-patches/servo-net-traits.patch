@@ -15,7 +15,69 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  };
  
  /// <https://fetch.spec.whatwg.org/#document-accept-header-value>
-@@ -1383,7 +1386,21 @@
+@@ -625,6 +628,26 @@
+         receiver.recv().unwrap()
+     }
+ 
++    /// (kweb) Every cookie in the jar, for the embedder to show.
++    pub fn all_cookies(&self) -> Vec<CookieListing> {
++        let (sender, receiver) = generic_channel::channel().unwrap();
++        let _ = self.core_thread.send(CoreResourceMsg::ListAllCookies(sender));
++        receiver.recv().unwrap_or_default()
++    }
++
++    /// (kweb) Forgets one cookie, as [`CookieListing`] names it (its domain, path and
++    /// name). Whether there was one.
++    pub fn forget_cookie(&self, domain: &str, path: &str, name: &str) -> bool {
++        let (sender, receiver) = generic_channel::channel().unwrap();
++        let _ = self.core_thread.send(CoreResourceMsg::ForgetCookie(
++            domain.to_owned(),
++            path.to_owned(),
++            name.to_owned(),
++            sender,
++        ));
++        receiver.recv().unwrap_or(false)
++    }
++
+     pub fn clear_cookies_for_sites(&self, sites: &[&str]) {
+         let sites = sites.iter().map(|site| site.to_string()).collect();
+         let (sender, receiver) = generic_channel::channel().unwrap();
+@@ -849,6 +872,11 @@
+     ),
+     RemoveCookieListener(CookieStoreId),
+     ListCookies(GenericSender<Vec<SiteDescriptor>>),
++    /// (kweb) Every cookie in the jar.
++    ListAllCookies(GenericSender<Vec<CookieListing>>),
++    /// (kweb) Forgets the cookie of this domain (a leading dot unless it is its host's
++    /// only), path and name; whether there was one.
++    ForgetCookie(String, String, String, GenericSender<bool>),
+     /// Get a history state by a given history state id
+     GetHistoryState(HistoryStateId, GenericSender<Option<Vec<u8>>>),
+     /// Set a history state for a given history state id
+@@ -884,6 +912,22 @@
+     pub new_token_sender: GenericSender<Uuid>,
+ }
+ 
++/// (kweb) A cookie as the embedder shows it. `domain` has a leading dot unless the
++/// cookie is its host's only; `expires` is in seconds since the epoch, 0 for a cookie
++/// of the session.
++#[derive(Clone, Debug, Default, Deserialize, Serialize)]
++pub struct CookieListing {
++    pub name: String,
++    pub value: String,
++    pub domain: String,
++    pub path: String,
++    pub secure: bool,
++    pub http_only: bool,
++    pub session: bool,
++    pub expires: f64,
++    pub same_site: String,
++}
++
+ #[derive(Clone, Debug, Deserialize, Serialize)]
+ pub struct SiteDescriptor {
+     pub name: String,
+@@ -1383,7 +1427,21 @@
      }
  
      pub fn from_hyper_error(error: &HyperError, certificate: Option<CertificateDer>) -> Self {
@@ -38,7 +100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          match certificate {
              Some(certificate) => NetworkError::SslValidation(error_string, certificate.to_vec()),
              _ => NetworkError::HttpError(error_string),
-@@ -1445,6 +1462,11 @@
+@@ -1445,6 +1503,11 @@
          return;
      }
  

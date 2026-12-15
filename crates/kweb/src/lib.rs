@@ -502,6 +502,8 @@ pub(crate) enum Cmd {
     Clear { cookies_and_storage: bool, cache: bool },
     ClearSites(Vec<String>),
     SetCookies(Vec<(String, String)>),
+    Cookies(Sender<Vec<Cookie>>),
+    ForgetCookie { domain: String, path: String, name: String },
     ClearContainer { name: String, cookies_and_storage: bool, cache: bool },
     Shutdown(Sender<()>),
 }
@@ -784,6 +786,11 @@ pub fn set_user_scripts(scripts: Vec<UserScript>) {
     script::set_world_scripts(scripts);
 }
 
+/// A cookie of the jar, as [`Engine::cookies`] tells it: `domain` with a leading dot
+/// unless the cookie is its host's only, `expires` in seconds since the epoch (0 for a
+/// cookie of the session), `same_site` as the WebExtension API names it.
+pub type Cookie = net_traits::CookieListing;
+
 /// The engine. Cloning gives another handle to the same engine.
 #[derive(Clone)]
 pub struct Engine {
@@ -845,6 +852,45 @@ impl Engine {
     /// `HttpOnly` ones are kept; one the address may not set is dropped.
     pub fn set_cookies(&self, cookies: Vec<(String, String)>) {
         let _ = self.tx.send(Cmd::SetCookies(cookies));
+    }
+
+    /// Every cookie of the jar (not a private window's or a container's), for showing.
+    /// Empty if the engine doesn't answer within three seconds.
+    pub fn cookies(&self) -> Vec<Cookie> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if self.tx.send(Cmd::Cookies(tx)).is_err() {
+            return Vec::new();
+        }
+        rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap_or_default()
+    }
+
+    /// Forgets one cookie of the jar, as [`Cookie`] names it: its domain (a leading dot
+    /// unless it is its host's only), path and name.
+    pub fn forget_cookie(&self, domain: &str, path: &str, name: &str) {
+        let _ = self.tx.send(Cmd::ForgetCookie { domain: domain.to_owned(), path: path.to_owned(), name: name.to_owned() });
+    }
+
+    /// What `cookies` gives, for an engine that isn't running: the jar kept in
+    /// `profile_dir` (the folder `Config::profile_dir` names), unsealed with the key
+    /// [`set_storage_key`] gave.
+    pub fn stored_cookies(profile_dir: &std::path::Path) -> Vec<Cookie> {
+        let mut jar = net::cookie_storage::CookieStorage::new(150);
+        net::sealed::read_json(&mut jar, profile_dir, "cookie_jar.json");
+        // (Those of the session ended with it: the engine drops them as it starts, from
+        // jars written before it left them out.)
+        jar.clear_session_cookies();
+        jar.listing()
+    }
+
+    /// What `forget_cookie` does, for an engine that isn't running: in the jar kept in
+    /// `profile_dir`. Not while an engine using that folder runs: it writes its own jar
+    /// as it ends.
+    pub fn forget_stored_cookie(profile_dir: &std::path::Path, domain: &str, path: &str, name: &str) {
+        let mut jar = net::cookie_storage::CookieStorage::new(150);
+        net::sealed::read_json(&mut jar, profile_dir, "cookie_jar.json");
+        if jar.forget(domain, path, name) {
+            net::sealed::write_json(&jar, profile_dir, "cookie_jar.json");
+        }
     }
 
     /// What `clear` does, for a container's own set (`new_view`'s `container`): through

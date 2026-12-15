@@ -34,8 +34,9 @@ Kirigami.ScrollablePage {
         if (c.session) return "Until Kite closes"
         return "Until " + new Date(c.expirationDate * 1000).toLocaleDateString(Qt.locale(), Locale.ShortFormat)
     }
+    // The two engines keep their cookies apart: whose each is.
     function flags(c) {
-        const out = []
+        const out = [c.engine === "kweb" ? "kweb" : "QtWebEngine"]
         if (c.secure) out.push("Secure")
         if (c.httpOnly) out.push("HttpOnly")
         return out.join(", ")
@@ -69,7 +70,7 @@ Kirigami.ScrollablePage {
             wrapMode: Text.Wrap
             opacity: 0.7
             font: Kirigami.Theme.smallFont
-            text: "Those of regular windows; private windows forget theirs on closing, and containers keep their own. To always allow or block a site's cookies, use its site settings."
+            text: "Those of regular windows, in QtWebEngine and in kweb, which keep theirs apart; private windows forget theirs on closing, and containers keep their own. To always allow or block a site's cookies, use its site settings."
         }
         QQC2.Label {
             visible: page.shown.length === 0

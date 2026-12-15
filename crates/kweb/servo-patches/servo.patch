@@ -244,6 +244,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/sit
      /// Clears all cookies from both the public and private cookie jars.
      ///
      /// An optional callback is provided for async operation.
+@@ -278,6 +333,17 @@
+         }
+     }
+ 
++    /// (kweb) Every cookie of the public jar (not a private window's or a container's).
++    pub fn all_cookies(&self) -> Vec<net_traits::CookieListing> {
++        self.public_resource_threads.all_cookies()
++    }
++
++    /// (kweb) Forgets one cookie of the public jar: its domain (a leading dot unless it
++    /// is its host's only), path and name. Whether there was one.
++    pub fn forget_cookie(&self, domain: &str, path: &str, name: &str) -> bool {
++        self.public_resource_threads.forget_cookie(domain, path, name)
++    }
++
+     /// Returns the cookies for the domain associated with the given [`Url`].
+     pub fn cookies_for_url(&self, url: Url, source: CookieSource) -> Vec<Cookie<'static>> {
+         self.public_resource_threads
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/webview_delegate.rs b/servo/webview_delegate.rs
 --- a/servo/webview_delegate.rs
 +++ b/servo/webview_delegate.rs

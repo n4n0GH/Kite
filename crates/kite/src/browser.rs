@@ -2589,7 +2589,11 @@ impl qobject::Browser {
         let (visits, pages) = kite_core::history::site_visits(&a.shared.db(), &host).unwrap_or_default();
         let site = crate::ffi::site_of(&host);
         let site = if site.is_empty() { host.clone() } else { site };
-        let cookies = a.shared.cookies().clone();
+        // (Both engines', as Settings lists them.)
+        #[allow(unused_mut)]
+        let mut cookies = a.shared.cookies().clone();
+        #[cfg(feature = "kweb")]
+        cookies.extend(crate::kwebview::cookies());
         let cookies = kite_core::shared::cookies_by_site(&cookies, &crate::ffi::site_of).into_iter().find(|(s, _)| *s == site).map_or(0, |(_, list)| list.len());
         js(&json!({"host": host, "site": site, "visits": visits, "pages": pages, "cookies": cookies}))
     }
@@ -2764,14 +2768,50 @@ impl qobject::Browser {
         kite_core::kwin::place_pip_window(&title.to_string(), min_width, all_desktops);
     }
 
+    /// The cookies of both engines, by site; each says whose it is (`engine`: "qt" or
+    /// "kweb"), as the two keep them apart.
     fn cookies_by_site(&self) -> QString {
-        let cookies = app().shared.cookies().clone();
-        let sites = kite_core::shared::cookies_by_site(&cookies, &crate::ffi::site_of);
-        js(&json!(sites.iter().map(|(site, cookies)| json!({"site": site, "cookies": cookies})).collect::<Vec<_>>()))
+        let mut cookies: Vec<(kite_core::shared::Cookie, &str)> = app().shared.cookies().iter().cloned().map(|c| (c, "qt")).collect();
+        #[cfg(feature = "kweb")]
+        cookies.extend(crate::kwebview::cookies().into_iter().map(|c| (c, "kweb")));
+        // (As kite_core::shared::cookies_by_site groups them, each with its engine.)
+        let mut sites: std::collections::BTreeMap<String, Vec<(kite_core::shared::Cookie, &str)>> = Default::default();
+        for (c, engine) in cookies {
+            let domain = c.domain.trim_start_matches('.').to_owned();
+            let site = crate::ffi::site_of(&domain);
+            sites.entry(if site.is_empty() { domain } else { site }).or_default().push((c, engine));
+        }
+        let sites: Vec<(String, Vec<serde_json::Value>)> = sites
+            .into_iter()
+            .map(|(site, mut list)| {
+                list.sort_by(|(a, x), (b, y)| (&a.domain, &a.path, &a.name, x).cmp(&(&b.domain, &b.path, &b.name, y)));
+                let list = list
+                    .into_iter()
+                    .map(|(c, engine)| {
+                        let mut v = serde_json::to_value(&c).unwrap_or_default();
+                        v["engine"] = json!(engine);
+                        v
+                    })
+                    .collect();
+                (site, list)
+            })
+            .collect();
+        js(&json!(sites.into_iter().map(|(site, cookies)| json!({"site": site, "cookies": cookies})).collect::<Vec<_>>()))
     }
 
     fn remove_cookie(&self, cookie: &QString) {
-        crate::ffi::delete_cookie(&cookie.to_string());
+        let json = cookie.to_string();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+        if parsed["engine"] == "kweb" {
+            #[cfg(feature = "kweb")]
+            crate::kwebview::forget_cookie(
+                parsed["domain"].as_str().unwrap_or(""),
+                parsed["path"].as_str().unwrap_or("/"),
+                parsed["name"].as_str().unwrap_or(""),
+            );
+            return;
+        }
+        crate::ffi::delete_cookie(&json);
     }
 
     fn remove_site_cookies(&self, site: &QString) {

@@ -307,6 +307,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/cookie_storage.rs b/servo-net/cookie_storage.rs
 --- a/servo-net/cookie_storage.rs
 +++ b/servo-net/cookie_storage.rs
+@@ -16,7 +16,7 @@
+ use log::info;
+ use malloc_size_of_derive::MallocSizeOf;
+ use net_traits::pub_domains::reg_suffix;
+-use net_traits::{CookieSource, SiteDescriptor};
++use net_traits::{CookieListing, CookieSource, SiteDescriptor};
+ use serde::{Deserialize, Serialize};
+ use servo_url::ServoUrl;
+ 
 @@ -110,11 +110,11 @@
              // This is safe because higher-level cookie accessors always call
              // `remove_expired_cookies_for_url` / `remove_all_expired_cookies`.
@@ -324,6 +333,69 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          }
      }
  
+@@ -297,6 +297,62 @@
+             .map(SiteDescriptor::new)
+             .collect()
+     }
++
++    /// (kweb) Every cookie not expired, for the embedder to show.
++    pub fn listing(&self) -> Vec<CookieListing> {
++        self.cookies_map
++            .values()
++            .flatten()
++            .filter(|c| !is_cookie_expired(c))
++            .map(|c| {
++                let host = c.cookie.domain().unwrap_or("");
++                CookieListing {
++                    name: c.cookie.name().to_owned(),
++                    value: c.cookie.value().to_owned(),
++                    domain: if c.host_only { host.to_owned() } else { format!(".{host}") },
++                    path: c.cookie.path().unwrap_or("/").to_owned(),
++                    secure: c.cookie.secure().unwrap_or(false),
++                    http_only: c.cookie.http_only().unwrap_or(false),
++                    session: !c.persistent,
++                    expires: c
++                        .expiry_time
++                        .filter(|_| c.persistent)
++                        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
++                        .map_or(0.0, |d| d.as_secs_f64()),
++                    // (As the WebExtension API names them, as Kite shows QtWebEngine's.)
++                    same_site: match c.cookie.same_site() {
++                        Some(cookie::SameSite::Strict) => "strict",
++                        Some(cookie::SameSite::None) => "no_restriction",
++                        _ => "lax",
++                    }
++                    .to_owned(),
++                }
++            })
++            .collect()
++    }
++
++    /// (kweb) Forgets the cookie of this domain (with a leading dot unless it is its
++    /// host's only), path and name. Whether there was one.
++    pub fn forget(&mut self, domain: &str, path: &str, name: &str) -> bool {
++        let host_only = !domain.starts_with('.');
++        let host = domain.trim_start_matches('.');
++        let key = reg_host(host);
++        let Some(cookies) = self.cookies_map.get_mut(&key) else {
++            return false;
++        };
++        let before = cookies.len();
++        cookies.retain(|c| {
++            !(c.host_only == host_only &&
++                c.cookie.domain() == Some(host) &&
++                c.cookie.path() == Some(path) &&
++                c.cookie.name() == name)
++        });
++        let forgotten = cookies.len() != before;
++        if cookies.is_empty() {
++            self.cookies_map.remove(&key);
++        }
++        forgotten
++    }
+ }
+ 
+ fn reg_host(url: &str) -> String {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/decoder.rs b/servo-net/decoder.rs
 --- a/servo-net/decoder.rs
 +++ b/servo-net/decoder.rs
@@ -2187,7 +2259,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/resource_thread.rs b/servo-net/resource_thread.rs
 --- a/servo-net/resource_thread.rs
 +++ b/servo-net/resource_thread.rs
-@@ -207,9 +207,10 @@
+@@ -207,9 +207,13 @@
      let mut auth_cache = AuthCache::default();
      let mut cookie_jar = CookieStorage::new(150);
      if let Some(config_dir) = config_dir {
@@ -2197,10 +2269,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          servo_base::read_json_from_file(&mut hsts_list, config_dir, "hsts_list.json");
 -        servo_base::read_json_from_file(&mut cookie_jar, config_dir, "cookie_jar.json");
 +        crate::sealed::read_json(&mut cookie_jar, config_dir, "cookie_jar.json");
++        // (kweb: cookies of the session end with it, as in QtWebEngine and Firefox;
++        // jars written before they were left out kept them.)
++        cookie_jar.clear_session_cookies();
      }
  
      let override_manager = CertificateErrorOverrideManager::new();
-@@ -219,7 +220,7 @@
+@@ -219,7 +223,7 @@
          auth_cache: RwLock::new(auth_cache),
          cors_cache: RwLock::new(CorsCache::default()),
          history_states: RwLock::new(FxHashMap::default()),
@@ -2209,14 +2284,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          client: create_http_client(create_tls_config(
              ca_certificates.clone(),
              ignore_certificate_errors,
-@@ -665,9 +666,9 @@
+@@ -623,6 +627,18 @@
+                 cookie_jar.remove_all_expired_cookies();
+                 sender.send_or_ignore(cookie_jar.cookie_site_descriptors());
+             },
++            CoreResourceMsg::ListAllCookies(sender) => {
++                let mut cookie_jar = http_state.cookie_jar.write();
++                cookie_jar.remove_all_expired_cookies();
++                sender.send_or_ignore(cookie_jar.listing());
++            },
++            CoreResourceMsg::ForgetCookie(domain, path, name, sender) => {
++                let forgotten = http_state
++                    .cookie_jar
++                    .write()
++                    .forget(&domain, &path, &name);
++                sender.send_or_ignore(forgotten);
++            },
+             CoreResourceMsg::GetHistoryState(history_state_id, consumer) => {
+                 let history_states = http_state.history_states.read();
+                 consumer.send_or_ignore(history_states.get(&history_state_id).cloned());
+@@ -665,9 +681,12 @@
              CoreResourceMsg::Exit(sender) => {
                  if let Some(ref config_dir) = self.config_dir {
                      let auth_cache = http_state.auth_cache.read();
 -                    servo_base::write_json_to_file(&*auth_cache, config_dir, "auth_cache.json");
-+                    crate::sealed::write_json(&*auth_cache, config_dir, "auth_cache.json");
-                     let jar = http_state.cookie_jar.read();
+-                    let jar = http_state.cookie_jar.read();
 -                    servo_base::write_json_to_file(&*jar, config_dir, "cookie_jar.json");
++                    crate::sealed::write_json(&*auth_cache, config_dir, "auth_cache.json");
++                    // (kweb: without the cookies of the session, which end with it.)
++                    let mut jar = http_state.cookie_jar.write();
++                    jar.clear_session_cookies();
++                    jar.remove_all_expired_cookies();
 +                    crate::sealed::write_json(&*jar, config_dir, "cookie_jar.json");
                      let hsts = http_state.hsts_list.read();
                      servo_base::write_json_to_file(&*hsts, config_dir, "hsts_list.json");
