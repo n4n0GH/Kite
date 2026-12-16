@@ -1193,6 +1193,15 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - The content blocker refuses requests, by the user's own rules as by the lists
   (`kwebt/block.py`: the same requests are left out as in a QtWebEngine tab).
 - Developer tools of Kite's own (see "Developer tools" below).
+- A video file's own subtitle track is not drawn into the picture (2026-12-16, work.txt: a
+  Reddit video flickered green). Reddit serves a video either through hls.js or whole, as an
+  MP4 that carries a WebVTT track; GStreamer's playbin drew that track over the video, the
+  page's own captions showing as well, and in the Flatpak (GStreamer 1.26) the overlay turned
+  the frames from the graphics card's decoder into green noise. The same file without its
+  track played cleanly there; with hardware decoding off it did too. In-band subtitles are
+  now left to the page, as in Firefox. `kwebt/inbandsubs.py` (`site/rvplain1.html`);
+  `kwebt/rvswitch.py` with `site/rvswitch1.html`/`rvhls1.html` and `kwebt/rangeserve.py`
+  measure green in screen captures (rendition switches, hls.js).
 - WebGL 2 texture levels (2026-12-16, work.txt: threejs.org's keyframes example drew its
   model without light, black): `texSubImage2D` into `RG`, `RED`, integer and depth
   textures (refused before), drawing into a level of a texture whose `TEXTURE_MAX_LEVEL`
