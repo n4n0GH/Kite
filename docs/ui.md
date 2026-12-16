@@ -73,6 +73,9 @@ BrowserWindow.qml
 holds one strip per pane. The tab bar's place comes from the `tabs.position` setting. Kite draws the tabs
 itself; with `tabs.styleDrawn`, a horizontal tab's shape comes from the application style instead
 (`StyledTab.qml`, qqc2-desktop-style's `StyleItem`), and Kite keeps its own when that isn't installed.
+When Qt can't load the style the desktop names (`kdeglobals`' `widgetStyle`: not installed, or only on
+the system for the Flatpak), it quietly draws with Breeze; Settings → Tabs says so under the setting
+(`cpp/desktopstyle.cpp`, the QML singleton `DesktopStyle`).
 
 A tab's drag is `TabButton.qml`'s `dragHandler`. Along its strip it reorders the tab. In split view,
 over the other pane's strip or page, it moves the tab there (`BrowserWindow.paneDropAt`, `dragToPane`).

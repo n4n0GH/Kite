@@ -94,6 +94,9 @@ fn main() {
         // (As above: the QML singleton WindowActivation.)
         .cpp_file("cpp/activation.h")
         .cpp_file("cpp/activation.cpp")
+        // (As above: the QML singleton DesktopStyle.)
+        .cpp_file("cpp/desktopstyle.h")
+        .cpp_file("cpp/desktopstyle.cpp")
         .files(["src/browser.rs", "src/extensions.rs", "src/passwords.rs", "src/formfill.rs", "src/ytdlp.rs", "src/translator.rs"])
         .build();
 

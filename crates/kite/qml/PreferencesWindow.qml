@@ -1072,6 +1072,16 @@ ManagerWindow {
     Component {
         id: tabsPage
         PageColumn {
+            id: tabsCol
+            // The desktop's application style, when Kite can't load it ({} when it
+            // can): DesktopStyle (desktopstyle.h). Built here rather than in a text
+            // line, so the settings search (settings_index) leaves it out.
+            readonly property var styleMissing: DesktopStyle.missing()
+            readonly property string styleNote: !styleMissing.wanted ? ""
+                : "Kite can't load your application style, " + styleMissing.wanted + ", so it draws with " + styleMissing.used
+                  + " instead, and tabs drawn by the application style look like " + styleMissing.used + "'s. "
+                  + (styleMissing.flatpak ? "The Flatpak can only use the styles inside it, not those installed on your system."
+                                          : "It may not be installed for Qt 6 applications.")
             SectionHeader { text: "Tab Bar" }
             Form {
                 QQC2.ComboBox {
@@ -1088,6 +1098,13 @@ ManagerWindow {
                 Hint { text: "Tabs share the full width and get narrower as more are opened (horizontal tab bars)." }
                 Check { enabled: tabPos.currentIndex < 3; text: "Let the application style draw tabs"; key: "tabs.styleDrawn" }
                 Hint { text: "Tabs take their shape from your application style (System Settings → Colors & Themes → Application Style), like tabs in other KDE applications, instead of Kite's own (horizontal tab bars)." }
+                Kirigami.InlineMessage {
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                    visible: tabsCol.styleNote !== ""
+                    type: Kirigami.MessageType.Information
+                    text: tabsCol.styleNote
+                }
                 Check { text: "Tree-style tabs in vertical lists"; key: "tabs.tree" }
                 Hint { text: "Links open as children of their tab. Drag a tab sideways to change its level; its children move with it." }
             }
