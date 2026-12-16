@@ -1198,21 +1198,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +        hooks
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/foreign.rs b/servo-pixels/foreign.rs
+--- a/servo-pixels/foreign.rs
++++ b/servo-pixels/foreign.rs
+@@ -0,0 +1,39 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The HTML of an SVG picture's `<foreignObject>`, laid out and painted by the
++//! embedder.
++//!
++//! Servo draws SVG pictures with resvg, which has no HTML: a `<foreignObject>` came out
++//! empty. Libraries that turn part of a page into a picture (three.js's HTML texture
++//! polyfill, html-to-image, dom-to-image) put the page's markup into one and draw that
++//! picture onto a canvas. The image cache hands each `<foreignObject>`'s content, made an
++//! XHTML document, to the painter set here, which lays it out as a page of its own
++//! (scripts off, nothing loaded but `data:`) and gives back its pixels.
++
++use std::sync::{Arc, RwLock};
++
++/// What the painter gives back: `width` × `height` pixels, RGBA premultiplied by alpha.
++pub struct Painted {
++    pub width: u32,
++    pub height: u32,
++    pub pixels: Vec<u8>,
++}
++
++/// Paints an XHTML document laid out in `width` × `height` CSS pixels, each `scale`
++/// device pixels wide. Called on the image cache's threads; it may block (not for long).
++pub type Painter = Arc<dyn Fn(&str, f32, f32, f32) -> Option<Painted> + Send + Sync>;
++
++static PAINTER: RwLock<Option<Painter>> = RwLock::new(None);
++
++/// Sets the painter (the embedder, once it can paint pages); `None` takes it away.
++pub fn set_painter(painter: Option<Painter>) {
++    *PAINTER.write().unwrap_or_else(|e| e.into_inner()) = painter;
++}
++
++/// The document painted, if there is a painter and it could.
++pub fn paint(xhtml: &str, width: f32, height: f32, scale: f32) -> Option<Painted> {
++    let painter = PAINTER.read().unwrap_or_else(|e| e.into_inner()).clone()?;
++    painter(xhtml, width, height, scale)
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/lib.rs b/servo-pixels/lib.rs
 --- a/servo-pixels/lib.rs
 +++ b/servo-pixels/lib.rs
-@@ -2,7 +2,10 @@
+@@ -2,7 +2,11 @@
   * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
 +mod avif;
  mod decoding;
 +pub mod discard;
++pub mod foreign;
 +pub mod stream;
  mod snapshot;
  
  use std::borrow::Cow;
-@@ -21,6 +24,8 @@
+@@ -21,6 +25,8 @@
  use servo_base::cross_process_instant::CrossProcessInstant;
  use servo_base::generic_channel::GenericSharedMemory;
  pub use snapshot::*;
@@ -1221,7 +1265,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  use webrender_api::units::DeviceIntSize;
  use webrender_api::{
      ImageDescriptor, ImageDescriptorFlags, ImageFormat as WebRenderImageFormat, ImageKey,
-@@ -297,6 +302,153 @@
+@@ -297,6 +303,153 @@
      pub is_opaque: bool,
  }
  
@@ -1375,7 +1419,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  #[derive(Clone, MallocSizeOf)]
  pub struct RasterImage {
      pub metadata: ImageMetadata,
-@@ -304,8 +456,8 @@
+@@ -304,8 +457,8 @@
      pub id: Option<ImageKey>,
      pub cors_status: CorsStatus,
      pub load_time: Option<CrossProcessInstant>,
@@ -1386,7 +1430,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
      pub frames: Vec<ImageFrame>,
      /// Whether or not all of the frames of this image are opaque.
      pub is_opaque: bool,
-@@ -344,12 +496,14 @@
+@@ -344,12 +497,14 @@
      }
  }
  
@@ -1403,7 +1447,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  }
  
  impl ImageFrameView<'_> {
-@@ -366,9 +520,13 @@
+@@ -366,9 +521,13 @@
      fn frame_view<'image>(&'image self, frame: &ImageFrame) -> ImageFrameView<'image> {
          ImageFrameView {
              delay: frame.delay,
@@ -1418,7 +1462,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          }
      }
  
-@@ -399,7 +557,7 @@
+@@ -399,7 +558,7 @@
              size.cast(),
              format,
              alpha_mode,
@@ -1427,7 +1471,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              self.frames[0].byte_range.clone(),
          )
      }
-@@ -424,16 +582,19 @@
+@@ -424,16 +583,19 @@
          let (format, data, should_animate) = match self.format {
              PixelFormat::BGRA8 => (
                  WebRenderImageFormat::BGRA8,
@@ -1451,7 +1495,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
                  let mut bytes = Vec::with_capacity(frame_bytes.len() / 3 * 4);
                  for rgb in frame_bytes.chunks(3) {
                      bytes.extend_from_slice(&[rgb[2], rgb[1], rgb[0], 0xff]);
-@@ -503,7 +664,7 @@
+@@ -503,7 +665,7 @@
              format: self.format,
              id: self.id,
              cors_status: self.cors_status,
@@ -1460,7 +1504,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              frames: self.frames.clone(),
              is_opaque: self.is_opaque,
          })
-@@ -524,6 +685,14 @@
+@@ -524,6 +686,14 @@
  pub struct ImageMetadata {
      pub width: u32,
      pub height: u32,
@@ -1475,7 +1519,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  }
  
  // FIXME: Images must not be copied every frame. Instead we should atomically
-@@ -546,10 +715,21 @@
+@@ -546,10 +716,21 @@
                  return None;
              };
  
@@ -1498,7 +1542,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              }
          },
      }
-@@ -569,6 +749,9 @@
+@@ -569,6 +750,9 @@
          Ok(ImageFormat::Bmp)
      } else if is_ico(buffer) {
          Ok(ImageFormat::Ico)

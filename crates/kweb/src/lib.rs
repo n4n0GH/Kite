@@ -23,6 +23,7 @@
 //! ```
 
 mod engine;
+mod foreign;
 pub mod pdf;
 
 /// A picture's bytes decoded as kweb decodes pictures in pages (PNG, JPEG, the first
@@ -497,7 +498,9 @@ pub(crate) enum Cmd {
     Wake,
     /// (Test hook, KWEB_MEMORY_REPORT=<file>) Servo's memory report, summed by part, to the file.
     MemoryReport(std::path::PathBuf),
-    NewView { id: u64, shared: Arc<Shared>, width: u32, height: u32, scale: f32, url: String, dark: Option<bool>, private: bool, container: Option<String> },
+    /// (`foreign`: a view of kweb's own that paints an SVG picture's `<foreignObject>`:
+    /// `foreign.rs`.)
+    NewView { id: u64, shared: Arc<Shared>, width: u32, height: u32, scale: f32, url: String, dark: Option<bool>, private: bool, container: Option<String>, foreign: bool },
     View(u64, ViewCmd),
     ClearData,
     Clear { cookies_and_storage: bool, cache: bool },
@@ -779,7 +782,8 @@ pub fn set_user_scripts(scripts: Vec<UserScript>) {
                     When::End => 1,
                     When::Idle => 2,
                 },
-                applies: Arc::new(move |address| applies.to(address)),
+                // (Never in a view painting a picture's `<foreignObject>`.)
+                applies: Arc::new(move |address| !foreign::is_ours(address) && applies.to(address)),
                 in_private: s.in_private,
             }
         })
@@ -792,6 +796,26 @@ pub fn set_user_scripts(scripts: Vec<UserScript>) {
 /// cookie of the session), `same_site` as the WebExtension API names it.
 pub type Cookie = net_traits::CookieListing;
 
+/// (kweb) A view of the engine's own painting an SVG picture's `<foreignObject>` (`foreign.rs`):
+/// not focused, nothing loaded but its document and `data:`, no user scripts.
+pub(crate) fn open_foreign_view(tx: &Sender<Cmd>, width: u32, height: u32, scale: f32, url: &str) -> View {
+    let id = next_id();
+    let shared = Shared::new();
+    let _ = tx.send(Cmd::NewView {
+        id,
+        shared: shared.clone(),
+        width: width.max(1),
+        height: height.max(1),
+        scale,
+        url: url.to_owned(),
+        dark: None,
+        private: false,
+        container: None,
+        foreign: true,
+    });
+    View { id, shared, tx: tx.clone() }
+}
+
 /// The engine. Cloning gives another handle to the same engine.
 #[derive(Clone)]
 pub struct Engine {
@@ -801,7 +825,10 @@ pub struct Engine {
 impl Engine {
     /// Starts the engine on its own thread. Only one may run in a process.
     pub fn start(config: Config) -> Engine {
-        Engine { tx: engine::spawn(config) }
+        let tx = engine::spawn(config);
+        // SVG pictures' `<foreignObject>`s are painted in views of the engine's own.
+        pixels::foreign::set_painter(Some(foreign::painter(tx.clone())));
+        Engine { tx }
     }
 
     /// Opens a view of `width` × `height` device pixels showing `url`. `scale` is how many
@@ -827,6 +854,7 @@ impl Engine {
             dark,
             private,
             container: container.filter(|_| !private).map(str::to_owned),
+            foreign: false,
         });
         View { id, shared, tx: self.tx.clone() }
     }

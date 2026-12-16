@@ -389,6 +389,13 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             script::set_pdf_viewer(Some(crate::pdf::viewer_page()));
         }
     }
+    // The documents painted for SVG pictures' `<foreignObject>`s (`foreign.rs`).
+    {
+        let handler: crate::SchemeHandler = std::sync::Arc::new(crate::foreign::answer);
+        if let Err(error) = protocols.register(crate::foreign::SCHEME, OwnScheme(handler)) {
+            log::warn!("kweb: the scheme for <foreignObject> painting could not be registered: {error:?}");
+        }
+    }
     for (scheme, handler) in &config.schemes {
         if let Err(error) = protocols.register(scheme, OwnScheme(handler.clone())) {
             log::warn!("kweb: the scheme {scheme} could not be registered: {error:?}");
@@ -501,8 +508,8 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         sites.clear_site_data(&names, all);
                     }
                 },
-                Cmd::NewView { id, shared, width, height, scale, url, dark, private, container } => {
-                    core.open(&servo, id, shared, width, height, scale, &url, dark, private, container)
+                Cmd::NewView { id, shared, width, height, scale, url, dark, private, container, foreign } => {
+                    core.open(&servo, id, shared, width, height, scale, &url, dark, private, container, foreign)
                 },
                 Cmd::View(id, ViewCmd::Close) => {
                     let closed = core.pages.borrow_mut().remove(&id);
@@ -542,15 +549,22 @@ impl Core {
         dark: Option<bool>,
         private: bool,
         container: Option<String>,
+        foreign: bool,
     ) {
-        let Some((context, handoff)) = new_context(width, height, self.config.painting) else {
+        // (A view painting a picture's `<foreignObject>` is read back, never shown: on the
+        // graphics card of its own if it can be.)
+        let painting = match self.config.painting {
+            Painting::GpuShared(_) if foreign => Painting::Gpu,
+            painting => painting,
+        };
+        let Some((context, handoff)) = new_context(width, height, painting) else {
             shared.push(Event::Crashed("kweb could not make a surface to paint on".into()));
             return;
         };
         let context = crate::clock::Clocked::wrap(context, shared.clone());
         *shared.gpu.lock().unwrap() = handoff.clone();
         let controls = Controls::default();
-        let delegate = Rc::new(Delegate { core: self.clone(), shared: shared.clone(), context: context.clone(), handoff, wanted: Cell::new(true), controls: controls.clone() });
+        let delegate = Rc::new(Delegate { core: self.clone(), shared: shared.clone(), context: context.clone(), handoff, wanted: Cell::new(true), controls: controls.clone(), foreign });
         let mut builder = WebViewBuilder::new(servo, context.clone())
             .hidpi_scale_factor(Scale::new(scale))
             .delegate(delegate)
@@ -566,8 +580,11 @@ impl Core {
         if let Some(dark) = dark {
             webview.notify_theme_change(if dark { Theme::Dark } else { Theme::Light });
         }
-        webview.set_focused(true);
-        crate::downloads::register_view(webview.id(), &shared);
+        // (A view painting a picture takes no focus from the browser's pages.)
+        if !foreign {
+            webview.set_focused(true);
+            crate::downloads::register_view(webview.id(), &shared);
+        }
         self.pages.borrow_mut().insert(id, Page { webview, context, shared, controls, private });
     }
 }
@@ -887,6 +904,8 @@ struct Delegate {
     /// False once the page asked to be closed.
     wanted: Cell<bool>,
     controls: Controls,
+    /// A view of kweb's own painting a picture's `<foreignObject>` (`foreign.rs`).
+    foreign: bool,
 }
 
 impl WebViewDelegate for Delegate {
@@ -1058,7 +1077,7 @@ impl WebViewDelegate for Delegate {
         let context = crate::clock::Clocked::wrap(context, shared.clone());
         *shared.gpu.lock().unwrap() = handoff.clone();
         let controls = Controls::default();
-        let delegate = Rc::new(Delegate { core: self.core.clone(), shared: shared.clone(), context: context.clone(), handoff, wanted: Cell::new(true), controls: controls.clone() });
+        let delegate = Rc::new(Delegate { core: self.core.clone(), shared: shared.clone(), context: context.clone(), handoff, wanted: Cell::new(true), controls: controls.clone(), foreign: false });
         // (A container's page opens one of the same container; a private one, a private
         // one: Servo makes that so from the opener.)
         let webview = request
@@ -1087,6 +1106,15 @@ impl WebViewDelegate for Delegate {
     }
 
     fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {
+        // A view painting a picture's `<foreignObject>` loads only what the picture holds,
+        // as browsers draw one: its own document and `data:` (not asked of the browser).
+        if self.foreign {
+            let url = load.request().url.clone().into_url();
+            if !matches!(url.scheme(), "data" | "blob") && !crate::foreign::is_ours(url.as_str()) {
+                load.intercept(WebResourceResponse::new(url)).cancel();
+            }
+            return;
+        }
         // (For tests: KWEB_REPLACE="part of an address=file;…" answers a request whose
         // address has that part with the file, a script with logging added, say.)
         if let Some(file) = replacement_for(load.request().url.as_str()) {

@@ -7956,6 +7956,7 @@ dependencies = [
  "rand 0.10.4",
  "regex",
  "resvg",
+ "roxmltree 0.21.2",
  "rusqlite",
  "rustc-hash",
  "rustls",

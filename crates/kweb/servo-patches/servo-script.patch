@@ -21743,7 +21743,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlimageelement.rs b/servo-script/dom/html/embedded_content/htmlimageelement.rs
 --- a/servo-script/dom/html/embedded_content/htmlimageelement.rs
 +++ b/servo-script/dom/html/embedded_content/htmlimageelement.rs
-@@ -182,6 +182,8 @@
+@@ -162,11 +162,27 @@
+ 
+     /// Gets the copy of the raster image data.
+     pub(crate) fn get_raster_image_data(&self) -> Option<Snapshot> {
+-        let Some(raster_image) = self.image_data()?.as_raster_image() else {
+-            warn!("Vector image is not supported as raster image source");
+-            return None;
+-        };
+-        Some(raster_image.as_snapshot())
++        match self.image_data()? {
++            Image::Raster(raster_image) => Some(raster_image.as_snapshot()),
++            // (kweb) An SVG picture, drawn now at its natural size: `drawImage`, `texImage2D`
++            // and `createImageBitmap` of one drew nothing ("Vector image is not supported as
++            // raster image source"). A picture without a size of its own is drawn as 300 × 150,
++            // as an image without one is.
++            Image::Vector(vector_image) => {
++                let metadata = vector_image.metadata;
++                let (width, height) = if metadata.width > 0 && metadata.height > 0 {
++                    (metadata.width, metadata.height)
++                } else {
++                    (300, 150)
++                };
++                let size = webrender_api::units::DeviceIntSize::new(width as i32, height as i32);
++                let raster_image = self
++                    .owner_window()
++                    .image_cache()
++                    .rasterize_vector_image_now(vector_image.id, size)?;
++                Some(raster_image.as_snapshot())
++            },
++        }
+     }
+ }
+ 
+@@ -182,6 +198,8 @@
      aborted: bool,
      url: ServoUrl,
      element: Trusted<HTMLImageElement>,
@@ -21752,7 +21785,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl FetchResponseListener for ImageContext {
-@@ -199,6 +201,7 @@
+@@ -199,6 +217,7 @@
          metadata: Result<FetchMetadata, NetworkError>,
      ) {
          debug!("got {:?} for {:?}", metadata.as_ref().map(|_| ()), self.url);
@@ -21760,7 +21793,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.image_cache.notify_pending_response(
              self.id,
              FetchResponseMsg::ProcessResponse(request_id, metadata.clone()),
-@@ -233,7 +236,9 @@
+@@ -233,7 +252,9 @@
          request_id: RequestId,
          payload: Bytes,
      ) {
@@ -21771,7 +21804,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.image_cache.notify_pending_response(
                  self.id,
                  FetchResponseMsg::ProcessResponseChunk(request_id, payload),
-@@ -242,13 +247,22 @@
+@@ -242,13 +263,22 @@
      }
  
      fn process_response_eof(
@@ -21795,7 +21828,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.image_cache.notify_pending_response(
              self.id,
              FetchResponseMsg::ProcessResponseEOF(request_id, response.clone(), timing.clone()),
-@@ -373,6 +387,7 @@
+@@ -373,6 +403,7 @@
              aborted: false,
              element: Trusted::new(self),
              url: img_url.clone(),
@@ -21803,7 +21836,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          };
  
          // https://html.spec.whatwg.org/multipage/#update-the-image-data steps 17-20
-@@ -393,6 +408,15 @@
+@@ -393,6 +424,15 @@
              request = request.initiator(Initiator::ImageSet);
          }
  
@@ -21819,7 +21852,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // This is a background load because the load blocker already fulfills the
          // purpose of delaying the document's load event.
          document.fetch_background(request, context);
-@@ -1080,8 +1104,17 @@
+@@ -1080,8 +1120,17 @@
          };
  
          match cache_result {
@@ -21839,7 +21872,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      selected_source,
                      generation,
                      selected_pixel_density,
-@@ -1488,6 +1521,17 @@
+@@ -1488,6 +1537,17 @@
          // Step 6. If intrinsicHeight is not absent, then set intrinsicHeight to intrinsicHeight divided by density.
          // Step 7. Return the result of applying the default sizing algorithm with intrinsicWidth,
          // intrinsicHeight, and intrinsicRatio, using a default object size of 300 by 150.
@@ -21857,7 +21890,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let intrinsic_width = current_request
              .metadata
              .map(|metadata| (metadata.width as f64 / density) as u32)
-@@ -1613,6 +1657,10 @@
+@@ -1613,6 +1673,10 @@
  }
  
  impl HTMLImageElementMethods<crate::DomTypeHolder> for HTMLImageElement {
@@ -21868,7 +21901,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-image>
      fn Image(
          cx: &mut JSContext,
-@@ -1704,6 +1752,19 @@
+@@ -1704,6 +1768,19 @@
      // <https://html.spec.whatwg.org/multipage/#dom-img-width>
      make_dimension_uint_setter!(SetWidth, "width");
  
@@ -21888,7 +21921,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // <https://html.spec.whatwg.org/multipage/#dom-img-height>
      fn Height(&self, cx: &mut JSContext) -> u32 {
          // > The height getter steps are to return the height of this's dimensions.
-@@ -1794,6 +1855,36 @@
+@@ -1794,6 +1871,36 @@
      // <https://html.spec.whatwg.org/multipage/#dom-img-referrerpolicy>
      make_setter!(SetReferrerPolicy, "referrerpolicy");
  
@@ -39996,7 +40029,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document_fragment = self.owner_document().CreateDocumentFragment(cx);
          let cloned_node = Node::clone(
              cx,
-@@ -91,35 +151,1099 @@
+@@ -91,35 +151,1103 @@
          {
              error!("Unable to clone SVG tree");
              *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
@@ -40034,10 +40067,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -        let data_url = format!("data:image/svg+xml;base64,{base64_encoded_source}");
 -        match ServoUrl::parse(&data_url) {
 -            Ok(url) => *self.cached_serialized_data_url.borrow_mut() = Some(Ok(url)),
-+        let xml_source: String = String::from(xml_source).replace(
-+            concat!(" ", "kweb-style-for-the-renderer", "=\""),
-+            " style=\"",
-+        );
++        // (kweb) Marked as an `<svg>` of a page, whose `<foreignObject>` the image cache
++        // leaves to be (it would be painted without the page's sheets, and again with each
++        // change): see servo-net's `svg_foreign`.
++        let xml_source: String = String::from("<!--kweb-inline-->") +
++            &String::from(xml_source).replace(
++                concat!(" ", "kweb-style-for-the-renderer", "=\""),
++                " style=\"",
++            );
 +        // (kweb) The same drawing (an icon in each item of a list) gives the same
 +        // `data:` URL: made once, and not encoded and parsed for each.
 +        thread_local! {
@@ -41107,7 +41144,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn process_single_use_element(
          &self,
          cx: &mut JSContext,
-@@ -132,7 +1256,10 @@
+@@ -132,7 +1260,10 @@
          };
  
          let document = self.upcast::<Node>().owner_doc();
@@ -41119,7 +41156,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return;
          };
          let referenced_node = referenced_element.upcast::<Node>();
-@@ -163,12 +1290,25 @@
+@@ -163,12 +1294,25 @@
          let _ = root_node.AppendChild(cx, &cloned_node);
      }
  
@@ -41146,7 +41183,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              owner_window.layout_mut().remove_cached_image(url);
              owner_window.image_cache().evict_completed_image(
                  url,
-@@ -182,6 +1322,240 @@
+@@ -182,6 +1326,252 @@
      }
  }
  
@@ -41280,10 +41317,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        .upcast::<Node>()
 +        .xml_serialize(TraversalScope::IncludeNode)
 +        .ok()?;
-+    let xml = String::from(xml).replace(
++    let mut xml = String::from(xml).replace(
 +        concat!(" ", "kweb-style-for-the-renderer", "=\""),
 +        " style=\"",
 +    );
++    // A `<foreignObject>`'s HTML is styled by the sheets, which have just gone (the
++    // styles written in are the drawing's): they are kept for it in an element the SVG
++    // renderer passes over, which servo-net's `svg_foreign` reads.
++    if text.contains("foreignObject") && !css.is_empty() {
++        if let Some(end_of_root_tag) = xml.find("<svg").and_then(|start| xml[start..].find('>').map(|end| start + end + 1)) {
++            let sheets = css.join("\n").replace("]]>", "]]]]><![CDATA[>");
++            xml.insert_str(
++                end_of_root_tag,
++                &format!("<kweb-sheet xmlns=\"urn:kweb:sheet\"><![CDATA[{sheets}]]></kweb-sheet>"),
++            );
++        }
++    }
 +    Some(xml.into_bytes())
 +}
 +
@@ -41387,7 +41436,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl<'dom> LayoutDom<'dom, SVGSVGElement> {
      pub(crate) fn data(self) -> SVGElementData<'dom> {
          let svg_id = self.unsafe_get().uuid;
-@@ -203,6 +1577,15 @@
+@@ -203,6 +1593,15 @@
      }
  }
  
@@ -41403,7 +41452,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl VirtualMethods for SVGSVGElement {
      fn super_type(&self) -> Option<&dyn VirtualMethods> {
          Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
-@@ -279,3 +1662,135 @@
+@@ -279,3 +1678,135 @@
          self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
      }
  }

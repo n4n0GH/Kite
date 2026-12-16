@@ -1243,9 +1243,27 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   WebGL error is left but in the WebGPU renderer's compute examples (transform feedback,
   not done). `clientWaitSync` right after `fenceSync` answers TIMEOUT_EXPIRED (it said
   WAIT_FAILED, on which three.js's asynchronous reads reject: the 3D Tiles example, Google's
-  tiles through Cesium Ion, stopped before loading any). Not done: the HTML texture example
-  draws the page into a picture through SVG `<foreignObject>`, which kweb does not render
-  in pictures.
+  tiles through Cesium Ion, stopped before loading any).
+- SVG pictures on canvases, and their `<foreignObject>` (2026-12-16, the user: the three.js
+  HTML texture example). `drawImage`, `texImage2D` and `createImageBitmap` of an SVG
+  picture drew nothing (Servo had no such source); the picture is now drawn at once at
+  its natural size (`ImageCache::rasterize_vector_image_now`, the last few kept). And an
+  SVG picture's `<foreignObject>`, which resvg leaves out, is painted as a page: when the
+  picture is decoded (before its `load` event) each object placed in the root's user space
+  has its content made an XHTML document (the picture's sheets, then the content rebuilt
+  without scripts, event attributes, frames, plug-ins, media, `<base>`/`<meta>`,
+  `javascript:`, and with links pointing nowhere, so no `:visited` style shows), which kweb
+  shows in two views of its own, on black and on white, to get the pixels and their
+  transparency (`crates/kweb/src/foreign.rs`): served at `kweb-svgobject://<token>/` with a
+  policy that runs no script and loads only `data:`, nothing else loaded, no focus taken,
+  no user scripts. The pixels are drawn over resvg's drawing at any size. About 180 ms a
+  painting; the same document asked again is answered from the last eight; three at once.
+  That is how browsers draw them (no scripts, only what the picture holds), and what
+  libraries that turn part of a page into a picture rely on (html-to-image, dom-to-image,
+  the three.js polyfill for HTML-in-Canvas). Not for an `<svg>` in a page, whose
+  `<foreignObject>` would need the page's sheets (and is drawn anew with each change):
+  still empty. `site/svgfo1.html` (7 checks, Firefox passes them all);
+  `KWEB_FOREIGN_DUMP=<folder>` keeps each painted document and its picture's source.
 - Editors (2026-12-16, Reddit's, from work.txt): a click in a text area inside a shadow
   root places the caret (it moved none: the markdown editor); typing or moving the caret
   in editable content keeps it in view through the boxes that scroll around it and the

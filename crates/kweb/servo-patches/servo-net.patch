@@ -29,6 +29,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  [dependencies.chrono]
  version = "0.4"
  features = ["serde"]
+@@ -231,6 +252,9 @@
+ [dependencies.resvg]
+ version = "0.48.1"
+ 
++[dependencies.roxmltree]
++version = "0.21"
++
+ [dependencies.rusqlite]
+ version = "0.38"
+ features = ["bundled"]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/connector.rs b/servo-net/connector.rs
 --- a/servo-net/connector.rs
 +++ b/servo-net/connector.rs
@@ -1603,24 +1613,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  fn decode_bytes_sync(
      key: LoadKey,
      bytes: &[u8],
-@@ -115,6 +311,7 @@
+@@ -112,9 +308,19 @@
+         parse_svg_document_in_memory(bytes, usvg_options)
+             .ok()
+             .map(|svg_tree| {
++                let fit = SvgFit::of_document(bytes);
++                let size = svg_tree.size();
++                let foreign = crate::svg_foreign::layers(
++                    bytes,
++                    (size.width(), size.height()),
++                    |user, width, height| fit.into_space(user, width, height),
++                    fit.view_box,
++                );
                  DecodedImage::Vector(VectorImageData {
                      svg_tree: Arc::new(svg_tree),
                      cors_status: cors,
-+                    fit: SvgFit::of_document(bytes),
++                    fit,
++                    foreign: Arc::new(foreign),
                  })
              })
      } else {
-@@ -250,6 +447,8 @@
+@@ -250,6 +456,11 @@
      #[conditional_malloc_size_of]
      svg_tree: Arc<usvg::Tree>,
      cors_status: CorsStatus,
 +    /// (kweb)
 +    fit: SvgFit,
++    /// (kweb) Its `<foreignObject>`s, painted: see `svg_foreign`.
++    #[ignore_malloc_size_of = "a few pictures, not measured"]
++    foreign: Arc<Vec<crate::svg_foreign::Layer>>,
  }
  
  impl std::fmt::Debug for VectorImageData {
-@@ -671,6 +870,57 @@
+@@ -671,6 +882,57 @@
          }
      }
  
@@ -1678,7 +1703,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// The rest of complete load. This requires that images have a valid `WebRenderImageKey`.
      fn complete_load(&mut self, key: LoadKey, load_result: LoadResult) {
          debug!("Completed decoding for {:?}", load_result);
-@@ -683,14 +933,19 @@
+@@ -683,14 +945,19 @@
              LoadResult::LoadedRasterImage(mut raster_image) => {
                  assert!(raster_image.id.is_some());
                  raster_image.load_time = pending_load.response_end;
@@ -1699,7 +1724,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  };
  
                  let vector_image = VectorImage {
-@@ -732,6 +987,7 @@
+@@ -732,6 +999,7 @@
              let ImageResponse::Loaded(Image::Raster(image), _) = loaded_image.image_response &&
              let Some(id) = image.id
          {
@@ -1707,7 +1732,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              self.paint_api.update_images(
                  self.webview_id.into(),
                  vec![ImageUpdate::DeleteImage(id)].into(),
-@@ -739,6 +995,23 @@
+@@ -739,6 +1007,23 @@
          }
      }
  
@@ -1731,7 +1756,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      fn remove_rasterized_vector_image(
          &mut self,
          image_id: &PendingImageId,
-@@ -867,6 +1140,7 @@
+@@ -867,6 +1152,7 @@
                  svg_rasterization_task_store: SvgRasterizationTaskStore::default(),
              })),
              svg_id_image_id_map: Arc::new(Mutex::new(FxHashMap::default())),
@@ -1739,7 +1764,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              broken_image_icon_data: self.broken_image_icon_data.clone(),
              thread_pool: self.thread_pool.clone(),
              usvg_options: Arc::new(opt),
-@@ -880,6 +1154,10 @@
+@@ -880,6 +1166,10 @@
      store: Arc<Mutex<ImageCacheStore>>,
      /// Maps an SVGElement uuid to a pending image id in the store
      svg_id_image_id_map: Arc<Mutex<FxHashMap<Uuid, PendingImageId>>>,
@@ -1750,7 +1775,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// The data to use for the broken image icon used when images cannot load.
      broken_image_icon_data: Arc<Vec<u8>>,
      /// Thread pool for image decoding. This is shared with other [`ImageCache`]s in the
-@@ -893,6 +1171,20 @@
+@@ -893,7 +1183,87 @@
      usvg_font_resolver: Arc<dyn FontResolver>,
  }
  
@@ -1769,9 +1794,76 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +}
 +
  impl ImageCache for ImageCacheImpl {
++    fn rasterize_vector_image_now(
++        &self,
++        image_id: PendingImageId,
++        size: DeviceIntSize,
++    ) -> Option<Arc<RasterImage>> {
++        // The last few drawn: a game or a chart draws the same picture frame after frame.
++        type Drawn = Vec<((usize, PendingImageId, DeviceIntSize), Arc<RasterImage>)>;
++        thread_local! {
++            static DRAWN: std::cell::RefCell<Drawn> = Default::default();
++        }
++        let key = (Arc::as_ptr(&self.store) as usize, image_id, size);
++        let known = DRAWN.with(|drawn| {
++            drawn.borrow().iter().find(|(drawn_key, _)| *drawn_key == key).map(|(_, image)| image.clone())
++        });
++        if known.is_some() {
++            return known;
++        }
++        let vector_image = self.store.lock().vector_images.get(&image_id).cloned()?;
++        let natural = vector_image.svg_tree.size().to_int_size();
++        let width = (size.width.max(1) as u32).min(MAX_SVG_PIXMAP_DIMENSION);
++        let height = (size.height.max(1) as u32).min(MAX_SVG_PIXMAP_DIMENSION);
++        let transform = vector_image.fit.transform(
++            (natural.width() as f32, natural.height() as f32),
++            (width as f32, height as f32),
++            false,
++        );
++        let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
++        // (As for a rasterization on the thread pool: resvg may panic on a strange file.)
++        SUPPRESS_ABORT_IN_PANIC_HOOK.set(true);
++        let drawn = std::panic::catch_unwind(AssertUnwindSafe(|| {
++            resvg::render(&vector_image.svg_tree, transform, &mut pixmap.as_mut())
++        }));
++        SUPPRESS_ABORT_IN_PANIC_HOOK.set(false);
++        drawn.ok()?;
++        crate::svg_foreign::draw(&vector_image.foreign, &mut pixmap, transform);
++        let bytes = pixmap.take();
++        let image = Arc::new(RasterImage {
++            metadata: ImageMetadata {
++                width,
++                height,
++                sizeless: false,
++            },
++            format: PixelFormat::RGBA8,
++            frames: vec![ImageFrame {
++                delay: None,
++                byte_range: 0..bytes.len(),
++                width,
++                height,
++            }],
++            bytes: pixels::ImagePixels::new(Arc::new(bytes)),
++            id: None,
++            cors_status: vector_image.cors_status,
++            load_time: None,
++            is_opaque: false,
++            loop_count: None,
++        });
++        DRAWN.with(|drawn| {
++            let mut drawn = drawn.borrow_mut();
++            if drawn.len() >= 8 {
++                drawn.remove(0);
++            }
++            drawn.push((key, image.clone()));
++        });
++        Some(image)
++    }
++
      fn memory_reports(&self, prefix: &str, ops: &mut MallocSizeOfOps) -> Vec<Report> {
          let store_size = self.store.lock().size_of(ops);
-@@ -1075,18 +1367,28 @@
+         let fontdb_size = self.usvg_options.conditional_size_of(ops);
+@@ -1075,18 +1445,28 @@
              return RasterizationResult::Image(result.clone());
          }
  
@@ -1812,7 +1904,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          }
  
          let natural_size = vector_image.svg_tree.size().to_int_size();
-@@ -1130,10 +1432,31 @@
+@@ -1130,10 +1510,31 @@
  
          let store = self.store.clone();
          self.thread_pool.spawn(move || {
@@ -1847,7 +1939,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              let mut pixmap = tiny_skia::Pixmap::new(
                  tinyskia_requested_size.width(),
                  tinyskia_requested_size.height(),
-@@ -1168,10 +1491,11 @@
+@@ -1155,6 +1556,7 @@
+             SUPPRESS_ABORT_IN_PANIC_HOOK.set(true);
+             let resvg_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                 resvg::render(&vector_image.svg_tree, transform, &mut pixmap.as_mut());
++                crate::svg_foreign::draw(&vector_image.foreign, &mut pixmap, transform);
+ 
+                 let bytes = pixmap.take();
+                 let frame = ImageFrame {
+@@ -1168,10 +1570,11 @@
                      metadata: ImageMetadata {
                          width: tinyskia_requested_size.width(),
                          height: tinyskia_requested_size.height(),
@@ -1860,7 +1960,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      id: None,
                      cors_status: vector_image.cors_status,
                      load_time: None,
-@@ -1227,22 +1551,34 @@
+@@ -1227,22 +1630,34 @@
          cors_setting: &Option<CorsSettings>,
      ) {
          let mut store = self.store.lock();
@@ -1906,7 +2006,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              }
          }
      }
-@@ -1290,6 +1626,7 @@
+@@ -1290,6 +1705,7 @@
                              let img_metadata = ImageMetadata {
                                  width: info.width as u32,
                                  height: info.height as u32,
@@ -1914,7 +2014,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                              };
                              for listener in &pending_load.listeners {
                                  listener.respond(ImageResponse::MetadataLoaded(img_metadata));
-@@ -1334,6 +1671,23 @@
+@@ -1334,6 +1750,23 @@
                                  content_type,
                                  usvg_options,
                              );
@@ -1938,7 +2038,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                              local_store.lock().handle_decoder(msg);
                          });
                      },
-@@ -1371,6 +1725,7 @@
+@@ -1371,6 +1804,7 @@
      fn clear(&self) {
          self.store.lock().clear();
          *self.svg_id_image_id_map.lock() = Default::default();
@@ -2204,7 +2304,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/lib.rs b/servo-net/lib.rs
 --- a/servo-net/lib.rs
 +++ b/servo-net/lib.rs
-@@ -18,10 +18,12 @@
+@@ -18,11 +18,14 @@
  pub mod http_cache;
  pub mod http_loader;
  pub mod image_cache;
@@ -2215,8 +2315,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  pub mod resource_thread;
 +pub mod sealed;
  pub mod subresource_integrity;
++mod svg_foreign;
  #[cfg(feature = "test-util")]
  pub mod test_util;
+ mod websocket_loader;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/request_interceptor.rs b/servo-net/request_interceptor.rs
 --- a/servo-net/request_interceptor.rs
 +++ b/servo-net/request_interceptor.rs
@@ -2513,5 +2615,292 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            let _ = std::fs::remove_file(&sealed);
 +        },
 +        None => servo_base::write_json_to_file(data, dir, name),
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/svg_foreign.rs b/servo-net/svg_foreign.rs
+--- a/servo-net/svg_foreign.rs
++++ b/servo-net/svg_foreign.rs
+@@ -0,0 +1,283 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The `<foreignObject>`s of an SVG picture, painted as pages and drawn over what
++//! resvg draws (which leaves them out).
++//!
++//! When an SVG picture is decoded, each `<foreignObject>` that is placed in the root's
++//! user space (no transform on it or around it, not in a nested `<svg>`) has its content
++//! made into an XHTML document: the picture's `<style>` sheets, then the content, rebuilt
++//! from what it says with nothing that runs or loads (no scripts, event attributes,
++//! frames, plug-ins, media, `<base>`, `<meta>`; `javascript:` values gone; links point
++//! nowhere, so that no `:visited` style tells a page where its user has been). The
++//! embedder lays the document out at the object's size and paints it
++//! (`pixels::foreign`), as browsers draw a picture's `<foreignObject>`: without scripts
++//! and loading only what the picture holds. Its pixels are kept with the picture and
++//! drawn over the rest whenever the picture is drawn, at any size.
++//!
++//! Not for an `<svg>` of a page (its copy says `kweb-inline`): its `<foreignObject>` is
++//! styled by the page's sheets, and it is drawn again with each change.
++
++use resvg::tiny_skia;
++
++/// How a picture's copy for the renderer starts when it is an `<svg>` of a page.
++pub const INLINE_MARK: &[u8] = b"<!--kweb-inline-->";
++
++/// The most `<foreignObject>`s painted for one picture.
++const MOST_OBJECTS: usize = 8;
++
++/// The most device pixels on a side of one object's painting.
++const MOST_SIDE: f32 = 4096.;
++
++/// One painted `<foreignObject>`: where it lies in the picture at its natural size, and
++/// its pixels.
++pub struct Layer {
++    pub x: f32,
++    pub y: f32,
++    pub width: f32,
++    pub height: f32,
++    pub pixmap: tiny_skia::Pixmap,
++}
++
++/// The `<foreignObject>`s of the SVG document `bytes`, painted, for a picture of
++/// `natural` size whose root fits its drawing as `into_space` says (user box → scale
++/// across and down, origin). Empty where there is none, or nothing could be painted.
++pub fn layers(
++    bytes: &[u8],
++    natural: (f32, f32),
++    into_space: impl Fn((f32, f32, f32, f32), f32, f32) -> (f32, f32, f32, f32),
++    view_box: Option<(f32, f32, f32, f32)>,
++) -> Vec<Layer> {
++    if bytes.starts_with(INLINE_MARK) {
++        return vec![];
++    }
++    let Ok(text) = std::str::from_utf8(bytes) else {
++        return vec![];
++    };
++    if !text.contains("foreignObject") {
++        return vec![];
++    }
++    // (Test hook, with kweb's: KWEB_FOREIGN_DUMP=<folder> keeps the picture's source there.)
++    if let Some(folder) = std::env::var_os("KWEB_FOREIGN_DUMP") {
++        let name = format!("source-{}.svg", std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_nanos()));
++        let _ = std::fs::write(std::path::Path::new(&folder).join(name), text);
++    }
++    let Ok(document) = roxmltree::Document::parse(text) else {
++        return vec![];
++    };
++    let root = document.root_element();
++    if !is_svg(root, "svg") {
++        return vec![];
++    }
++    let user = view_box.unwrap_or((0., 0., natural.0, natural.1));
++    let (scale_x, scale_y, origin_x, origin_y) = into_space(user, natural.0, natural.1);
++    if !(scale_x > 0. && scale_y > 0.) {
++        return vec![];
++    }
++    // The picture's sheets (not those inside an object, which come with its content), and
++    // those kept for its objects when its styles were written in (`restyle_svg_picture`).
++    let sheets: String = root
++        .descendants()
++        .filter(|node| {
++            (is_svg(*node, "style") ||
++                (node.is_element() &&
++                    node.tag_name().name() == "kweb-sheet" &&
++                    node.tag_name().namespace() == Some("urn:kweb:sheet"))) &&
++                !node.ancestors().any(|a| is_svg(a, "foreignObject"))
++        })
++        .flat_map(|style| style.children().filter_map(|child| child.text()))
++        .collect::<Vec<_>>()
++        .join("\n");
++
++    let mut layers = vec![];
++    for object in root.descendants().filter(|node| is_svg(*node, "foreignObject")) {
++        if layers.len() == MOST_OBJECTS {
++            break;
++        }
++        // Only an object in the root's own user space.
++        let placed_plainly = object.attribute("transform").is_none() &&
++            object.ancestors().skip(1).take_while(|a| *a != root).all(|a| {
++                a.is_element() && a.attribute("transform").is_none() && !is_svg(a, "svg") && !is_svg(a, "foreignObject")
++            });
++        if !placed_plainly {
++            continue;
++        }
++        let length = |name: &str, of: f32| -> Option<f32> {
++            let value = object.attribute(name)?.trim();
++            let number = if let Some(percent) = value.strip_suffix('%') {
++                percent.trim().parse::<f32>().ok()? * of / 100.
++            } else {
++                value.strip_suffix("px").unwrap_or(value).trim().parse::<f32>().ok()?
++            };
++            number.is_finite().then_some(number)
++        };
++        let x = length("x", user.2).unwrap_or(0.);
++        let y = length("y", user.3).unwrap_or(0.);
++        let (Some(width), Some(height)) = (length("width", user.2), length("height", user.3)) else {
++            continue;
++        };
++        if !(width > 0. && height > 0.) {
++            continue;
++        }
++        // Painted at twice the picture's natural size (it is often drawn larger: on a
++        // screen of more than one pixel to a CSS pixel), within bounds.
++        let scale = (scale_x.max(scale_y) * 2.).min(MOST_SIDE / width.max(height)).max(0.1);
++        let xhtml = document_for(object, &sheets);
++        let Some(painted) = pixels::foreign::paint(&xhtml, width, height, scale) else {
++            continue;
++        };
++        let Some(size) = tiny_skia::IntSize::from_wh(painted.width, painted.height) else {
++            continue;
++        };
++        let Some(pixmap) = tiny_skia::Pixmap::from_vec(painted.pixels, size) else {
++            continue;
++        };
++        layers.push(Layer {
++            x: origin_x + x * scale_x,
++            y: origin_y + y * scale_y,
++            width: width * scale_x,
++            height: height * scale_y,
++            pixmap,
++        });
++    }
++    layers
++}
++
++/// Draws `layers` onto `pixmap`, which holds the picture drawn with `transform` (from the
++/// picture's natural size to the pixmap's).
++pub fn draw(layers: &[Layer], pixmap: &mut tiny_skia::Pixmap, transform: tiny_skia::Transform) {
++    for layer in layers {
++        let (width, height) = (layer.pixmap.width() as f32, layer.pixmap.height() as f32);
++        let placed = transform
++            .pre_translate(layer.x, layer.y)
++            .pre_scale(layer.width / width, layer.height / height);
++        let paint = tiny_skia::PixmapPaint {
++            quality: tiny_skia::FilterQuality::Bilinear,
++            ..Default::default()
++        };
++        pixmap.draw_pixmap(0, 0, layer.pixmap.as_ref(), &paint, placed, None);
++    }
++}
++
++const SVG: &str = "http://www.w3.org/2000/svg";
++const XHTML: &str = "http://www.w3.org/1999/xhtml";
++const XLINK: &str = "http://www.w3.org/1999/xlink";
++const XML: &str = "http://www.w3.org/XML/1998/namespace";
++
++fn is_svg(node: roxmltree::Node, name: &str) -> bool {
++    node.is_element() && node.tag_name().name() == name && node.tag_name().namespace() == Some(SVG)
++}
++
++/// The XHTML document painted for `object`. Its root's background is `{{background}}`,
++/// for the painter to fill in (it paints it on black and on white, and tells the alpha
++/// from the difference).
++fn document_for(object: roxmltree::Node, sheets: &str) -> String {
++    let mut out = String::from(
++        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" \
++         xmlns:xlink=\"http://www.w3.org/1999/xlink\" style=\"background:{{background}} !important;\
++         margin:0 !important;padding:0 !important;overflow:hidden !important\"><head><style><![CDATA[",
++    );
++    out.push_str(&sheets.replace("]]>", "]]]]><![CDATA[>"));
++    out.push_str("]]></style></head>");
++    for child in object.children() {
++        write_node(child, Some(XHTML), &mut out);
++    }
++    out.push_str("</html>");
++    out
++}
++
++/// Elements dropped with all they hold: what runs, loads a page, plays or changes how the
++/// document is read.
++fn dropped(name: &str) -> bool {
++    matches!(
++        name,
++        "script" |
++            "iframe" |
++            "frame" |
++            "frameset" |
++            "object" |
++            "embed" |
++            "applet" |
++            "portal" |
++            "fencedframe" |
++            "video" |
++            "audio" |
++            "base" |
++            "meta" |
++            "handler" |
++            "listener"
++    )
++}
++
++fn write_node(node: roxmltree::Node, parent_namespace: Option<&str>, out: &mut String) {
++    if let Some(text) = node.text().filter(|_| node.is_text()) {
++        escape(text, false, out);
++        return;
++    }
++    if !node.is_element() {
++        return;
++    }
++    let tag = node.tag_name();
++    let name = tag.name();
++    if dropped(name) {
++        return;
++    }
++    let namespace = tag.namespace();
++    out.push('<');
++    out.push_str(name);
++    if namespace != parent_namespace {
++        out.push_str(" xmlns=\"");
++        escape(namespace.unwrap_or(""), true, out);
++        out.push('"');
++    }
++    for attribute in node.attributes() {
++        let local = attribute.name();
++        let value = attribute.value();
++        let prefix = match attribute.namespace() {
++            None => "",
++            Some(XLINK) => "xlink:",
++            Some(XML) => "xml:",
++            Some(_) => continue,
++        };
++        // Nothing that runs: no event attributes, no `javascript:` values.
++        if prefix.is_empty() && local.len() > 2 && local[..2].eq_ignore_ascii_case("on") {
++            continue;
++        }
++        let squeezed: String = value.chars().filter(|c| !c.is_ascii_whitespace() && !c.is_ascii_control()).collect();
++        if squeezed.to_ascii_lowercase().starts_with("javascript:") {
++            continue;
++        }
++        out.push(' ');
++        out.push_str(prefix);
++        out.push_str(local);
++        out.push_str("=\"");
++        // A link points nowhere: no `:visited` style tells where the user has been.
++        if local == "href" && name == "a" {
++            out.push('#');
++        } else {
++            escape(value, true, out);
++        }
++        out.push('"');
++    }
++    out.push('>');
++    for child in node.children() {
++        write_node(child, namespace, out);
++    }
++    out.push_str("</");
++    out.push_str(name);
++    out.push('>');
++}
++
++fn escape(text: &str, attribute: bool, out: &mut String) {
++    for c in text.chars() {
++        match c {
++            '&' => out.push_str("&amp;"),
++            '<' => out.push_str("&lt;"),
++            '>' => out.push_str("&gt;"),
++            '"' if attribute => out.push_str("&quot;"),
++            '\n' | '\t' if attribute => out.push_str(&format!("&#{};", c as u32)),
++            c => out.push(c),
++        }
 +    }
 +}

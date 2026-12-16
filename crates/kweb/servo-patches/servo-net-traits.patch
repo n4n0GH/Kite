@@ -1,3 +1,24 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/image_cache.rs b/servo-net-traits/image_cache.rs
+--- a/servo-net-traits/image_cache.rs
++++ b/servo-net-traits/image_cache.rs
+@@ -262,6 +262,17 @@
+     );
+ 
+     /// Removes the rasterized image from the image_cache, identified by the id of the SVG
++    /// (kweb) The vector image `image_id` drawn at `size` at once, on the calling thread:
++    /// for a canvas or WebGL, which want an SVG picture's pixels when they are asked to
++    /// draw it (`drawImage` of an SVG picture drew nothing). `None` if it is not known.
++    fn rasterize_vector_image_now(
++        &self,
++        _image_id: PendingImageId,
++        _size: DeviceIntSize,
++    ) -> Option<Arc<RasterImage>> {
++        None
++    }
++
+     fn evict_rasterized_image(&self, svg_id: &Uuid);
+ 
+     /// Removes the completed image from the image_cache, identified by url, origin, and cors
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/lib.rs b/servo-net-traits/lib.rs
 --- a/servo-net-traits/lib.rs
 +++ b/servo-net-traits/lib.rs
