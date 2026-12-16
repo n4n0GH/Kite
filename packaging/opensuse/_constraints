@@ -1,0 +1,14 @@
+<constraints>
+  <!-- Servo, SpiderMonkey and WebRender in one Rust build: a release build of Kite needs
+       about 10 GB of disk and up to 16 GB of memory at link time (more when SpiderMonkey
+       is built from source). -->
+  <hardware>
+    <disk>
+      <size unit="G">30</size>
+    </disk>
+    <memory>
+      <size unit="G">16</size>
+    </memory>
+    <processors>8</processors>
+  </hardware>
+</constraints>
