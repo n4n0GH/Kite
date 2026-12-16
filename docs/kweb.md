@@ -1187,6 +1187,11 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - The content blocker refuses requests, by the user's own rules as by the lists
   (`kwebt/block.py`: the same requests are left out as in a QtWebEngine tab).
 - Developer tools of Kite's own (see "Developer tools" below).
+- WebGL objects left to the collector (2026-12-16: a test window panicked as Kite
+  closed): a vertex array's finalizer no longer touches its buffers, which could be
+  freed already in the same sweep, and a buffer's finalizer frees its own GL name.
+  `kwebt/webgldrop.py` (with `MALLOC_PERTURB_`; the old code panicked or crashed in about
+  one run in three).
 - Editors (2026-12-16, Reddit's, from work.txt): a click in a text area inside a shadow
   root places the caret (it moved none: the markdown editor); typing or moving the caret
   in editable content keeps it in view through the boxes that scroll around it and the

@@ -45128,6 +45128,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              id,
              ever_bound: Default::default(),
              is_deleted: Default::default(),
+@@ -262,8 +262,21 @@
+ 
+ impl Drop for VertexArrayObject {
+     fn drop(&mut self) {
+-        if self.id.is_some() {
+-            self.delete(Operation::Fallible);
++        // (kweb) Only its own GL name. This runs when the collector finalizes the vertex
++        // array, and the buffers it holds are then being finalized with it, in no set
++        // order: `delete` took their attachments back from buffers that could be freed
++        // already, and read their counters from freed memory (a test window panicked in
++        // `webglbuffer.rs` as Kite closed, 2026-12-16; `kwebt/webgldrop.py`). A buffer
++        // being finalized deletes its own name whatever it is attached to (see
++        // `DroppableWebGLBuffer`'s drop).
++        if let Some(id) = self.id &&
++            !self.is_deleted.replace(true) &&
++            let Some(context) = self.context.root()
++        {
++            context.send_with_fallibility(
++                WebGLCommand::DeleteVertexArray(id),
++                Operation::Fallible,
++            );
+         }
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webgl2renderingcontext.rs b/servo-script/dom/webgl/webgl2renderingcontext.rs
 --- a/servo-script/dom/webgl/webgl2renderingcontext.rs
 +++ b/servo-script/dom/webgl/webgl2renderingcontext.rs
@@ -47306,7 +47330,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) -> Self {
          Self {
              id,
-@@ -131,7 +131,7 @@
+@@ -105,7 +105,16 @@
+ 
+ impl Drop for DroppableWebGLBuffer {
+     fn drop(&mut self) {
+-        self.mark_for_deletion(Operation::Fallible);
++        // (kweb) Nothing alive holds a buffer the collector finalizes (what it is attached
++        // to is being finalized too, and no longer counts it off: see
++        // `VertexArrayObject`'s drop), so its GL name goes now, attached or not; GL keeps
++        // the storage while a vertex array still uses it. Unless it went already.
++        if self.is_deleted() {
++            return;
++        }
++        self.set_attached_counter(0);
++        self.set_marked_for_deletion(true);
++        self.delete(Operation::Fallible);
+     }
+ }
+ 
+@@ -131,7 +140,7 @@
                  id,
                  Default::default(),
                  Default::default(),
@@ -47430,6 +47472,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              fragment_shader: None,
              vertex_shader: None,
              marked_for_deletion: Default::default(),
+@@ -114,14 +115,22 @@
+         if let Some(ref mut shader) = self.fragment_shader {
+             if let Some(root) = shader.root() {
+                 root.decrement_attached_counter();
+-                self.send_command(WebGLCommand::DetachShader(self.id, root.id()));
++                // (kweb) Not to a program that is deleted: GL detached its shaders as it
++                // deleted it, and the command only failed (GL_INVALID_VALUE).
++                if !self.marked_for_deletion {
++                    self.send_command(WebGLCommand::DetachShader(self.id, root.id()));
++                }
+             }
+             self.fragment_shader = None;
+         }
+         if let Some(ref mut shader) = self.vertex_shader {
+             if let Some(root) = shader.root() {
+                 root.decrement_attached_counter();
+-                self.send_command(WebGLCommand::DetachShader(self.id, root.id()));
++                // (kweb) Not to a program that is deleted: GL detached its shaders as it
++                // deleted it, and the command only failed (GL_INVALID_VALUE).
++                if !self.marked_for_deletion {
++                    self.send_command(WebGLCommand::DetachShader(self.id, root.id()));
++                }
+             }
+             self.vertex_shader = None;
+         }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webglquery.rs b/servo-script/dom/webgl/webglquery.rs
 --- a/servo-script/dom/webgl/webglquery.rs
 +++ b/servo-script/dom/webgl/webglquery.rs
