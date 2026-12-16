@@ -1227,8 +1227,25 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   (`sampler2DArrayShadow`: three.js's shadow map arrays), and `RED_INTEGER` into an
   integer texture no longer ends the page's script in a debug build. Of 189 texture
   examples on threejs.org, 42 failed before; all draw now, as in Chromium and Firefox
-  (those left need WebGPU itself, `VideoDecoder` or a camera). `site/webgl3d1.html` (43
-  checks, Firefox passes them all).
+  (those left need WebGPU itself, `VideoDecoder` or a camera). `site/webgl3d1.html` (53
+  checks, Firefox passes them all; run with the Firefox identity).
+- …and in Kite (2026-12-16, the user: "it didn't look any different"): under the Firefox
+  identity, which Kite always uses, WebGL 2 had no `RGBA8` constant. It is not WebGL 1's
+  in Firefox and was hidden from the WebGL 1 base that WebGL 2 shares, so three.js made
+  every picture texture with an undefined format (`texStorage2D` failed, the texture
+  stayed empty), while `shot`, without that identity, drew them. WebGL 2 now has its own
+  `RGBA8`; the constants match Firefox's under both identities (553 and 296). With it:
+  instanced draws with a matrix attribute (three.js's `instanceMatrix`) no longer fail,
+  `generateMipmap` and the upload of a texture's own mip levels take any size in WebGL 2
+  (only WebGL 1 needs powers of two), and `readPixels` reads float buffers as RGBA/FLOAT
+  and integer ones as RGBA_INTEGER (only RGBA/UNSIGNED_BYTE was taken). All 538 WebGL and
+  WebGPU examples were swept again with the Firefox identity, as Kite loads them: no
+  WebGL error is left but in the WebGPU renderer's compute examples (transform feedback,
+  not done). `clientWaitSync` right after `fenceSync` answers TIMEOUT_EXPIRED (it said
+  WAIT_FAILED, on which three.js's asynchronous reads reject: the 3D Tiles example, Google's
+  tiles through Cesium Ion, stopped before loading any). Not done: the HTML texture example
+  draws the page into a picture through SVG `<foreignObject>`, which kweb does not render
+  in pictures.
 - Editors (2026-12-16, Reddit's, from work.txt): a click in a text area inside a shadow
   root places the caret (it moved none: the markdown editor); typing or moving the caret
   in editable content keeps it in view through the boxes that scroll around it and the

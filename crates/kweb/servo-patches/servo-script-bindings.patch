@@ -5065,7 +5065,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebGL2RenderingContext.webidl b/servo-script-bindings/webidls/WebGL2RenderingContext.webidl
 --- a/servo-script-bindings/webidls/WebGL2RenderingContext.webidl
 +++ b/servo-script-bindings/webidls/WebGL2RenderingContext.webidl
-@@ -316,51 +316,49 @@
+@@ -29,6 +29,8 @@
+   const GLenum STENCIL                                       = 0x1802;
+   const GLenum RED                                           = 0x1903;
+   const GLenum RGB8                                          = 0x8051;
++  // (kweb) WebGL 2's own (the spec has it here; it was only in WebGLRenderingContextBase).
++  const GLenum RGBA8                                         = 0x8058;
+   const GLenum RGB10_A2                                      = 0x8059;
+   const GLenum TEXTURE_BINDING_3D                            = 0x806A;
+   const GLenum UNPACK_SKIP_IMAGES                            = 0x806D;
+@@ -316,51 +318,49 @@
    undefined texStorage3D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width,
                      GLsizei height, GLsizei depth);
  
@@ -5157,7 +5166,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
    /* Programs and shaders */
    [WebGLHandlesContextLoss] GLint getFragDataLocation(WebGLProgram program, DOMString name);
-@@ -518,17 +516,19 @@
+@@ -518,17 +518,19 @@
                    GLint border, GLenum format, GLenum type, /*[AllowShared]*/ ArrayBufferView srcData,
                    GLuint srcOffset);
  
@@ -5398,16 +5407,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  [Exposed=(Window,Worker)]
  interface mixin WebGLRenderingContextBase
  {
-@@ -422,7 +426,8 @@
+@@ -422,7 +426,9 @@
  
      const GLenum RGBA4                          = 0x8056;
      const GLenum RGB5_A1                        = 0x8057;
 -    const GLenum RGBA8                          = 0x8058;
-+    // (kweb) Not WebGL 1's in Firefox (WebGL 2 has it on its own interface).
-+    [Func="Window::not_under_firefox_identity"] const GLenum RGBA8                          = 0x8058;
++    // (kweb) RGBA8 is on WebGLRenderingContext (not WebGL 1's in Firefox) and on
++    // WebGL2RenderingContextBase: here, hidden under the Firefox identity, it was gone from
++    // WebGL 2 too, and three.js made every picture texture with `gl.RGBA8` undefined.
      const GLenum RGB565                         = 0x8D62;
      const GLenum DEPTH_COMPONENT16              = 0x81A5;
      const GLenum STENCIL_INDEX8                 = 0x8D48;
+@@ -687,6 +693,8 @@
+ [Exposed=(Window,Worker)]
+ interface WebGLRenderingContext
+ {
++    // (kweb) Not WebGL 1's in Firefox.
++    [Func="Window::not_under_firefox_identity"] const GLenum RGBA8 = 0x8058;
+ };
+ WebGLRenderingContext includes WebGLRenderingContextBase;
+ WebGLRenderingContext includes WebGLRenderingContextOverloads;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WheelEvent.webidl b/servo-script-bindings/webidls/WheelEvent.webidl
 --- a/servo-script-bindings/webidls/WheelEvent.webidl
 +++ b/servo-script-bindings/webidls/WheelEvent.webidl
