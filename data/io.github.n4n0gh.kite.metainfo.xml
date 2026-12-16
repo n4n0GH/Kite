@@ -35,6 +35,12 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.2" date="2026-12-16">
+      <description>
+        <p>In kweb, Kite's own engine, pop-up menus built with popovers open over the page and close with a click outside or Escape, editors keep the caret in view as you type, a click in a text box inside a web component places the caret, and copy buttons that use the older copy command work.</p>
+        <p>Also fixed in kweb: Reddit videos that flickered green in the Flatpak, three.js scenes drawn black, a crash when closing Kite with a WebGL page open, and style sheets loaded late. Right-clicking the address bar no longer drops its selection.</p>
+      </description>
+    </release>
     <release version="1.1.1" date="2026-12-15">
       <description>
         <p>Kite's Flatpak draws with the Hello application style when the desktop uses Hello; before, it always drew with Breeze, tabs included. It may also read your Kvantum theme, for when Flathub's Kvantum style is built for the runtime Kite uses.</p>
