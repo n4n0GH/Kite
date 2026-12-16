@@ -117,7 +117,209 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
      /// Removes a WebGLContext and releases attached resources.
      fn remove_webgl_context(&mut self, context_id: WebGLContextId) {
          {
-@@ -2577,6 +2633,39 @@
+@@ -1691,10 +1747,11 @@
+                 pixel_format,
+                 ref data,
+             } => {
+-                let pixels = prepare_pixels(
+-                    internal_format,
++                let pixels = prepare_pixels_3d(
++                    format,
+                     data_type,
+                     size,
++                    depth,
+                     unpacking_alignment,
+                     alpha_treatment,
+                     y_axis_treatment,
+@@ -1782,6 +1839,187 @@
+                     PixelUnpackData::BufferOffset(offset as u32),
+                 );
+             },
++            WebGLCommand::TexImage3DPBO {
++                target,
++                level,
++                internal_format,
++                size,
++                depth,
++                format,
++                effective_data_type,
++                unpacking_alignment,
++                offset,
++            } => unsafe {
++                gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, unpacking_alignment as i32);
++                gl.tex_image_3d(
++                    target,
++                    level as i32,
++                    internal_format.as_gl_constant() as i32,
++                    size.width as i32,
++                    size.height as i32,
++                    depth as i32,
++                    0,
++                    format.as_gl_constant(),
++                    effective_data_type,
++                    PixelUnpackData::BufferOffset(offset as u32),
++                );
++            },
++            WebGLCommand::TexSubImage3D {
++                target,
++                level,
++                xoffset,
++                yoffset,
++                zoffset,
++                size,
++                depth,
++                format,
++                data_type,
++                effective_data_type,
++                unpacking_alignment,
++                alpha_treatment,
++                y_axis_treatment,
++                pixel_format,
++                ref data,
++            } => {
++                let pixels = prepare_pixels_3d(
++                    format,
++                    data_type,
++                    size,
++                    depth,
++                    unpacking_alignment,
++                    alpha_treatment,
++                    y_axis_treatment,
++                    pixel_format,
++                    Cow::Borrowed(data),
++                );
++                unsafe {
++                    gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, unpacking_alignment as i32);
++                    gl.tex_sub_image_3d(
++                        target,
++                        level as i32,
++                        xoffset,
++                        yoffset,
++                        zoffset,
++                        size.width as i32,
++                        size.height as i32,
++                        depth as i32,
++                        format.as_gl_constant(),
++                        effective_data_type,
++                        PixelUnpackData::Slice(Some(&pixels)),
++                    );
++                }
++            },
++            WebGLCommand::TexSubImage3DPBO {
++                target,
++                level,
++                xoffset,
++                yoffset,
++                zoffset,
++                size,
++                depth,
++                format,
++                effective_data_type,
++                unpacking_alignment,
++                offset,
++            } => unsafe {
++                gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, unpacking_alignment as i32);
++                gl.tex_sub_image_3d(
++                    target,
++                    level as i32,
++                    xoffset,
++                    yoffset,
++                    zoffset,
++                    size.width as i32,
++                    size.height as i32,
++                    depth as i32,
++                    format.as_gl_constant(),
++                    effective_data_type,
++                    PixelUnpackData::BufferOffset(offset as u32),
++                );
++            },
++            WebGLCommand::TexSubImage2DPBO {
++                target,
++                level,
++                xoffset,
++                yoffset,
++                size,
++                format,
++                effective_data_type,
++                unpacking_alignment,
++                offset,
++            } => unsafe {
++                gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, unpacking_alignment as i32);
++                gl.tex_sub_image_2d(
++                    target,
++                    level as i32,
++                    xoffset,
++                    yoffset,
++                    size.width as i32,
++                    size.height as i32,
++                    format.as_gl_constant(),
++                    effective_data_type,
++                    PixelUnpackData::BufferOffset(offset as u32),
++                );
++            },
++            WebGLCommand::CopyTexSubImage3D(
++                target,
++                level,
++                xoffset,
++                yoffset,
++                zoffset,
++                x,
++                y,
++                width,
++                height,
++            ) => unsafe {
++                gl.copy_tex_sub_image_3d(
++                    target, level, xoffset, yoffset, zoffset, x, y, width, height,
++                )
++            },
++            WebGLCommand::CompressedTexImage3D {
++                target,
++                level,
++                internal_format,
++                size,
++                depth,
++                ref data,
++            } => unsafe {
++                gl.compressed_tex_image_3d(
++                    target,
++                    level as i32,
++                    internal_format as i32,
++                    size.width as i32,
++                    size.height as i32,
++                    depth as i32,
++                    0,
++                    data.len() as i32,
++                    data,
++                )
++            },
++            WebGLCommand::CompressedTexSubImage3D {
++                target,
++                level,
++                xoffset,
++                yoffset,
++                zoffset,
++                size,
++                depth,
++                format,
++                ref data,
++            } => unsafe {
++                gl.compressed_tex_sub_image_3d(
++                    target,
++                    level,
++                    xoffset,
++                    yoffset,
++                    zoffset,
++                    size.width as i32,
++                    size.height as i32,
++                    depth as i32,
++                    format,
++                    glow::CompressedPixelUnpackData::Slice(data),
++                )
++            },
+             WebGLCommand::TexSubImage2D {
+                 target,
+                 level,
+@@ -2577,6 +2815,39 @@
                      .collect();
                  unsafe { gl.draw_buffers(&buffers) }
              },
@@ -157,7 +359,273 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
          }
  
          // If debug asertions are enabled, then check the error state.
-@@ -3448,3 +3537,63 @@
+@@ -3025,6 +3296,60 @@
+     pixels
+ }
+ 
++/// (kweb) [`prepare_pixels`] for `depth` images of `size`, one after the other: each is
++/// flipped on its own (a 3D upload from a picture takes its images from top to bottom).
++#[allow(clippy::too_many_arguments)]
++fn prepare_pixels_3d<'a>(
++    format: TexFormat,
++    data_type: TexDataType,
++    size: Size2D<u32>,
++    depth: u32,
++    unpacking_alignment: u32,
++    alpha_treatment: Option<AlphaTreatment>,
++    y_axis_treatment: YAxisTreatment,
++    pixel_format: Option<PixelFormat>,
++    pixels: Cow<'a, [u8]>,
++) -> Cow<'a, [u8]> {
++    if y_axis_treatment == YAxisTreatment::AsIs || depth <= 1 {
++        return prepare_pixels(
++            format,
++            data_type,
++            size,
++            unpacking_alignment,
++            alpha_treatment,
++            y_axis_treatment,
++            pixel_format,
++            pixels,
++        );
++    }
++    let whole = prepare_pixels(
++        format,
++        data_type,
++        size,
++        unpacking_alignment,
++        alpha_treatment,
++        YAxisTreatment::AsIs,
++        pixel_format,
++        pixels,
++    );
++    let image_len = whole.len() / depth as usize;
++    if image_len == 0 {
++        return whole;
++    }
++    let mut flipped = Vec::with_capacity(whole.len());
++    for image in whole.chunks(image_len).take(depth as usize) {
++        flipped.extend(flip_pixels_y(
++            format,
++            data_type,
++            size.width as usize,
++            size.height as usize,
++            unpacking_alignment as usize,
++            image.to_vec(),
++        ));
++    }
++    flipped.into()
++}
++
+ /// Translates an image in rgba8 (red in the first byte) format to
+ /// the format that was requested of TexImage.
+ fn image_to_tex_image_data(
+@@ -3042,9 +3367,60 @@
+         _ => unimplemented!("unsupported pixel format ({:?})", pixel_format),
+     }
+ 
++    // (kweb) The sized formats a WebGL 2 upload names (`R8`, `RG16F`…) are converted as their
++    // unsized format: the bytes sent are laid out by the format and type of the call.
++    let format = format.to_unsized();
+     match (format, data_type) {
+         (TexFormat::RGBA, TexDataType::UnsignedByte) |
++        (TexFormat::RGBAInteger, TexDataType::UnsignedByte) |
+         (TexFormat::RGBA8, TexDataType::UnsignedByte) => pixels,
++        (TexFormat::Red, TexDataType::UnsignedByte) |
++        (TexFormat::RedInteger, TexDataType::UnsignedByte) => {
++            for i in 0..pixel_count {
++                pixels[i] = pixels[i * 4];
++            }
++            pixels.truncate(pixel_count);
++            pixels
++        },
++        (TexFormat::RG, TexDataType::UnsignedByte) |
++        (TexFormat::RGInteger, TexDataType::UnsignedByte) => {
++            for i in 0..pixel_count {
++                pixels[i * 2] = pixels[i * 4];
++                pixels[i * 2 + 1] = pixels[i * 4 + 1];
++            }
++            pixels.truncate(pixel_count * 2);
++            pixels
++        },
++        (TexFormat::RGBInteger, TexDataType::UnsignedByte) => {
++            for i in 0..pixel_count {
++                pixels[i * 3] = pixels[i * 4];
++                pixels[i * 3 + 1] = pixels[i * 4 + 1];
++                pixels[i * 3 + 2] = pixels[i * 4 + 2];
++            }
++            pixels.truncate(pixel_count * 3);
++            pixels
++        },
++        (TexFormat::Red, TexDataType::Float) | (TexFormat::RG, TexDataType::Float) => {
++            let channels = if format == TexFormat::Red { 1 } else { 2 };
++            let mut out = Vec::<u8>::with_capacity(pixel_count * channels * 4);
++            for rgba8 in pixels.chunks(4) {
++                for channel in &rgba8[..channels] {
++                    out.write_f32::<NativeEndian>(*channel as f32 / 255.).unwrap();
++                }
++            }
++            out
++        },
++        (TexFormat::Red, TexDataType::HalfFloat) | (TexFormat::RG, TexDataType::HalfFloat) => {
++            let channels = if format == TexFormat::Red { 1 } else { 2 };
++            let mut out = Vec::<u8>::with_capacity(pixel_count * channels * 2);
++            for rgba8 in pixels.chunks(4) {
++                for channel in &rgba8[..channels] {
++                    out.write_u16::<NativeEndian>(f16::from_f32(*channel as f32 / 255.).to_bits())
++                        .unwrap();
++                }
++            }
++            out
++        },
+         (TexFormat::RGB, TexDataType::UnsignedByte) |
+         (TexFormat::RGB8, TexDataType::UnsignedByte) => {
+             for i in 0..pixel_count {
+@@ -3126,13 +3502,15 @@
+             pixels.truncate(pixel_count * 2);
+             pixels
+         },
++        // (kweb) A picture's 8-bit values become floats from 0 to 1 (as in Gecko and
++        // Chromium), not from 0 to 255.
+         (TexFormat::RGBA, TexDataType::Float) | (TexFormat::RGBA32f, TexDataType::Float) => {
+             let mut rgbaf32 = Vec::<u8>::with_capacity(pixel_count * 16);
+             for rgba8 in pixels.chunks(4) {
+-                rgbaf32.write_f32::<NativeEndian>(rgba8[0] as f32).unwrap();
+-                rgbaf32.write_f32::<NativeEndian>(rgba8[1] as f32).unwrap();
+-                rgbaf32.write_f32::<NativeEndian>(rgba8[2] as f32).unwrap();
+-                rgbaf32.write_f32::<NativeEndian>(rgba8[3] as f32).unwrap();
++                rgbaf32.write_f32::<NativeEndian>(rgba8[0] as f32 / 255.).unwrap();
++                rgbaf32.write_f32::<NativeEndian>(rgba8[1] as f32 / 255.).unwrap();
++                rgbaf32.write_f32::<NativeEndian>(rgba8[2] as f32 / 255.).unwrap();
++                rgbaf32.write_f32::<NativeEndian>(rgba8[3] as f32 / 255.).unwrap();
+             }
+             rgbaf32
+         },
+@@ -3140,16 +3518,16 @@
+         (TexFormat::RGB, TexDataType::Float) | (TexFormat::RGB32f, TexDataType::Float) => {
+             let mut rgbf32 = Vec::<u8>::with_capacity(pixel_count * 12);
+             for rgba8 in pixels.chunks(4) {
+-                rgbf32.write_f32::<NativeEndian>(rgba8[0] as f32).unwrap();
+-                rgbf32.write_f32::<NativeEndian>(rgba8[1] as f32).unwrap();
+-                rgbf32.write_f32::<NativeEndian>(rgba8[2] as f32).unwrap();
++                rgbf32.write_f32::<NativeEndian>(rgba8[0] as f32 / 255.).unwrap();
++                rgbf32.write_f32::<NativeEndian>(rgba8[1] as f32 / 255.).unwrap();
++                rgbf32.write_f32::<NativeEndian>(rgba8[2] as f32 / 255.).unwrap();
+             }
+             rgbf32
+         },
+ 
+         (TexFormat::Alpha, TexDataType::Float) | (TexFormat::Alpha32f, TexDataType::Float) => {
+             for rgba8 in pixels.chunks_mut(4) {
+-                let p = rgba8[3] as f32;
++                let p = rgba8[3] as f32 / 255.;
+                 NativeEndian::write_f32(rgba8, p);
+             }
+             pixels
+@@ -3158,7 +3536,7 @@
+         (TexFormat::Luminance, TexDataType::Float) |
+         (TexFormat::Luminance32f, TexDataType::Float) => {
+             for rgba8 in pixels.chunks_mut(4) {
+-                let p = rgba8[0] as f32;
++                let p = rgba8[0] as f32 / 255.;
+                 NativeEndian::write_f32(rgba8, p);
+             }
+             pixels
+@@ -3168,8 +3546,8 @@
+         (TexFormat::LuminanceAlpha32f, TexDataType::Float) => {
+             let mut data = Vec::<u8>::with_capacity(pixel_count * 8);
+             for rgba8 in pixels.chunks(4) {
+-                data.write_f32::<NativeEndian>(rgba8[0] as f32).unwrap();
+-                data.write_f32::<NativeEndian>(rgba8[3] as f32).unwrap();
++                data.write_f32::<NativeEndian>(rgba8[0] as f32 / 255.).unwrap();
++                data.write_f32::<NativeEndian>(rgba8[3] as f32 / 255.).unwrap();
+             }
+             data
+         },
+@@ -3179,16 +3557,16 @@
+             let mut rgbaf16 = Vec::<u8>::with_capacity(pixel_count * 8);
+             for rgba8 in pixels.chunks(4) {
+                 rgbaf16
+-                    .write_u16::<NativeEndian>(f16::from_f32(rgba8[0] as f32).to_bits())
++                    .write_u16::<NativeEndian>(f16::from_f32(rgba8[0] as f32 / 255.).to_bits())
+                     .unwrap();
+                 rgbaf16
+-                    .write_u16::<NativeEndian>(f16::from_f32(rgba8[1] as f32).to_bits())
++                    .write_u16::<NativeEndian>(f16::from_f32(rgba8[1] as f32 / 255.).to_bits())
+                     .unwrap();
+                 rgbaf16
+-                    .write_u16::<NativeEndian>(f16::from_f32(rgba8[2] as f32).to_bits())
++                    .write_u16::<NativeEndian>(f16::from_f32(rgba8[2] as f32 / 255.).to_bits())
+                     .unwrap();
+                 rgbaf16
+-                    .write_u16::<NativeEndian>(f16::from_f32(rgba8[3] as f32).to_bits())
++                    .write_u16::<NativeEndian>(f16::from_f32(rgba8[3] as f32 / 255.).to_bits())
+                     .unwrap();
+             }
+             rgbaf16
+@@ -3198,13 +3576,13 @@
+             let mut rgbf16 = Vec::<u8>::with_capacity(pixel_count * 6);
+             for rgba8 in pixels.chunks(4) {
+                 rgbf16
+-                    .write_u16::<NativeEndian>(f16::from_f32(rgba8[0] as f32).to_bits())
++                    .write_u16::<NativeEndian>(f16::from_f32(rgba8[0] as f32 / 255.).to_bits())
+                     .unwrap();
+                 rgbf16
+-                    .write_u16::<NativeEndian>(f16::from_f32(rgba8[1] as f32).to_bits())
++                    .write_u16::<NativeEndian>(f16::from_f32(rgba8[1] as f32 / 255.).to_bits())
+                     .unwrap();
+                 rgbf16
+-                    .write_u16::<NativeEndian>(f16::from_f32(rgba8[2] as f32).to_bits())
++                    .write_u16::<NativeEndian>(f16::from_f32(rgba8[2] as f32 / 255.).to_bits())
+                     .unwrap();
+             }
+             rgbf16
+@@ -3212,7 +3590,7 @@
+         (TexFormat::Alpha, TexDataType::HalfFloat) |
+         (TexFormat::Alpha16f, TexDataType::HalfFloat) => {
+             for i in 0..pixel_count {
+-                let p = f16::from_f32(pixels[i * 4 + 3] as f32).to_bits();
++                let p = f16::from_f32(pixels[i * 4 + 3] as f32 / 255.).to_bits();
+                 NativeEndian::write_u16(&mut pixels[i * 2..i * 2 + 2], p);
+             }
+             pixels.truncate(pixel_count * 2);
+@@ -3221,7 +3599,7 @@
+         (TexFormat::Luminance, TexDataType::HalfFloat) |
+         (TexFormat::Luminance16f, TexDataType::HalfFloat) => {
+             for i in 0..pixel_count {
+-                let p = f16::from_f32(pixels[i * 4] as f32).to_bits();
++                let p = f16::from_f32(pixels[i * 4] as f32 / 255.).to_bits();
+                 NativeEndian::write_u16(&mut pixels[i * 2..i * 2 + 2], p);
+             }
+             pixels.truncate(pixel_count * 2);
+@@ -3230,8 +3608,8 @@
+         (TexFormat::LuminanceAlpha, TexDataType::HalfFloat) |
+         (TexFormat::LuminanceAlpha16f, TexDataType::HalfFloat) => {
+             for rgba8 in pixels.chunks_mut(4) {
+-                let lum = f16::from_f32(rgba8[0] as f32).to_bits();
+-                let a = f16::from_f32(rgba8[3] as f32).to_bits();
++                let lum = f16::from_f32(rgba8[0] as f32 / 255.).to_bits();
++                let a = f16::from_f32(rgba8[3] as f32 / 255.).to_bits();
+                 NativeEndian::write_u16(&mut rgba8[0..2], lum);
+                 NativeEndian::write_u16(&mut rgba8[2..4], a);
+             }
+@@ -3241,7 +3619,14 @@
+         // Validation should have ensured that we only hit the
+         // above cases, but we haven't turned the (format, type)
+         // into an enum yet so there's a default case here.
+-        _ => unreachable!("Unsupported formats {:?} {:?}", format, data_type),
++        // (kweb) Not a panic: that ended the WebGL thread, and WebGL in every page with it.
++        // A picture in a format not converted here is uploaded blank.
++        _ => {
++            log::error!("WebGL: pictures are not converted to {format:?} {data_type:?}");
++            let bytes = data_type.element_size() * format.components() /
++                data_type.components_per_element();
++            vec![0; pixel_count * bytes as usize]
++        },
+     }
+ }
+ 
+@@ -3448,3 +3833,63 @@
          };
      }
  }

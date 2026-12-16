@@ -1213,6 +1213,22 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   freed already in the same sweep, and a buffer's finalizer frees its own GL name.
   `kwebt/webgldrop.py` (with `MALLOC_PERTURB_`; the old code panicked or crashed in about
   one run in three).
+- WebGL 2 3D textures and the rest of the texture uploads (2026-12-16: many three.js
+  examples drew without textures). `texSubImage3D`, `copyTexSubImage3D`, compressed 2D
+  arrays and the other forms of `texImage3D` and `texSubImage2D` (a pixel unpack buffer, a
+  block of a picture, `srcOffset`) were missing: three.js keeps 2D array and 3D textures
+  (morph targets too) and a texture's own mip levels with them, and its WebGPU renderer,
+  which falls back to WebGL 2, uploads every picture so. That renderer also drew nothing
+  for blits from a renderbuffer to a texture (formats compared for renderbuffers only),
+  uniform blocks checked against other blocks' buffers, `gl_VertexID` taken for a missing
+  attribute, and `framebufferTextureLayer` refusing 2D arrays. Pictures uploaded as floats
+  are 0–1 (they were 0–255), and a picture into a `RED`/`RG`/integer texture no longer
+  ends the WebGL thread. `uniform1i` takes shadow and integer samplers
+  (`sampler2DArrayShadow`: three.js's shadow map arrays), and `RED_INTEGER` into an
+  integer texture no longer ends the page's script in a debug build. Of 189 texture
+  examples on threejs.org, 42 failed before; all draw now, as in Chromium and Firefox
+  (those left need WebGPU itself, `VideoDecoder` or a camera). `site/webgl3d1.html` (43
+  checks, Firefox passes them all).
 - Editors (2026-12-16, Reddit's, from work.txt): a click in a text area inside a shadow
   root places the caret (it moved none: the markdown editor); typing or moving the caret
   in editable content keeps it in view through the boxes that scroll around it and the

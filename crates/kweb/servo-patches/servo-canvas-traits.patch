@@ -24,7 +24,93 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
  }
  
  #[derive(Deserialize, Serialize)]
-@@ -595,6 +604,18 @@
+@@ -448,6 +457,85 @@
+         unpacking_alignment: u32,
+         offset: i64,
+     },
++    /// (kweb) texImage3D from the bound pixel unpack buffer.
++    TexImage3DPBO {
++        target: u32,
++        level: u32,
++        internal_format: TexFormat,
++        size: Size2D<u32>,
++        depth: u32,
++        format: TexFormat,
++        effective_data_type: u32,
++        unpacking_alignment: u32,
++        offset: i64,
++    },
++    /// (kweb) texSubImage3D: `depth` images of `size`, one after the other in `data`.
++    TexSubImage3D {
++        target: u32,
++        level: u32,
++        xoffset: i32,
++        yoffset: i32,
++        zoffset: i32,
++        size: Size2D<u32>,
++        depth: u32,
++        format: TexFormat,
++        data_type: TexDataType,
++        effective_data_type: u32,
++        unpacking_alignment: u32,
++        alpha_treatment: Option<AlphaTreatment>,
++        y_axis_treatment: YAxisTreatment,
++        pixel_format: Option<PixelFormat>,
++        data: TruncatedDebug<GenericSharedMemory>,
++    },
++    /// (kweb) texSubImage3D from the bound pixel unpack buffer.
++    TexSubImage3DPBO {
++        target: u32,
++        level: u32,
++        xoffset: i32,
++        yoffset: i32,
++        zoffset: i32,
++        size: Size2D<u32>,
++        depth: u32,
++        format: TexFormat,
++        effective_data_type: u32,
++        unpacking_alignment: u32,
++        offset: i64,
++    },
++    /// (kweb) texSubImage2D from the bound pixel unpack buffer.
++    TexSubImage2DPBO {
++        target: u32,
++        level: u32,
++        xoffset: i32,
++        yoffset: i32,
++        size: Size2D<u32>,
++        format: TexFormat,
++        effective_data_type: u32,
++        unpacking_alignment: u32,
++        offset: i64,
++    },
++    /// (kweb) target, level, x, y and z offset, x, y, width, height.
++    CopyTexSubImage3D(u32, i32, i32, i32, i32, i32, i32, i32, i32),
++    /// (kweb)
++    CompressedTexImage3D {
++        target: u32,
++        level: u32,
++        internal_format: u32,
++        size: Size2D<u32>,
++        depth: u32,
++        data: TruncatedDebug<GenericSharedMemory>,
++    },
++    /// (kweb)
++    CompressedTexSubImage3D {
++        target: u32,
++        level: i32,
++        xoffset: i32,
++        yoffset: i32,
++        zoffset: i32,
++        size: Size2D<u32>,
++        depth: u32,
++        format: u32,
++        data: TruncatedDebug<GenericSharedMemory>,
++    },
+     TexSubImage2D {
+         target: u32,
+         level: u32,
+@@ -595,6 +683,18 @@
      FramebufferTextureLayer(u32, u32, Option<WebGLTextureId>, i32, i32),
      ReadBuffer(u32),
      DrawBuffers(Vec<u32>),
@@ -43,7 +129,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
  }
  
  /// WebXR layer management
-@@ -922,6 +943,9 @@
+@@ -922,6 +1022,9 @@
              UnpackSkipImages = gl::UNPACK_SKIP_IMAGES,
              UnpackSkipPixels = gl::UNPACK_SKIP_PIXELS,
              UnpackSkipRows = gl::UNPACK_SKIP_ROWS,
@@ -53,7 +139,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          }),
          UInt(ParameterUInt {
              StencilBackValueMask = gl::STENCIL_BACK_VALUE_MASK,
-@@ -942,6 +966,8 @@
+@@ -942,6 +1045,8 @@
              MaxTextureMaxAnisotropyExt = gl::MAX_TEXTURE_MAX_ANISOTROPY_EXT,
              PolygonOffsetFactor = gl::POLYGON_OFFSET_FACTOR,
              PolygonOffsetUnits = gl::POLYGON_OFFSET_UNITS,
@@ -62,7 +148,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              SampleCoverageValue = gl::SAMPLE_COVERAGE_VALUE,
          }),
          Float2(ParameterFloat2 {
-@@ -1036,6 +1062,71 @@
+@@ -1036,6 +1141,71 @@
  mod gl_ext_constants {
      pub const COMPRESSED_RGB_ETC1_WEBGL: u32 = 0x8D64;
  
@@ -134,7 +220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
      pub const ALPHA16F_ARB: u32 = 0x881C;
      pub const ALPHA32F_ARB: u32 = 0x8816;
      pub const LUMINANCE16F_ARB: u32 = 0x881E;
-@@ -1070,6 +1161,67 @@
+@@ -1070,6 +1240,67 @@
          CompressedRgbaS3tcDxt3 = gl::COMPRESSED_RGBA_S3TC_DXT3_EXT,
          CompressedRgbaS3tcDxt5 = gl::COMPRESSED_RGBA_S3TC_DXT5_EXT,
          CompressedRgbEtc1 = gl_ext_constants::COMPRESSED_RGB_ETC1_WEBGL,
@@ -202,7 +288,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          R8 = gl::R8,
          R8SNorm = gl::R8_SNORM,
          R16f = gl::R16F,
-@@ -1156,6 +1308,8 @@
+@@ -1156,6 +1387,8 @@
              TexFormat::RG | TexFormat::RGInteger => 2,
              TexFormat::RGB | TexFormat::RGBInteger => 3,
              TexFormat::RGBA | TexFormat::RGBAInteger => 4,
@@ -211,7 +297,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              _ => 1,
          }
      }
-@@ -1170,6 +1324,10 @@
+@@ -1170,6 +1403,10 @@
                  gl::COMPRESSED_RGBA_S3TC_DXT3_EXT |
                  gl::COMPRESSED_RGBA_S3TC_DXT5_EXT |
                  gl_ext_constants::COMPRESSED_RGB_ETC1_WEBGL
@@ -222,18 +308,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          )
      }
  
-@@ -1185,7 +1343,9 @@
+@@ -1185,7 +1422,16 @@
                  TexFormat::RGB |
                  TexFormat::RGBA |
                  TexFormat::Luminance |
 -                TexFormat::LuminanceAlpha
 +                TexFormat::LuminanceAlpha |
 +                TexFormat::Srgb |
-+                TexFormat::SrgbAlpha
++                TexFormat::SrgbAlpha |
++                // (kweb) The integer formats' unsized forms: a texSubImage2D of RED_INTEGER
++                // into an R32UI texture (three.js's WebGPU renderer on WebGL 2) failed a debug
++                // assertion, which ended the page's script thread.
++                TexFormat::RedInteger |
++                TexFormat::RGInteger |
++                TexFormat::RGBInteger |
++                TexFormat::RGBAInteger
          )
      }
  
-@@ -1251,6 +1411,11 @@
+@@ -1251,6 +1497,11 @@
              TexFormat::Luminance16f => TexFormat::Luminance,
              TexFormat::LuminanceAlpha32f => TexFormat::LuminanceAlpha,
              TexFormat::LuminanceAlpha16f => TexFormat::LuminanceAlpha,
@@ -245,7 +338,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              _ => self,
          }
      }
-@@ -1363,6 +1528,69 @@
+@@ -1363,6 +1614,69 @@
              TexFormat::CompressedRgbaS3tcDxt1 |
              TexFormat::CompressedRgbaS3tcDxt3 |
              TexFormat::CompressedRgbaS3tcDxt5 => &[TexDataType::UnsignedByte][..],
@@ -315,7 +408,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              _ => &[][..],
          }
      }
-@@ -1370,6 +1598,10 @@
+@@ -1370,6 +1684,10 @@
      pub fn required_webgl_version(self) -> WebGLVersion {
          match self {
              TexFormat::DepthComponent |
@@ -326,7 +419,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              TexFormat::Alpha |
              TexFormat::RGB |
              TexFormat::RGBA |
-@@ -1379,6 +1611,57 @@
+@@ -1379,6 +1697,57 @@
              TexFormat::CompressedRgbaS3tcDxt1 |
              TexFormat::CompressedRgbaS3tcDxt3 |
              TexFormat::CompressedRgbaS3tcDxt5 => WebGLVersion::WebGL1,

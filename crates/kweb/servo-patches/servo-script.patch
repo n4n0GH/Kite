@@ -45093,6 +45093,59 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  context.webgl_error(InvalidEnum);
                  return Err(TexImageValidationError::InvalidDataType);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/validations/tex_image_3d.rs b/servo-script/dom/webgl/validations/tex_image_3d.rs
+--- a/servo-script/dom/webgl/validations/tex_image_3d.rs
++++ b/servo-script/dom/webgl/validations/tex_image_3d.rs
+@@ -3,7 +3,6 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use js::jsapi::Type;
+-use js::typedarray::ArrayBufferView;
+ use servo_canvas_traits::webgl::WebGLError::*;
+ use servo_canvas_traits::webgl::{TexDataType, TexFormat};
+ 
+@@ -138,7 +137,8 @@
+     common_validator: CommonTexImage3DValidator<'a>,
+     format: u32,
+     data_type: u32,
+-    data: &'a Option<ArrayBufferView>,
++    /// (kweb) The type of the view the data comes in, if it comes in one.
++    view_type: Option<Type>,
+ }
+ 
+ impl<'a> TexImage3DValidator<'a> {
+@@ -155,7 +155,7 @@
+         border: i32,
+         format: u32,
+         data_type: u32,
+-        data: &'a Option<ArrayBufferView>,
++        view_type: Option<Type>,
+     ) -> Self {
+         TexImage3DValidator {
+             common_validator: CommonTexImage3DValidator::new(
+@@ -170,7 +170,7 @@
+             ),
+             format,
+             data_type,
+-            data,
++            view_type,
+         }
+     }
+ }
+@@ -251,10 +251,10 @@
+         // If srcData is non-null, the type of srcData must match the type according to
+         // the above table; otherwise, generate an INVALID_OPERATION error.
+         let element_size = data_type.element_size();
+-        let received_size = match self.data {
+-            Some(buf) => match buf.get_array_type() {
++        let received_size = match self.view_type {
++            Some(view_type) => match view_type {
+                 Type::Int8 => 1,
+-                Type::Uint8 => 1,
++                Type::Uint8 | Type::Uint8Clamped => 1,
+                 Type::Int16 => 2,
+                 Type::Uint16 => 2,
+                 Type::Int32 => 4,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/vertexarrayobject.rs b/servo-script/dom/webgl/vertexarrayobject.rs
 --- a/servo-script/dom/webgl/vertexarrayobject.rs
 +++ b/servo-script/dom/webgl/vertexarrayobject.rs
@@ -45155,7 +45208,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webgl2renderingcontext.rs b/servo-script/dom/webgl/webgl2renderingcontext.rs
 --- a/servo-script/dom/webgl/webgl2renderingcontext.rs
 +++ b/servo-script/dom/webgl/webgl2renderingcontext.rs
-@@ -120,6 +120,10 @@
+@@ -55,7 +55,8 @@
+     TexImage2DValidator, TexImage2DValidatorResult, TexStorageValidator, TexStorageValidatorResult,
+ };
+ use crate::dom::webgl::validations::tex_image_3d::{
+-    TexImage3DValidator, TexImage3DValidatorResult,
++    CommonTexImage3DValidator, CommonTexImage3DValidatorResult, TexImage3DValidator,
++    TexImage3DValidatorResult,
+ };
+ use crate::dom::webgl::vertexarrayobject::VertexAttribPointerKind;
+ use crate::dom::webgl::webglactiveinfo::WebGLActiveInfo;
+@@ -68,13 +69,13 @@
+ use crate::dom::webgl::webglrenderbuffer::{WebGLRenderbuffer, renderbuffer_format};
+ use crate::dom::webgl::webglrenderingcontext::{
+     Operation, TexPixels, TexSource, VertexAttrib, WebGLRenderingContext, bytes_per_pixel,
+-    uniform_get, uniform_typed,
++    is_sampler_type, uniform_get, uniform_typed,
+ };
+ use crate::dom::webgl::webglsampler::{WebGLSampler, WebGLSamplerValue};
+ use crate::dom::webgl::webglshader::WebGLShader;
+ use crate::dom::webgl::webglshaderprecisionformat::WebGLShaderPrecisionFormat;
+ use crate::dom::webgl::webglsync::WebGLSync;
+-use crate::dom::webgl::webgltexture::WebGLTexture;
++use crate::dom::webgl::webgltexture::{TexCompression, WebGLTexture};
+ use crate::dom::webgl::webgltransformfeedback::WebGLTransformFeedback;
+ use crate::dom::webgl::webgluniformlocation::WebGLUniformLocation;
+ use crate::dom::webgl::webglvertexarrayobject::WebGLVertexArrayObject;
+@@ -120,6 +121,10 @@
      enable_rasterizer_discard: Cell<bool>,
      default_fb_readbuffer: Cell<u32>,
      default_fb_drawbuffer: Cell<u32>,
@@ -45166,7 +45245,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  struct ReadPixelsAllowedFormats<'a> {
-@@ -170,9 +174,55 @@
+@@ -170,9 +175,55 @@
              enable_rasterizer_discard: Cell::new(false),
              default_fb_readbuffer: Cell::new(constants::BACK),
              default_fb_drawbuffer: Cell::new(constants::BACK),
@@ -45222,7 +45301,539 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn new(
          cx: &mut js::context::JSContext,
          window: &Window,
-@@ -1010,11 +1060,17 @@
+@@ -220,44 +271,37 @@
+         self.base.current_vao_webgl2(cx)
+     }
+ 
++    /// Each active uniform block needs a buffer bound at its binding, with at least the
++    /// block's size from the bound offset on (WebGL 2.0 section 5.12).
++    /// (kweb) Each block is checked against its own binding: every block was checked against
++    /// the buffers of all bindings (and a bound range's size taken for its end), so a program
++    /// with blocks of different sizes failed every draw with INVALID_OPERATION (three.js's
++    /// WebGPU renderer on WebGL 2 drew nothing).
+     pub(crate) fn validate_uniform_block_for_draw(&self) {
+         let program = match self.base.current_program() {
+             Some(program) => program,
+             None => return,
+         };
+-        for uniform_block in program.active_uniform_blocks().iter() {
+-            let data_size = uniform_block.size as usize;
+-            for block in program.active_uniforms().iter() {
+-                let index = match block.bind_index {
+-                    Some(index) => index,
+-                    None => continue,
+-                };
+-                let indexed = &self.indexed_uniform_buffer_bindings[index as usize];
+-                let buffer = match indexed.buffer.get() {
+-                    Some(buffer) => buffer,
+-                    None => {
+-                        self.base.webgl_error(InvalidOperation);
+-                        return;
+-                    },
+-                };
+-                if indexed.size.get() == 0 {
+-                    if data_size > buffer.capacity() {
+-                        self.base.webgl_error(InvalidOperation);
+-                        return;
+-                    }
+-                } else {
+-                    let start = indexed.start.get() as usize;
+-                    let mut size = indexed.size.get() as usize;
+-                    if start >= size {
+-                        self.base.webgl_error(InvalidOperation);
+-                        return;
+-                    }
+-                    size -= start;
+-                    if data_size > size {
+-                        self.base.webgl_error(InvalidOperation);
+-                        return;
+-                    }
+-                }
++        let bindings = program.uniform_block_bindings();
++        for (uniform_block, binding) in program.active_uniform_blocks().iter().zip(bindings.iter())
++        {
++            let Some(indexed) = self.indexed_uniform_buffer_bindings.get(*binding as usize) else {
++                self.base.webgl_error(InvalidOperation);
++                return;
++            };
++            let Some(buffer) = indexed.buffer.get() else {
++                self.base.webgl_error(InvalidOperation);
++                return;
++            };
++            let start = indexed.start.get().max(0) as usize;
++            let in_buffer = buffer.capacity().saturating_sub(start);
++            let available = match indexed.size.get() {
++                0 => in_buffer,
++                size => in_buffer.min(size.max(0) as usize),
++            };
++            if uniform_block.size.max(0) as usize > available {
++                self.base.webgl_error(InvalidOperation);
++                return;
+             }
+         }
+     }
+@@ -289,19 +333,25 @@
+         ];
+         let vao = self.current_vao(cx);
+         for prog_attrib in program.active_attribs().iter() {
++            // (kweb) Built-in inputs (gl_VertexID, gl_InstanceID) are active attributes with
++            // no location, which no vertex attribute feeds: every draw of a shader reading
++            // gl_VertexID failed with INVALID_OPERATION (three.js's WebGPU renderer on WebGL 2
++            // draws its full-screen passes so).
++            let Some(location) = prog_attrib.location else {
++                continue;
++            };
+             let attrib = handle_potential_webgl_error!(
+                 self.base,
+-                // TODO(#34300): remove unwrap
+-                vao.get_vertex_attrib(prog_attrib.location.unwrap_or(u32::MAX))
+-                    .ok_or(InvalidOperation),
++                vao.get_vertex_attrib(location).ok_or(InvalidOperation),
+                 return
+             );
+ 
+-            // TODO(#34300): remove unwrap
+-            let current_vertex_attrib = self.base.current_vertex_attribs()[prog_attrib
+-                .location
+-                .map(|l| l as usize)
+-                .unwrap_or(usize::MAX)];
++            let Some(current_vertex_attrib) =
++                self.base.current_vertex_attribs().get(location as usize).copied()
++            else {
++                self.base.webgl_error(InvalidOperation);
++                return;
++            };
+             // The base type comes from the call that set the attribute:
+             //
+             // https://registry.khronos.org/webgl/specs/latest/2.0/#ATTRIBUTE_TYPE_MATCH
+@@ -913,6 +963,415 @@
+         );
+     }
+ 
++    /// (kweb) Checks a texSubImage3D: the level written to (its internal format, as for
++    /// `sub_image_internal_format`), the format and type, and that the box fits in it.
++    #[expect(clippy::too_many_arguments)]
++    fn validate_tex_sub_image_3d(
++        &self,
++        target: u32,
++        level: i32,
++        xoffset: i32,
++        yoffset: i32,
++        zoffset: i32,
++        width: i32,
++        height: i32,
++        depth: i32,
++        format: u32,
++        type_: u32,
++        view_type: Option<Type>,
++    ) -> Option<TexImage3DValidatorResult> {
++        let result = TexImage3DValidator::new(
++            &self.base,
++            target,
++            level,
++            self.base.sub_image_internal_format(target, level, format),
++            width,
++            height,
++            depth,
++            0,
++            format,
++            type_,
++            view_type,
++        )
++        .validate()
++        .ok()?;
++        let Some(info) = result.texture.image_info_for_target(&result.target, result.level) else {
++            self.base.webgl_error(InvalidOperation);
++            return None;
++        };
++        let fits = |offset: i32, size: u32, room: u32| {
++            offset >= 0 && (offset as u32).checked_add(size).is_some_and(|end| end <= room)
++        };
++        if !fits(xoffset, result.width, info.width()) ||
++            !fits(yoffset, result.height, info.height()) ||
++            !fits(zoffset, result.depth, info.depth())
++        {
++            self.base.webgl_error(InvalidValue);
++            return None;
++        }
++        Some(result)
++    }
++
++    /// (kweb) The bound pixel unpack buffer for an upload from it at `offset`, with the
++    /// errors WebGL 2 gives: none bound, bound for transform feedback too, `offset` out of
++    /// it, or an unpack layout (not applied to such uploads yet).
++    fn pixel_unpack_buffer_for(&self, offset: i64) -> Option<DomRoot<WebGLBuffer>> {
++        let Some(buffer) = self.bound_pixel_unpack_buffer.get() else {
++            self.base.webgl_error(InvalidOperation);
++            return None;
++        };
++        if self
++            .bound_transform_feedback_buffer
++            .get()
++            .is_some_and(|tf_buffer| tf_buffer == buffer)
++        {
++            self.base.webgl_error(InvalidOperation);
++            return None;
++        }
++        if offset < 0 || offset as usize > buffer.capacity() {
++            self.base.webgl_error(InvalidValue);
++            return None;
++        }
++        if self.base.texture_unpack_layout() != Default::default() {
++            self.base.webgl_error(InvalidOperation);
++            return None;
++        }
++        Some(buffer)
++    }
++
++    /// (kweb) The `depth` images of a 3D upload from a picture, under the unpack layout: the
++    /// picture is a column of images `UNPACK_IMAGE_HEIGHT` rows high (or `height`), and
++    /// `UNPACK_SKIP_IMAGES` of them are skipped.
++    fn picture_images(
++        &self,
++        pixels: TexPixels,
++        width: u32,
++        height: u32,
++        depth: u32,
++    ) -> Option<TexPixels> {
++        let layout = self.base.texture_unpack_layout();
++        let image_rows = if layout.image_height > 0 {
++            layout.image_height
++        } else {
++            height
++        };
++        let top = layout
++            .skip_images
++            .checked_mul(image_rows)
++            .and_then(|rows| rows.checked_add(layout.skip_rows));
++        let images = top.and_then(|top| {
++            pixels.images(
++                Point2D::new(layout.skip_pixels, top),
++                Size2D::new(width, height),
++                depth,
++                image_rows,
++            )
++        });
++        if images.is_none() {
++            self.base.webgl_error(InvalidOperation);
++        }
++        images
++    }
++
++    /// (kweb) Sends a texSubImage3D whose box was checked.
++    #[expect(clippy::too_many_arguments)]
++    fn send_tex_sub_image_3d(
++        &self,
++        texture: &WebGLTexture,
++        target: TexImageTarget,
++        level: u32,
++        offset: (i32, i32, i32),
++        depth: u32,
++        format: TexFormat,
++        data_type: TexDataType,
++        unpacking_alignment: u32,
++        pixels: TexPixels,
++    ) {
++        let effective_data_type = self
++            .base
++            .extension_manager()
++            .effective_type(data_type.as_gl_constant());
++        self.base.send_command(WebGLCommand::TexSubImage3D {
++            target: target.as_gl_constant(),
++            level,
++            xoffset: offset.0,
++            yoffset: offset.1,
++            zoffset: offset.2,
++            size: pixels.size(),
++            depth,
++            format,
++            data_type,
++            effective_data_type,
++            unpacking_alignment,
++            alpha_treatment: pixels.alpha_treatment(),
++            y_axis_treatment: pixels.y_axis_treatment(),
++            pixel_format: pixels.pixel_format(),
++            data: pixels.into_shared_memory().into(),
++        });
++        if let Some(fb) = self.base.bound_draw_framebuffer() {
++            fb.invalidate_texture(texture);
++        }
++    }
++
++    /// (kweb) texSubImage3D from client memory, `src_offset` elements into `src_data`.
++    #[expect(clippy::too_many_arguments)]
++    fn tex_sub_image_3d_view(
++        &self,
++        no_gc: &NoGC,
++        target: u32,
++        level: i32,
++        offset: (i32, i32, i32),
++        width: i32,
++        height: i32,
++        depth: i32,
++        format: u32,
++        type_: u32,
++        src_data: Option<&ArrayBufferView>,
++        src_offset: usize,
++    ) {
++        if self.bound_pixel_unpack_buffer.get().is_some() {
++            return self.base.webgl_error(InvalidOperation);
++        }
++        let Some(src_data) = src_data else {
++            return self.base.webgl_error(InvalidValue);
++        };
++        if type_ == constants::FLOAT_32_UNSIGNED_INT_24_8_REV {
++            return self.base.webgl_error(InvalidOperation);
++        }
++        let Some(TexImage3DValidatorResult {
++            width,
++            height,
++            depth,
++            level,
++            texture,
++            target,
++            format,
++            data_type,
++            ..
++        }) = self.validate_tex_sub_image_3d(
++            target,
++            level,
++            offset.0,
++            offset.1,
++            offset.2,
++            width,
++            height,
++            depth,
++            format,
++            type_,
++            Some(src_data.get_array_type()),
++        )
++        else {
++            return;
++        };
++        let (alpha_treatment, y_axis_treatment) =
++            self.base.get_current_unpack_state(Alpha::NotPremultiplied);
++        if alpha_treatment == Some(AlphaTreatment::Premultiply) ||
++            y_axis_treatment == YAxisTreatment::Flipped
++        {
++            return self.base.webgl_error(InvalidOperation);
++        }
++        let element_size = src_data.get_array_type().byte_size().unwrap_or(1);
++        let Some(slice) = src_offset
++            .checked_mul(element_size)
++            .and_then(|start| src_data.as_slice_safe(no_gc).unwrap_or(&[]).get(start..))
++        else {
++            return self.base.webgl_error(InvalidOperation);
++        };
++        let Ok(block) = self.base.unpack_block(
++            slice,
++            width,
++            height,
++            Some(depth),
++            bytes_per_pixel(format, data_type),
++        ) else {
++            return;
++        };
++        let unpacking_alignment = self.base.texture_unpacking_alignment();
++        let cpp = bytes_per_pixel(format, data_type) as usize;
++        let (w, h, d) = (width as usize, height as usize, depth as usize);
++        let expected = if w == 0 || h == 0 || d == 0 {
++            0
++        } else {
++            let row = (w * cpp).div_ceil(unpacking_alignment as usize) * unpacking_alignment as usize;
++            row * h * (d - 1) + row * (h - 1) + w * cpp
++        };
++        if block.len() < expected {
++            return self.base.webgl_error(InvalidOperation);
++        }
++        let pixels = TexPixels::from_array(
++            GenericSharedMemory::from_bytes(&block),
++            Size2D::new(width, height),
++            None,
++            YAxisTreatment::AsIs,
++        );
++        self.send_tex_sub_image_3d(
++            &texture,
++            target,
++            level,
++            offset,
++            depth,
++            format,
++            data_type,
++            unpacking_alignment,
++            pixels,
++        );
++    }
++
++    /// (kweb) texImage3D from client memory, `src_offset` elements into `src_data` (null:
++    /// zeros), the body of the one form there was.
++    #[expect(clippy::too_many_arguments)]
++    fn tex_image_3d_view(
++        &self,
++        no_gc: &NoGC,
++        target: u32,
++        level: i32,
++        internal_format: i32,
++        width: i32,
++        height: i32,
++        depth: i32,
++        border: i32,
++        format: u32,
++        type_: u32,
++        src_data: Option<&ArrayBufferView>,
++        src_offset: usize,
++    ) {
++        // If a WebGLBuffer is bound to the PIXEL_UNPACK_BUFFER target,
++        // generates an INVALID_OPERATION error.
++        if self.bound_pixel_unpack_buffer.get().is_some() {
++            self.base.webgl_error(InvalidOperation);
++            return;
++        }
++
++        // If type is specified as FLOAT_32_UNSIGNED_INT_24_8_REV, srcData must be null;
++        // otherwise, generates an INVALID_OPERATION error.
++        if type_ == constants::FLOAT_32_UNSIGNED_INT_24_8_REV && src_data.is_some() {
++            self.base.webgl_error(InvalidOperation);
++            return;
++        }
++
++        if border != 0 {
++            self.base.webgl_error(InvalidValue);
++            return;
++        }
++
++        let Ok(TexImage3DValidatorResult {
++            width,
++            height,
++            depth,
++            level,
++            border,
++            texture,
++            target,
++            internal_format,
++            format,
++            data_type,
++        }) = TexImage3DValidator::new(
++            &self.base,
++            target,
++            level,
++            internal_format as u32,
++            width,
++            height,
++            depth,
++            border,
++            format,
++            type_,
++            src_data.map(|data| data.get_array_type()),
++        )
++        .validate()
++        else {
++            return;
++        };
++
++        let unpacking_alignment = self.base.texture_unpacking_alignment();
++        let element_size = data_type.element_size();
++        let components_per_element = data_type.components_per_element();
++        let components = format.components();
++        // NOTE: width, height and depth are positive or zero due to validate()
++        let expected_byte_len = if height == 0 {
++            0
++        } else {
++            // We need to be careful here to not count unpack
++            // alignment at the end of the image, otherwise (for
++            // example) passing a single byte for uploading a 1x1x1
++            // GL_ALPHA/GL_UNSIGNED_BYTE texture would throw an error.
++            let cpp = element_size * components / components_per_element;
++            let mut padding_bytes = (cpp * width) % unpacking_alignment;
++            if padding_bytes > 0 {
++                padding_bytes = unpacking_alignment - padding_bytes;
++            }
++            let bytes_per_row = cpp * width + padding_bytes;
++            let bytes_last_row = cpp * width;
++            let bytes_per_image = bytes_per_row * height;
++            let bytes_last_image = bytes_per_row * (height - 1) + bytes_last_row;
++            bytes_per_image * (depth - 1) + bytes_last_image
++        };
++
++        // If srcData is null, a buffer of sufficient size initialized to 0 is passed.
++        let buff = match src_data {
++            Some(data) => {
++                // (kweb) WebGL 2's srcOffset, counted in the view's elements.
++                let element_size = data.get_array_type().byte_size().unwrap_or(1);
++                let Some(slice) = src_offset
++                    .checked_mul(element_size)
++                    .and_then(|start| data.as_slice_safe(no_gc).unwrap_or(&[]).get(start..))
++                else {
++                    return self.base.webgl_error(InvalidOperation);
++                };
++                let block = match self.base.unpack_block(
++                    slice,
++                    width,
++                    height,
++                    Some(depth),
++                    bytes_per_pixel(format, data_type),
++                ) {
++                    Ok(block) => block,
++                    Err(()) => return,
++                };
++                GenericSharedMemory::from_bytes(&block)
++            },
++            None => GenericSharedMemory::from_byte(0, expected_byte_len as usize),
++        };
++        if buff.len() < expected_byte_len as usize {
++            return self.base.webgl_error(InvalidOperation);
++        }
++        let (alpha_treatment, y_axis_treatment) =
++            self.base.get_current_unpack_state(Alpha::NotPremultiplied);
++        // If UNPACK_FLIP_Y_WEBGL or UNPACK_PREMULTIPLY_ALPHA_WEBGL is set to true, texImage3D and texSubImage3D
++        // generate an INVALID_OPERATION error if they upload data from a PIXEL_UNPACK_BUFFER or a non-null client
++        // side ArrayBufferView.
++        // (kweb) Either one, not only both.
++        if (alpha_treatment == Some(AlphaTreatment::Premultiply) ||
++            y_axis_treatment == YAxisTreatment::Flipped) &&
++            src_data.is_some()
++        {
++            self.base.webgl_error(InvalidOperation);
++            return;
++        }
++        let tex_source = TexPixels::from_array(
++            buff,
++            Size2D::new(width, height),
++            alpha_treatment,
++            y_axis_treatment,
++        );
++
++        self.tex_image_3d(
++            &texture,
++            target,
++            data_type,
++            internal_format,
++            format,
++            level,
++            width,
++            height,
++            depth,
++            border,
++            unpacking_alignment,
++            tex_source,
++        );
++    }
++
+     #[expect(clippy::too_many_arguments)]
+     fn tex_image_3d(
+         &self,
+@@ -929,6 +1388,10 @@
+         unpacking_alignment: u32,
+         data: TexPixels,
+     ) {
++        // (kweb) An immutable texture's levels are not made again.
++        if texture.is_immutable() {
++            return self.base.webgl_error(InvalidOperation);
++        }
+         handle_potential_webgl_error!(
+             self.base,
+             texture.initialize(
+@@ -1010,11 +1473,17 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
      fn Flush(&self) {
@@ -45240,7 +45851,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.Finish()
      }
  
-@@ -1036,6 +1092,9 @@
+@@ -1036,6 +1505,9 @@
          parameter: u32,
          mut retval: MutableHandleValue,
      ) {
@@ -45250,7 +45861,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let buffer = handle_potential_webgl_error!(
              self.base,
              self.bound_buffer(cx, target),
-@@ -1046,6 +1105,9 @@
+@@ -1046,6 +1518,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn GetParameter(&self, cx: &mut JSContext, parameter: u32, mut rval: MutableHandleValue) {
@@ -45260,7 +45871,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match parameter {
              constants::VERSION => {
                  "WebGL 2.0".to_jsval(cx, rval);
-@@ -1251,8 +1313,11 @@
+@@ -1251,8 +1726,11 @@
          cx: &mut JSContext,
          target: u32,
          pname: u32,
@@ -45273,7 +45884,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.GetTexParameter(cx, target, pname, retval)
      }
  
-@@ -1273,6 +1338,9 @@
+@@ -1273,6 +1751,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.14>
      fn GetSupportedExtensions(&self) -> Option<Vec<DOMString>> {
@@ -45283,7 +45894,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.GetSupportedExtensions()
      }
  
-@@ -1283,6 +1351,9 @@
+@@ -1283,6 +1764,9 @@
          name: DOMString,
          return_value: MutableHandleObject,
      ) {
@@ -45293,7 +45904,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.GetExtension(cx, name, return_value)
      }
  
-@@ -1295,6 +1366,9 @@
+@@ -1295,6 +1779,9 @@
          pname: u32,
          mut rval: MutableHandleValue,
      ) {
@@ -45303,7 +45914,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let fb_slot = match target {
              constants::FRAMEBUFFER | constants::DRAW_FRAMEBUFFER => {
                  self.base.get_draw_framebuffer_slot()
-@@ -1342,60 +1416,93 @@
+@@ -1342,60 +1829,93 @@
          cx: &mut JSContext,
          target: u32,
          pname: u32,
@@ -45398,7 +46009,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let current_vao;
          let slot = match target {
              constants::COPY_READ_BUFFER => &self.bound_copy_read_buffer,
-@@ -1415,6 +1522,9 @@
+@@ -1415,6 +1935,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.6>
      fn BindFramebuffer(&self, target: u32, framebuffer: Option<&WebGLFramebuffer>) {
@@ -45408,7 +46019,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(
              self.base,
              self.base.validate_new_framebuffer_binding(framebuffer),
-@@ -1445,16 +1555,25 @@
+@@ -1445,16 +1968,25 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.7>
      fn BindRenderbuffer(&self, target: u32, renderbuffer: Option<&WebGLRenderbuffer>) {
@@ -45434,7 +46045,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.GenerateMipmap(target)
      }
  
-@@ -1466,6 +1585,9 @@
+@@ -1466,6 +1998,9 @@
          data: Option<ArrayBufferViewOrArrayBuffer>,
          usage: u32,
      ) {
@@ -45444,7 +46055,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let usage = handle_potential_webgl_error!(self.base, self.buffer_usage(usage), return);
          let bound_buffer =
              handle_potential_webgl_error!(self.base, self.bound_buffer(cx, target), return);
-@@ -1475,6 +1597,9 @@
+@@ -1475,6 +2010,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.5>
      fn BufferData(&self, cx: &mut JSContext, target: u32, size: i64, usage: u32) {
@@ -45454,7 +46065,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let usage = handle_potential_webgl_error!(self.base, self.buffer_usage(usage), return);
          let bound_buffer =
              handle_potential_webgl_error!(self.base, self.bound_buffer(cx, target), return);
-@@ -1491,6 +1616,9 @@
+@@ -1491,6 +2029,9 @@
          elem_offset: u32,
          length: u32,
      ) {
@@ -45464,7 +46075,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let usage = handle_potential_webgl_error!(self.base, self.buffer_usage(usage), return);
          let bound_buffer =
              handle_potential_webgl_error!(self.base, self.bound_buffer(cx, target), return);
-@@ -1534,6 +1662,9 @@
+@@ -1534,6 +2075,9 @@
          offset: i64,
          data: ArrayBufferViewOrArrayBuffer,
      ) {
@@ -45474,7 +46085,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let bound_buffer =
              handle_potential_webgl_error!(self.base, self.bound_buffer(cx, target), return);
          self.base
-@@ -1550,6 +1681,9 @@
+@@ -1550,6 +2094,9 @@
          src_elem_offset: u32,
          length: u32,
      ) {
@@ -45484,7 +46095,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let bound_buffer =
              handle_potential_webgl_error!(self.base, self.bound_buffer(cx, target), return);
          let bound_buffer =
-@@ -1604,6 +1738,9 @@
+@@ -1604,6 +2151,9 @@
          write_offset: i64,
          size: i64,
      ) {
@@ -45494,7 +46105,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if read_offset < 0 || write_offset < 0 || size < 0 {
              return self.base.webgl_error(InvalidValue);
          }
-@@ -1661,6 +1798,9 @@
+@@ -1661,6 +2211,9 @@
          dst_elem_offset: u32,
          length: u32,
      ) {
@@ -45504,7 +46115,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let bound_buffer =
              handle_potential_webgl_error!(self.base, self.bound_buffer(cx, target), return);
          let bound_buffer =
-@@ -1721,6 +1861,9 @@
+@@ -1721,6 +2274,9 @@
          src_offset: u32,
          src_length_override: u32,
      ) {
@@ -45514,7 +46125,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut data = pixels.as_slice_safe(no_gc).unwrap_or(&[]);
          let start = src_offset as usize;
          let end = (src_offset + src_length_override) as usize;
-@@ -1757,6 +1900,9 @@
+@@ -1757,6 +2313,9 @@
          src_offset: u32,
          src_length_override: u32,
      ) {
@@ -45524,7 +46135,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut data = pixels.as_slice_safe(no_gc).unwrap_or(&[]);
          let start = src_offset as usize;
          let end = (src_offset + src_length_override) as usize;
-@@ -1784,6 +1930,9 @@
+@@ -1784,6 +2343,9 @@
          height: i32,
          border: i32,
      ) {
@@ -45534,7 +46145,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base
              .CopyTexImage2D(target, level, internal_format, x, y, width, height, border)
      }
-@@ -1800,61 +1949,97 @@
+@@ -1800,61 +2362,97 @@
          width: i32,
          height: i32,
      ) {
@@ -45632,7 +46243,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match cap {
              constants::RASTERIZER_DISCARD => {
                  self.enable_rasterizer_discard.set(true);
-@@ -1866,6 +2051,9 @@
+@@ -1866,6 +2464,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn Disable(&self, cap: u32) {
@@ -45642,7 +46253,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match cap {
              constants::RASTERIZER_DISCARD => {
                  self.enable_rasterizer_discard.set(false);
-@@ -1877,6 +2065,9 @@
+@@ -1877,6 +2478,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn CompileShader(&self, shader: &WebGLShader) {
@@ -45652,7 +46263,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.CompileShader(shader)
      }
  
-@@ -1917,6 +2108,9 @@
+@@ -1917,6 +2521,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.5>
      fn DeleteBuffer(&self, cx: &mut JSContext, buffer: Option<&WebGLBuffer>) {
@@ -45662,7 +46273,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let buffer = match buffer {
              Some(buffer) => buffer,
              None => return,
-@@ -1946,36 +2140,57 @@
+@@ -1946,36 +2553,57 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.6>
      fn DeleteFramebuffer(&self, framebuffer: Option<&WebGLFramebuffer>) {
@@ -45720,7 +46331,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.validate_uniform_block_for_draw();
          self.validate_vertex_attribs_for_draw(cx);
          self.base.DrawArrays(cx, mode, first, count)
-@@ -1983,6 +2198,9 @@
+@@ -1983,6 +2611,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
      fn DrawElements(&self, cx: &mut JSContext, mode: u32, count: i32, type_: u32, offset: i64) {
@@ -45730,7 +46341,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.validate_uniform_block_for_draw();
          self.validate_vertex_attribs_for_draw(cx);
          self.base.DrawElements(cx, mode, count, type_, offset)
-@@ -1990,11 +2208,17 @@
+@@ -1990,11 +2621,17 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
      fn EnableVertexAttribArray(&self, cx: &mut JSContext, attrib_id: u32) {
@@ -45748,7 +46359,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.DisableVertexAttribArray(cx, attrib_id)
      }
  
-@@ -2005,6 +2229,9 @@
+@@ -2005,6 +2642,9 @@
          program: &WebGLProgram,
          index: u32,
      ) -> Option<DomRoot<WebGLActiveInfo>> {
@@ -45758,7 +46369,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.GetActiveUniform(cx, program, index)
      }
  
-@@ -2015,22 +2242,34 @@
+@@ -2015,22 +2655,34 @@
          program: &WebGLProgram,
          index: u32,
      ) -> Option<DomRoot<WebGLActiveInfo>> {
@@ -45793,7 +46404,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.GetProgramInfoLog(program)
      }
  
-@@ -2042,6 +2281,9 @@
+@@ -2042,6 +2694,9 @@
          param_id: u32,
          mut retval: MutableHandleValue,
      ) {
@@ -45803,7 +46414,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(
              self.base,
              self.base.validate_ownership(program),
-@@ -2067,6 +2309,9 @@
+@@ -2067,6 +2722,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn GetShaderInfoLog(&self, shader: &WebGLShader) -> Option<DOMString> {
@@ -45813,7 +46424,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.GetShaderInfoLog(shader)
      }
  
-@@ -2076,8 +2321,11 @@
+@@ -2076,8 +2734,11 @@
          cx: &mut JSContext,
          shader: &WebGLShader,
          param_id: u32,
@@ -45826,7 +46437,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.GetShaderParameter(cx, shader, param_id, retval)
      }
  
-@@ -2088,6 +2336,9 @@
+@@ -2088,6 +2749,9 @@
          shader_type: u32,
          precision_type: u32,
      ) -> Option<DomRoot<WebGLShaderPrecisionFormat>> {
@@ -45836,7 +46447,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base
              .GetShaderPrecisionFormat(cx, shader_type, precision_type)
      }
-@@ -2100,6 +2351,43 @@
+@@ -2100,6 +2764,43 @@
          index: u32,
          mut retval: MutableHandleValue,
      ) {
@@ -45880,7 +46491,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let bindings = match target {
              constants::TRANSFORM_FEEDBACK_BUFFER_BINDING |
              constants::TRANSFORM_FEEDBACK_BUFFER_SIZE |
-@@ -2144,6 +2432,9 @@
+@@ -2144,6 +2845,9 @@
          program: &WebGLProgram,
          name: DOMString,
      ) -> Option<DomRoot<WebGLUniformLocation>> {
@@ -45890,7 +46501,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.GetUniformLocation(cx, program, name)
      }
  
-@@ -2153,29 +2444,44 @@
+@@ -2153,29 +2857,44 @@
          cx: &mut JSContext,
          index: u32,
          pname: u32,
@@ -45936,7 +46547,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match cap {
              constants::RASTERIZER_DISCARD => self.enable_rasterizer_discard.get(),
              _ => self.base.IsEnabled(cap),
-@@ -2184,41 +2490,65 @@
+@@ -2184,41 +2903,65 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.6>
      fn IsFramebuffer(&self, frame_buffer: Option<&WebGLFramebuffer>) -> bool {
@@ -46002,7 +46613,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if param_value < 0 {
              return self.base.webgl_error(InvalidValue);
          }
-@@ -2249,6 +2579,9 @@
+@@ -2249,6 +2992,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn PolygonOffset(&self, factor: f32, units: f32) {
@@ -46012,7 +46623,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.PolygonOffset(factor, units)
      }
  
-@@ -2264,6 +2597,9 @@
+@@ -2264,6 +3010,9 @@
          pixel_type: u32,
          mut pixels: CustomAutoRooterGuard<Option<ArrayBufferView>>,
      ) {
@@ -46022,7 +46633,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pixels =
              handle_potential_webgl_error!(self.base, pixels.as_mut().ok_or(InvalidValue), return);
  
-@@ -2282,6 +2618,9 @@
+@@ -2282,6 +3031,9 @@
          pixel_type: u32,
          dst_byte_offset: i64,
      ) {
@@ -46032,7 +46643,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(self.base, self.base.validate_read_framebuffer(), return);
  
          let dst = match self.bound_pixel_pack_buffer.get() {
-@@ -2375,6 +2714,9 @@
+@@ -2375,6 +3127,9 @@
          mut dst: CustomAutoRooterGuard<ArrayBufferView>,
          dst_elem_offset: u32,
      ) {
@@ -46042,7 +46653,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.read_pixels_into(
              no_gc,
              x,
-@@ -2390,66 +2732,105 @@
+@@ -2390,66 +3145,105 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn SampleCoverage(&self, value: f32, invert: bool) {
@@ -46148,7 +46759,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.Uniform1i(location, val)
      }
  
-@@ -2461,11 +2842,17 @@
+@@ -2461,11 +3255,17 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46166,7 +46777,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.with_location(location, |location| {
              match location.type_() {
                  constants::BOOL | constants::UNSIGNED_INT => (),
-@@ -2485,6 +2872,9 @@
+@@ -2485,6 +3285,9 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46176,7 +46787,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.with_location(location, |location| {
              match location.type_() {
                  constants::BOOL |
-@@ -2525,11 +2915,17 @@
+@@ -2525,11 +3328,17 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46194,7 +46805,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.Uniform2f(location, x, y)
      }
  
-@@ -2541,11 +2937,17 @@
+@@ -2541,11 +3350,17 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46212,7 +46823,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.Uniform2i(location, x, y)
      }
  
-@@ -2557,11 +2959,17 @@
+@@ -2557,11 +3372,17 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46230,7 +46841,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.with_location(location, |location| {
              match location.type_() {
                  constants::BOOL_VEC2 | constants::UNSIGNED_INT_VEC2 => {},
-@@ -2581,6 +2989,9 @@
+@@ -2581,6 +3402,9 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46240,7 +46851,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.with_location(location, |location| {
              match location.type_() {
                  constants::BOOL_VEC2 | constants::UNSIGNED_INT_VEC2 => {},
-@@ -2595,6 +3006,9 @@
+@@ -2595,6 +3419,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
      fn Uniform3f(&self, location: Option<&WebGLUniformLocation>, x: f32, y: f32, z: f32) {
@@ -46250,7 +46861,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.Uniform3f(location, x, y, z)
      }
  
-@@ -2606,11 +3020,17 @@
+@@ -2606,11 +3433,17 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46268,7 +46879,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.Uniform3i(location, x, y, z)
      }
  
-@@ -2622,11 +3042,17 @@
+@@ -2622,11 +3455,17 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46286,7 +46897,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.with_location(location, |location| {
              match location.type_() {
                  constants::BOOL_VEC3 | constants::UNSIGNED_INT_VEC3 => {},
-@@ -2646,6 +3072,9 @@
+@@ -2646,6 +3485,9 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46296,7 +46907,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.with_location(location, |location| {
              match location.type_() {
                  constants::BOOL_VEC3 | constants::UNSIGNED_INT_VEC3 => {},
-@@ -2660,6 +3089,9 @@
+@@ -2660,6 +3502,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
      fn Uniform4i(&self, location: Option<&WebGLUniformLocation>, x: i32, y: i32, z: i32, w: i32) {
@@ -46306,7 +46917,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.Uniform4i(location, x, y, z, w)
      }
  
-@@ -2671,11 +3103,17 @@
+@@ -2671,11 +3516,17 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46324,7 +46935,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.with_location(location, |location| {
              match location.type_() {
                  constants::BOOL_VEC4 | constants::UNSIGNED_INT_VEC4 => {},
-@@ -2695,6 +3133,9 @@
+@@ -2695,6 +3546,9 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46334,7 +46945,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.with_location(location, |location| {
              match location.type_() {
                  constants::BOOL_VEC4 | constants::UNSIGNED_INT_VEC4 => {},
-@@ -2709,6 +3150,9 @@
+@@ -2709,6 +3563,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
      fn Uniform4f(&self, location: Option<&WebGLUniformLocation>, x: f32, y: f32, z: f32, w: f32) {
@@ -46344,7 +46955,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.Uniform4f(location, x, y, z, w)
      }
  
-@@ -2720,6 +3164,9 @@
+@@ -2720,6 +3577,9 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46354,7 +46965,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.uniform4fv(location, v, src_offset, src_length);
      }
  
-@@ -2732,6 +3179,9 @@
+@@ -2732,6 +3592,9 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46364,7 +46975,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base
              .uniform_matrix_2fv(location, transpose, v, src_offset, src_length)
      }
-@@ -2745,6 +3195,9 @@
+@@ -2745,6 +3608,9 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46374,7 +46985,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base
              .uniform_matrix_3fv(location, transpose, v, src_offset, src_length)
      }
-@@ -2758,6 +3211,9 @@
+@@ -2758,6 +3624,9 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46384,7 +46995,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base
              .uniform_matrix_4fv(location, transpose, v, src_offset, src_length)
      }
-@@ -2771,6 +3227,9 @@
+@@ -2771,6 +3640,9 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46394,7 +47005,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.with_location(location, |location| {
              match location.type_() {
                  constants::FLOAT_MAT3x2 => {},
-@@ -2799,6 +3258,9 @@
+@@ -2799,6 +3671,9 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46404,7 +47015,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.with_location(location, |location| {
              match location.type_() {
                  constants::FLOAT_MAT4x2 => {},
-@@ -2827,6 +3289,9 @@
+@@ -2827,6 +3702,9 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46414,7 +47025,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.with_location(location, |location| {
              match location.type_() {
                  constants::FLOAT_MAT2x3 => {},
-@@ -2855,6 +3320,9 @@
+@@ -2855,6 +3733,9 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46424,7 +47035,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.with_location(location, |location| {
              match location.type_() {
                  constants::FLOAT_MAT4x3 => {},
-@@ -2883,6 +3351,9 @@
+@@ -2883,6 +3764,9 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46434,7 +47045,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.with_location(location, |location| {
              match location.type_() {
                  constants::FLOAT_MAT2x4 => {},
-@@ -2911,6 +3382,9 @@
+@@ -2911,6 +3795,9 @@
          src_offset: u32,
          src_length: u32,
      ) {
@@ -46444,7 +47055,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.with_location(location, |location| {
              match location.type_() {
                  constants::FLOAT_MAT3x4 => {},
-@@ -2938,6 +3412,9 @@
+@@ -2938,6 +3825,9 @@
          location: &WebGLUniformLocation,
          mut retval: MutableHandleValue,
      ) {
@@ -46454,7 +47065,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(
              self.base,
              self.base.uniform_check_program(program, location),
-@@ -3005,16 +3482,25 @@
+@@ -2996,7 +3886,7 @@
+                 &uniform_get(triple, WebGLCommand::GetUniformFloat4x3),
+                 retval,
+             ),
+-            constants::SAMPLER_3D | constants::SAMPLER_2D_ARRAY => {
++            type_ if is_sampler_type(type_) => {
+                 retval.set(Int32Value(uniform_get(triple, WebGLCommand::GetUniformInt)))
+             },
+             _ => self.base.GetUniform(cx, program, location, retval),
+@@ -3005,16 +3895,25 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn UseProgram(&self, program: Option<&WebGLProgram>) {
@@ -46480,7 +47100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.VertexAttrib1f(cx, indx, x)
      }
  
-@@ -3025,11 +3511,17 @@
+@@ -3025,11 +3924,17 @@
          indx: u32,
          v: Float32ArrayOrUnrestrictedFloatSequence,
      ) {
@@ -46498,7 +47118,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.VertexAttrib2f(cx, indx, x, y)
      }
  
-@@ -3040,11 +3532,17 @@
+@@ -3040,11 +3945,17 @@
          indx: u32,
          v: Float32ArrayOrUnrestrictedFloatSequence,
      ) {
@@ -46516,7 +47136,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.VertexAttrib3f(cx, indx, x, y, z)
      }
  
-@@ -3055,11 +3553,17 @@
+@@ -3055,11 +3966,17 @@
          indx: u32,
          v: Float32ArrayOrUnrestrictedFloatSequence,
      ) {
@@ -46534,7 +47154,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.VertexAttrib4f(cx, indx, x, y, z, w)
      }
  
-@@ -3070,16 +3574,25 @@
+@@ -3070,16 +3987,25 @@
          indx: u32,
          v: Float32ArrayOrUnrestrictedFloatSequence,
      ) {
@@ -46560,7 +47180,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let values = match v {
              Int32ArrayOrLongSequence::Int32Array(v) => v.to_vec().unwrap_or_default(),
              Int32ArrayOrLongSequence::LongSequence(v) => v,
-@@ -3092,6 +3605,9 @@
+@@ -3092,6 +4018,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.8>
      fn VertexAttribI4ui(&self, _cx: &mut JSContext, index: u32, x: u32, y: u32, z: u32, w: u32) {
@@ -46570,7 +47190,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.vertex_attrib_u(index, x, y, z, w)
      }
  
-@@ -3102,6 +3618,9 @@
+@@ -3102,6 +4031,9 @@
          index: u32,
          v: Uint32ArrayOrUnsignedLongSequence,
      ) {
@@ -46580,7 +47200,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let values = match v {
              Uint32ArrayOrUnsignedLongSequence::Uint32Array(v) => v.to_vec().unwrap_or_default(),
              Uint32ArrayOrUnsignedLongSequence::UnsignedLongSequence(v) => v,
-@@ -3123,6 +3642,9 @@
+@@ -3123,6 +4055,9 @@
          stride: i32,
          offset: i64,
      ) {
@@ -46590,7 +47210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base
              .VertexAttribPointer(cx, attrib_id, size, data_type, normalized, stride, offset)
      }
-@@ -3137,6 +3659,9 @@
+@@ -3137,6 +4072,9 @@
          stride: i32,
          offset: i64,
      ) {
@@ -46600,7 +47220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match type_ {
              constants::BYTE |
              constants::UNSIGNED_BYTE |
-@@ -3159,6 +3684,9 @@
+@@ -3159,6 +4097,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.4>
      fn Viewport(&self, x: i32, y: i32, width: i32, height: i32) {
@@ -46610,17 +47230,714 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.Viewport(x, y, width, height)
      }
  
-@@ -3180,6 +3708,9 @@
+@@ -3180,25 +4121,148 @@
          type_: u32,
          src_data: CustomAutoRooterGuard<Option<ArrayBufferView>>,
      ) -> Fallible<()> {
+-        // If a WebGLBuffer is bound to the PIXEL_UNPACK_BUFFER target,
+-        // generates an INVALID_OPERATION error.
+-        if self.bound_pixel_unpack_buffer.get().is_some() {
+-            self.base.webgl_error(InvalidOperation);
++        if self.is_lost() {
+             return Ok(());
+         }
++        self.tex_image_3d_view(
++            no_gc,
++            target,
++            level,
++            internal_format,
++            width,
++            height,
++            depth,
++            border,
++            format,
++            type_,
++            src_data.as_ref(),
++            0,
++        );
++        Ok(())
++    }
+ 
+-        // If type is specified as FLOAT_32_UNSIGNED_INT_24_8_REV, srcData must be null;
+-        // otherwise, generates an INVALID_OPERATION error.
+-        if type_ == constants::FLOAT_32_UNSIGNED_INT_24_8_REV && src_data.is_some() {
++    /// (kweb) <https://registry.khronos.org/webgl/specs/latest/2.0/#3.7.6>, from the bound
++    /// pixel unpack buffer.
++    fn TexImage3D_(
++        &self,
++        _no_gc: &NoGC,
++        target: u32,
++        level: i32,
++        internal_format: i32,
++        width: i32,
++        height: i32,
++        depth: i32,
++        border: i32,
++        format: u32,
++        type_: u32,
++        pbo_offset: i64,
++    ) -> Fallible<()> {
++        if self.is_lost() || self.pixel_unpack_buffer_for(pbo_offset).is_none() {
++            return Ok(());
++        }
++        if border != 0 {
++            self.base.webgl_error(InvalidValue);
++            return Ok(());
++        }
++        let (alpha_treatment, y_axis_treatment) =
++            self.base.get_current_unpack_state(Alpha::NotPremultiplied);
++        if alpha_treatment == Some(AlphaTreatment::Premultiply) ||
++            y_axis_treatment == YAxisTreatment::Flipped
++        {
++            self.base.webgl_error(InvalidOperation);
++            return Ok(());
++        }
++        let Ok(TexImage3DValidatorResult {
++            width,
++            height,
++            depth,
++            level,
++            texture,
++            target,
++            internal_format,
++            format,
++            data_type,
++            ..
++        }) = TexImage3DValidator::new(
++            &self.base,
++            target,
++            level,
++            internal_format as u32,
++            width,
++            height,
++            depth,
++            border,
++            format,
++            type_,
++            None,
++        )
++        .validate()
++        else {
++            return Ok(());
++        };
++        if texture.is_immutable() {
+             self.base.webgl_error(InvalidOperation);
+             return Ok(());
+         }
++        handle_potential_webgl_error!(
++            self.base,
++            texture.initialize(
++                target,
++                width,
++                height,
++                depth,
++                internal_format,
++                level,
++                Some(data_type)
++            ),
++            return Ok(())
++        );
++        let extensions = self.base.extension_manager();
++        self.base.send_command(WebGLCommand::TexImage3DPBO {
++            target: target.as_gl_constant(),
++            level,
++            internal_format: extensions
++                .get_effective_tex_internal_format(internal_format, data_type.as_gl_constant()),
++            size: Size2D::new(width, height),
++            depth,
++            format,
++            effective_data_type: extensions.effective_type(data_type.as_gl_constant()),
++            unpacking_alignment: self.base.texture_unpacking_alignment(),
++            offset: pbo_offset,
++        });
++        if let Some(fb) = self.base.bound_draw_framebuffer() {
++            fb.invalidate_texture(&texture);
++        }
++        Ok(())
++    }
+ 
++    /// (kweb) <https://registry.khronos.org/webgl/specs/latest/2.0/#3.7.6>, from a picture:
++    /// a column of `depth` images.
++    fn TexImage3D__(
++        &self,
++        no_gc: &NoGC,
++        target: u32,
++        level: i32,
++        internal_format: i32,
++        width: i32,
++        height: i32,
++        depth: i32,
++        border: i32,
++        format: u32,
++        type_: u32,
++        source: TexImageSource,
++    ) -> Fallible<()> {
 +        if self.is_lost() {
 +            return Ok(());
 +        }
-         // If a WebGLBuffer is bound to the PIXEL_UNPACK_BUFFER target,
-         // generates an INVALID_OPERATION error.
-         if self.bound_pixel_unpack_buffer.get().is_some() {
-@@ -3325,6 +3856,9 @@
++        if self.bound_pixel_unpack_buffer.get().is_some() {
++            self.base.webgl_error(InvalidOperation);
++            return Ok(());
++        }
+         if border != 0 {
+             self.base.webgl_error(InvalidValue);
+             return Ok(());
+         }
+-
+         let Ok(TexImage3DValidatorResult {
+             width,
+             height,
+@@ -3221,94 +4285,486 @@
+             border,
+             format,
+             type_,
+-            &src_data,
++            None,
+         )
+         .validate()
+         else {
+             return Ok(());
+         };
+-
+-        let unpacking_alignment = self.base.texture_unpacking_alignment();
+-        let element_size = data_type.element_size();
+-        let components_per_element = data_type.components_per_element();
+-        let components = format.components();
+-        // NOTE: width, height and depth are positive or zero due to validate()
+-        let expected_byte_len = if height == 0 {
+-            0
+-        } else {
+-            // We need to be careful here to not count unpack
+-            // alignment at the end of the image, otherwise (for
+-            // example) passing a single byte for uploading a 1x1x1
+-            // GL_ALPHA/GL_UNSIGNED_BYTE texture would throw an error.
+-            let cpp = element_size * components / components_per_element;
+-            let mut padding_bytes = (cpp * width) % unpacking_alignment;
+-            if padding_bytes > 0 {
+-                padding_bytes = unpacking_alignment - padding_bytes;
+-            }
+-            let bytes_per_row = cpp * width + padding_bytes;
+-            let bytes_last_row = cpp * width;
+-            let bytes_per_image = bytes_per_row * height;
+-            let bytes_last_image = bytes_per_row * (height - 1) + bytes_last_row;
+-            bytes_per_image * (depth - 1) + bytes_last_image
++        let Some(pixels) = self.base.get_image_pixels(no_gc, source)? else {
++            return Ok(());
+         };
+-
+-        // If srcData is null, a buffer of sufficient size initialized to 0 is passed.
+-        let buff = match *src_data {
+-            Some(ref data) => {
+-                let block = match self.base.unpack_block(
+-                    data.as_slice_safe(no_gc).unwrap_or(&[]),
+-                    width,
+-                    height,
+-                    Some(depth),
+-                    bytes_per_pixel(format, data_type),
+-                ) {
+-                    Ok(block) => block,
+-                    Err(()) => return Ok(()),
+-                };
+-                GenericSharedMemory::from_bytes(&block)
+-            },
+-            None => GenericSharedMemory::from_byte(0, expected_byte_len as usize),
++        let Some(pixels) = self.picture_images(pixels, width, height, depth) else {
++            return Ok(());
+         };
+-        if buff.len() < expected_byte_len as usize {
+-            return {
+-                self.base.webgl_error(InvalidOperation);
+-                Ok(())
+-            };
++        self.tex_image_3d(
++            &texture,
++            target,
++            data_type,
++            internal_format,
++            format,
++            level,
++            width,
++            height,
++            depth,
++            border,
++            // UNPACK_ALIGNMENT does not apply to TexImageSource uploads, whose rows are packed.
++            1,
++            pixels,
++        );
++        Ok(())
++    }
++
++    /// (kweb) <https://registry.khronos.org/webgl/specs/latest/2.0/#3.7.6>, `src_offset`
++    /// elements into `src_data`.
++    fn TexImage3D___(
++        &self,
++        no_gc: &NoGC,
++        target: u32,
++        level: i32,
++        internal_format: i32,
++        width: i32,
++        height: i32,
++        depth: i32,
++        border: i32,
++        format: u32,
++        type_: u32,
++        src_data: CustomAutoRooterGuard<ArrayBufferView>,
++        src_offset: u32,
++    ) -> Fallible<()> {
++        if self.is_lost() {
++            return Ok(());
++        }
++        self.tex_image_3d_view(
++            no_gc,
++            target,
++            level,
++            internal_format,
++            width,
++            height,
++            depth,
++            border,
++            format,
++            type_,
++            Some(&*src_data),
++            src_offset as usize,
++        );
++        Ok(())
++    }
++
++    /// (kweb) <https://registry.khronos.org/webgl/specs/latest/2.0/#3.7.6>, from the bound
++    /// pixel unpack buffer.
++    fn TexSubImage3D(
++        &self,
++        _no_gc: &NoGC,
++        target: u32,
++        level: i32,
++        xoffset: i32,
++        yoffset: i32,
++        zoffset: i32,
++        width: i32,
++        height: i32,
++        depth: i32,
++        format: u32,
++        type_: u32,
++        pbo_offset: i64,
++    ) -> Fallible<()> {
++        if self.is_lost() || self.pixel_unpack_buffer_for(pbo_offset).is_none() {
++            return Ok(());
+         }
+         let (alpha_treatment, y_axis_treatment) =
+             self.base.get_current_unpack_state(Alpha::NotPremultiplied);
+-        // If UNPACK_FLIP_Y_WEBGL or UNPACK_PREMULTIPLY_ALPHA_WEBGL is set to true, texImage3D and texSubImage3D
+-        // generate an INVALID_OPERATION error if they upload data from a PIXEL_UNPACK_BUFFER or a non-null client
+-        // side ArrayBufferView.
+-        if let (Some(AlphaTreatment::Premultiply), YAxisTreatment::Flipped) =
+-            (alpha_treatment, y_axis_treatment) &&
+-            src_data.is_some()
++        if alpha_treatment == Some(AlphaTreatment::Premultiply) ||
++            y_axis_treatment == YAxisTreatment::Flipped
+         {
+             self.base.webgl_error(InvalidOperation);
+             return Ok(());
+         }
+-        let tex_source = TexPixels::from_array(
+-            buff,
+-            Size2D::new(width, height),
+-            alpha_treatment,
+-            y_axis_treatment,
+-        );
++        let Some(TexImage3DValidatorResult {
++            width,
++            height,
++            depth,
++            level,
++            texture,
++            target,
++            format,
++            data_type,
++            ..
++        }) = self.validate_tex_sub_image_3d(
++            target, level, xoffset, yoffset, zoffset, width, height, depth, format, type_, None,
++        )
++        else {
++            return Ok(());
++        };
++        self.base.send_command(WebGLCommand::TexSubImage3DPBO {
++            target: target.as_gl_constant(),
++            level,
++            xoffset,
++            yoffset,
++            zoffset,
++            size: Size2D::new(width, height),
++            depth,
++            format,
++            effective_data_type: self
++                .base
++                .extension_manager()
++                .effective_type(data_type.as_gl_constant()),
++            unpacking_alignment: self.base.texture_unpacking_alignment(),
++            offset: pbo_offset,
++        });
++        if let Some(fb) = self.base.bound_draw_framebuffer() {
++            fb.invalidate_texture(&texture);
++        }
++        Ok(())
++    }
+ 
+-        self.tex_image_3d(
++    /// (kweb) <https://registry.khronos.org/webgl/specs/latest/2.0/#3.7.6>, from a picture:
++    /// a column of `depth` images.
++    fn TexSubImage3D_(
++        &self,
++        no_gc: &NoGC,
++        target: u32,
++        level: i32,
++        xoffset: i32,
++        yoffset: i32,
++        zoffset: i32,
++        width: i32,
++        height: i32,
++        depth: i32,
++        format: u32,
++        type_: u32,
++        source: TexImageSource,
++    ) -> Fallible<()> {
++        if self.is_lost() {
++            return Ok(());
++        }
++        if self.bound_pixel_unpack_buffer.get().is_some() {
++            self.base.webgl_error(InvalidOperation);
++            return Ok(());
++        }
++        let Some(TexImage3DValidatorResult {
++            width,
++            height,
++            depth,
++            level,
++            texture,
++            target,
++            format,
++            data_type,
++            ..
++        }) = self.validate_tex_sub_image_3d(
++            target, level, xoffset, yoffset, zoffset, width, height, depth, format, type_, None,
++        )
++        else {
++            return Ok(());
++        };
++        let Some(pixels) = self.base.get_image_pixels(no_gc, source)? else {
++            return Ok(());
++        };
++        let Some(pixels) = self.picture_images(pixels, width, height, depth) else {
++            return Ok(());
++        };
++        self.send_tex_sub_image_3d(
+             &texture,
+             target,
++            level,
++            (xoffset, yoffset, zoffset),
++            depth,
++            format,
+             data_type,
+-            internal_format,
++            1,
++            pixels,
++        );
++        Ok(())
++    }
++
++    /// (kweb) <https://registry.khronos.org/webgl/specs/latest/2.0/#3.7.6>, `src_offset`
++    /// elements into `src_data`.
++    fn TexSubImage3D__(
++        &self,
++        no_gc: &NoGC,
++        target: u32,
++        level: i32,
++        xoffset: i32,
++        yoffset: i32,
++        zoffset: i32,
++        width: i32,
++        height: i32,
++        depth: i32,
++        format: u32,
++        type_: u32,
++        src_data: CustomAutoRooterGuard<Option<ArrayBufferView>>,
++        src_offset: u32,
++    ) -> Fallible<()> {
++        if self.is_lost() {
++            return Ok(());
++        }
++        self.tex_sub_image_3d_view(
++            no_gc,
++            target,
++            level,
++            (xoffset, yoffset, zoffset),
++            width,
++            height,
++            depth,
+             format,
++            type_,
++            src_data.as_ref(),
++            src_offset as usize,
++        );
++        Ok(())
++    }
++
++    /// (kweb) <https://registry.khronos.org/webgl/specs/latest/2.0/#3.7.6>
++    fn CopyTexSubImage3D(
++        &self,
++        target: u32,
++        level: i32,
++        xoffset: i32,
++        yoffset: i32,
++        zoffset: i32,
++        x: i32,
++        y: i32,
++        width: i32,
++        height: i32,
++    ) {
++        if self.is_lost() {
++            return;
++        }
++        if let Err(error) = self.base.validate_read_framebuffer() {
++            return self.base.webgl_error(error);
++        }
++        let Ok(CommonTexImage3DValidatorResult {
++            texture,
++            target,
++            level,
++            width,
++            height,
++            ..
++        }) = CommonTexImage3DValidator::new(
++            &self.base,
++            target,
++            level,
++            TexFormat::RGBA8.as_gl_constant(),
++            width,
++            height,
++            1,
++            0,
++        )
++        .validate()
++        else {
++            return;
++        };
++        let Some(info) = texture.image_info_for_target(&target, level) else {
++            return self.base.webgl_error(InvalidOperation);
++        };
++        let fits = |offset: i32, size: u32, room: u32| {
++            offset >= 0 && (offset as u32).checked_add(size).is_some_and(|end| end <= room)
++        };
++        if !fits(xoffset, width, info.width()) ||
++            !fits(yoffset, height, info.height()) ||
++            !fits(zoffset, 1, info.depth())
++        {
++            return self.base.webgl_error(InvalidValue);
++        }
++        self.base.send_command(WebGLCommand::CopyTexSubImage3D(
++            target.as_gl_constant(),
++            level as i32,
++            xoffset,
++            yoffset,
++            zoffset,
++            x,
++            y,
++            width as i32,
++            height as i32,
++        ));
++    }
++
++    /// (kweb) <https://registry.khronos.org/webgl/specs/latest/2.0/#3.7.6>: 2D arrays of
++    /// compressed images (a 3D texture takes no compressed format WebGL offers).
++    fn CompressedTexImage3D(
++        &self,
++        no_gc: &NoGC,
++        target: u32,
++        level: i32,
++        internal_format: u32,
++        width: i32,
++        height: i32,
++        depth: i32,
++        border: i32,
++        src_data: CustomAutoRooterGuard<ArrayBufferView>,
++        src_offset: u32,
++        src_length_override: u32,
++    ) {
++        if self.is_lost() {
++            return;
++        }
++        if self.bound_pixel_unpack_buffer.get().is_some() {
++            return self.base.webgl_error(InvalidOperation);
++        }
++        if border != 0 {
++            return self.base.webgl_error(InvalidValue);
++        }
++        let Some(data) = compressed_source(
++            src_data.as_slice_safe(no_gc).unwrap_or(&[]),
++            src_offset,
++            src_length_override,
++        ) else {
++            return self.base.webgl_error(InvalidValue);
++        };
++        let Ok(CommonTexImage3DValidatorResult {
++            texture,
++            target,
+             level,
+             width,
+             height,
+             depth,
++            ..
++        }) = CommonTexImage3DValidator::new(
++            &self.base,
++            target,
++            level,
++            internal_format,
++            width,
++            height,
++            depth,
+             border,
+-            unpacking_alignment,
+-            tex_source,
++        )
++        .validate()
++        else {
++            return;
++        };
++        let Some(compression) = self
++            .base
++            .extension_manager()
++            .get_tex_compression_format(internal_format)
++        else {
++            return self.base.webgl_error(InvalidEnum);
++        };
++        if target != TexImageTarget::Texture2DArray {
++            return self.base.webgl_error(InvalidOperation);
++        }
++        if data.len() != compressed_len(width, height, depth, &compression) {
++            return self.base.webgl_error(InvalidValue);
++        }
++        if texture.is_immutable() {
++            return self.base.webgl_error(InvalidOperation);
++        }
++        handle_potential_webgl_error!(
++            self.base,
++            texture.initialize(
++                target,
++                width,
++                height,
++                depth,
++                compression.format,
++                level,
++                Some(TexDataType::UnsignedByte)
++            ),
++            return
+         );
+-        Ok(())
++        self.base.send_command(WebGLCommand::CompressedTexImage3D {
++            target: target.as_gl_constant(),
++            level,
++            internal_format,
++            size: Size2D::new(width, height),
++            depth,
++            data: GenericSharedMemory::from_bytes(data).into(),
++        });
++        if let Some(fb) = self.base.bound_draw_framebuffer() {
++            fb.invalidate_texture(&texture);
++        }
++    }
++
++    /// (kweb) <https://registry.khronos.org/webgl/specs/latest/2.0/#3.7.6>
++    fn CompressedTexSubImage3D(
++        &self,
++        no_gc: &NoGC,
++        target: u32,
++        level: i32,
++        xoffset: i32,
++        yoffset: i32,
++        zoffset: i32,
++        width: i32,
++        height: i32,
++        depth: i32,
++        format: u32,
++        src_data: CustomAutoRooterGuard<ArrayBufferView>,
++        src_offset: u32,
++        src_length_override: u32,
++    ) {
++        if self.is_lost() {
++            return;
++        }
++        if self.bound_pixel_unpack_buffer.get().is_some() {
++            return self.base.webgl_error(InvalidOperation);
++        }
++        let Some(data) = compressed_source(
++            src_data.as_slice_safe(no_gc).unwrap_or(&[]),
++            src_offset,
++            src_length_override,
++        ) else {
++            return self.base.webgl_error(InvalidValue);
++        };
++        let Ok(CommonTexImage3DValidatorResult {
++            texture,
++            target,
++            level,
++            width,
++            height,
++            depth,
++            ..
++        }) = CommonTexImage3DValidator::new(
++            &self.base, target, level, format, width, height, depth, 0,
++        )
++        .validate()
++        else {
++            return;
++        };
++        let Some(compression) = self.base.extension_manager().get_tex_compression_format(format)
++        else {
++            return self.base.webgl_error(InvalidEnum);
++        };
++        let Some(info) = texture.image_info_for_target(&target, level) else {
++            return self.base.webgl_error(InvalidOperation);
++        };
++        if info.internal_format() != compression.format {
++            return self.base.webgl_error(InvalidOperation);
++        }
++        let fits = |offset: i32, size: u32, room: u32| {
++            offset >= 0 && (offset as u32).checked_add(size).is_some_and(|end| end <= room)
++        };
++        if !fits(xoffset, width, info.width()) ||
++            !fits(yoffset, height, info.height()) ||
++            !fits(zoffset, depth, info.depth())
++        {
++            return self.base.webgl_error(InvalidValue);
++        }
++        let (block_width, block_height) = (
++            compression.block_width as u32,
++            compression.block_height as u32,
++        );
++        let aligned = (xoffset as u32).is_multiple_of(block_width) &&
++            (yoffset as u32).is_multiple_of(block_height) &&
++            (width.is_multiple_of(block_width) || xoffset as u32 + width == info.width()) &&
++            (height.is_multiple_of(block_height) || yoffset as u32 + height == info.height());
++        if !aligned {
++            return self.base.webgl_error(InvalidOperation);
++        }
++        if data.len() != compressed_len(width, height, depth, &compression) {
++            return self.base.webgl_error(InvalidValue);
++        }
++        self.base.send_command(WebGLCommand::CompressedTexSubImage3D {
++            target: target.as_gl_constant(),
++            level: level as i32,
++            xoffset,
++            yoffset,
++            zoffset,
++            size: Size2D::new(width, height),
++            depth,
++            format,
++            data: GenericSharedMemory::from_bytes(data).into(),
++        });
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
+@@ -3325,6 +4781,9 @@
          data_type: u32,
          pixels: CustomAutoRooterGuard<Option<ArrayBufferView>>,
      ) -> Fallible<()> {
@@ -46630,7 +47947,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.TexImage2D(
              no_gc,
              target,
-@@ -3350,6 +3884,9 @@
+@@ -3350,6 +4809,9 @@
          data_type: u32,
          source: TexImageSource,
      ) -> ErrorResult {
@@ -46640,7 +47957,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.TexImage2D_(
              no_gc,
              target,
-@@ -3375,6 +3912,9 @@
+@@ -3375,6 +4837,9 @@
          type_: u32,
          pbo_offset: i64,
      ) -> Fallible<()> {
@@ -46650,7 +47967,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pixel_unpack_buffer = match self.bound_pixel_unpack_buffer.get() {
              Some(pixel_unpack_buffer) => pixel_unpack_buffer,
              None => {
-@@ -3463,6 +4003,9 @@
+@@ -3463,6 +4928,9 @@
          type_: u32,
          source: TexImageSource,
      ) -> Fallible<()> {
@@ -46660,7 +47977,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if self.bound_pixel_unpack_buffer.get().is_some() {
              self.base.webgl_error(InvalidOperation);
              return Ok(());
-@@ -3539,6 +4082,9 @@
+@@ -3539,6 +5007,9 @@
          src_data: CustomAutoRooterGuard<ArrayBufferView>,
          src_offset: u32,
      ) -> Fallible<()> {
@@ -46670,7 +47987,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if self.bound_pixel_unpack_buffer.get().is_some() {
              self.base.webgl_error(InvalidOperation);
              return Ok(());
-@@ -3656,6 +4202,9 @@
+@@ -3656,6 +5127,9 @@
          data_type: u32,
          pixels: CustomAutoRooterGuard<Option<ArrayBufferView>>,
      ) -> Fallible<()> {
@@ -46680,7 +47997,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.TexSubImage2D(
              no_gc, target, level, xoffset, yoffset, width, height, format, data_type, pixels,
          )
-@@ -3673,6 +4222,9 @@
+@@ -3673,23 +5147,210 @@
          data_type: u32,
          source: TexImageSource,
      ) -> ErrorResult {
@@ -46690,8 +48007,183 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.TexSubImage2D_(
              no_gc, target, level, xoffset, yoffset, format, data_type, source,
          )
-@@ -3680,16 +4232,25 @@
+     }
  
++    /// (kweb) <https://registry.khronos.org/webgl/specs/latest/2.0/#3.7.6>, from the bound
++    /// pixel unpack buffer.
++    fn TexSubImage2D__(
++        &self,
++        _no_gc: &NoGC,
++        target: u32,
++        level: i32,
++        xoffset: i32,
++        yoffset: i32,
++        width: i32,
++        height: i32,
++        format: u32,
++        type_: u32,
++        pbo_offset: i64,
++    ) -> Fallible<()> {
++        if self.is_lost() || self.pixel_unpack_buffer_for(pbo_offset).is_none() {
++            return Ok(());
++        }
++        let Ok(TexImage2DValidatorResult {
++            texture,
++            target,
++            width,
++            height,
++            level,
++            format,
++            data_type,
++            ..
++        }) = TexImage2DValidator::new(
++            &self.base,
++            target,
++            level,
++            self.base.sub_image_internal_format(target, level, format),
++            width,
++            height,
++            0,
++            format,
++            type_,
++        )
++        .validate()
++        else {
++            return Ok(());
++        };
++        let Some(info) = texture.image_info_for_target(&target, level) else {
++            self.base.webgl_error(InvalidOperation);
++            return Ok(());
++        };
++        let fits = |offset: i32, size: u32, room: u32| {
++            offset >= 0 && (offset as u32).checked_add(size).is_some_and(|end| end <= room)
++        };
++        if !fits(xoffset, width, info.width()) || !fits(yoffset, height, info.height()) {
++            self.base.webgl_error(InvalidValue);
++            return Ok(());
++        }
++        self.base.send_command(WebGLCommand::TexSubImage2DPBO {
++            target: target.as_gl_constant(),
++            level,
++            xoffset,
++            yoffset,
++            size: Size2D::new(width, height),
++            format,
++            effective_data_type: self
++                .base
++                .extension_manager()
++                .effective_type(data_type.as_gl_constant()),
++            unpacking_alignment: self.base.texture_unpacking_alignment(),
++            offset: pbo_offset,
++        });
++        if let Some(fb) = self.base.bound_draw_framebuffer() {
++            fb.invalidate_texture(&texture);
++        }
++        Ok(())
++    }
++
++    /// (kweb) <https://registry.khronos.org/webgl/specs/latest/2.0/#3.7.6>, the `width` by
++    /// `height` block of a picture under the unpack layout: three.js uploads a texture's own
++    /// mip levels with it, which stayed empty (threejs.org's manual mipmapping example).
++    fn TexSubImage2D___(
++        &self,
++        no_gc: &NoGC,
++        target: u32,
++        level: i32,
++        xoffset: i32,
++        yoffset: i32,
++        width: i32,
++        height: i32,
++        format: u32,
++        type_: u32,
++        source: TexImageSource,
++    ) -> Fallible<()> {
++        if self.is_lost() {
++            return Ok(());
++        }
++        if self.bound_pixel_unpack_buffer.get().is_some() {
++            self.base.webgl_error(InvalidOperation);
++            return Ok(());
++        }
++        let Ok(TexImage2DValidatorResult {
++            texture,
++            target,
++            width,
++            height,
++            level,
++            format,
++            data_type,
++            ..
++        }) = TexImage2DValidator::new(
++            &self.base,
++            target,
++            level,
++            self.base.sub_image_internal_format(target, level, format),
++            width,
++            height,
++            0,
++            format,
++            type_,
++        )
++        .validate()
++        else {
++            return Ok(());
++        };
++        let Some(pixels) = self.base.get_image_pixels(no_gc, source)? else {
++            return Ok(());
++        };
++        // <https://registry.khronos.org/webgl/specs/latest/2.0/#DOM_UPLOAD_UNPACK_PARAMS>
++        let layout = self.base.texture_unpack_layout();
++        let origin = Point2D::new(layout.skip_pixels, layout.skip_rows);
++        let Some(pixels) = pixels.sub_rect(origin, Size2D::new(width, height)) else {
++            self.base.webgl_error(InvalidOperation);
++            return Ok(());
++        };
++        self.base.tex_sub_image_2d(
++            texture, target, level, xoffset, yoffset, format, data_type, 1, pixels,
++        );
++        Ok(())
++    }
++
++    /// (kweb) <https://registry.khronos.org/webgl/specs/latest/2.0/#3.7.6>, `src_offset`
++    /// elements into `src_data`.
++    fn TexSubImage2D____(
++        &self,
++        no_gc: &NoGC,
++        target: u32,
++        level: i32,
++        xoffset: i32,
++        yoffset: i32,
++        width: i32,
++        height: i32,
++        format: u32,
++        type_: u32,
++        src_data: CustomAutoRooterGuard<ArrayBufferView>,
++        src_offset: u32,
++    ) -> Fallible<()> {
++        if self.is_lost() {
++            return Ok(());
++        }
++        if self.bound_pixel_unpack_buffer.get().is_some() {
++            self.base.webgl_error(InvalidOperation);
++            return Ok(());
++        }
++        self.base.tex_sub_image_2d_view(
++            no_gc,
++            target,
++            level,
++            xoffset,
++            yoffset,
++            width,
++            height,
++            format,
++            type_,
++            Some(&*src_data),
++            src_offset as usize,
++        );
++        Ok(())
++    }
++
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
      fn TexParameterf(&self, target: u32, name: u32, value: f32) {
 +        if self.is_lost() {
@@ -46716,7 +48208,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let fb_slot = match target {
              constants::FRAMEBUFFER | constants::DRAW_FRAMEBUFFER => {
                  self.base.get_draw_framebuffer_slot()
-@@ -3708,6 +4269,9 @@
+@@ -3708,6 +5369,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.7>
      fn RenderbufferStorage(&self, target: u32, internal_format: u32, width: i32, height: i32) {
@@ -46726,7 +48218,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base
              .RenderbufferStorage(target, internal_format, width, height)
      }
-@@ -3726,6 +4290,9 @@
+@@ -3726,6 +5390,9 @@
          mask: u32,
          filter: u32,
      ) {
@@ -46736,7 +48228,54 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          bitflags! {
              struct BlitFrameBufferFlags: u32 {
                  const DEPTH = constants::DEPTH_BUFFER_BIT;
-@@ -3838,6 +4405,9 @@
+@@ -3766,7 +5433,8 @@
+             fb.initialize_for_reading(dst_fb.as_deref());
+         }
+ 
+-        let get_default_formats = || -> WebGLResult<(Option<u32>, Option<u32>, Option<u32>)> {
++        let get_default_formats =
++            || -> WebGLResult<(Option<u32>, Option<u32>, Option<u32>, bool)> {
+             // All attempts to blit to an antialiased back buffer should fail.
+             if attributes.antialias {
+                 return Err(InvalidOperation);
+@@ -3785,23 +5453,32 @@
+                 (false, true) => (None, Some(constants::STENCIL_INDEX8)),
+                 _ => (None, None),
+             };
+-            Ok((color, depth, stencil))
++            Ok((color, depth, stencil, false))
+         };
+ 
+-        let (src_color, src_depth, src_stencil) = match src_fb {
++        let (src_color, src_depth, src_stencil, src_multisampled) = match src_fb {
+             Some(fb) => {
+                 handle_potential_webgl_error!(self.base, fb.get_attachment_formats(), return)
+             },
+             None => handle_potential_webgl_error!(self.base, get_default_formats(), return),
+         };
+-        let (dst_color, dst_depth, dst_stencil) = match dst_fb {
++        let (dst_color, dst_depth, dst_stencil, dst_multisampled) = match dst_fb {
+             Some(fb) => {
+                 handle_potential_webgl_error!(self.base, fb.get_attachment_formats(), return)
+             },
+             None => handle_potential_webgl_error!(self.base, get_default_formats(), return),
+         };
+ 
+-        if bits.intersects(BlitFrameBufferFlags::COLOR) && src_color != dst_color {
++        // (kweb) As GLES 3.0 section 4.3.3 has it: nothing is blitted into a multisampled
++        // buffer, and the color formats need to match only when the source is multisampled
++        // (a resolve); a single-sampled blit converts between them.
++        if dst_multisampled {
++            return self.base.webgl_error(InvalidOperation);
++        }
++        if bits.intersects(BlitFrameBufferFlags::COLOR) &&
++            src_multisampled &&
++            src_color != dst_color
++        {
+             return self.base.webgl_error(InvalidOperation);
+         }
+         if bits.intersects(BlitFrameBufferFlags::DEPTH) && src_depth != dst_depth {
+@@ -3838,6 +5515,9 @@
          renderbuffertarget: u32,
          rb: Option<&WebGLRenderbuffer>,
      ) {
@@ -46746,7 +48285,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(rb) = rb {
              handle_potential_webgl_error!(self.base, self.base.validate_ownership(rb), return);
          }
-@@ -3869,6 +4439,9 @@
+@@ -3869,6 +5549,9 @@
          texture: Option<&WebGLTexture>,
          level: i32,
      ) {
@@ -46756,7 +48295,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(texture) = texture {
              handle_potential_webgl_error!(self.base, self.base.validate_ownership(texture), return);
          }
-@@ -3891,6 +4464,9 @@
+@@ -3891,6 +5574,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn GetAttachedShaders(&self, program: &WebGLProgram) -> Option<Vec<DomRoot<WebGLShader>>> {
@@ -46766,7 +48305,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.GetAttachedShaders(program)
      }
  
-@@ -3903,6 +4479,9 @@
+@@ -3903,6 +5589,9 @@
          count: i32,
          primcount: i32,
      ) {
@@ -46776,7 +48315,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.validate_uniform_block_for_draw();
          self.validate_vertex_attribs_for_draw(cx);
          handle_potential_webgl_error!(
-@@ -3922,6 +4501,9 @@
+@@ -3922,6 +5611,9 @@
          offset: i64,
          primcount: i32,
      ) {
@@ -46786,7 +48325,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.validate_uniform_block_for_draw();
          self.validate_vertex_attribs_for_draw(cx);
          handle_potential_webgl_error!(
-@@ -3942,6 +4524,9 @@
+@@ -3942,6 +5634,9 @@
          type_: u32,
          offset: i64,
      ) {
@@ -46796,7 +48335,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if end < start {
              self.base.webgl_error(InvalidValue);
              return;
-@@ -3957,6 +4542,9 @@
+@@ -3957,6 +5652,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.9>
      fn VertexAttribDivisor(&self, cx: &mut JSContext, index: u32, divisor: u32) {
@@ -46806,7 +48345,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.base.vertex_attrib_divisor(cx, index, divisor);
      }
  
-@@ -3967,6 +4555,9 @@
+@@ -3967,6 +5665,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.12>
      fn DeleteQuery(&self, query: Option<&WebGLQuery>) {
@@ -46816,7 +48355,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(query) = query {
              handle_potential_webgl_error!(self.base, self.base.validate_ownership(query), return);
  
-@@ -3991,6 +4582,9 @@
+@@ -3991,6 +5692,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.12>
      fn IsQuery(&self, query: Option<&WebGLQuery>) -> bool {
@@ -46826,7 +48365,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match query {
              Some(query) => self.base.validate_ownership(query).is_ok() && query.is_valid(),
              None => false,
-@@ -4004,6 +4598,9 @@
+@@ -4004,6 +5708,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.13>
      fn DeleteSampler(&self, sampler: Option<&WebGLSampler>) {
@@ -46836,7 +48375,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(sampler) = sampler {
              handle_potential_webgl_error!(self.base, self.base.validate_ownership(sampler), return);
              for slot in self.samplers.iter() {
-@@ -4017,6 +4614,9 @@
+@@ -4017,6 +5724,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.13>
      fn IsSampler(&self, sampler: Option<&WebGLSampler>) -> bool {
@@ -46846,7 +48385,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match sampler {
              Some(sampler) => self.base.validate_ownership(sampler).is_ok() && sampler.is_valid(),
              None => false,
-@@ -4025,6 +4625,9 @@
+@@ -4025,6 +5735,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.12>
      fn BeginQuery(&self, target: u32, query: &WebGLQuery) {
@@ -46856,7 +48395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(self.base, self.base.validate_ownership(query), return);
  
          let active_query = match target {
-@@ -4050,6 +4653,9 @@
+@@ -4050,6 +5763,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.12>
      fn EndQuery(&self, target: u32) {
@@ -46866,7 +48405,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let active_query = match target {
              constants::ANY_SAMPLES_PASSED | constants::ANY_SAMPLES_PASSED_CONSERVATIVE => {
                  self.occlusion_query.take()
-@@ -4073,6 +4679,9 @@
+@@ -4073,6 +5789,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.12>
      fn GetQuery(&self, target: u32, pname: u32) -> Option<DomRoot<WebGLQuery>> {
@@ -46876,7 +48415,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if pname != constants::CURRENT_QUERY {
              self.base.webgl_error(InvalidEnum);
              return None;
-@@ -4103,6 +4712,9 @@
+@@ -4103,6 +5822,9 @@
          pname: u32,
          mut retval: MutableHandleValue,
      ) {
@@ -46886,7 +48425,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(
              self.base,
              self.base.validate_ownership(query),
-@@ -4128,6 +4740,9 @@
+@@ -4128,6 +5850,9 @@
          condition: u32,
          flags: u32,
      ) -> Option<DomRoot<WebGLSync>> {
@@ -46896,7 +48435,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if flags != 0 {
              self.base.webgl_error(InvalidValue);
              return None;
-@@ -4142,6 +4757,9 @@
+@@ -4142,6 +5867,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.14>
      fn IsSync(&self, sync: Option<&WebGLSync>) -> bool {
@@ -46906,7 +48445,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match sync {
              Some(sync) => {
                  // Returns false if the sync was generated by a different
-@@ -4172,6 +4790,9 @@
+@@ -4172,6 +5900,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.14>
      fn ClientWaitSync(&self, sync: &WebGLSync, flags: u32, timeout: u64) -> u32 {
@@ -46916,7 +48455,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if !sync.is_valid() {
              self.base.webgl_error(InvalidOperation);
              return constants::WAIT_FAILED;
-@@ -4198,6 +4819,9 @@
+@@ -4198,6 +5929,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.14>
      fn WaitSync(&self, sync: &WebGLSync, flags: u32, timeout: i64) {
@@ -46926,7 +48465,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if !sync.is_valid() {
              self.base.webgl_error(InvalidOperation);
              return;
-@@ -4224,6 +4848,9 @@
+@@ -4224,6 +5958,9 @@
          pname: u32,
          mut retval: MutableHandleValue,
      ) {
@@ -46936,7 +48475,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if !sync.is_valid() {
              self.base.webgl_error(InvalidOperation);
              return retval.set(NullValue());
-@@ -4253,6 +4880,9 @@
+@@ -4253,6 +5990,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.14>
      fn DeleteSync(&self, sync: Option<&WebGLSync>) {
@@ -46946,7 +48485,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(sync) = sync {
              handle_potential_webgl_error!(self.base, self.base.validate_ownership(sync), return);
              sync.delete(Operation::Infallible);
-@@ -4261,6 +4891,9 @@
+@@ -4261,6 +6001,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.13>
      fn BindSampler(&self, unit: u32, sampler: Option<&WebGLSampler>) {
@@ -46956,7 +48495,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(sampler) = sampler {
              handle_potential_webgl_error!(self.base, self.base.validate_ownership(sampler), return);
  
-@@ -4279,11 +4912,17 @@
+@@ -4279,11 +6022,17 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.17>
      fn BindVertexArray(&self, array: Option<&WebGLVertexArrayObject>) {
@@ -46974,7 +48513,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(self.base, self.base.validate_ownership(sampler), return);
          let param = WebGLSamplerValue::GLenum(param as u32);
          let result = sampler.set_parameter(&self.base, pname, param);
-@@ -4294,6 +4933,9 @@
+@@ -4294,6 +6043,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.13>
      fn SamplerParameterf(&self, sampler: &WebGLSampler, pname: u32, param: f32) {
@@ -46984,7 +48523,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(self.base, self.base.validate_ownership(sampler), return);
          let param = WebGLSamplerValue::Float(param);
          let result = sampler.set_parameter(&self.base, pname, param);
-@@ -4310,6 +4952,9 @@
+@@ -4310,6 +6062,9 @@
          pname: u32,
          mut retval: MutableHandleValue,
      ) {
@@ -46994,7 +48533,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(
              self.base,
              self.base.validate_ownership(sampler),
-@@ -4337,6 +4982,9 @@
+@@ -4337,6 +6092,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
      fn DeleteTransformFeedback(&self, tf: Option<&WebGLTransformFeedback>) {
@@ -47004,7 +48543,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(tf) = tf {
              handle_potential_webgl_error!(self.base, self.base.validate_ownership(tf), return);
              if tf.is_active() {
-@@ -4350,6 +4998,9 @@
+@@ -4350,6 +6108,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
      fn IsTransformFeedback(&self, tf: Option<&WebGLTransformFeedback>) -> bool {
@@ -47014,7 +48553,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match tf {
              Some(tf) => {
                  // Returns false if the transform feedback was generated by a different
-@@ -4381,6 +5032,9 @@
+@@ -4381,6 +6142,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
      fn BindTransformFeedback(&self, target: u32, tf: Option<&WebGLTransformFeedback>) {
@@ -47024,7 +48563,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if target != constants::TRANSFORM_FEEDBACK {
              self.base.webgl_error(InvalidEnum);
              return;
-@@ -4416,6 +5070,9 @@
+@@ -4416,6 +6180,9 @@
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
      #[expect(non_snake_case)]
      fn BeginTransformFeedback(&self, primitiveMode: u32) {
@@ -47034,7 +48573,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match primitiveMode {
              constants::POINTS | constants::LINES | constants::TRIANGLES => {},
              _ => {
-@@ -4450,6 +5107,9 @@
+@@ -4450,6 +6217,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
      fn EndTransformFeedback(&self) {
@@ -47044,7 +48583,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(current_tf) = self.current_transform_feedback.get() {
              if !current_tf.is_active() {
                  self.base.webgl_error(InvalidOperation);
-@@ -4461,6 +5121,9 @@
+@@ -4461,6 +6231,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
      fn ResumeTransformFeedback(&self) {
@@ -47054,7 +48593,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(current_tf) = self.current_transform_feedback.get() {
              if !current_tf.is_active() || !current_tf.is_paused() {
                  self.base.webgl_error(InvalidOperation);
-@@ -4472,6 +5135,9 @@
+@@ -4472,6 +6245,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15>
      fn PauseTransformFeedback(&self) {
@@ -47064,7 +48603,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(current_tf) = self.current_transform_feedback.get() {
              if !current_tf.is_active() || current_tf.is_paused() {
                  self.base.webgl_error(InvalidOperation);
-@@ -4489,6 +5155,9 @@
+@@ -4489,6 +6265,9 @@
          varyings: Vec<DOMString>,
          bufferMode: u32,
      ) {
@@ -47074,7 +48613,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Spec: If program was generated by a different WebGL2RenderingContext
          // than this one, generates an INVALID_OPERATION error.
          if let Err(error) = self.base.validate_ownership(program) {
-@@ -4534,6 +5203,9 @@
+@@ -4534,6 +6313,9 @@
          program: &WebGLProgram,
          index: u32,
      ) -> Option<DomRoot<WebGLActiveInfo>> {
@@ -47084,7 +48623,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Spec: If program was generated by a different WebGL2RenderingContext,
          // generate INVALID_OPERATION and return null.
          if let Err(error) = self.base.validate_ownership(program) {
-@@ -4567,6 +5239,9 @@
+@@ -4567,6 +6349,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.16>
      fn BindBufferBase(&self, target: u32, index: u32, buffer: Option<&WebGLBuffer>) {
@@ -47094,7 +48633,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (generic_slot, indexed_bindings) = match target {
              constants::TRANSFORM_FEEDBACK_BUFFER => (
                  &self.bound_transform_feedback_buffer,
-@@ -4621,6 +5296,9 @@
+@@ -4621,6 +6406,9 @@
          offset: i64,
          size: i64,
      ) {
@@ -47104,7 +48643,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (generic_slot, indexed_bindings) = match target {
              constants::TRANSFORM_FEEDBACK_BUFFER => (
                  &self.bound_transform_feedback_buffer,
-@@ -4692,6 +5370,9 @@
+@@ -4692,6 +6480,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.16>
      fn GetUniformIndices(&self, program: &WebGLProgram, names: Vec<DOMString>) -> Option<Vec<u32>> {
@@ -47114,7 +48653,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(
              self.base,
              self.base.validate_ownership(program),
-@@ -4714,6 +5395,9 @@
+@@ -4714,6 +6505,9 @@
          pname: u32,
          mut rval: MutableHandleValue,
      ) {
@@ -47124,7 +48663,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(
              self.base,
              self.base.validate_ownership(program),
-@@ -4744,6 +5428,9 @@
+@@ -4744,6 +6538,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.16>
      fn GetUniformBlockIndex(&self, program: &WebGLProgram, block_name: DOMString) -> u32 {
@@ -47134,7 +48673,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(
              self.base,
              self.base.validate_ownership(program),
-@@ -4765,6 +5452,9 @@
+@@ -4765,6 +6562,9 @@
          pname: u32,
          mut retval: MutableHandleValue,
      ) {
@@ -47144,7 +48683,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(
              self.base,
              self.base.validate_ownership(program),
-@@ -4803,6 +5493,9 @@
+@@ -4803,6 +6603,9 @@
          program: &WebGLProgram,
          block_index: u32,
      ) -> Option<DOMString> {
@@ -47154,7 +48693,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(
              self.base,
              self.base.validate_ownership(program),
-@@ -4818,6 +5511,9 @@
+@@ -4818,6 +6621,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.16>
      fn UniformBlockBinding(&self, program: &WebGLProgram, block_index: u32, block_binding: u32) {
@@ -47164,7 +48703,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(self.base, self.base.validate_ownership(program), return);
  
          if block_binding >= self.base.limits().max_uniform_buffer_bindings {
-@@ -4838,6 +5534,9 @@
+@@ -4838,6 +6644,9 @@
          values: Float32ArrayOrUnrestrictedFloatSequence,
          src_offset: u32,
      ) {
@@ -47174,7 +48713,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let array = match values {
              Float32ArrayOrUnrestrictedFloatSequence::Float32Array(v) => {
                  v.to_vec().unwrap_or_default()
-@@ -4862,6 +5561,9 @@
+@@ -4862,6 +6671,9 @@
          values: Int32ArrayOrLongSequence,
          src_offset: u32,
      ) {
@@ -47184,7 +48723,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let array = match values {
              Int32ArrayOrLongSequence::Int32Array(v) => v.to_vec().unwrap_or_default(),
              Int32ArrayOrLongSequence::LongSequence(v) => v,
-@@ -4884,6 +5586,9 @@
+@@ -4884,6 +6696,9 @@
          values: Uint32ArrayOrUnsignedLongSequence,
          src_offset: u32,
      ) {
@@ -47194,7 +48733,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let array = match values {
              Uint32ArrayOrUnsignedLongSequence::Uint32Array(v) => v.to_vec().unwrap_or_default(),
              Uint32ArrayOrUnsignedLongSequence::UnsignedLongSequence(v) => v,
-@@ -4900,6 +5605,9 @@
+@@ -4900,6 +6715,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.11>
      fn ClearBufferfi(&self, buffer: u32, draw_buffer: i32, depth: f32, stencil: i32) {
@@ -47204,7 +48743,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if buffer != constants::DEPTH_STENCIL {
              return self.base.webgl_error(InvalidEnum);
          }
-@@ -4921,6 +5629,9 @@
+@@ -4921,6 +6739,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.4>
      fn InvalidateFramebuffer(&self, target: u32, attachments: Vec<u32>) {
@@ -47214,7 +48753,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if !self.valid_fb_attachment_values(target, &attachments) {
              return;
          }
-@@ -4939,6 +5650,9 @@
+@@ -4939,6 +6760,9 @@
          width: i32,
          height: i32,
      ) {
@@ -47224,7 +48763,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if !self.valid_fb_attachment_values(target, &attachments) {
              return;
          }
-@@ -4967,6 +5681,9 @@
+@@ -4967,6 +6791,9 @@
          level: i32,
          layer: i32,
      ) {
@@ -47234,7 +48773,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(tex) = texture {
              handle_potential_webgl_error!(self.base, self.base.validate_ownership(tex), return);
          }
-@@ -4997,6 +5714,9 @@
+@@ -4997,6 +6824,9 @@
          pname: u32,
          mut retval: MutableHandleValue,
      ) {
@@ -47244,7 +48783,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if target != constants::RENDERBUFFER {
              self.base.webgl_error(InvalidEnum);
              return retval.set(NullValue());
-@@ -5040,12 +5760,18 @@
+@@ -5040,12 +6870,18 @@
          width: i32,
          height: i32,
      ) {
@@ -47263,7 +48802,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match src {
              constants::BACK | constants::NONE => {},
              _ if self.base.valid_color_attachment_enum(src) => {},
-@@ -5067,6 +5793,9 @@
+@@ -5067,6 +6903,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.11>
      fn DrawBuffers(&self, buffers: Vec<u32>) {
@@ -47273,7 +48812,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(fb) = self.base.get_draw_framebuffer_slot().get() {
              handle_potential_webgl_error!(self.base, fb.set_draw_buffers(buffers))
          } else {
-@@ -5093,6 +5822,9 @@
+@@ -5093,6 +6932,9 @@
          width: i32,
          height: i32,
      ) {
@@ -47283,7 +48822,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.tex_storage(2, target, levels, internal_format, width, height, 1)
      }
  
-@@ -5106,6 +5838,9 @@
+@@ -5106,6 +6948,9 @@
          height: i32,
          depth: i32,
      ) {
@@ -47293,6 +48832,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.tex_storage(3, target, levels, internal_format, width, height, depth)
      }
  
+@@ -5122,3 +6967,21 @@
+         Self::is_webgl2_enabled(cx, global)
+     }
+ }
++
++/// (kweb) The bytes of a compressed upload: `src_offset` on, `src_length_override` of them
++/// if not 0; `None` if they are not all there.
++fn compressed_source(data: &[u8], src_offset: u32, src_length_override: u32) -> Option<&[u8]> {
++    let data = data.get(src_offset as usize..)?;
++    if src_length_override == 0 {
++        return Some(data);
++    }
++    data.get(..src_length_override as usize)
++}
++
++/// (kweb) The bytes `depth` compressed images of `width` by `height` take.
++fn compressed_len(width: u32, height: u32, depth: u32, compression: &TexCompression) -> usize {
++    width.div_ceil(compression.block_width as u32) as usize *
++        height.div_ceil(compression.block_height as u32) as usize *
++        compression.bytes_per_block as usize *
++        depth as usize
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webglbuffer.rs b/servo-script/dom/webgl/webglbuffer.rs
 --- a/servo-script/dom/webgl/webglbuffer.rs
 +++ b/servo-script/dom/webgl/webglbuffer.rs
@@ -47402,7 +48963,62 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -317,6 +317,10 @@
+@@ -281,25 +281,41 @@
+         self.size.get()
+     }
+ 
++    /// The formats of the color (attachment 0), depth and stencil attachments, for a blit,
++    /// and whether any of them is multisampled.
++    /// (kweb) Texture attachments have a format too: only renderbuffers' were looked at, so
++    /// a blit between a renderbuffer and a texture never had matching formats and always
++    /// failed (three.js's WebGPU renderer on WebGL 2 resolves every frame that way, and
++    /// drew nothing).
+     pub(crate) fn get_attachment_formats(
+         &self,
+-    ) -> WebGLResult<(Option<u32>, Option<u32>, Option<u32>)> {
++    ) -> WebGLResult<(Option<u32>, Option<u32>, Option<u32>, bool)> {
+         if self.check_status() != constants::FRAMEBUFFER_COMPLETE {
+             return Err(WebGLError::InvalidFramebufferOperation);
+         }
+-        let color = match self.attachment(constants::COLOR_ATTACHMENT0) {
+-            Some(WebGLFramebufferAttachmentRoot::Renderbuffer(rb)) => Some(rb.internal_format()),
+-            _ => None,
+-        };
+-        let depth = match self.attachment(constants::DEPTH_ATTACHMENT) {
+-            Some(WebGLFramebufferAttachmentRoot::Renderbuffer(rb)) => Some(rb.internal_format()),
+-            _ => None,
+-        };
+-        let stencil = match self.attachment(constants::STENCIL_ATTACHMENT) {
+-            Some(WebGLFramebufferAttachmentRoot::Renderbuffer(rb)) => Some(rb.internal_format()),
+-            _ => None,
++        let mut multisampled = false;
++        let mut format = |attachment: u32| {
++            let binding = self.attachment_binding(attachment)?;
++            let binding = binding.borrow();
++            match binding.as_ref()? {
++                WebGLFramebufferAttachment::Renderbuffer(rb) => {
++                    multisampled |= rb.samples() > 0;
++                    Some(rb.internal_format())
++                },
++                WebGLFramebufferAttachment::Texture { texture, level } => texture
++                    .image_info_at_face(0, *level as u32)
++                    .map(|info| info.internal_format().as_gl_constant()),
++            }
+         };
+-        Ok((color, depth, stencil))
++        let color = format(constants::COLOR_ATTACHMENT0);
++        let depth = format(constants::DEPTH_ATTACHMENT);
++        let stencil = format(constants::STENCIL_ATTACHMENT).or_else(|| {
++            // WebGL 1 keeps a depth-stencil attachment apart.
++            (self.webgl_version == WebGLVersion::WebGL1)
++                .then(|| format(constants::DEPTH_STENCIL_ATTACHMENT))
++                .flatten()
++        });
++        Ok((color, depth, stencil, multisampled))
+     }
+ 
+     fn check_attachment_constraints<'a>(
+@@ -317,6 +333,10 @@
                  texture: att_tex,
                  level,
              }) => match att_tex.image_info_at_face(0, *level as u32) {
@@ -47413,7 +49029,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  Some(info) => (
                      Some(info.internal_format().as_gl_constant()),
                      Some((info.width() as i32, info.height() as i32)),
-@@ -396,6 +400,8 @@
+@@ -396,6 +416,8 @@
          let attachments = [&*z, &*s, &*zs];
          let webgl1_attachment_constraints = &[
              &[
@@ -47422,7 +49038,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  constants::DEPTH_COMPONENT16,
                  constants::DEPTH_COMPONENT24,
                  constants::DEPTH_COMPONENT32F,
-@@ -438,6 +444,9 @@
+@@ -438,6 +460,9 @@
              constants::RGB5_A1,
              constants::RGBA,
              constants::RGBA4,
@@ -47432,7 +49048,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ][..];
          let webgl2_color_constraints = &[
              constants::ALPHA,
-@@ -489,6 +498,10 @@
+@@ -489,6 +514,10 @@
              constants::RGBA8UI,
              constants::SRGB8,
              constants::SRGB8_ALPHA8,
@@ -47443,6 +49059,52 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ][..];
          let empty_color_constrains = &[][..];
          let extra_color_constraints = match self.webgl_version {
+@@ -909,22 +938,25 @@
+ 
+         let tex_id = match texture {
+             Some(texture) => {
+-                let (max_level, max_layer) = match texture.target() {
++                // (kweb) A layer of a 2D array (it said TEXTURE_2D, so a 2D array was refused
++                // and a 2D texture taken), or of a 3D texture; the largest level is log2 of the
++                // largest size and the layers go up to the limit, not to one below.
++                let (max_level, layers) = match texture.target() {
+                     Some(constants::TEXTURE_3D) => (
+                         context.limits().max_3d_texture_size.ilog2(),
+-                        context.limits().max_3d_texture_size - 1,
++                        context.limits().max_3d_texture_size,
+                     ),
+-                    Some(constants::TEXTURE_2D) => (
++                    Some(constants::TEXTURE_2D_ARRAY) => (
+                         context.limits().max_tex_size.ilog2(),
+-                        context.limits().max_array_texture_layers - 1,
++                        context.limits().max_array_texture_layers,
+                     ),
+                     _ => return Err(WebGLError::InvalidOperation),
+                 };
+ 
+-                if level < 0 || level as u32 >= max_level {
++                if level < 0 || level as u32 > max_level {
+                     return Err(WebGLError::InvalidValue);
+                 }
+-                if layer < 0 || layer as u32 >= max_layer {
++                if layer < 0 || layer as u32 >= layers {
+                     return Err(WebGLError::InvalidValue);
+                 }
+ 
+@@ -947,6 +979,13 @@
+             level,
+             layer,
+         ));
++        // (kweb) As for framebufferTexture2D: no texture detaches, and the status follows the
++        // new attachment.
++        if texture.is_none() {
++            self.detach_binding(binding, attachment)?;
++        }
++        self.update_status();
++        self.is_initialized.set(false);
+         Ok(())
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webglprogram.rs b/servo-script/dom/webgl/webglprogram.rs
 --- a/servo-script/dom/webgl/webglprogram.rs
 +++ b/servo-script/dom/webgl/webglprogram.rs
@@ -47497,6 +49159,71 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
              self.vertex_shader = None;
          }
+@@ -187,6 +196,9 @@
+     active_uniforms: DomRefCell<Box<[ActiveUniformInfo]>>,
+     #[no_trace]
+     active_uniform_blocks: DomRefCell<Box<[ActiveUniformBlockInfo]>>,
++    /// (kweb) The uniform buffer binding of each active uniform block (`uniformBlockBinding`;
++    /// 0 after linking).
++    uniform_block_bindings: DomRefCell<Vec<u32>>,
+     transform_feedback_varyings_length: Cell<i32>,
+     transform_feedback_mode: Cell<i32>,
+     droppable: RefCell<DroppableWebGLProgram>,
+@@ -204,6 +216,7 @@
+             active_attribs: DomRefCell::new(vec![].into()),
+             active_uniforms: DomRefCell::new(vec![].into()),
+             active_uniform_blocks: DomRefCell::new(vec![].into()),
++            uniform_block_bindings: Default::default(),
+             transform_feedback_varyings_length: Default::default(),
+             transform_feedback_mode: Default::default(),
+             droppable: RefCell::new(DroppableWebGLProgram::new(id, context)),
+@@ -300,6 +313,7 @@
+         *self.active_attribs.borrow_mut() = Box::new([]);
+         *self.active_uniforms.borrow_mut() = Box::new([]);
+         *self.active_uniform_blocks.borrow_mut() = Box::new([]);
++        self.uniform_block_bindings.borrow_mut().clear();
+ 
+         match self.fragment_shader.get() {
+             Some(ref shader) if shader.successfully_compiled() => {},
+@@ -353,6 +367,8 @@
+             .set(link_info.transform_feedback_mode);
+         *self.active_attribs.borrow_mut() = link_info.active_attribs;
+         *self.active_uniforms.borrow_mut() = link_info.active_uniforms;
++        *self.uniform_block_bindings.borrow_mut() =
++            vec![0; link_info.active_uniform_blocks.len()];
+         *self.active_uniform_blocks.borrow_mut() = link_info.active_uniform_blocks;
+         Ok(())
+     }
+@@ -365,6 +381,11 @@
+         Ref::map(self.active_uniforms.borrow(), |uniforms| &**uniforms)
+     }
+ 
++    /// (kweb) The uniform buffer binding of each active uniform block, in their order.
++    pub(crate) fn uniform_block_bindings(&self) -> Ref<'_, [u32]> {
++        Ref::map(self.uniform_block_bindings.borrow(), |bindings| &**bindings)
++    }
++
+     pub(crate) fn active_uniform_blocks(&self) -> Ref<'_, [ActiveUniformBlockInfo]> {
+         Ref::map(self.active_uniform_blocks.borrow(), |blocks| &**blocks)
+     }
+@@ -730,9 +751,14 @@
+             return Err(WebGLError::InvalidValue);
+         }
+ 
+-        let mut active_uniforms = self.active_uniforms.borrow_mut();
+-        if active_uniforms.len() > block_binding as usize {
+-            active_uniforms[block_binding as usize].bind_index = Some(block_binding);
++        // (kweb) The binding is the block's: it was put on the uniform whose index was the
++        // binding's number, and draws were checked against other blocks' buffers.
++        if let Some(binding) = self
++            .uniform_block_bindings
++            .borrow_mut()
++            .get_mut(block_index as usize)
++        {
++            *binding = block_binding;
+         }
+ 
+         self.upcast()
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webglquery.rs b/servo-script/dom/webgl/webglquery.rs
 --- a/servo-script/dom/webgl/webglquery.rs
 +++ b/servo-script/dom/webgl/webglquery.rs
@@ -47558,7 +49285,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[no_trace]
      id: WebGLRenderbufferId,
      is_deleted: Cell<bool>,
-@@ -100,7 +100,7 @@
+@@ -85,6 +85,9 @@
+     ever_bound: Cell<bool>,
+     size: Cell<Option<(i32, i32)>>,
+     internal_format: Cell<Option<u32>>,
++    /// (kweb) The samples asked for in `storage`: a blit from a multisampled renderbuffer has
++    /// rules of its own.
++    samples: Cell<i32>,
+     is_initialized: Cell<bool>,
+     attached_framebuffer: MutNullableDom<WebGLFramebuffer>,
+     droppable: DroppableWebGLRenderbuffer,
+@@ -96,11 +99,12 @@
+             webgl_object: WebGLObject::new_inherited(context),
+             ever_bound: Cell::new(false),
+             internal_format: Cell::new(None),
++            samples: Cell::new(0),
+             size: Cell::new(None),
              is_initialized: Cell::new(false),
              attached_framebuffer: Default::default(),
              droppable: DroppableWebGLRenderbuffer {
@@ -47567,7 +49309,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  id,
                  is_deleted: Cell::new(false),
              },
-@@ -248,6 +248,40 @@
+@@ -145,6 +149,10 @@
+         self.internal_format.get().unwrap_or(constants::RGBA4)
+     }
+ 
++    pub(crate) fn samples(&self) -> i32 {
++        self.samples.get()
++    }
++
+     pub(crate) fn mark_initialized(&self) {
+         self.is_initialized.set(true);
+     }
+@@ -204,6 +212,7 @@
+         }
+ 
+         self.internal_format.set(Some(internal_format));
++        self.samples.set(sample_count);
+         self.is_initialized.set(false);
+ 
+         if let Some(fb) = self.attached_framebuffer.get() {
+@@ -248,6 +257,40 @@
  ) -> WebGLResult<u32> {
      let webgl_version = context.webgl_version();
      let is_gles = context.api_type() == GlType::Gles;
@@ -47653,7 +49414,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[cfg(feature = "webgl_backtrace")]
  use crate::dom::globalscope::GlobalScope;
  use crate::dom::node::NodeTraits;
-@@ -159,18 +163,69 @@
+@@ -102,6 +106,32 @@
+     }
+ }
+ 
++/// (kweb) Whether a uniform of `type_` is a sampler, set with `uniform1i`/`uniform1iv` to a
++/// texture unit: WebGL 2's shadow and integer samplers too (`sampler2DArrayShadow`,
++/// `usampler2D`…), whose `uniform1i` failed with INVALID_OPERATION (three.js's shadow map
++/// arrays, its WebGPU renderer's integer textures).
++pub(crate) fn is_sampler_type(type_: u32) -> bool {
++    use WebGL2RenderingContextConstants as gl2;
++    matches!(
++        type_,
++        constants::SAMPLER_2D |
++            constants::SAMPLER_CUBE |
++            gl2::SAMPLER_3D |
++            gl2::SAMPLER_2D_SHADOW |
++            gl2::SAMPLER_2D_ARRAY |
++            gl2::SAMPLER_2D_ARRAY_SHADOW |
++            gl2::SAMPLER_CUBE_SHADOW |
++            gl2::INT_SAMPLER_2D |
++            gl2::INT_SAMPLER_3D |
++            gl2::INT_SAMPLER_CUBE |
++            gl2::INT_SAMPLER_2D_ARRAY |
++            gl2::UNSIGNED_INT_SAMPLER_2D |
++            gl2::UNSIGNED_INT_SAMPLER_3D |
++            gl2::UNSIGNED_INT_SAMPLER_CUBE |
++            gl2::UNSIGNED_INT_SAMPLER_2D_ARRAY
++    )
++}
++
+ pub(crate) fn uniform_get<T, F>(triple: (&WebGLRenderingContext, WebGLProgramId, i32), f: F) -> T
+ where
+     F: FnOnce(WebGLProgramId, i32, generic_channel::GenericSender<T>) -> WebGLCommand,
+@@ -159,18 +189,69 @@
      Infallible,
  }
  
@@ -47725,7 +49519,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[dom_struct]
  pub(crate) struct WebGLRenderingContext {
      reflector_: Reflector<AssociatedMemory>,
-@@ -204,14 +259,24 @@
+@@ -204,14 +285,24 @@
      size: Cell<Size2D<u32>>,
      extension_manager: WebGLExtensions,
      capabilities: Capabilities,
@@ -47752,7 +49546,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl WebGLRenderingContext {
-@@ -284,12 +349,201 @@
+@@ -284,12 +375,201 @@
                  textures: Textures::new(max_combined_texture_image_units),
                  api_type: ctx_data.api_type,
                  droppable: DroppableWebGLRenderingContext {
@@ -47955,7 +49749,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      pub(crate) fn new(
          cx: &mut JSContext,
-@@ -335,7 +589,7 @@
+@@ -335,7 +615,7 @@
      }
  
      pub(crate) fn set_image_key(&self, image_key: ImageKey) {
@@ -47964,7 +49758,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn update_rendering(&self, canvas_epoch: Epoch) -> bool {
-@@ -480,8 +734,8 @@
+@@ -480,8 +760,8 @@
      pub(crate) fn current_vao(&self, cx: &mut JSContext) -> DomRoot<WebGLVertexArrayObjectOES> {
          self.current_vao.or_init(|| {
              DomRoot::from_ref(
@@ -47975,7 +49769,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              )
          })
      }
-@@ -489,8 +743,8 @@
+@@ -489,8 +769,8 @@
      pub(crate) fn current_vao_webgl2(&self, cx: &mut JSContext) -> DomRoot<WebGLVertexArrayObject> {
          self.current_vao_webgl2.or_init(|| {
              DomRoot::from_ref(
@@ -47986,7 +49780,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              )
          })
      }
-@@ -500,8 +754,8 @@
+@@ -500,8 +780,8 @@
      }
  
      #[inline]
@@ -47997,7 +49791,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -509,6 +763,7 @@
+@@ -509,6 +789,7 @@
          let result = self
              .droppable
              .webgl_sender
@@ -48005,7 +49799,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .send(command, capture_webgl_backtrace());
          if matches!(fallibility, Operation::Infallible) {
              result.expect("Operation failed");
-@@ -534,6 +789,10 @@
+@@ -534,6 +815,10 @@
              std::panic::Location::caller()
          );
  
@@ -48016,7 +49810,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // If an error has been detected no further errors must be
          // recorded until `getError` has been called
          if self.last_error.get().is_none() {
-@@ -591,6 +850,10 @@
+@@ -591,6 +876,10 @@
          if self != &*context {
              return Err(WebGLError::InvalidOperation);
          }
@@ -48027,7 +49821,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          Ok(())
      }
  
-@@ -976,6 +1239,9 @@
+@@ -976,6 +1265,9 @@
          source: TexSource,
      ) {
          // TexImage2D depth is always equal to 1.
@@ -48037,7 +49831,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(
              self,
              texture.initialize(
-@@ -983,7 +1249,7 @@
+@@ -983,7 +1275,7 @@
                  size.width,
                  size.height,
                  1,
@@ -48046,7 +49840,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  level,
                  Some(data_type)
              )
-@@ -997,6 +1263,14 @@
+@@ -997,6 +1289,14 @@
              .extension_manager
              .effective_type(data_type.as_gl_constant());
  
@@ -48061,7 +49855,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match source {
              TexSource::Pixels(pixels) => {
                  // TODO(emilio): convert colorspace if requested.
-@@ -1082,6 +1356,12 @@
+@@ -1035,7 +1335,7 @@
+     }
+ 
+     #[allow(clippy::too_many_arguments)]
+-    fn tex_sub_image_2d(
++    pub(crate) fn tex_sub_image_2d(
+         &self,
+         texture: DomRoot<WebGLTexture>,
+         target: TexImageTarget,
+@@ -1082,6 +1382,12 @@
              .extension_manager
              .effective_type(data_type.as_gl_constant());
  
@@ -48074,7 +49877,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO(emilio): convert colorspace if requested.
          self.send_command(WebGLCommand::TexSubImage2D {
              target: target.as_gl_constant(),
-@@ -2109,7 +2389,7 @@
+@@ -1864,22 +2170,15 @@
+     ) {
+         self.with_location(location, |location| {
+             match location.type_() {
+-                constants::BOOL |
+-                constants::INT |
+-                constants::SAMPLER_2D |
+-                WebGL2RenderingContextConstants::SAMPLER_2D_ARRAY |
+-                WebGL2RenderingContextConstants::SAMPLER_3D |
+-                constants::SAMPLER_CUBE => {},
++                constants::BOOL | constants::INT => {},
++                type_ if is_sampler_type(type_) => {},
+                 _ => return Err(InvalidOperation),
+             }
+ 
+             let val = self.uniform_vec_section_int(val, src_offset, src_length, 1, location)?;
+ 
+             match location.type_() {
+-                constants::SAMPLER_2D |
+-                constants::SAMPLER_CUBE |
+-                WebGL2RenderingContextConstants::SAMPLER_2D_ARRAY |
+-                WebGL2RenderingContextConstants::SAMPLER_3D => {
++                type_ if is_sampler_type(type_) => {
+                     for &v in val
+                         .iter()
+                         .take(cmp::min(location.size().unwrap_or(1) as usize, val.len()))
+@@ -2109,7 +2408,7 @@
      type ID = WebGLContextId;
  
      fn context_id(&self) -> Self::ID {
@@ -48083,7 +49912,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn canvas(&self) -> Option<RootedHTMLCanvasElementOrOffscreenCanvas> {
-@@ -2121,6 +2401,7 @@
+@@ -2121,6 +2420,7 @@
          let (sender, receiver) = webgl_channel().unwrap();
          self.droppable
              .webgl_sender
@@ -48091,11 +49920,127 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .send_resize(size, sender)
              .unwrap();
          // FIXME(#21718) The backend is allowed to choose a size smaller than
-@@ -2247,6 +2528,30 @@
+@@ -2247,6 +2547,146 @@
      }
  }
  
 +impl WebGLRenderingContext {
++    /// (kweb) texSubImage2D from client memory, `src_offset` elements into `pixels` (WebGL 2's
++    /// srcOffset; 0 in WebGL 1).
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) fn tex_sub_image_2d_view(
++        &self,
++        no_gc: &NoGC,
++        target: u32,
++        level: i32,
++        xoffset: i32,
++        yoffset: i32,
++        width: i32,
++        height: i32,
++        format: u32,
++        data_type: u32,
++        pixels: Option<&ArrayBufferView>,
++        src_offset: usize,
++    ) {
++        let validator = TexImage2DValidator::new(
++            self,
++            target,
++            level,
++            self.sub_image_internal_format(target, level, format),
++            width,
++            height,
++            0,
++            format,
++            data_type,
++        );
++        let TexImage2DValidatorResult {
++            texture,
++            target,
++            width,
++            height,
++            level,
++            format,
++            data_type,
++            ..
++        } = match validator.validate() {
++            Ok(result) => result,
++            Err(_) => return, // NB: The validator sets the correct error for us.
++        };
++
++        let unpacking_alignment = self.texture_unpacking_alignment.get();
++
++        let expected_byte_length = match self.validate_tex_image_2d_data(
++            width,
++            height,
++            format,
++            data_type,
++            unpacking_alignment,
++            pixels,
++        ) {
++            Ok(byte_length) => byte_length,
++            Err(()) => return,
++        };
++
++        let data = handle_potential_webgl_error!(
++            self,
++            pixels
++                .map(|p| p.as_slice_safe(no_gc).unwrap_or(&[]))
++                .ok_or(InvalidValue),
++            return
++        );
++        // (kweb) WebGL 2's srcOffset, counted in the view's elements.
++        let element_size = pixels
++            .and_then(|p| p.get_array_type().byte_size())
++            .unwrap_or(1);
++        let Some(data) = src_offset
++            .checked_mul(element_size)
++            .and_then(|start| data.get(start..))
++        else {
++            return self.webgl_error(InvalidOperation);
++        };
++        let block = match self.unpack_block(
++            data,
++            width,
++            height,
++            None,
++            bytes_per_pixel(format, data_type),
++        ) {
++            Ok(block) => block,
++            Err(()) => return,
++        };
++        let buff = GenericSharedMemory::from_bytes(&block);
++
++        // From the WebGL spec:
++        //
++        //     "If pixels is non-null but its size is less than what
++        //      is required by the specified width, height, format,
++        //      type, and pixel storage parameters, generates an
++        //      INVALID_OPERATION error."
++        if buff.len() < expected_byte_length as usize {
++            return self.webgl_error(InvalidOperation);
++        }
++
++        let (alpha_treatment, y_axis_treatment) =
++            self.get_current_unpack_state(Alpha::NotPremultiplied);
++
++        self.tex_sub_image_2d(
++            texture,
++            target,
++            level,
++            xoffset,
++            yoffset,
++            format,
++            data_type,
++            unpacking_alignment,
++            TexPixels::from_array(
++                buff,
++                Size2D::new(width, height),
++                alpha_treatment,
++                y_axis_treatment,
++            ),
++        );
++    }
++
 +    /// (kweb) The internal format to check a `texSubImage2D` against: in WebGL 2 that of the
 +    /// level being written to, which is sized (`RG16F`, `R8`, `RGBA32UI`…), not the call's
 +    /// `format`. The format was checked as an internal format, and `RG`, `RED`, the
@@ -48122,7 +50067,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContext {
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.1>
      fn Canvas(&self) -> RootedHTMLCanvasElementOrOffscreenCanvas {
-@@ -2255,11 +2560,17 @@
+@@ -2255,11 +2695,17 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
      fn Flush(&self) {
@@ -48140,7 +50085,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (sender, receiver) = webgl_channel().unwrap();
          self.send_command(WebGLCommand::Finish(sender));
          receiver.recv().unwrap()
-@@ -2267,6 +2578,10 @@
+@@ -2267,6 +2713,10 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.1>
      fn DrawingBufferWidth(&self) -> i32 {
@@ -48151,7 +50096,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (sender, receiver) = webgl_channel().unwrap();
          self.send_command(WebGLCommand::DrawingBufferWidth(sender));
          receiver.recv().unwrap()
-@@ -2274,6 +2589,10 @@
+@@ -2274,6 +2724,10 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.1>
      fn DrawingBufferHeight(&self) -> i32 {
@@ -48162,7 +50107,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (sender, receiver) = webgl_channel().unwrap();
          self.send_command(WebGLCommand::DrawingBufferHeight(sender));
          receiver.recv().unwrap()
-@@ -2287,6 +2606,9 @@
+@@ -2287,6 +2741,9 @@
          parameter: u32,
          mut retval: MutableHandleValue,
      ) {
@@ -48172,7 +50117,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let buffer = match self.bound_buffer(cx, target) {
              Ok(buffer) => buffer,
              Err(error) => {
-@@ -2299,6 +2621,9 @@
+@@ -2299,6 +2756,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn GetParameter(&self, cx: &mut JSContext, parameter: u32, mut retval: MutableHandleValue) {
@@ -48182,7 +50127,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if !self
              .extension_manager
              .is_get_parameter_name_enabled(parameter)
-@@ -2308,6 +2633,15 @@
+@@ -2308,6 +2768,15 @@
          }
  
          match parameter {
@@ -48198,7 +50143,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              constants::ARRAY_BUFFER_BINDING => {
                  self.bound_buffer_array.get().to_jsval(cx, retval);
                  return;
-@@ -2406,6 +2740,17 @@
+@@ -2406,6 +2875,17 @@
                  "WebGL 1.0".to_jsval(cx, retval);
                  return;
              },
@@ -48216,7 +50161,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              constants::RENDERER | constants::VENDOR => {
                  "Mozilla/Servo".to_jsval(cx, retval);
                  return;
-@@ -2419,7 +2764,12 @@
+@@ -2419,7 +2899,12 @@
                  };
                  let (sender, receiver) = webgl_channel().unwrap();
                  self.send_command(WebGLCommand::GetParameterString(param, sender));
@@ -48230,7 +50175,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return;
              },
              constants::SHADING_LANGUAGE_VERSION => {
-@@ -2568,6 +2918,9 @@
+@@ -2568,6 +3053,9 @@
          pname: u32,
          mut retval: MutableHandleValue,
      ) {
@@ -48240,7 +50185,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let texture_slot = match self
              .textures
              .active_texture_slot(target, self.webgl_version())
-@@ -2657,6 +3010,9 @@
+@@ -2657,6 +3145,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.2>
      fn GetContextAttributes(&self) -> Option<WebGLContextAttributes> {
@@ -48250,7 +50195,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (sender, receiver) = webgl_channel().unwrap();
  
          // If the send does not succeed, assume context lost
-@@ -2664,6 +3020,7 @@
+@@ -2664,6 +3155,7 @@
          if self
              .droppable
              .webgl_sender
@@ -48258,7 +50203,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .send(WebGLCommand::GetContextAttributes(sender), backtrace)
              .is_err()
          {
-@@ -2677,7 +3034,7 @@
+@@ -2677,7 +3169,7 @@
              antialias: attrs.antialias,
              depth: attrs.depth,
              failIfMajorPerformanceCaveat: false,
@@ -48267,7 +50212,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              premultipliedAlpha: attrs.premultiplied_alpha,
              preserveDrawingBuffer: attrs.preserve_drawing_buffer,
              stencil: attrs.stencil,
-@@ -2686,11 +3043,15 @@
+@@ -2686,11 +3178,15 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.13>
      fn IsContextLost(&self) -> bool {
@@ -48284,7 +50229,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.extension_manager
              .init_once(|| self.get_gl_extensions());
          let extensions = self.extension_manager.get_supported_extensions();
-@@ -2709,6 +3070,9 @@
+@@ -2709,6 +3205,9 @@
          name: DOMString,
          rval: MutableHandleObject,
      ) {
@@ -48294,7 +50239,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.extension_manager
              .init_once(|| self.get_gl_extensions());
          self.extension_manager
-@@ -2717,6 +3081,9 @@
+@@ -2717,6 +3216,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn ActiveTexture(&self, texture: u32) {
@@ -48304,7 +50249,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Err(error) = self.textures.set_active_unit_enum(texture) {
              return self.webgl_error(error);
          }
-@@ -2725,11 +3092,17 @@
+@@ -2725,11 +3227,17 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn BlendColor(&self, r: f32, g: f32, b: f32, a: f32) {
@@ -48322,7 +50267,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Err(error) = self.validate_blend_mode(mode) {
              return self.webgl_error(error);
          }
-@@ -2738,6 +3111,9 @@
+@@ -2738,6 +3246,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn BlendEquationSeparate(&self, mode_rgb: u32, mode_alpha: u32) {
@@ -48332,7 +50277,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Err(error) = self.validate_blend_mode(mode_rgb) {
              return self.webgl_error(error);
          }
-@@ -2749,6 +3125,9 @@
+@@ -2749,6 +3260,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn BlendFunc(&self, src_factor: u32, dest_factor: u32) {
@@ -48342,7 +50287,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // From the WebGL 1.0 spec, 6.13: Viewport Depth Range:
          //
          //     A call to blendFunc will generate an INVALID_OPERATION error if one of the two
-@@ -2766,6 +3145,9 @@
+@@ -2766,6 +3280,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn BlendFuncSeparate(&self, src_rgb: u32, dest_rgb: u32, src_alpha: u32, dest_alpha: u32) {
@@ -48352,7 +50297,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // From the WebGL 1.0 spec, 6.13: Viewport Depth Range:
          //
          //     A call to blendFuncSeparate will generate an INVALID_OPERATION error if srcRGB is
-@@ -2785,6 +3167,9 @@
+@@ -2785,6 +3302,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn AttachShader(&self, program: &WebGLProgram, shader: &WebGLShader) {
@@ -48362,7 +50307,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Err(error) = self.validate_ownership(program) {
              return self.webgl_error(error);
          }
-@@ -2798,6 +3183,9 @@
+@@ -2798,6 +3318,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn DetachShader(&self, program: &WebGLProgram, shader: &WebGLShader) {
@@ -48372,7 +50317,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Err(error) = self.validate_ownership(program) {
              return self.webgl_error(error);
          }
-@@ -2811,6 +3199,9 @@
+@@ -2811,6 +3334,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn BindAttribLocation(&self, program: &WebGLProgram, index: u32, name: DOMString) {
@@ -48382,7 +50327,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Err(error) = self.validate_ownership(program) {
              return self.webgl_error(error);
          }
-@@ -2821,6 +3212,9 @@
+@@ -2821,6 +3347,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.5>
      fn BindBuffer(&self, cx: &mut JSContext, target: u32, buffer: Option<&WebGLBuffer>) {
@@ -48392,7 +50337,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let current_vao;
          let slot = match target {
              constants::ARRAY_BUFFER => &self.bound_buffer_array,
-@@ -2835,6 +3229,9 @@
+@@ -2835,6 +3364,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.6>
      fn BindFramebuffer(&self, target: u32, framebuffer: Option<&WebGLFramebuffer>) {
@@ -48402,7 +50347,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Err(error) = self.validate_new_framebuffer_binding(framebuffer) {
              return self.webgl_error(error);
          }
-@@ -2848,6 +3245,9 @@
+@@ -2848,6 +3380,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.7>
      fn BindRenderbuffer(&self, target: u32, renderbuffer: Option<&WebGLRenderbuffer>) {
@@ -48412,7 +50357,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(rb) = renderbuffer &&
              let Err(error) = self.validate_ownership(rb)
          {
-@@ -2880,6 +3280,9 @@
+@@ -2880,6 +3415,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
      fn BindTexture(&self, target: u32, texture: Option<&WebGLTexture>) {
@@ -48422,7 +50367,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(texture) = texture &&
              let Err(error) = self.validate_ownership(texture)
          {
-@@ -2906,6 +3309,9 @@
+@@ -2906,6 +3444,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
      fn GenerateMipmap(&self, target: u32) {
@@ -48432,7 +50377,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let texture_slot = match self
              .textures
              .active_texture_slot(target, self.webgl_version())
-@@ -2929,6 +3335,9 @@
+@@ -2929,6 +3470,9 @@
          data: Option<ArrayBufferViewOrArrayBuffer>,
          usage: u32,
      ) {
@@ -48442,7 +50387,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let usage = match self.buffer_usage(usage) {
              Ok(usage) => usage,
              Err(error) => return self.webgl_error(error),
-@@ -2942,6 +3351,9 @@
+@@ -2942,6 +3486,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.5>
      fn BufferData(&self, cx: &mut JSContext, target: u32, size: i64, usage: u32) {
@@ -48452,7 +50397,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let usage = match self.buffer_usage(usage) {
              Ok(usage) => usage,
              Err(error) => return self.webgl_error(error),
-@@ -2961,6 +3373,9 @@
+@@ -2961,6 +3508,9 @@
          offset: i64,
          data: ArrayBufferViewOrArrayBuffer,
      ) {
@@ -48462,7 +50407,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let bound_buffer = match self.bound_buffer(cx, target) {
              Ok(bound_buffer) => bound_buffer,
              Err(error) => return self.webgl_error(error),
-@@ -2980,6 +3395,9 @@
+@@ -2980,6 +3530,9 @@
          border: i32,
          data: CustomAutoRooterGuard<ArrayBufferView>,
      ) {
@@ -48472,7 +50417,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let data = data.as_slice_safe(no_gc).unwrap_or(&[]);
          self.compressed_tex_image_2d(target, level, internal_format, width, height, border, data)
      }
-@@ -2997,6 +3415,9 @@
+@@ -2997,6 +3550,9 @@
          format: u32,
          data: CustomAutoRooterGuard<ArrayBufferView>,
      ) {
@@ -48482,7 +50427,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let data = data.as_slice_safe(no_gc).unwrap_or(&[]);
          self.compressed_tex_sub_image_2d(
              target, level, xoffset, yoffset, width, height, format, data,
-@@ -3015,6 +3436,9 @@
+@@ -3015,6 +3571,9 @@
          height: i32,
          border: i32,
      ) {
@@ -48492,7 +50437,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Err(error) = self.validate_read_framebuffer() {
              return self.webgl_error(error);
          }
-@@ -3073,7 +3497,9 @@
+@@ -3073,7 +3632,9 @@
              },
          };
  
@@ -48503,7 +50448,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              (a, b) if a == b => (),
              (TexFormat::RGBA, TexFormat::RGB) => (),
              (TexFormat::RGBA, TexFormat::Alpha) => (),
-@@ -3123,6 +3549,9 @@
+@@ -3123,6 +3684,9 @@
          width: i32,
          height: i32,
      ) {
@@ -48513,7 +50458,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Err(error) = self.validate_read_framebuffer() {
              return self.webgl_error(error);
          }
-@@ -3184,6 +3613,9 @@
+@@ -3184,6 +3748,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
      fn Clear(&self, mask: u32) {
@@ -48523,7 +50468,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Err(error) = self.validate_framebuffer() {
              return self.webgl_error(error);
          }
-@@ -3202,27 +3634,42 @@
+@@ -3202,27 +3769,42 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn ClearColor(&self, red: f32, green: f32, blue: f32, alpha: f32) {
@@ -48566,7 +50511,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match mode {
              constants::FRONT | constants::BACK | constants::FRONT_AND_BACK => {
                  self.send_command(WebGLCommand::CullFace(mode))
-@@ -3233,6 +3680,9 @@
+@@ -3233,6 +3815,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn FrontFace(&self, mode: u32) {
@@ -48576,7 +50521,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match mode {
              constants::CW | constants::CCW => self.send_command(WebGLCommand::FrontFace(mode)),
              _ => self.webgl_error(InvalidEnum),
-@@ -3240,6 +3690,9 @@
+@@ -3240,6 +3825,9 @@
      }
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn DepthFunc(&self, func: u32) {
@@ -48586,7 +50531,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match func {
              constants::NEVER |
              constants::LESS |
-@@ -3255,11 +3708,17 @@
+@@ -3255,11 +3843,17 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn DepthMask(&self, flag: bool) {
@@ -48604,7 +50549,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // https://www.khronos.org/registry/webgl/specs/latest/1.0/#VIEWPORT_DEPTH_RANGE
          if near > far {
              return self.webgl_error(InvalidOperation);
-@@ -3269,6 +3728,13 @@
+@@ -3269,6 +3863,13 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn Enable(&self, cap: u32) {
@@ -48618,7 +50563,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let changed = match self.capabilities.set(cap, true) {
              Ok(changed) => changed,
              Err(error) => return self.webgl_error(error),
-@@ -3280,6 +3746,13 @@
+@@ -3280,6 +3881,13 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn Disable(&self, cap: u32) {
@@ -48632,7 +50577,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let changed = match self.capabilities.set(cap, false) {
              Ok(changed) => changed,
              Err(error) => return self.webgl_error(error),
-@@ -3291,6 +3764,9 @@
+@@ -3291,6 +3899,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn CompileShader(&self, shader: &WebGLShader) {
@@ -48642,7 +50587,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Err(error) = self.validate_ownership(shader) {
              return self.webgl_error(error);
          }
-@@ -3344,6 +3820,9 @@
+@@ -3344,6 +3955,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.5>
      fn DeleteBuffer(&self, cx: &mut JSContext, buffer: Option<&WebGLBuffer>) {
@@ -48652,7 +50597,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let buffer = match buffer {
              Some(buffer) => buffer,
              None => return,
-@@ -3364,6 +3843,9 @@
+@@ -3364,6 +3978,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.6>
      fn DeleteFramebuffer(&self, framebuffer: Option<&WebGLFramebuffer>) {
@@ -48662,7 +50607,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(framebuffer) = framebuffer {
              // https://immersive-web.github.io/webxr/#opaque-framebuffer
              // Can opaque framebuffers be deleted?
-@@ -3389,6 +3871,9 @@
+@@ -3389,6 +4006,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.7>
      fn DeleteRenderbuffer(&self, renderbuffer: Option<&WebGLRenderbuffer>) {
@@ -48672,7 +50617,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(renderbuffer) = renderbuffer {
              if let Err(error) = self.validate_ownership(renderbuffer) {
                  return self.webgl_error(error);
-@@ -3408,6 +3893,9 @@
+@@ -3408,6 +4028,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
      fn DeleteTexture(&self, texture: Option<&WebGLTexture>) {
@@ -48682,7 +50627,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(texture) = texture {
              if let Err(error) = self.validate_ownership(texture) {
                  return self.webgl_error(error);
-@@ -3445,6 +3933,9 @@
+@@ -3445,6 +4068,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn DeleteProgram(&self, program: Option<&WebGLProgram>) {
@@ -48692,7 +50637,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(program) = program {
              if let Err(error) = self.validate_ownership(program) {
                  return self.webgl_error(error);
-@@ -3455,6 +3946,9 @@
+@@ -3455,6 +4081,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn DeleteShader(&self, shader: Option<&WebGLShader>) {
@@ -48702,7 +50647,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(shader) = shader {
              if let Err(error) = self.validate_ownership(shader) {
                  return self.webgl_error(error);
-@@ -3465,6 +3959,9 @@
+@@ -3465,6 +4094,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
      fn DrawArrays(&self, cx: &mut JSContext, mode: u32, first: i32, count: i32) {
@@ -48712,7 +50657,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Err(error) = self.draw_arrays_instanced(cx, mode, first, count, 1) {
              self.webgl_error(error);
          }
-@@ -3472,6 +3969,9 @@
+@@ -3472,6 +4104,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.11>
      fn DrawElements(&self, cx: &mut JSContext, mode: u32, count: i32, type_: u32, offset: i64) {
@@ -48722,7 +50667,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Err(error) = self.draw_elements_instanced(cx, mode, count, type_, offset, 1) {
              self.webgl_error(error);
          }
-@@ -3479,6 +3979,9 @@
+@@ -3479,6 +4114,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
      fn EnableVertexAttribArray(&self, cx: &mut JSContext, attrib_id: u32) {
@@ -48732,7 +50677,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if attrib_id >= self.limits.max_vertex_attribs {
              return self.webgl_error(InvalidValue);
          }
-@@ -3495,6 +3998,9 @@
+@@ -3495,6 +4133,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
      fn DisableVertexAttribArray(&self, cx: &mut JSContext, attrib_id: u32) {
@@ -48742,7 +50687,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if attrib_id >= self.limits.max_vertex_attribs {
              return self.webgl_error(InvalidValue);
          }
-@@ -3516,6 +4022,9 @@
+@@ -3516,6 +4157,9 @@
          program: &WebGLProgram,
          index: u32,
      ) -> Option<DomRoot<WebGLActiveInfo>> {
@@ -48752,7 +50697,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(self, self.validate_ownership(program), return None);
          match program.get_active_uniform(cx, index) {
              Ok(ret) => Some(ret),
-@@ -3533,12 +4042,18 @@
+@@ -3533,12 +4177,18 @@
          program: &WebGLProgram,
          index: u32,
      ) -> Option<DomRoot<WebGLActiveInfo>> {
@@ -48771,7 +50716,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(self, self.validate_ownership(program), return -1);
          handle_potential_webgl_error!(self, program.get_attrib_location(name), -1)
      }
-@@ -3552,6 +4067,9 @@
+@@ -3552,6 +4202,9 @@
          pname: u32,
          mut retval: MutableHandleValue,
      ) {
@@ -48781,7 +50726,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Check if currently bound framebuffer is non-zero as per spec.
          if let Some(fb) = self.bound_draw_framebuffer.get() {
              // Opaque framebuffers cannot have their attachments inspected
-@@ -3596,6 +4114,8 @@
+@@ -3596,6 +4249,8 @@
              constants::FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE |
              constants::FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE |
              constants::FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL => true,
@@ -48790,7 +50735,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => false,
          };
  
-@@ -3610,14 +4130,14 @@
+@@ -3610,14 +4265,14 @@
                      pname,
                      constants::FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE |
                          constants::FRAMEBUFFER_ATTACHMENT_OBJECT_NAME
@@ -48807,7 +50752,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
              _ => matches!(pname, constants::FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE),
          };
-@@ -3669,6 +4189,9 @@
+@@ -3669,6 +4324,9 @@
          pname: u32,
          mut retval: MutableHandleValue,
      ) {
@@ -48817,7 +50762,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // We do not check to see if the renderbuffer came from an opaque framebuffer
          // https://github.com/immersive-web/webxr/issues/862
          let target_matches = target == constants::RENDERBUFFER;
-@@ -3712,6 +4235,9 @@
+@@ -3712,6 +4370,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn GetProgramInfoLog(&self, program: &WebGLProgram) -> Option<DOMString> {
@@ -48827,7 +50772,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(self, self.validate_ownership(program), return None);
          match program.get_info_log() {
              Ok(value) => Some(DOMString::from(value)),
-@@ -3730,6 +4256,9 @@
+@@ -3730,6 +4391,9 @@
          param: u32,
          mut retval: MutableHandleValue,
      ) {
@@ -48837,7 +50782,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(
              self,
              self.validate_ownership(program),
-@@ -3769,6 +4298,9 @@
+@@ -3769,6 +4433,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn GetShaderInfoLog(&self, shader: &WebGLShader) -> Option<DOMString> {
@@ -48847,7 +50792,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(self, self.validate_ownership(shader), return None);
          Some(shader.info_log())
      }
-@@ -3781,6 +4313,9 @@
+@@ -3781,6 +4448,9 @@
          param: u32,
          mut retval: MutableHandleValue,
      ) {
@@ -48857,7 +50802,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(
              self,
              self.validate_ownership(shader),
-@@ -3808,6 +4343,9 @@
+@@ -3808,6 +4478,9 @@
          shader_type: u32,
          precision_type: u32,
      ) -> Option<DomRoot<WebGLShaderPrecisionFormat>> {
@@ -48867,7 +50812,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match shader_type {
              constants::FRAGMENT_SHADER | constants::VERTEX_SHADER => (),
              _ => {
-@@ -3853,6 +4391,9 @@
+@@ -3853,6 +4526,9 @@
          program: &WebGLProgram,
          name: DOMString,
      ) -> Option<DomRoot<WebGLUniformLocation>> {
@@ -48877,7 +50822,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(self, self.validate_ownership(program), return None);
          handle_potential_webgl_error!(self, program.get_uniform_location(cx, name), None)
      }
-@@ -3865,6 +4406,9 @@
+@@ -3865,6 +4541,9 @@
          param: u32,
          mut retval: MutableHandleValue,
      ) {
@@ -48887,7 +50832,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut get_attrib = |cx: &mut JSContext, data: Ref<'_, VertexAttribData>| {
              if param == constants::CURRENT_VERTEX_ATTRIB {
                  let attrib = self.current_vertex_attribs.borrow()[index as usize];
-@@ -3953,6 +4497,9 @@
+@@ -3953,6 +4632,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
      fn GetVertexAttribOffset(&self, cx: &mut JSContext, index: u32, pname: u32) -> i64 {
@@ -48897,7 +50842,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if pname != constants::VERTEX_ATTRIB_ARRAY_POINTER {
              self.webgl_error(InvalidEnum);
              return 0;
-@@ -3981,6 +4528,9 @@
+@@ -3981,6 +4663,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn Hint(&self, target: u32, mode: u32) {
@@ -48907,7 +50852,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if target != constants::GENERATE_MIPMAP_HINT &&
              !self.extension_manager.is_hint_target_enabled(target)
          {
-@@ -3998,6 +4548,9 @@
+@@ -3998,6 +4683,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.5>
      fn IsBuffer(&self, buffer: Option<&WebGLBuffer>) -> bool {
@@ -48917,7 +50862,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          buffer.is_some_and(|buf| {
              self.validate_ownership(buf).is_ok() && buf.target().is_some() && !buf.is_deleted()
          })
-@@ -4005,11 +4558,20 @@
+@@ -4005,11 +4693,20 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn IsEnabled(&self, cap: u32) -> bool {
@@ -48938,7 +50883,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          frame_buffer.is_some_and(|buf| {
              self.validate_ownership(buf).is_ok() && buf.target().is_some() && !buf.is_deleted()
          })
-@@ -4017,11 +4579,17 @@
+@@ -4017,11 +4714,17 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn IsProgram(&self, program: Option<&WebGLProgram>) -> bool {
@@ -48956,7 +50901,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          render_buffer.is_some_and(|buf| {
              self.validate_ownership(buf).is_ok() && buf.ever_bound() && !buf.is_deleted()
          })
-@@ -4029,11 +4597,17 @@
+@@ -4029,11 +4732,17 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn IsShader(&self, shader: Option<&WebGLShader>) -> bool {
@@ -48974,7 +50919,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          texture.is_some_and(|tex| {
              self.validate_ownership(tex).is_ok() && tex.target().is_some() && !tex.is_invalid()
          })
-@@ -4041,6 +4615,9 @@
+@@ -4041,6 +4750,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn LineWidth(&self, width: f32) {
@@ -48984,7 +50929,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if width.is_nan() || width <= 0f32 {
              return self.webgl_error(InvalidValue);
          }
-@@ -4053,6 +4630,9 @@
+@@ -4053,6 +4765,9 @@
      ///
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn PixelStorei(&self, param_name: u32, param_value: i32) {
@@ -48994,7 +50939,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut texture_settings = self.texture_unpacking_settings.get();
          match param_name {
              constants::UNPACK_FLIP_Y_WEBGL => {
-@@ -4095,6 +4675,9 @@
+@@ -4095,6 +4810,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn PolygonOffset(&self, factor: f32, units: f32) {
@@ -49004,7 +50949,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.send_command(WebGLCommand::PolygonOffset(factor, units))
      }
  
-@@ -4110,6 +4693,9 @@
+@@ -4110,6 +4828,9 @@
          pixel_type: u32,
          mut pixels: CustomAutoRooterGuard<Option<ArrayBufferView>>,
      ) {
@@ -49014,7 +50959,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(self, self.validate_read_framebuffer(), return);
  
          let pixels =
-@@ -4207,11 +4793,17 @@
+@@ -4207,11 +4928,17 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn SampleCoverage(&self, value: f32, invert: bool) {
@@ -49032,7 +50977,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if width < 0 || height < 0 {
              return self.webgl_error(InvalidValue);
          }
-@@ -4225,6 +4817,9 @@
+@@ -4225,6 +4952,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn StencilFunc(&self, func: u32, ref_: i32, mask: u32) {
@@ -49042,7 +50987,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match func {
              constants::NEVER |
              constants::LESS |
-@@ -4240,6 +4835,9 @@
+@@ -4240,6 +4970,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn StencilFuncSeparate(&self, face: u32, func: u32, ref_: i32, mask: u32) {
@@ -49052,7 +50997,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match face {
              constants::FRONT | constants::BACK | constants::FRONT_AND_BACK => (),
              _ => return self.webgl_error(InvalidEnum),
-@@ -4262,11 +4860,17 @@
+@@ -4262,11 +4995,17 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn StencilMask(&self, mask: u32) {
@@ -49070,7 +51015,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match face {
              constants::FRONT | constants::BACK | constants::FRONT_AND_BACK => {
                  self.send_command(WebGLCommand::StencilMaskSeparate(face, mask))
-@@ -4277,6 +4881,9 @@
+@@ -4277,6 +5016,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn StencilOp(&self, fail: u32, zfail: u32, zpass: u32) {
@@ -49080,7 +51025,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if self.validate_stencil_actions(fail) &&
              self.validate_stencil_actions(zfail) &&
              self.validate_stencil_actions(zpass)
-@@ -4289,6 +4896,9 @@
+@@ -4289,6 +5031,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
      fn StencilOpSeparate(&self, face: u32, fail: u32, zfail: u32, zpass: u32) {
@@ -49090,7 +51035,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match face {
              constants::FRONT | constants::BACK | constants::FRONT_AND_BACK => (),
              _ => return self.webgl_error(InvalidEnum),
-@@ -4306,6 +4916,9 @@
+@@ -4306,6 +5051,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn LinkProgram(&self, program: &WebGLProgram) {
@@ -49100,7 +51045,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(self, self.validate_ownership(program), return);
          if program.is_deleted() {
              return self.webgl_error(InvalidValue);
-@@ -4315,18 +4928,27 @@
+@@ -4315,18 +5063,27 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn ShaderSource(&self, shader: &WebGLShader, source: DOMString) {
@@ -49128,7 +51073,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.with_location(location, |location| {
              match location.type_() {
                  constants::BOOL | constants::FLOAT => {},
-@@ -4339,6 +4961,9 @@
+@@ -4339,13 +5096,13 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
      fn Uniform1i(&self, location: Option<&WebGLUniformLocation>, val: i32) {
@@ -49138,7 +51083,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.with_location(location, |location| {
              match location.type_() {
                  constants::BOOL | constants::INT => {},
-@@ -4359,6 +4984,9 @@
+-                constants::SAMPLER_2D |
+-                WebGL2RenderingContextConstants::SAMPLER_3D |
+-                WebGL2RenderingContextConstants::SAMPLER_2D_ARRAY |
+-                constants::SAMPLER_CUBE => {
++                type_ if is_sampler_type(type_) => {
+                     if val < 0 || val as u32 >= self.limits.max_combined_texture_image_units {
+                         return Err(InvalidValue);
+                     }
+@@ -4359,6 +5116,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
      fn Uniform1iv(&self, location: Option<&WebGLUniformLocation>, val: Int32ArrayOrLongSequence) {
@@ -49148,7 +51101,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.uniform1iv(location, val, 0, 0)
      }
  
-@@ -4368,11 +4996,17 @@
+@@ -4368,11 +5128,17 @@
          location: Option<&WebGLUniformLocation>,
          val: Float32ArrayOrUnrestrictedFloatSequence,
      ) {
@@ -49166,7 +51119,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.with_location(location, |location| {
              match location.type_() {
                  constants::BOOL_VEC2 | constants::FLOAT_VEC2 => {},
-@@ -4389,11 +5023,17 @@
+@@ -4389,11 +5155,17 @@
          location: Option<&WebGLUniformLocation>,
          val: Float32ArrayOrUnrestrictedFloatSequence,
      ) {
@@ -49184,7 +51137,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.with_location(location, |location| {
              match location.type_() {
                  constants::BOOL_VEC2 | constants::INT_VEC2 => {},
-@@ -4406,11 +5046,17 @@
+@@ -4406,11 +5178,17 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
      fn Uniform2iv(&self, location: Option<&WebGLUniformLocation>, val: Int32ArrayOrLongSequence) {
@@ -49202,7 +51155,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.with_location(location, |location| {
              match location.type_() {
                  constants::BOOL_VEC3 | constants::FLOAT_VEC3 => {},
-@@ -4427,11 +5073,17 @@
+@@ -4427,11 +5205,17 @@
          location: Option<&WebGLUniformLocation>,
          val: Float32ArrayOrUnrestrictedFloatSequence,
      ) {
@@ -49220,7 +51173,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.with_location(location, |location| {
              match location.type_() {
                  constants::BOOL_VEC3 | constants::INT_VEC3 => {},
-@@ -4444,11 +5096,17 @@
+@@ -4444,11 +5228,17 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
      fn Uniform3iv(&self, location: Option<&WebGLUniformLocation>, val: Int32ArrayOrLongSequence) {
@@ -49238,7 +51191,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.with_location(location, |location| {
              match location.type_() {
                  constants::BOOL_VEC4 | constants::INT_VEC4 => {},
-@@ -4461,11 +5119,17 @@
+@@ -4461,11 +5251,17 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
      fn Uniform4iv(&self, location: Option<&WebGLUniformLocation>, val: Int32ArrayOrLongSequence) {
@@ -49256,7 +51209,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.with_location(location, |location| {
              match location.type_() {
                  constants::BOOL_VEC4 | constants::FLOAT_VEC4 => {},
-@@ -4482,6 +5146,9 @@
+@@ -4482,6 +5278,9 @@
          location: Option<&WebGLUniformLocation>,
          val: Float32ArrayOrUnrestrictedFloatSequence,
      ) {
@@ -49266,7 +51219,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.uniform4fv(location, val, 0, 0)
      }
  
-@@ -4492,6 +5159,9 @@
+@@ -4492,6 +5291,9 @@
          transpose: bool,
          val: Float32ArrayOrUnrestrictedFloatSequence,
      ) {
@@ -49276,7 +51229,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.uniform_matrix_2fv(location, transpose, val, 0, 0)
      }
  
-@@ -4502,6 +5172,9 @@
+@@ -4502,6 +5304,9 @@
          transpose: bool,
          val: Float32ArrayOrUnrestrictedFloatSequence,
      ) {
@@ -49286,7 +51239,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.uniform_matrix_3fv(location, transpose, val, 0, 0)
      }
  
-@@ -4512,6 +5185,9 @@
+@@ -4512,6 +5317,9 @@
          transpose: bool,
          val: Float32ArrayOrUnrestrictedFloatSequence,
      ) {
@@ -49296,7 +51249,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.uniform_matrix_4fv(location, transpose, val, 0, 0)
      }
  
-@@ -4523,6 +5199,9 @@
+@@ -4523,6 +5331,9 @@
          location: &WebGLUniformLocation,
          mut rval: MutableHandleValue,
      ) {
@@ -49306,7 +51259,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(
              self,
              self.uniform_check_program(program, location),
-@@ -4596,6 +5275,9 @@
+@@ -4545,11 +5356,7 @@
+             constants::BOOL_VEC4 => {
+                 uniform_get(triple, WebGLCommand::GetUniformBool4).to_jsval(cx, rval)
+             },
+-            constants::INT |
+-            constants::SAMPLER_2D |
+-            constants::SAMPLER_CUBE |
+-            WebGL2RenderingContextConstants::SAMPLER_2D_ARRAY |
+-            WebGL2RenderingContextConstants::SAMPLER_3D => {
++            type_ if type_ == constants::INT || is_sampler_type(type_) => {
+                 rval.set(Int32Value(uniform_get(triple, WebGLCommand::GetUniformInt)))
+             },
+             constants::INT_VEC2 => {
+@@ -4596,6 +5403,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn UseProgram(&self, program: Option<&WebGLProgram>) {
@@ -49316,7 +51282,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(program) = program {
              handle_potential_webgl_error!(self, self.validate_ownership(program), return);
              if program.is_deleted() || !program.is_linked() {
-@@ -4616,6 +5298,9 @@
+@@ -4616,6 +5426,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn ValidateProgram(&self, program: &WebGLProgram) {
@@ -49326,7 +51292,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(self, self.validate_ownership(program), return);
          if let Err(e) = program.validate() {
              self.webgl_error(e);
-@@ -4624,6 +5309,9 @@
+@@ -4624,6 +5437,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
      fn VertexAttrib1f(&self, _cx: &mut JSContext, indx: u32, x: f32) {
@@ -49336,7 +51302,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.vertex_attrib(indx, x, 0f32, 0f32, 1f32)
      }
  
-@@ -4634,6 +5322,9 @@
+@@ -4634,6 +5450,9 @@
          indx: u32,
          v: Float32ArrayOrUnrestrictedFloatSequence,
      ) {
@@ -49346,7 +51312,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let values = match v {
              Float32ArrayOrUnrestrictedFloatSequence::Float32Array(v) => {
                  v.to_vec().unwrap_or_default()
-@@ -4649,6 +5340,9 @@
+@@ -4649,6 +5468,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
      fn VertexAttrib2f(&self, _cx: &mut JSContext, indx: u32, x: f32, y: f32) {
@@ -49356,7 +51322,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.vertex_attrib(indx, x, y, 0f32, 1f32)
      }
  
-@@ -4659,6 +5353,9 @@
+@@ -4659,6 +5481,9 @@
          indx: u32,
          v: Float32ArrayOrUnrestrictedFloatSequence,
      ) {
@@ -49366,7 +51332,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let values = match v {
              Float32ArrayOrUnrestrictedFloatSequence::Float32Array(v) => {
                  v.to_vec().unwrap_or_default()
-@@ -4674,6 +5371,9 @@
+@@ -4674,6 +5499,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
      fn VertexAttrib3f(&self, _cx: &mut JSContext, indx: u32, x: f32, y: f32, z: f32) {
@@ -49376,7 +51342,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.vertex_attrib(indx, x, y, z, 1f32)
      }
  
-@@ -4684,6 +5384,9 @@
+@@ -4684,6 +5512,9 @@
          indx: u32,
          v: Float32ArrayOrUnrestrictedFloatSequence,
      ) {
@@ -49386,7 +51352,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let values = match v {
              Float32ArrayOrUnrestrictedFloatSequence::Float32Array(v) => {
                  v.to_vec().unwrap_or_default()
-@@ -4699,6 +5402,9 @@
+@@ -4699,6 +5530,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.10>
      fn VertexAttrib4f(&self, _cx: &mut JSContext, indx: u32, x: f32, y: f32, z: f32, w: f32) {
@@ -49396,7 +51362,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.vertex_attrib(indx, x, y, z, w)
      }
  
-@@ -4709,6 +5415,9 @@
+@@ -4709,6 +5543,9 @@
          indx: u32,
          v: Float32ArrayOrUnrestrictedFloatSequence,
      ) {
@@ -49406,7 +51372,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let values = match v {
              Float32ArrayOrUnrestrictedFloatSequence::Float32Array(v) => {
                  v.to_vec().unwrap_or_default()
-@@ -4733,6 +5442,9 @@
+@@ -4733,6 +5570,9 @@
          stride: i32,
          offset: i64,
      ) {
@@ -49416,7 +51382,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let kind = VertexAttribPointerKind::Float { normalized };
          let res = match self.webgl_version() {
              WebGLVersion::WebGL1 => self
-@@ -4747,6 +5459,9 @@
+@@ -4747,6 +5587,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.4>
      fn Viewport(&self, x: i32, y: i32, width: i32, height: i32) {
@@ -49426,7 +51392,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if width < 0 || height < 0 {
              return self.webgl_error(InvalidValue);
          }
-@@ -4768,6 +5483,9 @@
+@@ -4768,6 +5611,9 @@
          data_type: u32,
          pixels: CustomAutoRooterGuard<Option<ArrayBufferView>>,
      ) -> ErrorResult {
@@ -49436,7 +51402,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if !self.extension_manager.is_tex_type_enabled(data_type) {
              self.webgl_error(InvalidEnum);
              return Ok(());
-@@ -4911,6 +5629,9 @@
+@@ -4911,6 +5757,9 @@
          data_type: u32,
          source: TexImageSource,
      ) -> ErrorResult {
@@ -49446,28 +51412,104 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if !self.extension_manager.is_tex_type_enabled(data_type) {
              self.webgl_error(InvalidEnum);
              return Ok(());
-@@ -5002,8 +5723,19 @@
+@@ -5002,88 +5851,21 @@
          data_type: u32,
          pixels: CustomAutoRooterGuard<Option<ArrayBufferView>>,
      ) -> ErrorResult {
+-        let validator = TexImage2DValidator::new(
+-            self, target, level, format, width, height, 0, format, data_type,
+-        );
+-        let TexImage2DValidatorResult {
+-            texture,
+-            target,
+-            width,
+-            height,
+-            level,
+-            format,
+-            data_type,
+-            ..
+-        } = match validator.validate() {
+-            Ok(result) => result,
+-            Err(_) => return Ok(()), // NB: The validator sets the correct error for us.
+-        };
+-
+-        let unpacking_alignment = self.texture_unpacking_alignment.get();
+-
+-        let expected_byte_length = match self.validate_tex_image_2d_data(
+-            width,
+-            height,
+-            format,
+-            data_type,
+-            unpacking_alignment,
+-            pixels.as_ref(),
+-        ) {
+-            Ok(byte_length) => byte_length,
+-            Err(()) => return Ok(()),
+-        };
+-
+-        let data = handle_potential_webgl_error!(
+-            self,
+-            pixels
+-                .as_ref()
+-                .map(|p| p.as_slice_safe(no_gc).unwrap_or(&[]))
+-                .ok_or(InvalidValue),
+-            return Ok(())
+-        );
+-        let block = match self.unpack_block(
+-            data,
+-            width,
+-            height,
+-            None,
+-            bytes_per_pixel(format, data_type),
+-        ) {
+-            Ok(block) => block,
+-            Err(()) => return Ok(()),
+-        };
+-        let buff = GenericSharedMemory::from_bytes(&block);
+-
+-        // From the WebGL spec:
+-        //
+-        //     "If pixels is non-null but its size is less than what
+-        //      is required by the specified width, height, format,
+-        //      type, and pixel storage parameters, generates an
+-        //      INVALID_OPERATION error."
+-        if buff.len() < expected_byte_length as usize {
+-            return {
+-                self.webgl_error(InvalidOperation);
+-                Ok(())
+-            };
 +        if self.lost.get() {
 +            return Ok(());
-+        }
-         let validator = TexImage2DValidator::new(
--            self, target, level, format, width, height, 0, format, data_type,
-+            self,
-+            target,
-+            level,
-+            self.sub_image_internal_format(target, level, format),
+         }
+-
+-        let (alpha_treatment, y_axis_treatment) =
+-            self.get_current_unpack_state(Alpha::NotPremultiplied);
+-
+-        self.tex_sub_image_2d(
+-            texture,
++        self.tex_sub_image_2d_view(
++            no_gc,
+             target,
+             level,
+             xoffset,
+             yoffset,
 +            width,
 +            height,
+             format,
+             data_type,
+-            unpacking_alignment,
+-            TexPixels::from_array(
+-                buff,
+-                Size2D::new(width, height),
+-                alpha_treatment,
+-                y_axis_treatment,
+-            ),
++            pixels.as_ref(),
 +            0,
-+            format,
-+            data_type,
          );
-         let TexImage2DValidatorResult {
-             texture,
-@@ -5100,6 +5832,9 @@
+         Ok(())
+     }
+@@ -5100,6 +5882,9 @@
          data_type: u32,
          source: TexImageSource,
      ) -> ErrorResult {
@@ -49477,7 +51519,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pixels = match self.get_image_pixels(no_gc, source)? {
              Some(pixels) => pixels,
              None => return Ok(()),
-@@ -5109,7 +5844,7 @@
+@@ -5109,7 +5894,7 @@
              self,
              target,
              level,
@@ -49486,7 +51528,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              pixels.size().width as i32,
              pixels.size().height as i32,
              0,
-@@ -5136,16 +5871,25 @@
+@@ -5136,16 +5921,25 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.8>
      fn TexParameterf(&self, target: u32, name: u32, value: f32) {
@@ -49512,7 +51554,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // From the GLES 2.0.25 spec, 4.4 ("Framebuffer Objects"):
          //
          //    "If target is not FRAMEBUFFER, INVALID_ENUM is
-@@ -5164,6 +5908,9 @@
+@@ -5164,6 +5958,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.7>
      fn RenderbufferStorage(&self, target: u32, internal_format: u32, width: i32, height: i32) {
@@ -49522,7 +51564,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.renderbuffer_storage(target, 0, internal_format, width, height)
      }
  
-@@ -5175,6 +5922,9 @@
+@@ -5175,6 +5972,9 @@
          renderbuffertarget: u32,
          rb: Option<&WebGLRenderbuffer>,
      ) {
@@ -49532,7 +51574,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(rb) = rb {
              handle_potential_webgl_error!(self, self.validate_ownership(rb), return);
          }
-@@ -5182,6 +5932,9 @@
+@@ -5182,6 +5982,9 @@
          if target != constants::FRAMEBUFFER || renderbuffertarget != constants::RENDERBUFFER {
              return self.webgl_error(InvalidEnum);
          }
@@ -49542,7 +51584,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          match self.bound_draw_framebuffer.get() {
              Some(fb) => handle_potential_webgl_error!(self, fb.renderbuffer(attachment, rb)),
-@@ -5198,6 +5951,9 @@
+@@ -5198,6 +6001,9 @@
          texture: Option<&WebGLTexture>,
          level: i32,
      ) {
@@ -49552,7 +51594,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(texture) = texture {
              handle_potential_webgl_error!(self, self.validate_ownership(texture), return);
          }
-@@ -5211,7 +5967,16 @@
+@@ -5211,7 +6017,16 @@
          //     "level specifies the mipmap level of the texture image
          //      to be attached to the framebuffer and must be
          //      0. Otherwise, INVALID_VALUE is generated."
@@ -49570,7 +51612,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return self.webgl_error(InvalidValue);
          }
  
-@@ -5226,6 +5991,9 @@
+@@ -5226,6 +6041,9 @@
  
      /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.9>
      fn GetAttachedShaders(&self, program: &WebGLProgram) -> Option<Vec<DomRoot<WebGLShader>>> {
@@ -49580,7 +51622,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          handle_potential_webgl_error!(self, self.validate_ownership(program), return None);
          handle_potential_webgl_error!(self, program.attached_shaders().map(Some), None)
      }
-@@ -5266,6 +6034,9 @@
+@@ -5266,6 +6084,9 @@
      }
  }
  
@@ -49590,7 +51632,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  macro_rules! capabilities {
      ($name:ident, $next:ident, $($rest:ident,)*) => {
          capabilities!($name, $next, $($rest,)* [$name = 1;]);
-@@ -5314,6 +6085,17 @@
+@@ -5314,6 +6135,17 @@
  }
  
  impl Textures {
@@ -49608,6 +51650,51 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn new(max_combined_textures: u32) -> Self {
          Self {
              active_unit: Default::default(),
+@@ -5476,6 +6308,44 @@
+         self.data
+     }
+ 
++    /// (kweb) For a 3D upload: `depth` blocks of `size`, the first at `origin` and each
++    /// `image_rows` rows below the one before, counted from the top of the picture whatever
++    /// the flip (each image is flipped on its own when uploaded), one after the other.
++    /// `None` if they do not fit.
++    pub(crate) fn images(
++        self,
++        origin: Point2D<u32>,
++        size: Size2D<u32>,
++        depth: u32,
++        image_rows: u32,
++    ) -> Option<Self> {
++        let last_top = (depth.checked_sub(1)?)
++            .checked_mul(image_rows)?
++            .checked_add(origin.y)?;
++        if origin.x.checked_add(size.width)? > self.size.width ||
++            last_top.checked_add(size.height)? > self.size.height
++        {
++            return None;
++        }
++        let image_width = self.size.width as usize;
++        let pixel_count = image_width * self.size.height as usize;
++        let bytes_per_pixel = self.data.len().checked_div(pixel_count).unwrap_or_default();
++        let row_bytes = size.width as usize * bytes_per_pixel;
++        let mut block = Vec::with_capacity(row_bytes * size.height as usize * depth as usize);
++        for image in 0..depth as usize {
++            let top = origin.y as usize + image * image_rows as usize;
++            for row in top..top + size.height as usize {
++                let start = (row * image_width + origin.x as usize) * bytes_per_pixel;
++                block.extend_from_slice(&self.data[start..start + row_bytes]);
++            }
++        }
++        Some(Self {
++            data: GenericSharedMemory::from_vec(block),
++            size,
++            ..self
++        })
++    }
++
+     /// The `size` block at `origin`, or `None` if it does not fit. `origin` is counted in the
+     /// image as uploaded, so from the bottom when the rows are flipped.
+     pub(crate) fn sub_rect(self, origin: Point2D<u32>, size: Size2D<u32>) -> Option<Self> {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webgl/webglsampler.rs b/servo-script/dom/webgl/webglsampler.rs
 --- a/servo-script/dom/webgl/webglsampler.rs
 +++ b/servo-script/dom/webgl/webglsampler.rs
@@ -49943,7 +52030,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn face_index_for_target(&self, target: &TexImageTarget) -> u8 {
          match *target {
              TexImageTarget::CubeMapPositiveX => 0,
-@@ -694,6 +756,13 @@
+@@ -623,7 +685,11 @@
+ 
+             width = cmp::max(1, width / 2);
+             height = cmp::max(1, height / 2);
+-            depth = cmp::max(1, depth / 2);
++            // (kweb) A 2D array keeps its layers at every level; only a 3D texture's depth
++            // halves.
++            if target == TexImageTarget::Texture3D {
++                depth = cmp::max(1, depth / 2);
++            }
+         }
+ 
+         self.immutable_levels.set(Some(levels));
+@@ -658,6 +724,10 @@
+         self.height
+     }
+ 
++    pub(crate) fn depth(&self) -> u32 {
++        self.depth
++    }
++
+     pub(crate) fn internal_format(&self) -> TexFormat {
+         self.internal_format
+     }
+@@ -694,6 +764,13 @@
      }
  }
  

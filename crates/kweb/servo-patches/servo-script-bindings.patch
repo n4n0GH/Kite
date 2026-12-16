@@ -468,7 +468,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1458,6 +1705,7 @@
+@@ -1370,7 +1617,18 @@
+         'TexImage2D____',
+         'TexSubImage2D',
+         'TexSubImage2D_',
++        'TexSubImage2D__',
++        'TexSubImage2D___',
++        'TexSubImage2D____',
+         'TexImage3D',
++        'TexImage3D_',
++        'TexImage3D__',
++        'TexImage3D___',
++        'TexSubImage3D',
++        'TexSubImage3D_',
++        'TexSubImage3D__',
++        'CompressedTexImage3D',
++        'CompressedTexSubImage3D',
+     ],
+     'cx': [
+         'GetExtension',
+@@ -1458,6 +1716,7 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -476,7 +495,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1720,7 @@
+@@ -1472,6 +1731,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -5043,6 +5062,132 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  interface VisibilityStateEntry : PerformanceEntry {
    readonly attribute DOMString name;                 // shadows inherited name
    readonly attribute DOMString entryType;            // shadows inherited entryType
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebGL2RenderingContext.webidl b/servo-script-bindings/webidls/WebGL2RenderingContext.webidl
+--- a/servo-script-bindings/webidls/WebGL2RenderingContext.webidl
++++ b/servo-script-bindings/webidls/WebGL2RenderingContext.webidl
+@@ -316,51 +316,49 @@
+   undefined texStorage3D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width,
+                     GLsizei height, GLsizei depth);
+ 
+-  //[Throws]
+-  //void texImage3D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height,
+-  //                GLsizei depth, GLint border, GLenum format, GLenum type, GLintptr pboOffset);
+-  //[Throws]
+-  //void texImage3D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height,
+-  //                GLsizei depth, GLint border, GLenum format, GLenum type,
+-  //                TexImageSource source); // May throw DOMException
+   [Throws]
+   undefined texImage3D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height,
+                   GLsizei depth, GLint border, GLenum format, GLenum type, /*[AllowShared]*/ ArrayBufferView? srcData);
+-  //[Throws]
+-  //void texImage3D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height,
+-  //                GLsizei depth, GLint border, GLenum format, GLenum type, [AllowShared] ArrayBufferView srcData,
+-  //                GLuint srcOffset);
+-
+-  //[Throws]
+-  //void texSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset,
+-  //                   GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type,
+-  //                   GLintptr pboOffset);
+-  //[Throws]
+-  //void texSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset,
+-  //                   GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type,
+-  //                   TexImageSource source); // May throw DOMException
+-  //[Throws]
+-  //void texSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset,
+-  //                   GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type,
+-  //                   [AllowShared] ArrayBufferView? srcData, optional GLuint srcOffset = 0);
+-
+-  //void copyTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset,
+-  //                       GLint x, GLint y, GLsizei width, GLsizei height);
+-
+-  //void compressedTexImage3D(GLenum target, GLint level, GLenum internalformat, GLsizei width,
+-  //                          GLsizei height, GLsizei depth, GLint border, GLsizei imageSize, GLintptr offset);
+-  //void compressedTexImage3D(GLenum target, GLint level, GLenum internalformat, GLsizei width,
+-  //                          GLsizei height, GLsizei depth, GLint border, [AllowShared] ArrayBufferView srcData,
+-  //                          optional GLuint srcOffset = 0, optional GLuint srcLengthOverride = 0);
+-
+-  //void compressedTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset,
+-  //                             GLint zoffset, GLsizei width, GLsizei height, GLsizei depth,
+-  //                             GLenum format, GLsizei imageSize, GLintptr offset);
+-  //void compressedTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset,
+-  //                             GLint zoffset, GLsizei width, GLsizei height, GLsizei depth,
+-  //                             GLenum format, [AllowShared] ArrayBufferView srcData,
+-  //                             optional GLuint srcOffset = 0,
+-  //                             optional GLuint srcLengthOverride = 0);
++  // (kweb) The other forms of texImage3D, and texSubImage3D, copyTexSubImage3D and the
++  // compressed 3D uploads from client memory (not from a pixel unpack buffer, as for 2D):
++  // three.js's 2D array and 3D textures called texSubImage3D.
++  [Throws]
++  undefined texImage3D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height,
++                  GLsizei depth, GLint border, GLenum format, GLenum type, GLintptr pboOffset);
++  [Throws]
++  undefined texImage3D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height,
++                  GLsizei depth, GLint border, GLenum format, GLenum type,
++                  TexImageSource source); // May throw DOMException
++  [Throws]
++  undefined texImage3D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height,
++                  GLsizei depth, GLint border, GLenum format, GLenum type, /*[AllowShared]*/ ArrayBufferView srcData,
++                  GLuint srcOffset);
++
++  [Throws]
++  undefined texSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset,
++                     GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type,
++                     GLintptr pboOffset);
++  [Throws]
++  undefined texSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset,
++                     GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type,
++                     TexImageSource source); // May throw DOMException
++  [Throws]
++  undefined texSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset,
++                     GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type,
++                     /*[AllowShared]*/ ArrayBufferView? srcData, optional GLuint srcOffset = 0);
++
++  undefined copyTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset,
++                         GLint x, GLint y, GLsizei width, GLsizei height);
++
++  undefined compressedTexImage3D(GLenum target, GLint level, GLenum internalformat, GLsizei width,
++                            GLsizei height, GLsizei depth, GLint border, /*[AllowShared]*/ ArrayBufferView srcData,
++                            optional GLuint srcOffset = 0, optional GLuint srcLengthOverride = 0);
++
++  undefined compressedTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset,
++                               GLint zoffset, GLsizei width, GLsizei height, GLsizei depth,
++                               GLenum format, /*[AllowShared]*/ ArrayBufferView srcData,
++                               optional GLuint srcOffset = 0,
++                               optional GLuint srcLengthOverride = 0);
+ 
+   /* Programs and shaders */
+   [WebGLHandlesContextLoss] GLint getFragDataLocation(WebGLProgram program, DOMString name);
+@@ -518,17 +516,19 @@
+                   GLint border, GLenum format, GLenum type, /*[AllowShared]*/ ArrayBufferView srcData,
+                   GLuint srcOffset);
+ 
+-  //[Throws]
+-  //void texSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width,
+-  //                   GLsizei height, GLenum format, GLenum type, GLintptr pboOffset);
+-  //[Throws]
+-  //void texSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width,
+-  //                   GLsizei height, GLenum format, GLenum type,
+-  //                   TexImageSource source); // May throw DOMException
+-  //[Throws]
+-  //void texSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width,
+-  //                   GLsizei height, GLenum format, GLenum type, /*[AllowShared]*/ ArrayBufferView srcData,
+-  //                   GLuint srcOffset);
++  // (kweb) The WebGL 2 forms of texSubImage2D: three.js uploads a texture's own mip
++  // levels (pictures) with the one that takes a width and height.
++  [Throws]
++  undefined texSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width,
++                     GLsizei height, GLenum format, GLenum type, GLintptr pboOffset);
++  [Throws]
++  undefined texSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width,
++                     GLsizei height, GLenum format, GLenum type,
++                     TexImageSource source); // May throw DOMException
++  [Throws]
++  undefined texSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width,
++                     GLsizei height, GLenum format, GLenum type, /*[AllowShared]*/ ArrayBufferView srcData,
++                     GLuint srcOffset);
+ 
+   //void compressedTexImage2D(GLenum target, GLint level, GLenum internalformat, GLsizei width,
+   //                          GLsizei height, GLint border, GLsizei imageSize, GLintptr offset);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WEBGLCompressedTextureASTC.webidl b/servo-script-bindings/webidls/WEBGLCompressedTextureASTC.webidl
 --- a/servo-script-bindings/webidls/WEBGLCompressedTextureASTC.webidl
 +++ b/servo-script-bindings/webidls/WEBGLCompressedTextureASTC.webidl
