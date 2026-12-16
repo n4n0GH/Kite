@@ -462,7 +462,10 @@ against.
   Firefox (Settings → Privacy, on by default).
 * kweb is experimental: it lacks saved logins and address filling, spell checking, WebRTC, printing,
   forced dark mode and extensions' request blocking (listed under its switch in Settings), and some
-  sites refuse it or show it wrongly. QtWebEngine stays the default.
+  sites refuse it or show it wrongly. YouTube plays videos in kweb only when you are signed in to
+  a Google account: signed out, a video stops with an error 20 to 60 seconds in. Sign in in the kweb
+  tab, or use "Copy QtWebEngine's cookies to kweb" if QtWebEngine is signed in. QtWebEngine stays
+  the default.
 * Translation (the Translate plugin) is of selected text only, not whole pages, and needs a
   processor with AVX2.
 * Not available: sync (settings and bookmarks can be exported to files to carry over), card autofill,

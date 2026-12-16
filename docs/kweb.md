@@ -944,6 +944,12 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   with the cookies of a profile YouTube trusts (converted to kweb's jar), kweb played a
   whole video, as did QtWebEngine. Automated test loads of YouTube from a profile are
   what wore its trust down: test with a profile of its own, and few loads.
+  **For users (2026-12-16):** in kweb, YouTube plays videos only to a visitor signed in to
+  a Google account. Signed out, a video stops with an error 20 to 60 seconds in, when
+  YouTube's check of the browser refuses its token and sends no more of the stream.
+  Signing in (in the kweb tab, or with "Copy QtWebEngine's cookies to kweb" when
+  QtWebEngine is signed in) is what makes YouTube trust the visitor; the README says so
+  under the known limitations.
 - WebGL 1 and 2 (2026-12-06): kweb builds Servo with its "webgl" feature (ANGLE's
   shader translator, `mozangle`, comes with it) and turns on `dom_webgl2_enabled`. Both
   draw, painted on the graphics card or in software (`site/webgl1.html`). Under the
@@ -1187,6 +1193,12 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - The content blocker refuses requests, by the user's own rules as by the lists
   (`kwebt/block.py`: the same requests are left out as in a QtWebEngine tab).
 - Developer tools of Kite's own (see "Developer tools" below).
+- WebGL 2 texture levels (2026-12-16, work.txt: threejs.org's keyframes example drew its
+  model without light, black): `texSubImage2D` into `RG`, `RED`, integer and depth
+  textures (refused before), drawing into a level of a texture whose `TEXTURE_MAX_LEVEL`
+  ends its chain, or after `generateMipmap`, or of a `texStorage` texture with fewer
+  levels than down to 1×1. The example now looks as in Chromium. `site/webglmips1.html`
+  (10 checks, Chromium's answers).
 - WebGL objects left to the collector (2026-12-16: a test window panicked as Kite
   closed): a vertex array's finalizer no longer touches its buffers, which could be
   freed already in the same sweep, and a buffer's finalizer frees its own GL name.
