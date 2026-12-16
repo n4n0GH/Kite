@@ -4173,7 +4173,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  });
                  Rc::new(new_vector)
              },
-@@ -218,18 +232,81 @@
+@@ -218,18 +232,87 @@
      /// for things like `overflow`. More clips may be created later during WebRender
      /// display list construction, but they are never added here.
      pub clip_store: StackingContextTreeClipStore,
@@ -4200,6 +4200,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// of `position: fixed` with no `z-index`: every positioned box after them in the
 +    /// page was painted over a picture or a video in full screen.)
 +    top_layer: Vec<StackingContext>,
++
++    /// (kweb) The root's containing blocks, for absolute and for fixed boxes: those of a
++    /// box in the top layer, whatever is around it (see `positioned.rs`
++    /// `take_boxes_for_fragment`).
++    #[ignore_malloc_size_of = "Small, and gone with the tree"]
++    top_layer_containing_blocks: Option<(ContainingBlock, ContainingBlock)>,
 +
 +    /// (kweb) See `tree_cull.rs`: what is in this tree, if not everything; the boxes
 +    /// that were left out with all in them; and a number that no other tree has, which
@@ -4255,7 +4261,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let scrollable_overflow = fragment_tree.scrollable_overflow();
          let scroll_area = scrollable_overflow.union(&fragment_tree.initial_containing_block);
          let scroll_area = LayoutSize::from_untyped(Size2D::new(
-@@ -248,6 +325,11 @@
+@@ -248,6 +331,11 @@
              first_reflow,
          );
  
@@ -4267,7 +4273,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let root_scroll_node_id = paint_info.root_scroll_node_id;
          let cb_for_non_fixed_descendants = ContainingBlock::new(
              fragment_tree.initial_containing_block,
-@@ -284,7 +366,19 @@
+@@ -284,7 +372,23 @@
              root_stacking_context: StackingContext::root(root_scroll_node_id),
              paint_info,
              clip_store: Default::default(),
@@ -4275,6 +4281,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            scroll_initial_targets: vec![],
 +            ink_outset: Au::zero(),
 +            top_layer: vec![],
++            top_layer_containing_blocks: Some((
++                cb_for_non_fixed_descendants.clone(),
++                cb_for_fixed_descendants.clone(),
++            )),
 +            cull: cull
 +                .map(|asked_about| super::tree_cull::TreeCull::new(viewport_size, asked_about)),
 +            scroll_offsets_known: scroll_offsets.clone(),
@@ -4287,7 +4297,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut root_stacking_context = StackingContext::root(root_scroll_node_id);
          if let Some(root_box_fragment) = fragment_tree.root_box_fragment() {
-@@ -297,6 +391,10 @@
+@@ -297,6 +401,10 @@
          }
  
          root_stacking_context.sort();
@@ -4298,7 +4308,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          stacking_context_tree.root_stacking_context = root_stacking_context;
  
          if debug.is_enabled(DiagnosticsLoggingOption::StackingContextTree) {
-@@ -308,6 +406,157 @@
+@@ -308,6 +416,157 @@
          stacking_context_tree
      }
  
@@ -4456,7 +4466,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn push_reference_frame(
          &mut self,
          origin: LayoutPoint,
-@@ -317,7 +566,7 @@
+@@ -317,7 +576,7 @@
          transform: LayoutTransform,
          kind: wr::ReferenceFrameKind,
      ) -> ScrollTreeNodeId {
@@ -4465,7 +4475,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              Some(parent_scroll_node_id),
              SpatialTreeNodeInfo::ReferenceFrame(ReferenceFrameNodeInfo {
                  origin,
-@@ -326,7 +575,94 @@
+@@ -326,7 +585,94 @@
                  transform: transform.into(),
                  kind,
              }),
@@ -4561,7 +4571,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn define_scroll_frame(
-@@ -337,8 +673,9 @@
+@@ -337,8 +683,9 @@
          clip_rect: LayoutRect,
          scroll_sensitivity: AxesScrollSensitivity,
          touch_action: TouchAction,
@@ -4572,7 +4582,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              Some(parent_scroll_node_id),
              SpatialTreeNodeInfo::Scroll(ScrollableNodeInfo {
                  external_id,
-@@ -348,8 +685,22 @@
+@@ -348,8 +695,22 @@
                  touch_action,
                  offset: LayoutVector2D::zero(),
                  offset_changed: Cell::new(false),
@@ -4596,7 +4606,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn define_sticky_frame(
-@@ -360,7 +711,7 @@
+@@ -360,7 +721,7 @@
          vertical_offset_bounds: StickyOffsetBounds,
          horizontal_offset_bounds: StickyOffsetBounds,
      ) -> ScrollTreeNodeId {
@@ -4605,7 +4615,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              Some(parent_scroll_node_id),
              SpatialTreeNodeInfo::Sticky(StickyNodeInfo {
                  frame_rect,
-@@ -368,7 +719,9 @@
+@@ -368,7 +729,9 @@
                  vertical_offset_bounds,
                  horizontal_offset_bounds,
              }),
@@ -4616,7 +4626,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Given a [`Fragment`] and a point in the viewport of the page, return the point in
-@@ -419,6 +772,8 @@
+@@ -419,6 +782,8 @@
      pub color: AbsoluteColor,
      pub style: TextDecorationStyle,
      pub thickness: TextDecorationThickness,
@@ -4625,9 +4635,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(Clone, Copy, Debug, Eq, MallocSizeOf, PartialEq)]
-@@ -677,6 +1032,30 @@
+@@ -676,7 +1041,51 @@
+         parent_stacking_context: &mut StackingContext,
          parent_info: &StackingContextParentInfo,
      ) {
++        // (kweb) A box in the top layer is placed by the root, out of the clips and
++        // transforms of the boxes around it: the root's containing blocks stand in for
++        // those around it.
++        let top_layer_containing_blocks = matches!(
++            self.style().get_box().slow_clone__servo_top_layer(),
++            style::values::computed::TopLayer::Auto
++        )
++        .then(|| stacking_context_tree.top_layer_containing_blocks.clone())
++        .flatten();
++        let top_layer_containing_block_info =
++            top_layer_containing_blocks
++                .as_ref()
++                .map(|(for_absolute, for_fixed)| ContainingBlockInfo {
++                    for_non_absolute_descendants: for_absolute,
++                    for_absolute_descendants: Some(for_absolute),
++                    for_absolute_and_fixed_descendants: for_fixed,
++                });
++        let containing_block_info = top_layer_containing_block_info
++            .as_ref()
++            .unwrap_or(containing_block_info);
          let containing_block = containing_block_info.containing_block_for_box(self);
 +        // (kweb) Far from what can be seen, and nothing in it that the tree must have:
 +        // left out, with all in it (`tree_cull.rs`).
@@ -4656,7 +4687,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let cumulative_containing_block = containing_block
              .rect
              .translate(containing_block.accumulated_reference_frame_offset);
-@@ -686,6 +1065,11 @@
+@@ -686,6 +1095,11 @@
              return;
          }
  
@@ -4668,7 +4699,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.clear_stacking_context_tree_traversal_data();
          self.build_stacking_context_tree_maybe_creating_reference_frames(
              stacking_context_tree,
-@@ -814,6 +1198,12 @@
+@@ -814,6 +1228,12 @@
              &new_scroll_frame_size,
              containing_block.established_scroll_frame,
          );
@@ -4681,7 +4712,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let clip_id = with_style.build_clip_frame_if_necessary(
              stacking_context_tree,
-@@ -822,16 +1212,55 @@
+@@ -822,16 +1242,55 @@
              &containing_block.rect,
          );
  
@@ -4745,7 +4776,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let containing_block = if clip_id.is_some() || spatial_id.is_some() {
              if let Some(clip_id) = clip_id {
-@@ -875,9 +1304,15 @@
+@@ -875,9 +1334,15 @@
              child_stacking_context.sort();
          }
  
@@ -4764,7 +4795,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          parent_stacking_context
              .children
              .append(&mut stolen_children);
-@@ -885,6 +1320,40 @@
+@@ -885,6 +1350,40 @@
  }
  
  impl BoxFragmentWithStyle<'_> {
@@ -4805,7 +4836,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_stacking_context_tree_for_children(
          &self,
          stacking_context_tree: &mut StackingContextTree,
-@@ -893,6 +1362,9 @@
+@@ -893,6 +1392,9 @@
          stacking_context: &mut StackingContext,
          parent_info: &StackingContextParentInfo,
      ) {
@@ -4815,7 +4846,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.style();
          let establishes_containing_block_for_all_descendants =
              style.establishes_containing_block_for_all_descendants(self.base.flags);
-@@ -933,6 +1405,28 @@
+@@ -933,6 +1435,28 @@
              }
          }
  
@@ -4844,7 +4875,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let new_perspective_node = self.build_perspective_frame_if_necessary(
              stacking_context_tree,
              containing_block,
-@@ -967,6 +1461,10 @@
+@@ -967,6 +1491,10 @@
          };
  
          let parent_info_for_children = parent_info.for_children(self, new_perspective_node);
@@ -4855,7 +4886,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for child in &self.children {
              child.build_stacking_context_tree(
                  stacking_context_tree,
-@@ -1077,35 +1575,59 @@
+@@ -1077,35 +1605,59 @@
  
          // Non-scrollable overflow path
          if overflow.x == ComputedOverflow::Clip || overflow.y == ComputedOverflow::Clip {
@@ -4938,7 +4969,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      offset_radii(builder.border_radius(), offsets_from_border)
                  } else if overflow.x != ComputedOverflow::Clip {
                      let max = LayoutRect::max_rect();
-@@ -1167,6 +1689,16 @@
+@@ -1167,6 +1719,16 @@
                  x_sensitivity.remove(ScrollType::Touch);
                  y_sensitivity.remove(ScrollType::Touch);
              },
@@ -4955,7 +4986,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              TouchAction::Auto => {},
          }
          let sensitivity = AxesScrollSensitivity {
-@@ -1181,6 +1713,18 @@
+@@ -1181,6 +1743,18 @@
              scroll_frame_rect,
              sensitivity,
              touch_action,
@@ -4974,7 +5005,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          Some(OverflowFrameData {
-@@ -1388,6 +1932,23 @@
+@@ -1388,6 +1962,23 @@
      ) -> Option<LayoutTransform> {
          let style = self.style();
          let list = &style.get_box().transform;
@@ -4998,7 +5029,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let length_rect = au_rect_to_length_rect(border_rect);
          // https://drafts.csswg.org/css-transforms-2/#individual-transforms
          let rotate = match style.get_rotate() {
-@@ -1416,10 +1977,6 @@
+@@ -1416,10 +2007,6 @@
          let transform_base = list
              .to_transform_3d_matrix(Some(&length_rect.to_untyped()))
              .ok()?;
@@ -5009,7 +5040,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let transform_origin = &style.get_box().transform_origin;
          let transform_origin_x = transform_origin
-@@ -1432,7 +1989,53 @@
+@@ -1432,7 +2019,53 @@
              .to_f32_px();
          let transform_origin_z = transform_origin.depth.px();
  
@@ -5064,7 +5095,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Returns the 4D matrix representing this fragment's perspective.
-@@ -1534,3 +2137,138 @@
+@@ -1534,3 +2167,138 @@
          Size2D::new(rect.size.width.into(), rect.size.height.into()),
      )
  }
@@ -19094,7 +19125,74 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use crate::{
      ConstraintSpace, ContainingBlock, ContainingBlockSize, DefiniteContainingBlock,
      PropagatedBoxTreeData,
-@@ -418,6 +424,26 @@
+@@ -231,10 +237,11 @@
+             style.establishes_containing_block_for_absolute_descendants(fragment.base.flags)
+         );
+         if style.establishes_containing_block_for_all_descendants(fragment.base.flags) {
+-            self.absolutes.clear();
++            self.absolutes.retain(|hoisted_box| hoisted_box.in_top_layer());
+         } else {
+-            self.absolutes
+-                .retain(|hoisted_box| hoisted_box.position() == Position::Fixed);
++            self.absolutes.retain(|hoisted_box| {
++                hoisted_box.position() == Position::Fixed || hoisted_box.in_top_layer()
++            });
+         }
+     }
+ 
+@@ -249,16 +256,26 @@
+             style.establishes_containing_block_for_absolute_descendants(new_fragment.base.flags)
+         );
+ 
++        // (kweb) A box in the top layer (a popover, a modal dialog, an element in full
++        // screen) has the initial containing block, or the viewport, as its containing
++        // block, whatever its ancestors are: it is hoisted all the way up, out of their
++        // transforms, positions and clips
++        // (<https://drafts.csswg.org/css-position-4/#top-layer>).
+         if style.establishes_containing_block_for_all_descendants(new_fragment.base.flags) {
+-            boxes_to_layout_out.append(&mut self.absolutes);
++            let (mut boxes_to_layout, mut boxes_to_continue_hoisting) = self
++                .absolutes
++                .drain(..)
++                .partition(|hoisted_box| !hoisted_box.in_top_layer());
++            boxes_to_layout_out.append(&mut boxes_to_layout);
++            boxes_to_continue_hoisting_out.append(&mut boxes_to_continue_hoisting);
+             return;
+         }
+ 
+         // TODO: This could potentially use `extract_if` when that is stabilized.
+-        let (mut boxes_to_layout, mut boxes_to_continue_hoisting) = self
+-            .absolutes
+-            .drain(..)
+-            .partition(|hoisted_box| hoisted_box.position() != Position::Fixed);
++        let (mut boxes_to_layout, mut boxes_to_continue_hoisting) =
++            self.absolutes.drain(..).partition(|hoisted_box| {
++                hoisted_box.position() != Position::Fixed && !hoisted_box.in_top_layer()
++            });
+         boxes_to_layout_out.append(&mut boxes_to_layout);
+         boxes_to_continue_hoisting_out.append(&mut boxes_to_continue_hoisting);
+     }
+@@ -399,6 +416,19 @@
+ }
+ 
+ impl HoistedAbsolutelyPositionedBox {
++    /// (kweb) Whether the box is in the top layer (see `take_boxes_for_fragment`).
++    fn in_top_layer(&self) -> bool {
++        matches!(
++            self.absolutely_positioned_box
++                .borrow()
++                .context
++                .style()
++                .get_box()
++                .slow_clone__servo_top_layer(),
++            style::values::computed::TopLayer::Auto
++        )
++    }
++
+     fn position(&self) -> Position {
+         let position = self
+             .absolutely_positioned_box
+@@ -418,6 +448,26 @@
          for_nearest_containing_block_for_all_descendants: &mut Vec<HoistedAbsolutelyPositionedBox>,
          absolute_containing_block: &AbsoluteContainingBlock,
      ) {
@@ -19121,7 +19219,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let job_sizes = boxes.iter().map(|hoisted_box| {
              hoisted_box
                  .absolutely_positioned_box
-@@ -437,6 +463,7 @@
+@@ -437,6 +487,7 @@
                          layout_context,
                          &mut new_hoisted_boxes,
                          absolute_containing_block,
@@ -19129,7 +19227,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      );
                      (new_fragment, new_hoisted_boxes)
                  })
-@@ -451,6 +478,7 @@
+@@ -451,6 +502,7 @@
                      layout_context,
                      for_nearest_containing_block_for_all_descendants,
                      absolute_containing_block,
@@ -19137,7 +19235,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  )
              }))
          }
-@@ -461,50 +489,174 @@
+@@ -461,50 +513,174 @@
          layout_context: &LayoutContext,
          hoisted_absolutes_from_children: &mut Vec<HoistedAbsolutelyPositionedBox>,
          absolute_containing_block: &AbsoluteContainingBlock,
@@ -19339,7 +19437,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          // Any hoisted boxes that remain in this positioning context are going to be hoisted
          // up above this absolutely positioned box. These will necessarily be fixed position
-@@ -558,20 +710,38 @@
+@@ -558,20 +734,38 @@
  }
  
  impl IndependentFormattingContext {
@@ -19381,7 +19479,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let ContentBoxSizesAndPBM {
              content_box_sizes,
              pbm,
-@@ -583,15 +753,52 @@
+@@ -583,15 +777,52 @@
  
          let box_offset = style.box_offsets(containing_block.style.writing_mode);
  
@@ -19436,7 +19534,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              axis: LogicalAxis::Inline,
              containing_size: cbis,
              padding_border_sum: pbm.padding_border_sums.inline,
-@@ -605,16 +812,23 @@
+@@ -605,16 +836,23 @@
              flip_anchor: original_parent_writing_mode.is_bidi_ltr() !=
                  containing_block_writing_mode.is_bidi_ltr(),
              is_table_or_replaced,
@@ -19462,7 +19560,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              axis: LogicalAxis::Block,
              containing_size: cbbs,
              padding_border_sum: pbm.padding_border_sums.block,
-@@ -627,8 +841,44 @@
+@@ -627,8 +865,44 @@
              alignment: block_alignment,
              flip_anchor: false,
              is_table_or_replaced,
@@ -19507,7 +19605,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // The block size can depend on layout results, so we only solve it tentatively,
          // we may have to resolve it properly later on.
          let block_automatic_size = block_axis_solver.automatic_size();
-@@ -636,7 +886,7 @@
+@@ -636,7 +910,7 @@
          let inline_stretch_size = Some(inline_axis_solver.stretch_size());
          let tentative_block_content_size =
              self.tentative_block_content_size(preferred_aspect_ratio, inline_stretch_size);
@@ -19516,7 +19614,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              SizeConstraint::Definite(block_axis_solver.computed_sizes.resolve(
                  LogicalAxis::Block,
                  block_automatic_size,
-@@ -670,6 +920,23 @@
+@@ -670,6 +944,23 @@
              is_table,
          );
  
@@ -19540,7 +19638,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let containing_block_for_children = ContainingBlock {
              size: ContainingBlockSize {
                  inline: inline_size,
-@@ -747,6 +1014,18 @@
+@@ -747,6 +1038,18 @@
          .as_physical(Some(containing_block))
          .translate(containing_block_origin);
  
@@ -19559,7 +19657,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if is_cached &&
              let Some(old_fragment) = self.base.fragments().first() &&
              let Some(old_box_fragment) = old_fragment
-@@ -757,7 +1036,7 @@
+@@ -757,7 +1060,7 @@
              // Drain the nested absolutes for which we are a containing block.
              // However, we are reusing the fragment, so no need to lay them out again.
              positioning_context.forget_unhoisted_boxes(&old_box_fragment);
@@ -19568,7 +19666,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
  
          let mut new_box_fragment = BoxFragment::new(
-@@ -775,7 +1054,7 @@
+@@ -775,7 +1078,7 @@
          // containing block for absolutes. We lay out any absolutely positioned children
          // here and pass the rest to `hoisted_absolutes_from_children.`
          positioning_context.layout_collected_children(layout_context, &mut new_box_fragment);
@@ -19577,7 +19675,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  }
  
-@@ -813,6 +1092,9 @@
+@@ -813,6 +1116,9 @@
      alignment: AlignFlags,
      flip_anchor: bool,
      is_table_or_replaced: bool,
@@ -19587,7 +19685,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  impl AbsoluteAxisSolver {
-@@ -904,6 +1186,21 @@
+@@ -904,6 +1210,21 @@
          original_parent_writing_mode: WritingMode,
          containing_block_writing_mode: WritingMode,
      ) -> Au {
@@ -19609,7 +19707,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let (alignment_container, alignment_container_writing_mode, flip_anchor, offsets) = match (
              self.box_offsets.start.non_auto(),
              self.box_offsets.end.non_auto(),
-@@ -1129,13 +1426,15 @@
+@@ -1129,13 +1450,15 @@
              size: self.containing_block_size,
              style: &self.containing_block_style,
          };
@@ -19909,7 +20007,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      // We call process_resolved_style_request after performing a whole-document
-@@ -502,38 +724,102 @@
+@@ -411,12 +633,34 @@
+                 .map(|fragment| fragment.padding)
+                 .unwrap_or_default()
+         });
++        // (kweb) With `box-sizing: border-box`, `width` and `height` measure the border
++        // box, and so do their used values (as Chromium and Firefox give them).
++        let border_box_extra = LazyCell::new(|| {
++            let border_box = style.get_position().box_sizing ==
++                style::properties::longhands::box_sizing::computed_value::T::BorderBox;
++            fragment
++                .retrieve_box_fragment()
++                .filter(|_| border_box)
++                .map(|fragment| {
++                    (
++                        fragment.padding.left +
++                            fragment.padding.right +
++                            fragment.border.left +
++                            fragment.border.right,
++                        fragment.padding.top +
++                            fragment.padding.bottom +
++                            fragment.border.top +
++                            fragment.border.bottom,
++                    )
++                })
++                .unwrap_or_default()
++        });
+         match longhand_id {
+             LonghandId::Width if resolved_size_should_be_used_value(fragment) => {
+-                content_rect.size.width
++                content_rect.size.width + border_box_extra.0
+             },
+             LonghandId::Height if resolved_size_should_be_used_value(fragment) => {
+-                content_rect.size.height
++                content_rect.size.height + border_box_extra.1
+             },
+             LonghandId::MarginBottom => margins.bottom,
+             LonghandId::MarginTop => margins.top,
+@@ -502,38 +746,102 @@
          // > serialized as the subgrid keyword followed by a list representing each of its lines as a
          // > line name set of all the line’s names explicitly defined on the subgrid (not including those
          // > adopted from the parent grid), without using the repeat() notation.
@@ -20028,7 +20163,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      let longhand_id = match *property {
          PropertyId::NonCustom(id) => match id.longhand_or_shorthand() {
              Ok(longhand_id) => longhand_id,
-@@ -661,7 +947,7 @@
+@@ -610,10 +918,15 @@
+         return None;
+     }
+ 
+-    if fragment
+-        .retrieve_box_fragment()
+-        .is_some_and(|fragment| fragment.style().get_box().position == Position::Fixed)
+-    {
++    // (kweb) Nor has an element in the top layer, whose box the root places (as in
++    // Chromium).
++    if fragment.retrieve_box_fragment().is_some_and(|fragment| {
++        fragment.style().get_box().position == Position::Fixed ||
++            matches!(
++                fragment.style().get_box().slow_clone__servo_top_layer(),
++                style::values::computed::TopLayer::Auto
++            )
++    }) {
+         return None;
+     }
+ 
+@@ -661,7 +974,7 @@
  #[inline]
  pub fn process_offset_parent_query(
      layout_thread: &LayoutThread,
@@ -20037,7 +20192,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      node: ServoLayoutNode<'_>,
  ) -> Option<OffsetParentResponse> {
      // Only consider the first fragment of the node found as per a
-@@ -683,10 +969,15 @@
+@@ -683,10 +996,15 @@
      let fragment = node.fragments_for_pseudo(None).first().cloned()?;
      let mut border_box =
          fragment.cumulative_box_area_rect(BoxAreaType::Border, layout_thread.into())?;
@@ -20057,7 +20212,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              scroll_tree
                  .cumulative_sticky_offsets(node_id)
                  .map(Au::from_f32_px)
-@@ -748,8 +1039,8 @@
+@@ -748,8 +1066,8 @@
      }
      .translate(
          cumulative_sticky_offsets
@@ -20068,7 +20223,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  scroll_tree
                      .cumulative_sticky_offsets(node_id)
                      .map(Au::from_f32_px)
-@@ -1536,12 +1827,71 @@
+@@ -1536,10 +1854,69 @@
  ) -> Option<Rect<f32, LayoutPixel>> {
      match transform {
          FastLayoutTransform::Offset(offset) => Some(rect_to_transform.translate(offset)),
@@ -20078,9 +20233,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        FastLayoutTransform::Transform { transform, .. } => transform
 +            .outer_transformed_rect(&rect_to_transform)
 +            .or_else(|| outer_rect_in_front_of_the_viewer(&transform, &rect_to_transform)),
-     }
- }
- 
++    }
++}
++
 +/// (kweb) Where a rectangle goes under a 3D transform that puts part of it behind the
 +/// viewer (a `translateZ()` beyond the `perspective()`, a turn about an axis that brings a
 +/// corner round): what is in front is drawn and measured, clipped where it meets the
@@ -20117,7 +20272,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            let t = (NEAR - a[2]) / (b[2] - a[2]);
 +            kept.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, NEAR]);
 +        }
-+    }
+     }
 +    if kept.is_empty() {
 +        // Wholly behind the viewer: nothing of it is seen.
 +        return Some(Rect::new(rect.origin, euclid::Size2D::zero()));
@@ -20138,12 +20293,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    let limit = 1.0e7;
 +    let clamp = |p: Point2D<f32, LayoutPixel>| Point2D::new(p.x.clamp(-limit, limit), p.y.clamp(-limit, limit));
 +    Some(Rect::from_points([clamp(min), clamp(max)]))
-+}
-+
+ }
+ 
  pub(crate) fn process_effective_overflow_query(node: ServoLayoutNode<'_>) -> Option<AxesOverflow> {
-     let fragments = node.fragments_for_pseudo(None);
-     let box_fragment = fragments.first()?.retrieve_box_fragment()?;
-@@ -1671,3 +2021,324 @@
+@@ -1671,3 +2048,324 @@
          AuOrAuto::LengthPercentage(sides.left),
      )
  }
@@ -22791,17 +22944,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/stylesheets/user-agent.css b/servo-layout/stylesheets/user-agent.css
 --- a/servo-layout/stylesheets/user-agent.css
 +++ b/servo-layout/stylesheets/user-agent.css
-@@ -73,6 +73,9 @@
+@@ -73,7 +73,33 @@
    inset-block: 0;
    max-width: calc(100% - 6px - 2em);
    max-height: calc(100% - 6px - 2em);
 +  /* (kweb) A modal dialog is in the top layer: painted over the page, whatever is
 +     positioned after it or above it by `z-index`. */
 +  -servo-top-layer: auto;
++}
++/* (kweb) An editing host has a line even when empty, as in Chromium and Firefox (their
++   "has a line if empty"): an empty editor without a min-height of its own (Lexical's
++   before it is first focused) was as tall as its padding, and hard to click into. */
++[contenteditable]:not([contenteditable="false" i]) { min-height: 1lh; }
++
++/* (kweb) Popovers: https://html.spec.whatwg.org/multipage/#flow-content-3 (the
++   popover rules), and a shown one in the top layer. */
++[popover]:not(:popover-open):not(dialog[open]) { display: none; }
++dialog:popover-open { display: block; }
++[popover] {
++  position: fixed;
++  inset: 0;
++  width: fit-content;
++  height: fit-content;
++  margin: auto;
++  border: solid;
++  padding: 0.25em;
++  overflow: auto;
++  color: CanvasText;
++  background-color: Canvas;
  }
++:popover-open { -servo-top-layer: auto; }
++
  /* FIXME: support ::backdrop */
  dialog::backdrop {
-@@ -108,7 +111,11 @@
+   background: rgba(0,0,0,0.1);
+@@ -108,7 +134,11 @@
  sub, sup { line-height: normal; font-size: smaller; }
  
  ruby { display: ruby; }
@@ -22814,7 +22991,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
  /*
   * All tag names that can be links are listed here, because applying pseudo-class selectors
-@@ -127,7 +134,8 @@
+@@ -127,7 +157,8 @@
  /*
   * FIXME: use `outline: auto;`
   */
@@ -22824,7 +23001,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
    outline: thin dotted;
  }
  
-@@ -354,6 +362,9 @@
+@@ -354,6 +385,9 @@
  }
  
  textarea { white-space: pre-wrap; }
@@ -22834,7 +23011,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
  hr {
    color: gray;
-@@ -409,7 +420,9 @@
+@@ -409,7 +443,9 @@
  
    /* The internal-only -servo-top-layer property is used
       to implement https://fullscreen.spec.whatwg.org/#top-layer */

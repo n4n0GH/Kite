@@ -201,7 +201,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'FormData': {
      'cx': ['Append', 'Append_', 'Set', 'Set_'],
  },
-@@ -666,6 +774,31 @@
+@@ -666,8 +774,33 @@
      'weakReferenceable': True,
  },
  
@@ -231,8 +231,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +},
 +
  'HTMLButtonElement': {
-     'cx': ['CheckValidity', 'ReportValidity', 'SetCustomValidity', 'Validity', 'ValidationMessage', 'Labels'],
+-    'cx': ['CheckValidity', 'ReportValidity', 'SetCustomValidity', 'Validity', 'ValidationMessage', 'Labels'],
++    'cx': ['GetPopoverTargetElement', 'CheckValidity', 'ReportValidity', 'SetCustomValidity', 'Validity', 'ValidationMessage', 'Labels'],
      'no_gc': ['WillValidate'],
+ },
+ 
 @@ -694,6 +827,7 @@
  
  'HTMLElement': {
@@ -241,7 +244,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -730,7 +864,7 @@
+@@ -708,6 +842,9 @@
+         'GetOuterText',
+         'InnerText',
+         'Style',
++        'ShowPopover',
++        'HidePopover',
++        'TogglePopover',
+     ],
+ },
+ 
+@@ -730,11 +867,12 @@
  },
  
  'HTMLImageElement': {
@@ -250,7 +263,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'HTMLInputElement': {
-@@ -745,6 +879,7 @@
+     'cx': [
++        'GetPopoverTargetElement',
+         'CheckValidity',
+         'GetLabels',
+         'GetValueAsDate',
+@@ -745,6 +883,7 @@
          'SetCustomValidity',
          'SetRangeText',
          'SetRangeText_',
@@ -258,7 +276,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'StepDown',
          'StepUp',
          'ValidationMessage',
-@@ -897,7 +1032,29 @@
+@@ -897,7 +1036,29 @@
  },
  
  'KeyframeEffect': {
@@ -289,7 +307,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -915,7 +1072,7 @@
+@@ -915,7 +1076,7 @@
  },
  
  'MathMLElement': {
@@ -298,7 +316,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaDevices': {
-@@ -931,10 +1088,18 @@
+@@ -931,10 +1092,18 @@
      'weakReferenceable': True,
  },
  
@@ -317,7 +335,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -977,7 +1142,7 @@
+@@ -977,7 +1146,7 @@
  
  'Navigator': {
      'cx': ['Bluetooth', 'Credentials', 'Clipboard', 'Geolocation', 'Gpu', 'MimeTypes', 'Languages', 'SendBeacon', 'ServiceWorker', 'Servo',
@@ -326,7 +344,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'WakeLock': {
-@@ -989,7 +1154,52 @@
+@@ -989,7 +1158,52 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -379,7 +397,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,12 +1258,36 @@
+@@ -1048,12 +1262,36 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -417,7 +435,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Permissions': {
-@@ -1071,6 +1305,10 @@
+@@ -1071,6 +1309,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -428,7 +446,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1128,6 +1366,7 @@
+@@ -1128,6 +1370,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -436,7 +454,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1204,8 +1443,12 @@
+@@ -1204,8 +1447,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -450,7 +468,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1458,6 +1701,7 @@
+@@ -1458,6 +1705,7 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -458,7 +476,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1716,7 @@
+@@ -1472,6 +1720,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -2917,6 +2935,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  // (kweb) reflected, as the standard has it
 +  [CEReactions] attribute DOMString clear;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLButtonElement.webidl b/servo-script-bindings/webidls/HTMLButtonElement.webidl
+--- a/servo-script-bindings/webidls/HTMLButtonElement.webidl
++++ b/servo-script-bindings/webidls/HTMLButtonElement.webidl
+@@ -40,4 +40,8 @@
+   undefined setCustomValidity(DOMString error);
+ 
+   readonly attribute NodeList labels;
++
++  // (kweb) https://html.spec.whatwg.org/multipage/#popovertargetattributes
++  [CEReactions] attribute Element? popoverTargetElement;
++  [CEReactions] attribute DOMString popoverTargetAction;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLDListElement.webidl b/servo-script-bindings/webidls/HTMLDListElement.webidl
 --- a/servo-script-bindings/webidls/HTMLDListElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLDListElement.webidl
@@ -2944,7 +2974,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    // [CEReactions, ReflectSetter] attribute DOMString writingSuggestions;
    // [CEReactions, ReflectSetter] attribute DOMString autocapitalize;
    // [CEReactions] attribute boolean autocorrect;
-@@ -57,7 +58,7 @@
+@@ -36,28 +37,28 @@
+ 
+   [Throws] ElementInternals attachInternals();
+ 
+-  // The popover API
+-  // undefined showPopover(optional ShowPopoverOptions options = {});
+-  // undefined hidePopover();
+-  // boolean togglePopover(optional (TogglePopoverOptions or boolean) options = {});
+-  // [CEReactions] attribute DOMString? popover;
++  // The popover API (kweb: dom/html/popover.rs)
++  [Throws] undefined showPopover(optional ShowPopoverOptions options = {});
++  [Throws] undefined hidePopover();
++  [Throws] boolean togglePopover(optional (TogglePopoverOptions or boolean) options = {});
++  [CEReactions] attribute DOMString? popover;
+ 
+   // [CEReactions, Reflect, ReflectRange=(0, 8)] attribute unsigned long headingOffset;
+   // [CEReactions, Reflect] attribute boolean headingReset;
+ };
+ 
+-// dictionary ShowPopoverOptions {
+-//   HTMLElement source;
+-// };
+-//
+-// dictionary TogglePopoverOptions : ShowPopoverOptions {
+-//   boolean force;
+-// };
++dictionary ShowPopoverOptions {
++  HTMLElement source;
++};
++
++dictionary TogglePopoverOptions : ShowPopoverOptions {
++  boolean force;
++};
+ 
  // http://dev.w3.org/csswg/cssom-view/#extensions-to-the-htmlelement-interface
  partial interface HTMLElement {
    // CSSOM things are not [Pure] because they can flush
@@ -3113,7 +3176,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [CEReactions]
             attribute boolean defaultChecked;
             attribute boolean checked;
-@@ -106,6 +106,9 @@
+@@ -106,17 +106,26 @@
    [Throws]
             undefined setSelectionRange(unsigned long start, unsigned long end, optional DOMString direction);
  
@@ -3123,7 +3186,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    // also has obsolete members
  
    // Select with file-system paths for testing purpose
-@@ -115,8 +118,10 @@
+   [Pref="dom_testing_html_input_element_select_files_enabled"]
+   undefined selectFiles(sequence<DOMString> path);
++
++  // (kweb) https://html.spec.whatwg.org/multipage/#popovertargetattributes
++  [CEReactions] attribute Element? popoverTargetElement;
++  [CEReactions] attribute DOMString popoverTargetAction;
+ };
  
  // https://html.spec.whatwg.org/multipage/#HTMLInputElement-partial
  partial interface HTMLInputElement {

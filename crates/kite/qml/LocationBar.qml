@@ -63,8 +63,11 @@ QQC2.TextField {
         bookmarkPopup.open()
     }
 
+    // (Not when a menu took the focus, such as the field's own right-click menu: that
+    // would drop the selection it is about to copy, and what was typed. The menu gives
+    // the focus back when it closes.)
     onActiveFocusChanged: {
-        if (!activeFocus) { editing = false; popup.close(); cursorPosition = 0 }
+        if (!activeFocus && focusReason !== Qt.PopupFocusReason) { editing = false; popup.close(); cursorPosition = 0 }
     }
     // Qt shows the caret for an input method's event (a preedit) as well as for
     // the focus, but hides it only for the focus; it blinks only with the focus.

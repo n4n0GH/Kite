@@ -34,7 +34,7 @@ takes all of it away. (Settings → Browsing: "In kweb, draw buttons, fields and
 | | Status | |
 |---|---|---|
 | `list` with `<datalist>` | ⚠ Partial | `input.list` is there; suggestions are not shown under the field. |
-| `popovertarget`, `popovertargetaction` | ❌ Not supported | kweb has no popovers. |
+| `popovertarget`, `popovertargetaction` | ✅ Supported | Since 2026-12-16, with the popover API. `popover="hint"` is read as "manual", as in Firefox. |
 | `:default` on a form's default button | ❌ Not supported | Matches boxes that start out ticked only. |
 | `autocomplete` | ⚠ Partial | Read as the standard has it; kweb fills nothing in (Kite's own form fill does not reach kweb's pages yet). |
 | `showPicker()` | ✅ Supported | For colour, file, date and time inputs, after something the user did. |
