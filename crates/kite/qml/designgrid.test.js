@@ -37,6 +37,23 @@ test('960 Grid: columns of 60 or 40, centred', () => {
   assert.deepStrictEqual([g.count, g.left, g.width], [16, 10, 40]);
 });
 
+test('Tailwind: the container of each breakpoint, and max-w-7xl with its padding', () => {
+  let g = G.columns('tailwind', 1280);
+  assert.deepStrictEqual([g.count, g.gutter, g.left, g.body, g.label], [12, 16, 0, 1280, 'Tailwind · xl · container 1280']);
+  assert.deepStrictEqual([G.columns('tailwind', 1920).left, G.columns('tailwind', 1920).body], [192, 1536]);
+  assert.strictEqual(G.columns('tailwind', 1100).body, 1024);
+  assert.strictEqual(G.columns('tailwind', 800).body, 768);
+  assert.strictEqual(G.columns('tailwind', 700).body, 640);
+  // (Under sm the container is the page.)
+  assert.deepStrictEqual([G.columns('tailwind', 400).body, G.columns('tailwind', 400).label], [400, 'Tailwind · container 400']);
+  g = G.columns('tailwind-7xl', 1920);
+  assert.deepStrictEqual([g.gutter, g.left, g.body, g.label], [32, 352, 1216, 'Tailwind · max-w-7xl · px-8']);
+  assert.deepStrictEqual([G.columns('tailwind-7xl', 800).left, G.columns('tailwind-7xl', 800).body], [24, 752]);
+  assert.deepStrictEqual([G.columns('tailwind-7xl', 640).left, G.columns('tailwind-7xl', 640).body], [24, 592]);
+  // (On a phone twelve columns with gaps of 32 don't fit in 343: no grid, as for a custom one.)
+  assert.strictEqual(G.columns('tailwind-7xl', 375), null);
+});
+
 test('a custom grid, and what can\'t be one', () => {
   assert.deepStrictEqual(G.custom('6, 30 40 1200'), {columns: 6, gutter: 30, margin: 40, max: 1200});
   assert.deepStrictEqual(G.custom('x'), {columns: 12, gutter: 24, margin: 24, max: 0});

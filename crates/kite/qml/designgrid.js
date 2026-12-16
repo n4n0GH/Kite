@@ -10,6 +10,8 @@ var PRESETS = [
     {id: "material", title: "Material Design (4 · 8 · 12 columns)"},
     {id: "960-12", title: "960 Grid (12 columns)"},
     {id: "960-16", title: "960 Grid (16 columns)"},
+    {id: "tailwind", title: "Tailwind container (12 columns)"},
+    {id: "tailwind-7xl", title: "Tailwind max-w-7xl (12 columns)"},
     {id: "custom", title: "Custom"},
 ]
 
@@ -42,6 +44,12 @@ function spread(count, gutter, left, right, label) {
 //   of 1040 from there.
 // - 960 Grid System: a container of 960, centred, with 12 columns of 60 or 16 of 40,
 //   10 of margin at each side of a column (gutters of 20).
+// - Tailwind CSS has no grid of its own; these are its two usual frames for
+//   `grid grid-cols-12`, centred as `mx-auto` puts them:
+//   `container`: as wide as the largest breakpoint the page is as wide as (sm 640, md 768,
+//   lg 1024, xl 1280, 2xl 1536; the page's width under 640), no padding, `gap-4` (16);
+//   `max-w-7xl px-4 sm:px-6 lg:px-8` (Tailwind UI's page frame): at most 1280, padding
+//   of 16, 24 from sm, 32 from lg, `gap-8` (32).
 function columns(preset, w, customText) {
     if (!(w > 0)) return null
     if (preset === "bootstrap") {
@@ -59,6 +67,19 @@ function columns(preset, w, customText) {
     if (preset === "960-12" || preset === "960-16") {
         const left = Math.max(0, (w - 960) / 2)
         return spread(preset === "960-12" ? 12 : 16, 20, left + 10, left + 950, "960 Grid")
+    }
+    if (preset === "tailwind") {
+        const steps = [["2xl", 1536], ["xl", 1280], ["lg", 1024], ["md", 768], ["sm", 640]]
+        const at = steps.find(s => w >= s[1])
+        const c = at ? at[1] : w
+        const left = (w - c) / 2
+        return spread(12, 16, left, left + c, "Tailwind" + (at ? " · " + at[0] : "") + " · container " + Math.round(c))
+    }
+    if (preset === "tailwind-7xl") {
+        const pad = w >= 1024 ? 32 : w >= 640 ? 24 : 16
+        const outer = Math.min(w, 1280)
+        const left = (w - outer) / 2
+        return spread(12, 32, left + pad, left + outer - pad, "Tailwind · max-w-7xl · px-" + pad / 4)
     }
     if (preset === "custom") {
         const c = custom(customText)
