@@ -30,10 +30,10 @@ into one process: GLib knows types by their names, and two libraries that both m
 
 | | |
 |---|---|
-| `vendor.sh` | Makes `gst-mse/`: fetches the library at a fixed commit, renames, generates what meson would (the enum types), applies `changes.patch`. `--check` says whether `gst-mse/` is what that gives; `--patch` writes `changes.patch` anew from `gst-mse/` |
+| `vendor.sh` | Makes `gst-mse/`: fetches the library and the AV1 parser (below) at a fixed commit, renames, generates what meson would (the enum types), applies `changes.patch`. `--check` says whether `gst-mse/` is what that gives; `--patch` writes `changes.patch` anew from `gst-mse/` |
 | `gst-mse/` | The result, in git, so that a build needs neither the network nor `glib-mkenums` |
 | `changes.patch` | kweb's changes to the library, against the renamed files |
-| `build.rs` | Compiles `gst-mse/` into the crate. Needs GStreamer's development files (`gstreamer-1.0`, `gstreamer-base-1.0`, `gstreamer-app-1.0`, 1.24 or later) |
+| `build.rs` | Compiles `gst-mse/` into the crate. Needs GStreamer's development files (`gstreamer-1.0`, `gstreamer-base-1.0`, `gstreamer-app-1.0`, `gstreamer-codecparsers-1.0`, `gstreamer-video-1.0`, `gstreamer-pbutils-1.0`, 1.24 or later) |
 | `src/lib.rs` | `MediaSource`, `SourceBuffer`, and what is to be known of the source element |
 | `examples/msetest.rs` | The library without the engine: plays files handed over in pieces, prints what happens. `cargo run -p kweb-mse --example msetest -- 'video/webm; codecs="vp9"' v.webm 'audio/webm; codecs="opus"' a.webm 12` (the last number: where to seek to after four seconds) |
 
@@ -90,6 +90,37 @@ detaching closes a media source and empties it. So:
 `MediaSource::park` and `MediaSource::attach_again` in `src/lib.rs`; the player's side
 is `Idle` in the patched servo-media-gstreamer (`player.rs`).
 
+## The AV1 parser
+
+`gst-mse/kweb/av1parse/` is GStreamer's `av1parse` (gst-plugins-bad, `gst/videoparsers`,
+the same commit), renamed the same way: the element `kwebav1parse`, the type
+`KwebAV1Parse`. GStreamer's AV1 bitstream library it stands on (`gst_av1_parser_*`, in
+gstreamer-codecparsers) stays the system's. `register_parsers()` in `src/lib.rs` makes
+it known when kweb starts GStreamer (the patched servo-media-gstreamer, `lib.rs`), and
+takes GStreamer's own `av1parse` out of what `parsebin` picks in kweb's process:
+`parsebin` keeps a parser from following itself, not another one that takes its output,
+so with both ranked it plugged GStreamer's after the copy.
+
+**Why a copy:** GStreamer's ended the program. It cuts a temporal unit into frames for a
+decoder that takes frames (vaav1dec, the graphics card's), sending each frame on as it
+finds it; when a part of the unit after a frame could not be parsed (damaged, or naming
+what the parser has not seen), it also told its base class to skip the whole buffer. The
+base class takes used or skipped bytes from one call, never both, and asserts so: Kite
+1.1.2 ended on a video (2026-12-17, `gstbaseparse.c: assertion failed: (*skip == 0 ||
+*flushed == 0)`, from `kwebmsesrc`'s stream). GStreamer 1.26 and 1.28 and its development
+branch are the same in this; GStreamer is a system library, so the program cannot be
+given a mended one but in a copy of its own.
+
+| What was wrong | The change | Where |
+|---|---|---|
+| Frames of a temporal unit sent on, then the unit's rest skipped whole when a later part was damaged: the parser base's assertion ended the program | When frames of the buffer have gone out, what is left of it goes as a frame that is dropped (`kweb_av1_parse_drop_rest`), which is what skipping it would have done | `gstav1parse.c` (`kweb_av1_parse_handle_to_small_and_equal_align`) |
+| (Registration) | The plugin's own registration is left out; kweb registers the element | `gstav1parse.c` |
+
+`tests/av1parse.rs`: a clip (`tests/data/`, ffmpeg's test picture in AV1, 2.8 KB) with
+the second frame of its several-frame units damaged goes through the copy to frames and
+ends as streams end (through GStreamer's own it ends the test program); the intact clip
+gives the same frames byte for byte as GStreamer's; players pick the copy alone.
+
 ## What is left
 
 - `abort()` ends the library's append pipeline instead of resetting it; kweb does not
@@ -100,6 +131,6 @@ is `Idle` in the patched servo-media-gstreamer (`player.rs`).
 
 ## Licence
 
-The library in `gst-mse/` is GStreamer's and under the LGPL, version 2.1 or later; its
-files say so. `changes.patch` is under the same. The rest of the crate is Kite's,
+The library and the AV1 parser in `gst-mse/` are GStreamer's and under the LGPL,
+version 2.1 or later; their files say so. `changes.patch` is under the same. The rest of the crate is Kite's,
 GPL-3.0-or-later.

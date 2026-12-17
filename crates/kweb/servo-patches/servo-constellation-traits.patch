@@ -23,7 +23,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          }
      }
  
-@@ -811,6 +819,15 @@
+@@ -811,6 +819,21 @@
      ReplaceHistoryState(HistoryStateId, ServoUrl),
      /// Gets the length of the joint session history from the constellation.
      JointSessionHistoryLength(GenericSender<u32>),
@@ -36,10 +36,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +    /// (kweb) The document in this frame is to leave full screen: its frame element
 +    /// has (<https://fullscreen.spec.whatwg.org/#exit-fullscreen>).
 +    KwebExitFrameFullscreen(BrowsingContextId),
++    /// (kweb) What of the viewport of the document in this document's frame (the frame,
++    /// the pipeline in it) the top-level viewport shows, after a rendering update here:
++    /// x, y, width, height in the frame's CSS pixels; `None` for none of it. Sent for
++    /// frames whose document is in another script thread, which cannot work it out
++    /// itself, for their IntersectionObservers; and when it changes.
++    KwebFrameVisibleRect(BrowsingContextId, PipelineId, Option<[f32; 4]>),
      /// Notification that this iframe should be removed.
      /// Returns a list of pipelines which were closed.
      RemoveIFrame(BrowsingContextId, GenericSender<Vec<PipelineId>>),
-@@ -920,3 +937,16 @@
+@@ -920,3 +943,16 @@
      /// [`BrowsingContextId`] as the starting point and in the given direction.
      Sequential(SequentialFocusDirection, Option<BrowsingContextId>),
  }

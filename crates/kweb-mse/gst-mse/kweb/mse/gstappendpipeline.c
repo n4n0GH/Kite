@@ -790,8 +790,11 @@ on_autoplug_query (GstElement * parsebin, GstPad * pad, GstElement * child,
     return FALSE;
   }
   GstElementFactory *factory = gst_element_get_factory (child);
+  /* (kweb: kweb's own copy of the parser too, kwebav1parse, which parsebin takes
+   * before GStreamer's.) */
   if (factory == NULL
-      || g_strcmp0 (GST_OBJECT_NAME (factory), "av1parse") != 0) {
+      || (g_strcmp0 (GST_OBJECT_NAME (factory), "av1parse") != 0
+          && g_strcmp0 (GST_OBJECT_NAME (factory), "kwebav1parse") != 0)) {
     return FALSE;
   }
   GstCaps *caps = av1_temporal_unit_caps (query);

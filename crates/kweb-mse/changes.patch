@@ -1,3 +1,124 @@
+diff -ruN gst-mse/kweb/av1parse/gstav1parse.c changed/kweb/av1parse/gstav1parse.c
+--- gst-mse/kweb/av1parse/gstav1parse.c
++++ changed/kweb/av1parse/gstav1parse.c
+@@ -74,7 +74,6 @@
+ #include <gst/codecparsers/gstav1parser.h>
+ #include <gst/video/video.h>
+ #include <gst/pbutils/pbutils.h>
+-#include "gstvideoparserselements.h"
+ #include "gstav1parse.h"
+ 
+ #include <string.h>
+@@ -180,8 +179,8 @@
+ 
+ #define parent_class kweb_av1_parse_parent_class
+ G_DEFINE_TYPE (KwebAV1Parse, kweb_av1_parse, GST_TYPE_BASE_PARSE);
+-GST_ELEMENT_REGISTER_DEFINE_WITH_CODE (av1parse, "av1parse", GST_RANK_SECONDARY,
+-    KWEB_TYPE_AV1_PARSE, videoparsers_element_init (plugin));
++/* kweb: registered by kweb itself (kweb-mse's src/lib.rs, `register_parsers`), as
++ * `kwebav1parse`, ranked above GStreamer's own av1parse. */
+ 
+ static void
+ remove_fields (GstCaps * caps, gboolean all)
+@@ -423,7 +422,8 @@
+       "Codec/Parser/Converter/Video",
+       "Parses AV1 streams", "He Junyan <junyan.he@intel.com>");
+ 
+-  GST_DEBUG_CATEGORY_INIT (kweb_av1_parse_debug, "av1parse", 0, "av1 parser");
++  GST_DEBUG_CATEGORY_INIT (kweb_av1_parse_debug, "kwebav1parse", 0,
++      "av1 parser (kweb's copy)");
+ }
+ 
+ static gboolean
+@@ -1904,6 +1904,40 @@
+   subframe->buffer = gst_buffer_ref (buffer);
+ }
+ 
++/* kweb: what is left of a buffer some frames of which have gone out already, dropped.
++ * GstBaseParse takes skipped bytes or finished frames from one call to handle_frame, not
++ * both: it asserts so, and the assertion ends the program. av1parse skipped the whole
++ * buffer when an OBU after a frame it had pushed could not be parsed (a damaged temporal
++ * unit cut into frames for a decoder that takes frames, vaav1dec: Kite 1.1.2 ended so
++ * on a video, 2026-12-17). The rest goes as a frame that is dropped, which is what
++ * skipping it would have done. */
++static void
++kweb_av1_parse_drop_rest (KwebAV1Parse * self, GstBaseParseFrame * frame,
++    GstBuffer * buffer, guint32 rest)
++{
++  GstBaseParseFrame subframe;
++
++  kweb_av1_parse_create_subframe (frame, &subframe, buffer);
++  subframe.flags |= GST_BASE_PARSE_FRAME_FLAG_DROP;
++  gst_base_parse_finish_frame (GST_BASE_PARSE (self), &subframe, rest);
++  gst_base_parse_frame_free (&subframe);
++}
++
++/* kweb: skips the rest of the buffer: `skipsize`, or, when `pushed` bytes of it have
++ * gone out as frames already, the rest dropped as a frame (kweb_av1_parse_drop_rest). */
++static void
++kweb_av1_parse_skip_rest (KwebAV1Parse * self, GstBaseParseFrame * frame,
++    GstBuffer * buffer, gsize size, guint32 pushed, gint * skipsize)
++{
++  if (pushed == 0) {
++    *skipsize = size;
++    return;
++  }
++  *skipsize = 0;
++  if (size > pushed)
++    kweb_av1_parse_drop_rest (self, frame, buffer, size - pushed);
++}
++
+ static GstFlowReturn
+ kweb_av1_parse_handle_to_small_and_equal_align (GstBaseParse * parse,
+     GstBaseParseFrame * frame, gint * skipsize)
+@@ -1915,6 +1949,8 @@
+   GstAV1ParserResult res = GST_AV1_PARSER_INVALID_OPERATION;
+   GstBuffer *buffer = gst_buffer_ref (frame->buffer);
+   guint32 offset, consumed_before_push, consumed;
++  /* kweb: how much of the buffer has gone out as frames */
++  guint32 pushed = 0;
+   gboolean frame_complete;
+ 
+   if (!gst_buffer_map (buffer, &map_info, GST_MAP_READ)) {
+@@ -1955,6 +1991,7 @@
+       gst_base_parse_frame_free (&subframe);
+       if (ret != GST_FLOW_OK)
+         goto out;
++      pushed += consumed_before_push;
+ 
+       /* Begin to find the next. */
+       frame_complete = FALSE;
+@@ -1975,9 +2012,11 @@
+       goto out;
+     }
+ 
+-    /* Discard the whole frame or TU */
+-    *skipsize = map_info.size;
+-    GST_WARNING_OBJECT (parse, "Parse obu error, discard %d", *skipsize);
++    /* Discard the whole frame or TU (kweb: what is left of it) */
++    kweb_av1_parse_skip_rest (self, frame, buffer, map_info.size, pushed,
++        skipsize);
++    GST_WARNING_OBJECT (parse, "Parse obu error, discard %u",
++        (guint) (map_info.size - pushed));
+     if (self->in_stream_format == KWEB_AV1_PARSE_STREAM_FORMAT_ANNEX_B)
+       gst_av1_parser_reset_annex_b (self->parser);
+     kweb_av1_parse_reset_obu_data_state (self);
+@@ -1994,10 +2033,11 @@
+       goto out;
+     }
+ 
+-    /* Discard the whole buffer */
+-    *skipsize = map_info.size;
+-    GST_WARNING_OBJECT (parse, "Parse obu need more data, discard %d.",
+-        *skipsize);
++    /* Discard the whole buffer (kweb: what is left of it) */
++    kweb_av1_parse_skip_rest (self, frame, buffer, map_info.size, pushed,
++        skipsize);
++    GST_WARNING_OBJECT (parse, "Parse obu need more data, discard %u.",
++        (guint) (map_info.size - pushed));
+     if (self->in_stream_format == KWEB_AV1_PARSE_STREAM_FORMAT_ANNEX_B)
+       gst_av1_parser_reset_annex_b (self->parser);
+ 
 diff -ruN gst-mse/kweb/mse/gstappendpipeline.c changed/kweb/mse/gstappendpipeline.c
 --- gst-mse/kweb/mse/gstappendpipeline.c
 +++ changed/kweb/mse/gstappendpipeline.c
@@ -78,7 +199,7 @@ diff -ruN gst-mse/kweb/mse/gstappendpipeline.c changed/kweb/mse/gstappendpipelin
    GstPad *appsink_pad =
        gst_element_get_static_pad (GST_ELEMENT (appsink), "sink");
    GstPadLinkReturn link_result = gst_pad_link (pad, appsink_pad);
-@@ -710,6 +752,83 @@
+@@ -710,6 +752,86 @@
    g_free (task);
  }
  
@@ -120,8 +241,11 @@ diff -ruN gst-mse/kweb/mse/gstappendpipeline.c changed/kweb/mse/gstappendpipelin
 +    return FALSE;
 +  }
 +  GstElementFactory *factory = gst_element_get_factory (child);
++  /* (kweb: kweb's own copy of the parser too, kwebav1parse, which parsebin takes
++   * before GStreamer's.) */
 +  if (factory == NULL
-+      || g_strcmp0 (GST_OBJECT_NAME (factory), "av1parse") != 0) {
++      || (g_strcmp0 (GST_OBJECT_NAME (factory), "av1parse") != 0
++          && g_strcmp0 (GST_OBJECT_NAME (factory), "kwebav1parse") != 0)) {
 +    return FALSE;
 +  }
 +  GstCaps *caps = av1_temporal_unit_caps (query);
@@ -162,7 +286,7 @@ diff -ruN gst-mse/kweb/mse/gstappendpipeline.c changed/kweb/mse/gstappendpipelin
  static void
  kweb_append_pipeline_init (KwebAppendPipeline * self)
  {
-@@ -737,6 +856,8 @@
+@@ -737,6 +859,8 @@
  
    g_signal_connect_object (parsebin, "pad-added", G_CALLBACK (on_pad_added),
        self, 0);

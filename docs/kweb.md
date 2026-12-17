@@ -988,6 +988,26 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   (`mend_stream_collections` in servo-media-gstreamer). A media element of a page runs
   in Kite's process, so an `abort()` in GStreamer still ends Kite: GLib's assertions
   can't be caught there.
+- An AV1 video ended Kite in the Flatpak (2026-12-17, a crash report of 1.1.2): GStreamer's
+  `av1parse`, cutting a temporal unit into frames for the graphics card's decoder
+  (vaav1dec), told its parser base both that it had sent part of a buffer on and that it
+  skipped the whole of it when a later part was damaged; the base asserts that never
+  happens (GStreamer 1.26, 1.28 and its development branch alike). kweb has its own copy
+  of the parser, `kwebav1parse` (crates/kweb-mse), which drops what is left instead, and
+  players pick it in place of GStreamer's (`tests/av1parse.rs`; `site/av1damaged.html` on
+  the Wayland harness with the Flatpak).
+- kaa.lt's player showed 0:00 while the video played (2026-12-17): in a frame of another
+  site, IntersectionObserver said "not intersecting" of everything, and the player
+  (Vidstack) took its time display for hidden. Such a frame's document is in another
+  script thread and could not reach the top-level viewport. Its parent document now tells
+  it what of it shows, after each rendering update (`site/ioframe/`, 8 checks; Firefox
+  passes all but one, keeping an old answer for a frame scrolled out of view).
+- YouTube's Shorts (2026-12-17): `scrollend` was fired at each step of a scroll, and the
+  Shorts carousel takes it for the end of the user's scroll, scrolling back to the short
+  it has as current when the box is not there. It is fired once a scroll is at rest now,
+  after the snapping, and at the document for the page's own (`site/scrollend1.html`,
+  `kwebt/snap.py` counts them per wheel gesture). Whether that was what kept the first
+  short playing is for the user to see: the harness did not show it.
 - WebGL 1 and 2 (2026-12-06): kweb builds Servo with its "webgl" feature (ANGLE's
   shader translator, `mozangle`, comes with it) and turns on `dom_webgl2_enabled`. Both
   draw, painted on the graphics card or in software (`site/webgl1.html`). Under the

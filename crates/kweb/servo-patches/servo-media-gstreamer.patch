@@ -15,17 +15,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/lib.rs b/servo-media-gstreamer/lib.rs
 --- a/servo-media-gstreamer/lib.rs
 +++ b/servo-media-gstreamer/lib.rs
-@@ -74,6 +74,9 @@
+@@ -74,6 +74,14 @@
      ) -> Result<Box<dyn Backend>, ErrorLoadingPlugins<'a>> {
          gstreamer::init().unwrap();
  
 +        // (kweb) Media Source Extensions: what kweb's Media Source library can take.
 +        servo_media_player::set_source_type_support(kweb_mse::MediaSource::is_type_supported);
++        // (kweb) kweb's own parsers, before GStreamer's: an AV1 video with a damaged frame
++        // ended the program in GStreamer's av1parse (kweb_mse::register_parsers).
++        if let Err(error) = kweb_mse::register_parsers() {
++            log::warn!("kweb: kweb's own parsers not registered: {error}");
++        }
 +
          // GStreamer between 1.19.1 and 1.22.7 will not send messages like "end of stream"
          // to GstPlayer unless there is a GLib main loop running somewhere. We should remove
          // this workaround when we raise of required version of GStreamer.
-@@ -94,13 +97,13 @@
+@@ -94,13 +102,13 @@
          {
              // Remove the va plugins that have some issues on certain platforms.
              // When the driver is fixed we will remove this.
@@ -42,7 +47,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
  
          // This is a workaround for a race condition in GStreamer. Real fix is
-@@ -388,3 +391,43 @@
+@@ -388,3 +396,43 @@
          }
      }
  }

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Makes gst-mse/: GStreamer's Media Source library (gst-plugins-bad, gst-libs/gst/mse)
-# as kweb builds it into itself.
+# as kweb builds it into itself, and GStreamer's AV1 parser (gst/videoparsers/gstav1parse.c)
+# under kweb's name, `kwebav1parse` (README.md says why).
 #
 #   1. the library's files, as they are at the commit below;
 #   2. every name of the library's own changed from Gst… to Kweb… (types, functions,
@@ -20,6 +21,8 @@ public="gstmediasource.h gstsourcebuffer.h gstsourcebufferlist.h gstmsesrc.h mse
 private="gstappendpipeline-private.h gstmediasourcesamplemap-private.h gstmediasourcetrackbuffer-private.h gstmediasourcetrack-private.h gstmseeventqueue-private.h gstmselogging-private.h gstmsemediatype-private.h"
 other="gstmediasource-private.h gstmsesrc-private.h gstsourcebuffer-private.h gstsourcebufferlist-private.h"
 sources="gstappendpipeline.c gstmediasource.c gstmediasourcesamplemap.c gstmediasourcetrack.c gstmediasourcetrackbuffer.c gstmseeventqueue.c gstmselogging.c gstmsemediatype.c gstmsesrc.c gstsourcebuffer.c gstsourcebufferlist.c"
+parser_base="https://raw.githubusercontent.com/GStreamer/gstreamer/$commit/subprojects/gst-plugins-bad/gst/videoparsers"
+parser="gstav1parse.c gstav1parse.h"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -33,6 +36,27 @@ for file in $public $private $other $sources; do
         curl -fsSL "$base/$file" -o "$out/$file"
     fi
 done
+
+# The AV1 parser, its names made kweb's the same way (not those of the bitstream library
+# it uses, gst_av1_parser_*, GST_AV1_PARSER_*: that one is the system's), and its element
+# `kwebav1parse`.
+parser_out="$tmp/gst-mse/kweb/av1parse"
+mkdir -p "$parser_out"
+for file in $parser; do
+    if [ -n "${KWEB_MSE_UPSTREAM:-}" ]; then
+        cp "$KWEB_MSE_UPSTREAM/$file" "$parser_out/$file"
+    else
+        curl -fsSL "$parser_base/$file" -o "$parser_out/$file"
+    fi
+done
+perl -pi -e '
+    s/(?<![A-Za-z0-9])GstAV1Parse(?!r)/KwebAV1Parse/g;
+    s/(?<![A-Za-z0-9])gst_av1_parse(?=_|\s*,)/kweb_av1_parse/g;
+    s/(?<![A-Za-z0-9])GST_TYPE_AV1_PARSE(?![A-Z])/KWEB_TYPE_AV1_PARSE/g;
+    s/(?<![A-Za-z0-9])GST_AV1_PARSE(?!R)/KWEB_AV1_PARSE/g;
+    s/(?<![A-Za-z0-9])av1_parse_debug/kweb_av1_parse_debug/g;
+' "$parser_out"/*
+perl -0777 -pi -e 's/(G_DECLARE_\w+\s*\(\s*\w+\s*,\s*\w+\s*,\s*)GST(\s*,)/$1KWEB$2/g' "$parser_out"/*.h
 
 perl -pi -e '
     s/(?<![A-Za-z0-9])Gst(?=MediaSource|SourceBuffer|Mse|AppendPipeline)/Kweb/g;

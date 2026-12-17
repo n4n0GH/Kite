@@ -41,6 +41,7 @@ mod ffi {
 
     unsafe extern "C" {
         pub fn kweb_mse_src_get_type() -> GType;
+        pub fn kweb_av1_parse_get_type() -> GType;
         pub fn kweb_mse_src_get_ready_state(element: *mut gst::ffi::GstElement) -> c_int;
 
         pub fn kweb_media_source_new() -> *mut GObject;
@@ -81,6 +82,39 @@ pub fn register() -> Result<(), glib::BoolError> {
         // SAFETY: the library's type function, with the C signature declared above; it
         // registers the type once and gives its GType.
         result = gst::Element::register(None, "kwebmsesrc", gst::Rank::PRIMARY, unsafe { glib::Type::from_glib(ffi::kweb_mse_src_get_type()) });
+    });
+    result
+}
+
+/// Makes kweb's own parsers known to GStreamer in place of GStreamer's, so that a player's
+/// or an append pipeline's `parsebin` takes them. To be called once GStreamer is
+/// initialised; calling it again does nothing.
+///
+/// `kwebav1parse`: GStreamer's `av1parse` (gst-mse/kweb/av1parse, see vendor.sh) with one
+/// fault mended: when it cut a temporal unit into frames (for a decoder that takes frames,
+/// vaav1dec) and part of the unit after a frame was damaged, it told GStreamer's parser
+/// base both that it had used bytes and that it skipped the whole buffer, and the base
+/// asserts that never happens: the program ended (Kite 1.1.2 on a video, 2026-12-17;
+/// GStreamer 1.26 and 1.28 alike).
+pub fn register_parsers() -> Result<(), glib::BoolError> {
+    static ONCE: Once = Once::new();
+    let mut result = Ok(());
+    ONCE.call_once(|| {
+        // (Above av1parse's SECONDARY, and below PRIMARY, so that a decoder's own parser,
+        // were one ever ranked PRIMARY, still comes first.)
+        let rank = gst::Rank::from(i32::from(gst::Rank::SECONDARY) + 1);
+        // SAFETY: the parser's type function, with the C signature declared above; it
+        // registers the type once and gives its GType.
+        result = gst::Element::register(None, "kwebav1parse", rank, unsafe { glib::Type::from_glib(ffi::kweb_av1_parse_get_type()) });
+        // GStreamer's own is not to be picked at all: `parsebin` keeps a parser from
+        // following itself, not another one that takes its output, and plugged it after
+        // the copy, where it cut the stream into frames as before. (In this process only;
+        // a pipeline that names it still has it.)
+        if result.is_ok() {
+            if let Some(theirs) = gst::Registry::get().lookup_feature("av1parse") {
+                gst::prelude::PluginFeatureExtManual::set_rank(&theirs, gst::Rank::NONE);
+            }
+        }
     });
     result
 }

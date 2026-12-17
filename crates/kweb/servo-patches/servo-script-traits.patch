@@ -1,7 +1,7 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-traits/lib.rs b/servo-script-traits/lib.rs
 --- a/servo-script-traits/lib.rs
 +++ b/servo-script-traits/lib.rs
-@@ -183,6 +183,10 @@
+@@ -183,6 +183,14 @@
      ResizeInactive(PipelineId, ViewportDetails),
      /// Window switched from fullscreen mode.
      ExitFullScreen(PipelineId),
@@ -9,6 +9,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (true) or left full screen: the frame element is to do the same.
 +    /// <https://fullscreen.spec.whatwg.org/#dom-element-requestfullscreen> step 12.
 +    KwebFrameFullscreen(PipelineId, BrowsingContextId, bool),
++    /// (kweb) What of this pipeline's viewport the top-level viewport shows, as its
++    /// parent document has it (a frame of another script thread's document):
++    /// `ScriptToConstellationMessage::KwebFrameVisibleRect`.
++    KwebFrameVisibleRect(PipelineId, Option<[f32; 4]>),
      /// Notifies the script that the document associated with this pipeline should 'unload'.
      UnloadDocument(PipelineId),
      /// Notifies the script that a pipeline should be closed.
