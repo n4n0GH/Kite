@@ -35,6 +35,12 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.3" date="2026-12-17">
+      <description>
+        <p>In kweb, Kite's own engine, each connection is made as the browser its user agent names makes it, a site's own user agent included. Kite's own user agent is the Firefox identity in kweb, with "kweb, naming Servo" in the user agent list in place of the old switch, and kweb's settings have a page of their own, Web Engine.</p>
+        <p>Also in kweb: SVG pictures on canvases with the HTML inside them, WebGL 2's 3D textures for three.js, and fixes for anoma.ly ending the Flatpak, opencode.ai's cards, Wikipedia's notes at the top of articles, GitHub's contribution calendar and pages thrown back to the top after a navigation.</p>
+      </description>
+    </release>
     <release version="1.1.2" date="2026-12-16">
       <description>
         <p>In kweb, Kite's own engine, pop-up menus built with popovers open over the page and close with a click outside or Escape, editors keep the caret in view as you type, a click in a text box inside a web component places the caret, and copy buttons that use the older copy command work.</p>
