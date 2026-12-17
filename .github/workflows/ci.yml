@@ -57,8 +57,9 @@ jobs:
           zypper --non-interactive refresh
           zypper --non-interactive dup --allow-downgrade --no-recommends
 
-      # What Kite is built with (appimage.yml's first half), and Node for the
-      # JavaScript tests.
+      # What Kite is built with (appimage.yml's first half), the two Qt libraries Kite
+      # links that no -devel package brings (appimage.yml has them as qt6-webengine's),
+      # and Node for the JavaScript tests.
       - name: Install what Kite is built with
         run: |
           zypper --non-interactive install --no-recommends \
@@ -70,6 +71,7 @@ jobs:
             qt6-base-devel qt6-declarative-devel qt6-quickcontrols2-devel \
             qt6-network-devel qt6-widgets-devel qt6-printsupport-devel \
             qt6-webenginecore-devel qt6-webchannel-devel \
+            libQt6WebEngineQuick6 libQt6WebChannelQuick6 \
             nodejs-default
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
