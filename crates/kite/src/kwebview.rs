@@ -1658,3 +1658,7 @@ pub(crate) fn kweb_user_agent(url: Option<&str>) -> String {
     }
     kite_core::util::resolve_kweb_user_agent(&app().shared.settings().get_str("web.userAgent"), &servo)
 }
+
+// The C interface above, driven as C++ drives it (kwebview/ffi_tests.rs).
+#[cfg(test)]
+mod ffi_tests;

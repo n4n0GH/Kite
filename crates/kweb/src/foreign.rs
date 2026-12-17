@@ -226,3 +226,61 @@ fn painted(view: &crate::View, deadline: Instant) -> Option<crate::Frame> {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request<'a>(url: &'a str, destination: &'a str) -> SchemeRequest<'a> {
+        SchemeRequest { url, method: "GET", initiator: "null", destination }
+    }
+
+    #[test]
+    fn only_this_scheme_is_ours() {
+        assert!(is_ours("kweb-svgobject://abc/1-black.xhtml"));
+        assert!(is_ours("kweb-svgobject:x"));
+        assert!(!is_ours("kweb-svgobjects://abc/"), "a longer scheme name");
+        assert!(!is_ours("https://kweb-svgobject/"));
+        assert!(!is_ours(""));
+    }
+
+    #[test]
+    fn a_document_is_given_only_to_a_view_going_to_it_and_runs_nothing() {
+        let path = "test-only-1-black.xhtml";
+        documents().lock().unwrap().insert(path.into(), b"<html xmlns=\"http://www.w3.org/1999/xhtml\"/>".to_vec());
+        let url = format!("{SCHEME}://{}/{path}", token());
+
+        let answer = answer(&request(&url, "document")).expect("the document");
+        assert_eq!(answer.mime, "application/xhtml+xml");
+        assert_eq!(answer.body, b"<html xmlns=\"http://www.w3.org/1999/xhtml\"/>");
+        let policy = answer.headers.iter().find(|(name, _)| name == "content-security-policy").map(|(_, v)| v.as_str()).unwrap_or("");
+        for rule in ["default-src data:", "script-src 'none'", "object-src 'none'", "frame-src 'none'"] {
+            assert!(policy.contains(rule), "{rule} in {policy:?}");
+        }
+
+        // Not to a page's script or picture asking for it, which would read it.
+        for destination in ["script", "image", "", "iframe"] {
+            assert!(answer_is_none(&url, destination), "for {destination:?}");
+        }
+        // Not without this run's token, nor under another one.
+        assert!(answer_is_none(&format!("{SCHEME}://{path}"), "document"));
+        assert!(answer_is_none(&format!("{SCHEME}://0000000000000000/{path}"), "document"));
+        assert!(answer_is_none(&format!("{SCHEME}://{}x/{path}", token()), "document"));
+        // Not one that isn't being painted.
+        assert!(answer_is_none(&format!("{SCHEME}://{}/other.xhtml", token()), "document"));
+
+        documents().lock().unwrap().remove(path);
+        assert!(answer_is_none(&url, "document"), "gone once painted");
+    }
+
+    fn answer_is_none(url: &str, destination: &str) -> bool {
+        answer(&request(url, destination)).is_none()
+    }
+
+    #[test]
+    fn the_token_is_long_and_the_same_for_the_run() {
+        assert_eq!(token().len(), 32);
+        assert!(token().chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(token(), token());
+    }
+}

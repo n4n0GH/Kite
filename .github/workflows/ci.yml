@@ -59,7 +59,8 @@ jobs:
 
       # What Kite is built with (appimage.yml's first half), the two Qt libraries Kite
       # links that no -devel package brings (appimage.yml has them as qt6-webengine's),
-      # and Node for the JavaScript tests.
+      # what kweb's tests paint pages with (Mesa's software renderer, llvmpipe, through
+      # EGL, and a font), and Node for the JavaScript tests.
       - name: Install what Kite is built with
         run: |
           zypper --non-interactive install --no-recommends \
@@ -72,6 +73,7 @@ jobs:
             qt6-network-devel qt6-widgets-devel qt6-printsupport-devel \
             qt6-webenginecore-devel qt6-webchannel-devel \
             libQt6WebEngineQuick6 libQt6WebChannelQuick6 \
+            Mesa-dri Mesa-libEGL1 dejavu-fonts \
             nodejs-default
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
