@@ -1,3 +1,6 @@
+// Every unsafe operation in an `unsafe` block of its own, with a `// SAFETY:` comment
+// saying why it holds (the audit of 2026-12-17).
+#![warn(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 //! Media Source Extensions for kweb: what a page's `MediaSource` and `SourceBuffer`
 //! objects stand on.
 //!
@@ -16,7 +19,7 @@
 //! What is here is that library's interface as Rust: [`MediaSource`], [`SourceBuffer`]
 //! and what is to be known of the source element ([`register`], [`source_ready_state`]).
 
-use std::ffi::{CString, c_char, c_int, c_uint};
+use std::ffi::{c_char, c_int, c_uint, CString};
 use std::ops::Range;
 use std::sync::Once;
 
@@ -26,7 +29,7 @@ use gstreamer as gst;
 
 mod ffi {
     use super::*;
-    use glib::ffi::{GArray, GError, GType, gboolean};
+    use glib::ffi::{gboolean, GArray, GError, GType};
     use glib::gobject_ffi::GObject;
 
     /// A stretch of time a source buffer has, in nanoseconds.
@@ -75,9 +78,9 @@ pub fn register() -> Result<(), glib::BoolError> {
     static ONCE: Once = Once::new();
     let mut result = Ok(());
     ONCE.call_once(|| {
-        result = gst::Element::register(None, "kwebmsesrc", gst::Rank::PRIMARY, unsafe {
-            glib::Type::from_glib(ffi::kweb_mse_src_get_type())
-        });
+        // SAFETY: the library's type function, with the C signature declared above; it
+        // registers the type once and gives its GType.
+        result = gst::Element::register(None, "kwebmsesrc", gst::Rank::PRIMARY, unsafe { glib::Type::from_glib(ffi::kweb_mse_src_get_type()) });
     });
     result
 }
@@ -85,6 +88,8 @@ pub fn register() -> Result<(), glib::BoolError> {
 /// Whether an element (the one a player made for a `kwebmse://` address) is the source
 /// element a [`MediaSource`] attaches to.
 pub fn is_source(element: &gst::Element) -> bool {
+    // SAFETY: the library's type function, with the C signature declared above; it registers
+    // the type once and gives its GType.
     element.type_() == unsafe { glib::Type::from_glib(ffi::kweb_mse_src_get_type()) }
 }
 
@@ -93,6 +98,8 @@ pub fn is_source(element: &gst::Element) -> bool {
 /// to play on. The numbers are `HTMLMediaElement.readyState`'s.
 pub fn source_ready_state(element: &gst::Element) -> u8 {
     debug_assert!(is_source(element));
+    // SAFETY: the library's function, with the C signature declared above, on an element of
+    // its type (checked in debug builds), borrowed for the call.
     unsafe { ffi::kweb_mse_src_get_ready_state(element.to_glib_none().0) as u8 }
 }
 
@@ -112,10 +119,16 @@ fn nanoseconds(seconds: f64) -> Option<u64> {
     (seconds.is_finite() && seconds >= 0.0).then(|| (seconds * 1e9).round() as u64)
 }
 
+/// What a call of the library came to: done, refused, or its error.
+///
+/// # Safety
+/// `error` is null or a `GError` the library made for the caller, which this takes (and
+/// frees).
 unsafe fn outcome(done: glib::ffi::gboolean, error: *mut glib::ffi::GError) -> Result<(), Error> {
     if error.is_null() {
         return if done != glib::ffi::GFALSE { Ok(()) } else { Err(Error::InvalidState("refused".into())) };
     }
+    // SAFETY: not null, and the caller's to give (see above): taken over once.
     let error: glib::Error = unsafe { from_glib_full(error) };
     Err(Error::of(&error))
 }
@@ -134,6 +147,7 @@ impl Error {
     fn of(error: &glib::Error) -> Self {
         let message = error.message().to_owned();
         // (The numbers of KwebMediaSourceError.)
+        // SAFETY: the `GError` that `error` holds, alive while it is borrowed.
         match unsafe { (*error.as_ptr()).code } {
             1 => Error::Type(message),
             2 => Error::NotSupported(message),
@@ -157,10 +171,15 @@ pub enum EndOfStream {
 #[derive(Clone, Debug)]
 pub struct MediaSource(glib::Object);
 
-// (The library's objects are GStreamer objects: made to be used from any thread.)
+// SAFETY: the library's objects are GstObjects whose C code guards its state with locks
+// (GST_OBJECT_LOCK and mutexes of its own), as GStreamer's threads and the page's use
+// them alike; reference counting is atomic.
 unsafe impl Send for MediaSource {}
+// SAFETY: as above.
 unsafe impl Sync for MediaSource {}
+// SAFETY: as above.
 unsafe impl Send for SourceBuffer {}
+// SAFETY: as above.
 unsafe impl Sync for SourceBuffer {}
 
 impl Default for MediaSource {
@@ -171,6 +190,8 @@ impl Default for MediaSource {
 
 impl MediaSource {
     pub fn new() -> Self {
+        // SAFETY: the library's function, with the C signature declared above; it gives a new
+        // object that is ours (transfer full).
         Self(unsafe { from_glib_full(ffi::kweb_media_source_new()) })
     }
 
@@ -184,6 +205,8 @@ impl MediaSource {
         let Ok(kind) = CString::new(kind) else {
             return false;
         };
+        // SAFETY: the library's function, with the C signature declared above; `kind` is a
+        // NUL-terminated CString that lives through the call.
         unsafe { ffi::kweb_media_source_is_type_supported(kind.as_ptr()) != glib::ffi::GFALSE }
     }
 
@@ -191,10 +214,14 @@ impl MediaSource {
     /// follows.
     pub fn attach(&self, element: &gst::Element) {
         assert!(is_source(element));
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives; `element` is borrowed for the call.
         unsafe { ffi::kweb_media_source_attach(self.raw(), element.to_glib_none().0) }
     }
 
     pub fn detach(&self) {
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives.
         unsafe { ffi::kweb_media_source_detach(self.raw()) }
     }
 
@@ -203,6 +230,8 @@ impl MediaSource {
     /// at `position` (seconds); [`MediaSource::attach_again`] gives it the next one.
     /// (Detaching would close the media source and empty it.)
     pub fn park(&self, position: f64) {
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives.
         unsafe { ffi::kweb_media_source_park(self.raw(), nanoseconds(position).unwrap_or(0)) }
     }
 
@@ -210,6 +239,8 @@ impl MediaSource {
     /// (seconds). No event follows: to the page nothing happened.
     pub fn attach_again(&self, element: &gst::Element, position: f64) {
         assert!(is_source(element));
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives; `element` is borrowed for the call.
         unsafe { ffi::kweb_media_source_attach_again(self.raw(), element.to_glib_none().0, nanoseconds(position).unwrap_or(0)) }
     }
 
@@ -224,6 +255,8 @@ impl MediaSource {
 
     /// In seconds; not a number while unknown.
     pub fn duration(&self) -> f64 {
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives.
         match unsafe { ffi::kweb_media_source_get_duration(self.raw()) } {
             u64::MAX => f64::NAN,
             duration => seconds(duration),
@@ -237,21 +270,34 @@ impl MediaSource {
             return Err(Error::Type("not a duration".into()));
         };
         let mut error = std::ptr::null_mut();
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives; `error` is a null `GError` pointer it
+        // may fill, which `outcome` then takes.
         unsafe { outcome(ffi::kweb_media_source_set_duration(self.raw(), duration, &mut error), error) }
     }
 
     pub fn add_source_buffer(&self, kind: &str) -> Result<SourceBuffer, Error> {
         let kind = CString::new(kind).map_err(|_| Error::Type("not a type".into()))?;
         let mut error = std::ptr::null_mut();
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives; `kind` is a NUL-terminated CString
+        // that lives through the call; `error` is a null `GError` pointer it may fill, which
+        // `outcome` then takes.
         let buffer = unsafe { ffi::kweb_media_source_add_source_buffer(self.raw(), kind.as_ptr(), &mut error) };
         if buffer.is_null() {
+            // SAFETY: the error the call above may have made, taken once.
             return Err(unsafe { outcome(glib::ffi::GFALSE, error) }.unwrap_err());
         }
+        // SAFETY: not null, and given to us by the call above (transfer full).
         Ok(SourceBuffer(unsafe { from_glib_full(buffer) }))
     }
 
     pub fn remove_source_buffer(&self, buffer: &SourceBuffer) -> Result<(), Error> {
         let mut error = std::ptr::null_mut();
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives; `buffer` is a source buffer of it,
+        // borrowed for the call; `error` is a null `GError` pointer it may fill, which `outcome`
+        // then takes.
         unsafe { outcome(ffi::kweb_media_source_remove_source_buffer(self.raw(), buffer.raw(), &mut error), error) }
     }
 
@@ -262,6 +308,9 @@ impl MediaSource {
             EndOfStream::DecodeError => 2,
         };
         let mut error = std::ptr::null_mut();
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives; `error` is a null `GError` pointer it
+        // may fill, which `outcome` then takes.
         unsafe { outcome(ffi::kweb_media_source_end_of_stream(self.raw(), how, &mut error), error) }
     }
 }
@@ -313,11 +362,18 @@ impl SourceBuffer {
     pub fn append(&self, data: Vec<u8>) -> Result<(), Error> {
         let data = gst::Buffer::from_slice(data);
         let mut error = std::ptr::null_mut();
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives; the buffer's reference is handed over
+        // (transfer full); `error` is a null `GError` pointer it may fill, which `outcome` then
+        // takes.
         unsafe { outcome(ffi::kweb_source_buffer_append_buffer(self.raw(), data.into_glib_ptr(), &mut error), error) }
     }
 
     pub fn abort(&self) -> Result<(), Error> {
         let mut error = std::ptr::null_mut();
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives; `error` is a null `GError` pointer it
+        // may fill, which `outcome` then takes.
         unsafe { outcome(ffi::kweb_source_buffer_abort(self.raw(), &mut error), error) }
     }
 
@@ -328,16 +384,24 @@ impl SourceBuffer {
             return Err(Error::Type("not a time".into()));
         };
         let mut error = std::ptr::null_mut();
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives; `error` is a null `GError` pointer it
+        // may fill, which `outcome` then takes.
         unsafe { outcome(ffi::kweb_source_buffer_remove(self.raw(), start, end, &mut error), error) }
     }
 
     /// Whether an append is under way.
     pub fn updating(&self) -> bool {
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives.
         unsafe { ffi::kweb_source_buffer_get_updating(self.raw()) != glib::ffi::GFALSE }
     }
 
     /// The stretches of time the buffer has media for, in seconds, in order.
     pub fn buffered(&self) -> Vec<Range<f64>> {
+        // SAFETY: the library's function on this object's own GObject; the error it may
+        // give is freed once; the array it gives (transfer full) holds `len` intervals of
+        // the C layout `ffi::Interval` mirrors, read before it is unreferenced once.
         unsafe {
             let mut error = std::ptr::null_mut();
             let array = ffi::kweb_source_buffer_get_buffered(self.raw(), &mut error);
@@ -362,6 +426,9 @@ impl SourceBuffer {
         }
         let offset = (offset * 1e9).round() as i64;
         let mut error = std::ptr::null_mut();
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives; `error` is a null `GError` pointer it
+        // may fill, which `outcome` then takes.
         unsafe { outcome(ffi::kweb_source_buffer_set_timestamp_offset(self.raw(), offset, &mut error), error) }
     }
 
@@ -372,6 +439,9 @@ impl SourceBuffer {
             return Err(Error::Type("not a time".into()));
         };
         let mut error = std::ptr::null_mut();
+        // SAFETY: the library's functions, with the C signatures declared above, on this
+        // object's own GObject; each `error` is a null `GError` pointer it may fill, which
+        // `outcome` then takes.
         unsafe {
             outcome(ffi::kweb_source_buffer_set_append_window_start(self.raw(), start, &mut error), error)?;
             let mut error = std::ptr::null_mut();
@@ -383,12 +453,61 @@ impl SourceBuffer {
     /// (`mode = "sequence"`), or are placed by their own times ("segments").
     pub fn set_sequence_mode(&self, sequence: bool) -> Result<(), Error> {
         let mut error = std::ptr::null_mut();
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives; `error` is a null `GError` pointer it
+        // may fill, which `outcome` then takes.
         unsafe { outcome(ffi::kweb_source_buffer_set_append_mode(self.raw(), sequence as c_uint, &mut error), error) }
     }
 
     pub fn change_type(&self, kind: &str) -> Result<(), Error> {
         let kind = CString::new(kind).map_err(|_| Error::Type("not a type".into()))?;
         let mut error = std::ptr::null_mut();
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives; `kind` is a NUL-terminated CString
+        // that lives through the call; `error` is a null `GError` pointer it may fill, which
+        // `outcome` then takes.
         unsafe { outcome(ffi::kweb_source_buffer_change_content_type(self.raw(), kind.as_ptr(), &mut error), error) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_go_to_the_library_and_back() {
+        assert_eq!(nanoseconds(1.5), Some(1_500_000_000));
+        assert_eq!(nanoseconds(0.0), Some(0));
+        // (What it has no way to say: no time at all.)
+        assert_eq!(nanoseconds(-0.1), None);
+        assert_eq!(nanoseconds(f64::NAN), None);
+        assert_eq!(nanoseconds(f64::INFINITY), None);
+        assert_eq!(seconds(2_250_000_000), 2.25);
+        assert_eq!(nanoseconds(seconds(123_456_789)), Some(123_456_789));
+    }
+
+    #[test]
+    fn the_librarys_errors_are_the_standards_exceptions() {
+        let of = |code: i32| {
+            // SAFETY: a new GError of glib's own making, taken over by `glib::Error` (which
+            // frees it); the domain is any quark, the message a NUL-terminated literal.
+            let error: glib::Error =
+                unsafe { from_glib_full(glib::ffi::g_error_new_literal(glib::ffi::g_quark_from_static_string(c"kweb-test".as_ptr()), code, c"why".as_ptr())) };
+            Error::of(&error)
+        };
+        assert_eq!(of(1), Error::Type("why".into()));
+        assert_eq!(of(2), Error::NotSupported("why".into()));
+        assert_eq!(of(3), Error::NotFound("why".into()));
+        assert_eq!(of(4), Error::QuotaExceeded("why".into()));
+        assert_eq!(of(0), Error::InvalidState("why".into()));
+        assert_eq!(of(99), Error::InvalidState("why".into()));
+    }
+
+    #[test]
+    fn no_error_is_done_or_refused() {
+        // SAFETY: no error to take.
+        assert_eq!(unsafe { outcome(glib::ffi::GTRUE, std::ptr::null_mut()) }, Ok(()));
+        // SAFETY: as above.
+        assert!(matches!(unsafe { outcome(glib::ffi::GFALSE, std::ptr::null_mut()) }, Err(Error::InvalidState(_))));
     }
 }

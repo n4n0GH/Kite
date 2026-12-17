@@ -67,7 +67,8 @@ pub fn page_api_js(ext: &Extension, token: &str, qwebchannel_js: &str, blocking_
     let mut cfg = ext_cfg(ext, token, "page");
     cfg["blockingPort"] = blocking_port.into();
     // First, before anything of the extension's can look.
-    let firefox = firefox_user_agent.map(|ua| format!("{FIREFOX_NAVIGATOR}\n;__kiteFirefoxNavigator({});\n", serde_json::to_string(ua).unwrap())).unwrap_or_default();
+    let firefox =
+        firefox_user_agent.map(|ua| format!("{FIREFOX_NAVIGATOR}\n;__kiteFirefoxNavigator({});\n", serde_json::to_string(ua).unwrap())).unwrap_or_default();
     format!("{firefox}{qwebchannel_js}\n;{QWEBCHANNEL_PATCH}\n;{API_CORE}\n;{CORS_SHIM}\n;{}\n", with_cfg(PAGE_TRANSPORT, &cfg))
 }
 
@@ -344,11 +345,14 @@ mod tests {
         let e = r.get("g@x").unwrap();
         let s = content_scripts(e, "tok", 11, &[]);
         assert_eq!(s.len(), 1);
-        assert!(s[0].source.starts_with("// ==UserScript==\n// @name kite:g@x:0\n// @match *://*.kde.org/*\n// @exclude http*://bugs.kde.org/*\n// @run-at document-start\n"));
+        assert!(s[0]
+            .source
+            .starts_with("// ==UserScript==\n// @name kite:g@x:0\n// @match *://*.kde.org/*\n// @exclude http*://bugs.kde.org/*\n// @run-at document-start\n"));
         assert!(s[0].source.contains("const shared = 1;") && s[0].source.contains("body{color:red}"));
         assert!(s[0].source.contains("\"token\":\"tok\""));
         // At document_start the files wait for the page's root element, after the API is there.
-        let (api, wait, file) = (s[0].source.find("__kiteMakeAPI").unwrap(), s[0].source.find(AT_ROOT_OPEN).unwrap(), s[0].source.find("const shared = 1;").unwrap());
+        let (api, wait, file) =
+            (s[0].source.find("__kiteMakeAPI").unwrap(), s[0].source.find(AT_ROOT_OPEN).unwrap(), s[0].source.find("const shared = 1;").unwrap());
         assert!(api < wait && wait < file && s[0].source.ends_with(AT_ROOT_CLOSE));
         // Its own files may be a script's address where the page requires Trusted Types.
         let trusted = s[0].source.find(&format!("__kiteTrustedScriptUrls(globalThis, \"{}\");", e.base_url())).unwrap();
@@ -357,7 +361,8 @@ mod tests {
         let bg = background_page(e).unwrap();
         assert!(bg.find("__kite__/api.js").unwrap() < bg.find("/a.js").unwrap());
         assert_eq!(background_url(e).unwrap(), e.url(BACKGROUND_PAGE));
-        let dynamic = content_scripts(e, "tok", 11, &[serde_json::json!({"id": "x", "matches": ["<all_urls>"], "js": [{"code": "1+1"}], "runAt": "document_end"})]);
+        let dynamic =
+            content_scripts(e, "tok", 11, &[serde_json::json!({"id": "x", "matches": ["<all_urls>"], "js": [{"code": "1+1"}], "runAt": "document_end"})]);
         assert_eq!(dynamic.len(), 2);
         assert!(dynamic[1].source.contains("1+1") && !dynamic[1].source.contains(AT_ROOT_OPEN));
         assert!(bridge_js(&["t1".into()], "/*qwc*/").contains("[\"t1\"]"));
@@ -372,7 +377,10 @@ mod tests {
 
     #[test]
     fn html_injection() {
-        assert_eq!(inject_api_into_html("<!DOCTYPE html><html><head><title>x</title></head></html>"), "<!DOCTYPE html><html><head><script src=\"/__kite__/api.js\"></script><title>x</title></head></html>");
+        assert_eq!(
+            inject_api_into_html("<!DOCTYPE html><html><head><title>x</title></head></html>"),
+            "<!DOCTYPE html><html><head><script src=\"/__kite__/api.js\"></script><title>x</title></head></html>"
+        );
         assert_eq!(inject_api_into_html("<!doctype html><p>hi"), "<!doctype html><script src=\"/__kite__/api.js\"></script><p>hi");
         assert!(inject_api_into_html("<body>x").starts_with("<script"));
     }

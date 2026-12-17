@@ -326,7 +326,7 @@ impl Machine {
                 Some(local) => {
                     *local = value;
                     Ok(())
-                },
+                }
                 None => fault("it wrote a local variable its routine does not have"),
             },
             _ => self.set_word(self.global_at(variable), value),
@@ -369,7 +369,11 @@ impl Machine {
             (first & 0x3f) as i32
         } else {
             let value = (((first & 0x3f) as i32) << 8) | self.fetch_byte()? as i32;
-            if value & 0x2000 != 0 { value - 0x4000 } else { value }
+            if value & 0x2000 != 0 {
+                value - 0x4000
+            } else {
+                value
+            }
         };
         if condition != (first & 0x80 != 0) {
             return Ok(());
@@ -604,12 +608,12 @@ impl Machine {
                     Some(None) => {
                         ten_bit = Some(Some(z));
                         continue;
-                    },
+                    }
                     Some(Some(high)) => {
                         push_zscii(out, ((high as u16) << 5) | z as u16);
                         continue;
-                    },
-                    None => {},
+                    }
+                    None => {}
                 }
                 let current = std::mem::take(&mut alphabet);
                 match z {
@@ -619,11 +623,13 @@ impl Machine {
                     5 => alphabet = 2,
                     6 if current == 2 => ten_bit = Some(None),
                     7 if current == 2 => out.push('\n'),
-                    _ => out.push(match current {
-                        0 => ALPHABET_LOWER,
-                        1 => ALPHABET_UPPER,
-                        _ => ALPHABET_OTHER,
-                    }[z as usize - 6] as char),
+                    _ => out.push(
+                        match current {
+                            0 => ALPHABET_LOWER,
+                            1 => ALPHABET_UPPER,
+                            _ => ALPHABET_OTHER,
+                        }[z as usize - 6] as char,
+                    ),
                 }
             }
             if word & 0x8000 != 0 {
@@ -683,12 +689,7 @@ impl Machine {
     fn take_line(&mut self, text: usize, parse: usize, line: &str) -> Res<()> {
         // (Byte 0 says how many letters the buffer takes, less one; a zero ends them.)
         let room = (self.byte(text)? as usize).saturating_sub(1);
-        let typed: Vec<u8> = line
-            .chars()
-            .filter(|c| (' '..='~').contains(c))
-            .map(|c| c.to_ascii_lowercase() as u8)
-            .take(room)
-            .collect();
+        let typed: Vec<u8> = line.chars().filter(|c| (' '..='~').contains(c)).map(|c| c.to_ascii_lowercase() as u8).take(room).collect();
         for (i, &c) in typed.iter().enumerate() {
             self.set_byte(text + 1 + i, c)?;
         }
@@ -780,7 +781,11 @@ impl Machine {
         }
         let read = || -> Option<(usize, Vec<u8>, Vec<u16>, Vec<Frame>)> {
             let mut r = Reader(saved);
-            if r.bytes(4)? != b"KZM1" || r.bytes(2)? != &self.original[2..4] || r.bytes(6)? != &self.original[0x12..0x18] || r.bytes(2)? != &self.original[0x1c..0x1e] {
+            if r.bytes(4)? != b"KZM1"
+                || r.bytes(2)? != &self.original[2..4]
+                || r.bytes(6)? != &self.original[0x12..0x18]
+                || r.bytes(2)? != &self.original[0x1c..0x1e]
+            {
                 return None;
             }
             let pc = r.number()?;
@@ -807,7 +812,13 @@ impl Machine {
                 let store = r.word()?;
                 let stack_base = r.number()?;
                 let locals_count = r.bytes(1)?[0] as usize;
-                if return_pc >= self.memory.len() || stack_base < base || stack_base > depth || locals_count > 15 || (i == 0) != (store == 0xffff) || (store != 0xffff && store > 255) {
+                if return_pc >= self.memory.len()
+                    || stack_base < base
+                    || stack_base > depth
+                    || locals_count > 15
+                    || (i == 0) != (store == 0xffff)
+                    || (store != 0xffff && store > 255)
+                {
                     return None;
                 }
                 base = stack_base;
@@ -837,7 +848,7 @@ impl Machine {
             _ => {
                 let variable = self.fetch_byte()?;
                 self.variable(variable)
-            },
+            }
         }
     }
 
@@ -890,23 +901,23 @@ impl Machine {
                 let value = signed(self.peek_variable(a[0] as u8)?).wrapping_sub(1);
                 self.poke_variable(a[0] as u8, value as u16)?;
                 self.branch(value < signed(a[1]))
-            },
+            }
             (2, 5) => {
                 let value = signed(self.peek_variable(a[0] as u8)?).wrapping_add(1);
                 self.poke_variable(a[0] as u8, value as u16)?;
                 self.branch(value > signed(a[1]))
-            },
+            }
             (2, 6) => {
                 let parent = self.relative(a[0], 4)?;
                 self.branch(parent == a[1])
-            },
+            }
             (2, 7) => self.branch(a[0] & a[1] == a[1]),
             (2, 8) => self.store(a[0] | a[1]),
             (2, 9) => self.store(a[0] & a[1]),
             (2, 10) => {
                 let has = self.attribute(a[0], a[1])?;
                 self.branch(has)
-            },
+            }
             (2, 11) => self.set_attribute(a[0], a[1], true),
             (2, 12) => self.set_attribute(a[0], a[1], false),
             (2, 13) => self.poke_variable(a[0] as u8, a[1]),
@@ -914,23 +925,23 @@ impl Machine {
             (2, 15) => {
                 let value = self.word((a[0] as usize + 2 * a[1] as usize) & 0xffff)?;
                 self.store(value)
-            },
+            }
             (2, 16) => {
                 let value = self.byte((a[0] as usize + a[1] as usize) & 0xffff)?;
                 self.store(value as u16)
-            },
+            }
             (2, 17) => {
                 let value = self.get_property(a[0], a[1])?;
                 self.store(value)
-            },
+            }
             (2, 18) => {
                 let at = self.property(a[0], a[1])?.map_or(0, |(at, _)| at as u16);
                 self.store(at)
-            },
+            }
             (2, 19) => {
                 let next = self.next_property(a[0], a[1])?;
                 self.store(next)
-            },
+            }
             (2, 20) => self.store(signed(a[0]).wrapping_add(signed(a[1])) as u16),
             (2, 21) => self.store(signed(a[0]).wrapping_sub(signed(a[1])) as u16),
             (2, 22) => self.store(signed(a[0]).wrapping_mul(signed(a[1])) as u16),
@@ -943,30 +954,30 @@ impl Machine {
                 let relative = self.relative(a[0], if number == 1 { 5 } else { 6 })?;
                 self.store(relative)?;
                 self.branch(relative != 0)
-            },
+            }
             (1, 3) => {
                 let parent = self.relative(a[0], 4)?;
                 self.store(parent)
-            },
+            }
             (1, 4) => {
                 // (Of a property's data: its size is in the byte before.)
                 let length = if a[0] == 0 { 0 } else { (self.byte(a[0] as usize - 1)? >> 5) as u16 + 1 };
                 self.store(length)
-            },
+            }
             (1, 5) => {
                 let value = signed(self.peek_variable(a[0] as u8)?).wrapping_add(1);
                 self.poke_variable(a[0] as u8, value as u16)
-            },
+            }
             (1, 6) => {
                 let value = signed(self.peek_variable(a[0] as u8)?).wrapping_sub(1);
                 self.poke_variable(a[0] as u8, value as u16)
-            },
+            }
             (1, 7) | (1, 13) => {
                 let mut text = String::new();
                 self.decode(if number == 7 { a[0] as usize } else { a[0] as usize * 2 }, &mut text, 0)?;
                 self.output.push_str(&text);
                 Ok(())
-            },
+            }
             (1, 9) => self.remove_object(a[0]),
             (1, 10) => {
                 let mut text = String::new();
@@ -975,13 +986,13 @@ impl Machine {
                 }
                 self.output.push_str(&text);
                 Ok(())
-            },
+            }
             (1, 11) => self.ret(a[0]),
             (1, 12) => self.jump(signed(a[0]) as i32 - 2),
             (1, 14) => {
                 let value = self.peek_variable(a[0] as u8)?;
                 self.store(value)
-            },
+            }
             (1, 15) => self.store(!a[0]),
             // ---- none ----
             (0, 0) => self.ret(1),
@@ -995,7 +1006,7 @@ impl Machine {
                     return self.ret(1);
                 }
                 Ok(())
-            },
+            }
             (0, 4) => Ok(()),
             (0, 5) => {
                 // (Saved as it stands before the branch: a restored game goes on from
@@ -1003,31 +1014,31 @@ impl Machine {
                 let game = self.snapshot();
                 let saved = self.storage.save(&game);
                 self.branch(saved)
-            },
+            }
             (0, 6) => {
                 let restored = match self.storage.load() {
                     Some(game) => self.take_snapshot(&game),
                     None => false,
                 };
                 self.branch(restored)
-            },
+            }
             (0, 7) => {
                 self.reset();
                 Ok(())
-            },
+            }
             (0, 8) => {
                 let value = self.pop()?;
                 self.ret(value)
-            },
+            }
             (0, 9) => self.pop().map(|_| ()),
             (0, 10) => {
                 self.state = State::Ended;
                 Ok(())
-            },
+            }
             (0, 11) => {
                 self.output.push('\n');
                 Ok(())
-            },
+            }
             // (The status line is asked for, not drawn: `status`.)
             (0, 12) => Ok(()),
             (0, 13) => {
@@ -1037,7 +1048,7 @@ impl Machine {
                 let sum = self.original[0x40.min(end)..end].iter().fold(0u16, |sum, &b| sum.wrapping_add(b as u16));
                 let wanted = ((self.original[0x1c] as u16) << 8) | self.original[0x1d] as u16;
                 self.branch(sum == wanted)
-            },
+            }
             // ---- any number ----
             (3, 0) => self.call(&a[..n]),
             (3, 1) => self.set_word((a[0] as usize + 2 * a[1] as usize) & 0xffff, a[2]),
@@ -1051,15 +1062,15 @@ impl Machine {
                 self.reading = Some((a[0] as usize, a[1] as usize));
                 self.state = State::WantsLine;
                 Ok(())
-            },
+            }
             (3, 5) => {
                 push_zscii(&mut self.output, a[0]);
                 Ok(())
-            },
+            }
             (3, 6) => {
                 self.output.push_str(&signed(a[0]).to_string());
                 Ok(())
-            },
+            }
             (3, 7) => {
                 let range = signed(a[0]);
                 let value = if range > 0 {
@@ -1074,12 +1085,12 @@ impl Machine {
                     0
                 };
                 self.store(value)
-            },
+            }
             (3, 8) => self.push(a[0]),
             (3, 9) => {
                 let value = self.pop()?;
                 self.poke_variable(a[0] as u8, value)
-            },
+            }
             // Windows, the transcript and command streams, sound: there are none.
             (3, 10) | (3, 11) | (3, 19) | (3, 20) | (3, 21) => Ok(()),
             _ => fault(format!("an instruction this machine does not know ({opcode:#04x} at {:#x})", self.pc - 1)),
@@ -1092,7 +1103,7 @@ fn push_zscii(out: &mut String, code: u16) {
     match code {
         13 => out.push('\n'),
         32..=126 => out.push(code as u8 as char),
-        _ => {},
+        _ => {}
     }
 }
 
@@ -1107,11 +1118,11 @@ mod tests {
 
     impl Storage for Shared {
         fn save(&mut self, game: &[u8]) -> bool {
-            *self.0.lock().unwrap() = Some(game.to_vec());
+            *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(game.to_vec());
             true
         }
         fn load(&mut self) -> Option<Vec<u8>> {
-            self.0.lock().unwrap().clone()
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
         }
     }
 
@@ -1216,9 +1227,9 @@ mod tests {
         assert_eq!(say(&mut other, "inventory"), "You are carrying:\n  A leaflet\n\n>");
 
         // A damaged one is refused, whole or in part, and the game goes on as it was.
-        let good = kept.0.lock().unwrap().clone().unwrap();
+        let good = kept.0.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap();
         for bad in [Vec::new(), b"KZM1".to_vec(), good[..good.len() - 1].to_vec(), good[..40].to_vec(), [&good[..], &[0]].concat(), vec![0xff; good.len()]] {
-            *kept.0.lock().unwrap() = Some(bad);
+            *kept.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(bad);
             assert_eq!(say(&mut other, "restore"), "Failed.\n\n>");
             assert_eq!(say(&mut other, "inventory"), "You are carrying:\n  A leaflet\n\n>");
         }
@@ -1226,7 +1237,7 @@ mod tests {
         for at in [14, 18, 22 + other.static_base] {
             let mut bad = good.clone();
             bad[at..at + 4].copy_from_slice(&[0xff; 4]);
-            *kept.0.lock().unwrap() = Some(bad);
+            *kept.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(bad);
             assert_eq!(say(&mut other, "restore"), "Failed.\n\n>");
         }
     }
@@ -1318,7 +1329,23 @@ mod tests {
             chance ^= chance << 17;
             (chance % below as u64) as usize
         };
-        let common = ["north", "south", "east", "west", "up", "down", "take all", "open window", "enter", "turn on lamp", "y", "kill troll with sword", "drop all", "look", "again"];
+        let common = [
+            "north",
+            "south",
+            "east",
+            "west",
+            "up",
+            "down",
+            "take all",
+            "open window",
+            "enter",
+            "turn on lamp",
+            "y",
+            "kill troll with sword",
+            "drop all",
+            "look",
+            "again",
+        ];
         let mut turns = 0;
         for _ in 0..6000 {
             let line = if next(3) == 0 {

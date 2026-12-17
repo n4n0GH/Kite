@@ -8,6 +8,10 @@ exclude = ["third_party"]
 version = "1.1.3"
 edition = "2021"
 license = "GPL-3.0-or-later"
+# The oldest Rust known to build Kite: the Flatpak SDK's (1.98.1). Dependencies need 1.96.
+rust-version = "1.98"
+repository = "https://github.com/n4n0GH/Kite"
+homepage = "https://n4n0gh.github.io/Kite-Website/"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -56,6 +60,7 @@ servo-constellation = { path = "third_party/servo/servo-constellation" }
 servo-constellation-traits = { path = "third_party/servo/servo-constellation-traits" }
 servo-embedder-traits = { path = "third_party/servo/servo-embedder-traits" }
 servo-storage = { path = "third_party/servo/servo-storage" }
+sea-query-rusqlite = { path = "third_party/servo/sea-query-rusqlite" }
 stylo = { path = "third_party/servo/stylo" }
 stylo_atoms = { path = "third_party/servo/stylo_atoms" }
 stylo_dom = { path = "third_party/servo/stylo_dom" }

@@ -29,18 +29,26 @@ pub fn dir(profile: &str, private: bool) -> anyhow::Result<PathBuf> {
 
 /// A folder (and files) only the user can read: logs hold addresses.
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(dir)?;
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    if let Some(parent) = dir.parent() {
-        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+    // (The folder of all logs, and this one. Logs that can't be kept private are still
+    // written, with a warning: they help find what went wrong.)
+    for d in dir.parent().into_iter().chain([dir]) {
+        if let Err(e) = crate::util::private_dir(d) {
+            log::warn!("{} can't be made private, so others may read the logs: {e}", d.display());
+            std::fs::create_dir_all(d)?;
+        }
     }
     Ok(())
 }
 
 fn create_private_file(path: &Path, append: bool) -> std::io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).mode(0o600).open(path)
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let file = std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).mode(0o600).open(path)?;
+    // (`mode` is for a new file only: one already there, as others could read, is made
+    // the user's alone too.)
+    if let Err(e) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+        log::warn!("{} can't be made private, so others may read it: {e}", path.display());
+    }
+    Ok(file)
 }
 
 /// The log file of this run. Each line is written as it comes (no buffer), so

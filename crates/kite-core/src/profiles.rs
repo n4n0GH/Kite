@@ -101,7 +101,8 @@ impl Profiles {
             return Some(format!("“{name}” always means the default profile, which is “{default}”. Choose another name."));
         }
         let same = own.is_some_and(|own| own.eq_ignore_ascii_case(name));
-        (!same && (self.dir(name).exists() || self.list().iter().any(|p| p.name.eq_ignore_ascii_case(name)))).then(|| format!("A profile named “{name}” already exists."))
+        (!same && (self.dir(name).exists() || self.list().iter().any(|p| p.name.eq_ignore_ascii_case(name))))
+            .then(|| format!("A profile named “{name}” already exists."))
     }
 
     /// The default one always, then the others by name.
@@ -258,11 +259,10 @@ impl Profiles {
     }
 
     pub fn set_choices(&self, c: &Choices) -> anyhow::Result<()> {
-        std::fs::create_dir_all(&self.base)?;
         // (The user's alone, as the profiles in it are: it has their names, and the plugins.)
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&self.base, std::fs::Permissions::from_mode(0o700));
+        if let Err(e) = crate::util::private_dir(&self.base) {
+            log::warn!("{} can't be made private, so others may read it: {e}", self.base.display());
+            std::fs::create_dir_all(&self.base)?;
         }
         crate::util::write_atomic(&self.base.join("profiles.json"), serde_json::to_string_pretty(c)?.as_bytes())?;
         Ok(())

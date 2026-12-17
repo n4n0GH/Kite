@@ -46,6 +46,8 @@ extern "C" {
 }
 
 fn complete(job: u64, json: &str) {
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; it
+    // copies `json.len()` bytes of `json` (no NUL needed) during the call.
     unsafe { kite_cpp_rpc_complete(job, json.as_ptr(), json.len()) }
 }
 
@@ -68,12 +70,8 @@ pub fn job_gone(job: u64) {
 /// Drop frames that stopped polling. Returns the views to close.
 pub fn sweep() -> Vec<String> {
     with_mail(|m| {
-        let stale: Vec<String> = m
-            .seen
-            .iter()
-            .filter(|(v, t)| !m.waiting.contains_key(*v) && t.elapsed() > Duration::from_secs(20))
-            .map(|(v, _)| v.clone())
-            .collect();
+        let stale: Vec<String> =
+            m.seen.iter().filter(|(v, t)| !m.waiting.contains_key(*v) && t.elapsed() > Duration::from_secs(20)).map(|(v, _)| v.clone()).collect();
         for v in &stale {
             m.seen.remove(v);
             m.queued.remove(v);

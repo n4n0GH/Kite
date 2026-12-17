@@ -24,23 +24,96 @@ impl KiteBuf {
 
 #[no_mangle]
 pub extern "C" fn kite_buf_free(b: KiteBuf) {
-    if !b.ptr.is_null() {
-        unsafe { drop(Vec::from_raw_parts(b.ptr, b.len, b.cap)) };
-    }
+    crate::ffi::guard("kite_buf_free", || {
+        if !b.ptr.is_null() {
+            // SAFETY: a buffer `KiteBuf::from_vec` made of a `Vec<u8>` (pointer, length and
+            // capacity as they were), which C++ hands back here once.
+            unsafe { drop(Vec::from_raw_parts(b.ptr, b.len, b.cap)) };
+        }
+    })
 }
 
 /// JSON list of a file dialog's name filters, from the JSON list of what a page's
 /// file input accepts (`.pdf`, `image/*`, `text/plain`).
 pub fn file_name_filters(accepted_json: &str) -> String {
     let Ok(json) = std::ffi::CString::new(accepted_json) else { return "[]".into() };
-    unsafe { s(kite_cpp_file_name_filters(json.as_ptr())) }.to_owned()
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `json`
+    // is a NUL-terminated CString that lives through the call; the string it gives back is
+    // C++'s, kept until its next call, and copied here at once.
+    unsafe { s(&kite_cpp_file_name_filters(json.as_ptr())) }.to_owned()
 }
 
-unsafe fn s<'a>(p: *const c_char) -> &'a str {
+/// What an entry point called from C++ gives back when its Rust panicked: nothing,
+/// false, 0, a null pointer or an empty buffer. (C++ handles each as "no answer".)
+pub(crate) trait FfiDefault {
+    fn ffi_default() -> Self;
+}
+
+macro_rules! ffi_default_zero {
+    ($($t:ty),*) => { $(impl FfiDefault for $t { fn ffi_default() -> Self { Default::default() } })* };
+}
+ffi_default_zero!((), bool, i8, i16, i32, i64, u8, u16, u32, u64, usize, isize, f32, f64);
+
+impl<T> FfiDefault for *mut T {
+    fn ffi_default() -> Self {
+        std::ptr::null_mut()
+    }
+}
+
+impl<T> FfiDefault for *const T {
+    fn ffi_default() -> Self {
+        std::ptr::null()
+    }
+}
+
+impl FfiDefault for KiteBuf {
+    fn ffi_default() -> Self {
+        KiteBuf::empty()
+    }
+}
+
+/// Runs the body of an entry point called from C++ (a `#[no_mangle] extern "C"`
+/// function). A panic must not unwind into C++: Rust ends the whole process there. So
+/// it is caught here (the panic hook has written its report by then, `crash.rs`), said
+/// in the log, and the entry point gives back `FfiDefault`; Kite goes on.
+pub(crate) fn guard<R: FfiDefault>(name: &str, body: impl FnOnce() -> R) -> R {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
+        Ok(answer) => answer,
+        Err(payload) => {
+            let message = payload.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default();
+            log::error!("{name}: Rust panicked under a call from C++ ({message}); it gives back nothing");
+            R::ffi_default()
+        }
+    }
+}
+
+/// A copy of a string of C++'s: "" for a null pointer, the bytes that aren't UTF-8 as
+/// U+FFFD.
+///
+/// # Safety
+/// `p` is null or points to a NUL-terminated string that stays put for the call.
+pub(crate) unsafe fn owned_text(p: *const c_char) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    // SAFETY: not null, and NUL-terminated and alive for the call (the caller's promise).
+    unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+}
+
+/// A string of C++'s, borrowed: "" for a null pointer or one that isn't UTF-8. It lives
+/// as long as the borrow of `p`, a parameter's or a temporary's, so no longer than the
+/// call or statement it is made in.
+///
+/// # Safety
+/// `p` is null or points to a NUL-terminated string that stays put while the borrow lasts
+/// (C++ keeps the strings it passes for the call; one returned by a `kite_cpp_*`
+/// function stays until the next call of it).
+unsafe fn s(p: &*const c_char) -> &str {
     if p.is_null() {
         ""
     } else {
-        CStr::from_ptr(p).to_str().unwrap_or("")
+        // SAFETY: not null, and NUL-terminated and alive while borrowed (the caller's promise).
+        unsafe { CStr::from_ptr(*p) }.to_str().unwrap_or("")
     }
 }
 
@@ -89,6 +162,8 @@ extern "C" {
 /// the web view `view_name` (its objectName) has it.
 pub fn save_favicon(page_url: &str, icon_url: &str, view_name: &str) {
     let (Ok(p), Ok(i), Ok(v)) = (CString::new(page_url), CString::new(icon_url), CString::new(view_name)) else { return };
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `p`,
+    // `i`, `v` are NUL-terminated CStrings that live through the call.
     unsafe { kite_cpp_save_favicon(p.as_ptr(), i.as_ptr(), v.as_ptr()) }
 }
 
@@ -96,6 +171,8 @@ pub fn save_favicon(page_url: &str, icon_url: &str, view_name: &str) {
 /// engine's faulty helper for it is replaced (see bootstrap.cpp).
 pub fn adopted_view(view_name: &str) {
     let Ok(n) = CString::new(view_name) else { return };
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `n` is a
+    // NUL-terminated CString that lives through the call.
     unsafe { kite_cpp_adopted_view(n.as_ptr()) }
 }
 
@@ -103,54 +180,74 @@ pub fn adopted_view(view_name: &str) {
 /// unloaded, or put it back (see bootstrap.cpp).
 pub fn favicon_track(view_name: &str, track: bool) {
     let Ok(n) = CString::new(view_name) else { return };
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `n` is a
+    // NUL-terminated CString that lives through the call.
     unsafe { kite_cpp_favicon_track(n.as_ptr(), track) }
 }
 
 /// A pressed key (Qt key code and modifiers) as a portable key sequence.
 pub fn key_text(key: i32, modifiers: i32) -> String {
-    unsafe { std::ffi::CStr::from_ptr(kite_cpp_key_text(key, modifiers)).to_string_lossy().into_owned() }
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; the
+    // string it gives back is C++'s, kept until its next call, and copied here at once.
+    unsafe { owned_text(kite_cpp_key_text(key, modifiers)) }
 }
 
 /// A portable key sequence as the desktop writes it (translated key names).
 pub fn key_native(sequence: &str) -> String {
     let Ok(s) = CString::new(sequence) else { return sequence.to_owned() };
-    unsafe { std::ffi::CStr::from_ptr(kite_cpp_key_native(s.as_ptr())).to_string_lossy().into_owned() }
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `s` is a
+    // NUL-terminated CString that lives through the call; the string it gives back is C++'s,
+    // kept until its next call, and copied here at once.
+    unsafe { owned_text(kite_cpp_key_native(s.as_ptr())) }
 }
 
 /// Scroll distance per mouse wheel notch on pages, 0 for the system's.
 /// The user's last right-click again, past the page (js/context_menu.js).
 pub fn replay_context_click() {
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above.
     unsafe { kite_cpp_replay_context_click() }
 }
 
 pub fn set_wheel_pixels(px: i64) {
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above.
     unsafe { kite_cpp_set_wheel_pixels(px.clamp(0, 2000) as std::ffi::c_int) }
 }
 
 /// The system's scroll distance per wheel notch on pages (wheel scroll
 /// lines × 20 px).
 pub fn system_wheel_pixels() -> i32 {
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above.
     unsafe { kite_cpp_system_wheel_pixels() }
 }
 
 /// A favicon from `save_favicon`, as PNG.
 #[no_mangle]
 pub unsafe extern "C" fn kite_favicon_ready(page_url: *const c_char, png: *const u8, len: usize) {
-    if png.is_null() || len == 0 {
-        return;
-    }
-    let png = std::slice::from_raw_parts(png, len);
-    if let Err(e) = kite_core::favicons::save(&app().shared.db(), s(page_url), png) {
-        log::warn!("saving favicon for {}: {e}", s(page_url));
-    }
+    crate::ffi::guard("kite_favicon_ready", || {
+        // SAFETY: `page_url` is null or a NUL-terminated string C++ keeps for the call; `png`
+        // is null or holds `len` items C++ keeps for the call.
+        unsafe {
+            if png.is_null() || len == 0 {
+                return;
+            }
+            let png = std::slice::from_raw_parts(png, len);
+            if let Err(e) = kite_core::favicons::save(&app().shared.db(), s(&page_url), png) {
+                log::warn!("saving favicon for {}: {e}", s(&page_url));
+            }
+        }
+    })
 }
 
 pub fn set_cookie(json: &str) {
     let c = CString::new(json).unwrap_or_default();
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `c` is a
+    // NUL-terminated CString that lives through the call.
     unsafe { kite_cpp_set_cookie(c.as_ptr()) }
 }
 pub fn delete_cookie(json: &str) {
     let c = CString::new(json).unwrap_or_default();
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `c` is a
+    // NUL-terminated CString that lives through the call.
     unsafe { kite_cpp_delete_cookie(c.as_ptr()) }
 }
 /// QtWebEngine's cookies of the profile (glue.cpp's `cookieJson` each).
@@ -158,11 +255,14 @@ pub fn all_cookies() -> Vec<serde_json::Value> {
     extern "C" {
         fn kite_cpp_all_cookies() -> *const c_char;
     }
-    serde_json::from_str(unsafe { s(kite_cpp_all_cookies()) }).unwrap_or_default()
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; the
+    // string it gives back is C++'s, kept until its next call, and copied here at once.
+    serde_json::from_str(unsafe { s(&kite_cpp_all_cookies()) }).unwrap_or_default()
 }
 
 pub fn delete_all_cookies() {
     // (QtWebEngine not started this run: its cookie database, if not sealed.)
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above.
     if unsafe { kite_cpp_delete_all_cookies() } == 0 {
         crate::containers::remove_main_files(&["Cookies", "Cookies-journal"]);
     }
@@ -172,6 +272,7 @@ pub fn delete_all_cookies() {
     crate::kwebview::clear(true, false);
 }
 pub fn clear_http_cache() {
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above.
     if unsafe { kite_cpp_clear_http_cache() } == 0 {
         crate::containers::remove_main_cache();
     }
@@ -181,16 +282,23 @@ pub fn clear_http_cache() {
 
 pub fn site_of(host: &str) -> String {
     let Ok(host) = CString::new(host) else { return String::new() };
-    unsafe { s(kite_cpp_site_of(host.as_ptr())).to_owned() }
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `host`
+    // is a NUL-terminated CString that lives through the call; the string it gives back is
+    // C++'s, kept until its next call, and copied here at once.
+    unsafe { s(&kite_cpp_site_of(host.as_ptr())).to_owned() }
 }
 
 /// The fingerprint of the certificate of a QWebEngineCertificateError held by a QVariant.
 pub fn cert_fingerprint(error: *const std::ffi::c_void) -> String {
-    unsafe { s(kite_cpp_cert_fingerprint(error)).to_owned() }
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; the
+    // string it gives back is C++'s, kept until its next call, and copied here at once.
+    unsafe { s(&kite_cpp_cert_fingerprint(error)).to_owned() }
 }
 
 pub fn set_color_scheme_for_new_windows(path: &str) {
     let Ok(path) = CString::new(path) else { return };
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `path`
+    // is a NUL-terminated CString that lives through the call.
     unsafe { kite_cpp_set_color_scheme_for_new_windows(path.as_ptr()) }
 }
 
@@ -198,6 +306,8 @@ pub fn set_color_scheme_for_new_windows(path: &str) {
 /// the scheme file with the new ones. From any thread.
 pub fn set_desktop_color_scheme(path: &std::path::Path) {
     let Ok(path) = CString::new(path.to_string_lossy().as_bytes()) else { return };
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `path`
+    // is a NUL-terminated CString that lives through the call.
     unsafe { kite_cpp_set_desktop_color_scheme(path.as_ptr()) }
 }
 
@@ -206,11 +316,15 @@ pub fn copy_image_rgba(width: u32, height: u32, rgba: &[u8]) -> bool {
     if rgba.len() != width as usize * height as usize * 4 {
         return false;
     }
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above;
+    // `rgba` holds `width * height * 4` bytes (checked above) through the call.
     unsafe { kite_cpp_copy_image(rgba.as_ptr(), width, height, std::ptr::null(), 0) != 0 }
 }
 
 /// A picture onto the clipboard from its file's bytes, as Qt reads them (SVG, say).
 pub fn copy_image_bytes(bytes: &[u8]) -> bool {
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above;
+    // `bytes` holds `bytes.len()` bytes through the call.
     unsafe { kite_cpp_copy_image(std::ptr::null(), 0, 0, bytes.as_ptr(), bytes.len()) != 0 }
 }
 
@@ -223,38 +337,43 @@ pub fn preview_image(bytes: &[u8], rgba: Option<(u32, u32, &[u8])>, max_side: i3
         Some((w, h, pixels)) if pixels.len() == w as usize * h as usize * 4 => (pixels.as_ptr(), w, h),
         _ => (std::ptr::null(), 0, 0),
     };
-    let png = unsafe {
-        kite_cpp_preview_image(pixels, rgba_width, rgba_height, bytes.as_ptr(), bytes.len(), max_side, &mut width, &mut height, &mut png_len)
-    };
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above;
+    // `pixels` is null or holds `rgba_width * rgba_height * 4` bytes (checked above),
+    // `bytes` holds `bytes.len()`, and the three answers are this frame's locals.
+    let png = unsafe { kite_cpp_preview_image(pixels, rgba_width, rgba_height, bytes.as_ptr(), bytes.len(), max_side, &mut width, &mut height, &mut png_len) };
     if png.is_null() || png_len == 0 {
         return None;
     }
     // (Copied at once: the buffer is the next call's on this thread.)
+    // SAFETY: not null, and C++'s buffer holds `png_len` bytes until its next call on this
+    // thread; copied at once.
     Some((unsafe { std::slice::from_raw_parts(png, png_len) }.to_vec(), width, height))
 }
 
 pub fn copy_text(text: &str) {
     let Ok(text) = CString::new(text) else { return };
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `text`
+    // is a NUL-terminated CString that lives through the call.
     unsafe { kite_cpp_copy_text(text.as_ptr()) }
 }
 
 /// The engine in one line, for the log.
 pub fn engine_version() -> String {
-    unsafe { format!("QtWebEngine {} (Chromium {})", s(kite_cpp_webengine_version()), s(kite_cpp_chromium_version())) }
+    // SAFETY: functions of Kite's C++ (`cpp/`), with the C signatures declared above; they
+    // give back Qt's static version strings.
+    unsafe { format!("QtWebEngine {} (Chromium {})", s(&kite_cpp_webengine_version()), s(&kite_cpp_chromium_version())) }
 }
 
 /// What the About box says about the engine.
 /// What Kite is built on, for the About dialog: kweb's parts when it's built in (and
 /// which engine shows pages, by the setting), and QtWebEngine's.
 pub fn engine_info() -> String {
+    // SAFETY: functions of Kite's C++ (`cpp/`), with the C signatures declared above; they
+    // give back Qt's static version strings.
     let (qt, chromium) = unsafe {
         (
-            format!("QtWebEngine {}", s(kite_cpp_webengine_version())),
-            format!(
-                "Chromium {}, security fixes up to {}",
-                s(kite_cpp_chromium_version()),
-                s(kite_cpp_chromium_security_patch())
-            ),
+            format!("QtWebEngine {}", s(&kite_cpp_webengine_version())),
+            format!("Chromium {}, security fixes up to {}", s(&kite_cpp_chromium_version()), s(&kite_cpp_chromium_security_patch())),
         )
     };
     #[cfg(feature = "kweb")]
@@ -276,33 +395,57 @@ pub fn engine_info() -> String {
 }
 
 pub fn qwebchannel_js() -> &'static str {
-    app().qwebchannel_js.get_or_init(|| unsafe { s(kite_cpp_qwebchannel_js()).to_owned() })
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; the
+    // string it gives back is C++'s, kept until its next call, and copied here at once.
+    app().qwebchannel_js.get_or_init(|| unsafe { s(&kite_cpp_qwebchannel_js()).to_owned() })
 }
 
 /// The route Kite's own requests take (kite_core::net), for the certificate lookup:
 /// "system", "none" or "<socks5|http> <host> <port>".
 #[no_mangle]
 pub extern "C" fn kite_own_proxy() -> KiteBuf {
-    KiteBuf::from_vec(kite_core::net::route().spelled_out().into_bytes())
+    crate::ffi::guard("kite_own_proxy", || KiteBuf::from_vec(kite_core::net::route().spelled_out().into_bytes()))
 }
 
 /// The `kite:certificate` page, from what the lookup in glue.cpp found.
 #[no_mangle]
 pub unsafe extern "C" fn kite_certificate_page(host: *const c_char, chain_json: *const c_char, error: *const c_char) -> KiteBuf {
-    KiteBuf::from_vec(kite_core::certview::page_from_json(s(host), s(chain_json), s(error)).into_bytes())
+    crate::ffi::guard("kite_certificate_page", || {
+        // SAFETY: `host` is null or a NUL-terminated string C++ keeps for the call;
+        // `chain_json` is null or a NUL-terminated string C++ keeps for the call; `error` is
+        // null or a NUL-terminated string C++ keeps for the call.
+        unsafe { KiteBuf::from_vec(kite_core::certview::page_from_json(s(&host), s(&chain_json), s(&error)).into_bytes()) }
+    })
 }
 
 /// Serve `moz-extension://` and `kite:` URLs. Returns the body; sets HTTP-like
 /// status and mime type.
 #[no_mangle]
-pub unsafe extern "C" fn kite_serve(url: *const c_char, initiator: *const c_char, in_private: std::ffi::c_int, status: *mut i32, mime: *mut KiteBuf, cors: *mut std::ffi::c_int, alone: *mut std::ffi::c_int) -> KiteBuf {
-    let (url, initiator) = (s(url), s(initiator));
-    let (code, ty, body) = serve(url, initiator, in_private != 0);
-    *status = code;
-    *alone = (code == 200 && stands_alone(url)) as std::ffi::c_int;
-    *mime = KiteBuf::from_vec(ty.into_bytes());
-    *cors = (code == 200 && readable_cross_origin(url, initiator)) as std::ffi::c_int;
-    KiteBuf::from_vec(body)
+pub unsafe extern "C" fn kite_serve(
+    url: *const c_char,
+    initiator: *const c_char,
+    in_private: std::ffi::c_int,
+    status: *mut i32,
+    mime: *mut KiteBuf,
+    cors: *mut std::ffi::c_int,
+    alone: *mut std::ffi::c_int,
+) -> KiteBuf {
+    crate::ffi::guard("kite_serve", || {
+        // SAFETY: `url` is null or a NUL-terminated string C++ keeps for the call; `initiator`
+        // is null or a NUL-terminated string C++ keeps for the call; `status` points to C++'s
+        // i32, written for the call; `mime` points to C++'s KiteBuf, written for the call;
+        // `cors` points to C++'s std::ffi::c_int, written for the call; `alone` points to
+        // C++'s std::ffi::c_int, written for the call.
+        unsafe {
+            let (url, initiator) = (s(&url), s(&initiator));
+            let (code, ty, body) = serve(url, initiator, in_private != 0);
+            *status = code;
+            *alone = (code == 200 && stands_alone(url)) as std::ffi::c_int;
+            *mime = KiteBuf::from_vec(ty.into_bytes());
+            *cors = (code == 200 && readable_cross_origin(url, initiator)) as std::ffi::c_int;
+            KiteBuf::from_vec(body)
+        }
+    })
 }
 
 /// Whether a page of Kite's is served as an origin of its own (a sandbox, glue.cpp),
@@ -355,7 +498,11 @@ fn web_accessible(ext: &kite_core::webext::registry::Extension, path: &str, init
     };
     let site = format!("{}/", initiator.trim_end_matches('/'));
     ext.manifest.web_accessible_resources.iter().any(listed)
-        || ext.manifest.web_accessible_for.iter().any(|(sites, files)| files.iter().any(listed) && kite_core::webext::matchpattern::MatchSet::parse(sites.iter().map(String::as_str)).matches(&site))
+        || ext
+            .manifest
+            .web_accessible_for
+            .iter()
+            .any(|(sites, files)| files.iter().any(listed) && kite_core::webext::matchpattern::MatchSet::parse(sites.iter().map(String::as_str)).matches(&site))
 }
 
 pub(crate) fn serve(url: &str, initiator: &str, in_private: bool) -> (i32, String, Vec<u8>) {
@@ -385,10 +532,7 @@ pub(crate) fn serve(url: &str, initiator: &str, in_private: bool) -> (i32, Strin
             }
             "search" => {
                 // kite:search?q=... from the start page form
-                let q = url::Url::parse(url)
-                    .ok()
-                    .and_then(|u| u.query_pairs().find(|(k, _)| k == "q").map(|(_, v)| v.into_owned()))
-                    .unwrap_or_default();
+                let q = url::Url::parse(url).ok().and_then(|u| u.query_pairs().find(|(k, _)| k == "q").map(|(_, v)| v.into_owned())).unwrap_or_default();
                 let target = crate::browser::resolve_input(&q);
                 // Another program's address: a link to click (anything can link
                 // to this page, and a click on it still asks before opening).
@@ -407,10 +551,7 @@ pub(crate) fn serve(url: &str, initiator: &str, in_private: bool) -> (i32, Strin
             }
             // Cached site icons for the speed dial: kite:favicon?url=<page url>
             "favicon" => {
-                let page = url::Url::parse(url)
-                    .ok()
-                    .and_then(|u| u.query_pairs().find(|(k, _)| k == "url").map(|(_, v)| v.into_owned()))
-                    .unwrap_or_default();
+                let page = url::Url::parse(url).ok().and_then(|u| u.query_pairs().find(|(k, _)| k == "url").map(|(_, v)| v.into_owned())).unwrap_or_default();
                 match kite_core::favicons::for_url(&app().shared.db(), &page) {
                     Ok(Some(png)) => (200, "image/png".into(), png),
                     _ => (404, "text/plain".into(), vec![]),
@@ -442,9 +583,11 @@ pub(crate) fn serve(url: &str, initiator: &str, in_private: bool) -> (i32, Strin
                 let html = "<!DOCTYPE html><meta charset=utf-8><meta name=color-scheme content=\"light dark\"><title>Settings are locked</title><body style=\"font:15px/1.5 system-ui,sans-serif;max-width:38em;margin:12vh auto;padding:0 1.5em\"><h1 style=\"font-size:1.5em;font-weight:600\">Settings are locked</h1><p>This is a child's profile. A parent can unlock its settings in Settings → Parental Controls.</p>";
                 (200, "text/html".into(), html.as_bytes().to_vec())
             }
-            "config" if from_kite => {
-                (200, "text/html".into(), kite_core::config::page(&crate::browser::config_entries(), crate::state::config_token(), &kite_core::config::secret()).into_bytes())
-            }
+            "config" if from_kite => (
+                200,
+                "text/html".into(),
+                kite_core::config::page(&crate::browser::config_entries(), crate::state::config_token(), &kite_core::config::secret()).into_bytes(),
+            ),
             "config" => (403, "text/plain".into(), vec![]),
             // The first-launch page (kite_core::welcome).
             "welcome" => {
@@ -453,7 +596,11 @@ pub(crate) fn serve(url: &str, initiator: &str, in_private: bool) -> (i32, Strin
                 let have: Vec<String> = kite_core::search::load_engines(&app().shared.db()).unwrap_or_default().into_iter().map(|e| e.name).collect();
                 let engines: Vec<String> = kite_core::search::WEB_SEARCH.iter().filter(|n| have.iter().any(|h| h == *n)).map(|n| n.to_string()).collect();
                 let engine = app().shared.settings().get_str("general.searchEngine");
-                (200, "text/html".into(), kite_core::welcome::page(crate::state::welcome_token(), &kite_core::config::secret(), &sources, &engines, &engine).into_bytes())
+                (
+                    200,
+                    "text/html".into(),
+                    kite_core::welcome::page(crate::state::welcome_token(), &kite_core::config::secret(), &sources, &engines, &engine).into_bytes(),
+                )
             }
             // HTTPS-only: the site has no working https version.
             "https-only" => (200, "text/html".into(), https_only_page(&web_address(&query_param(url, "url"))).into_bytes()),
@@ -540,43 +687,62 @@ fn for_sandboxed_frames(mime: &str) -> bool {
 /// Returns 1 if the request is held (completed later via
 /// `kite_cpp_rpc_complete`), else 0 with `status`/`out` filled in.
 #[no_mangle]
-pub unsafe extern "C" fn kite_rpc(url: *const c_char, initiator: *const c_char, in_private: std::ffi::c_int, body: *const u8, body_len: usize, job: u64, status: *mut i32, out: *mut KiteBuf) -> i32 {
-    let url = s(url);
-    let initiator = s(initiator);
-    let body = if body.is_null() { &[][..] } else { std::slice::from_raw_parts(body, body_len) };
-    let Ok(u) = url::Url::parse(url) else {
-        *status = 400;
-        *out = KiteBuf::empty();
-        return 0;
-    };
-    let (ext_id, base) = {
-        let rt = app().runtime();
-        match rt.registry.by_uuid(u.host_str().unwrap_or("")).filter(|e| e.info.enabled && (in_private == 0 || e.runs_in_private())) {
-            Some(e) => (e.info.id.clone(), e.base_url()),
-            None => {
-                *status = 404;
+pub unsafe extern "C" fn kite_rpc(
+    url: *const c_char,
+    initiator: *const c_char,
+    in_private: std::ffi::c_int,
+    body: *const u8,
+    body_len: usize,
+    job: u64,
+    status: *mut i32,
+    out: *mut KiteBuf,
+) -> i32 {
+    crate::ffi::guard("kite_rpc", || {
+        // SAFETY: `url` is null or a NUL-terminated string C++ keeps for the call; `initiator`
+        // is null or a NUL-terminated string C++ keeps for the call; `body` is null or holds
+        // `body_len` items C++ keeps for the call; `status` points to C++'s i32, written for
+        // the call; `out` points to C++'s KiteBuf, written for the call.
+        unsafe {
+            let url = s(&url);
+            let initiator = s(&initiator);
+            let body = if body.is_null() { &[][..] } else { std::slice::from_raw_parts(body, body_len) };
+            let Ok(u) = url::Url::parse(url) else {
+                *status = 400;
                 *out = KiteBuf::empty();
                 return 0;
+            };
+            let (ext_id, base) = {
+                let rt = app().runtime();
+                match rt.registry.by_uuid(u.host_str().unwrap_or("")).filter(|e| e.info.enabled && (in_private == 0 || e.runs_in_private())) {
+                    Some(e) => (e.info.id.clone(), e.base_url()),
+                    None => {
+                        *status = 404;
+                        *out = KiteBuf::empty();
+                        return 0;
+                    }
+                }
+            };
+            let pq = match u.query() {
+                Some(q) => format!("{}?{q}", u.path()),
+                None => u.path().to_owned(),
+            };
+            match crate::rpc::handle(&pq, &ext_id, &base, initiator, body, job) {
+                crate::rpc::Handled::Now(code, json) => {
+                    *status = code;
+                    *out = KiteBuf::from_vec(json.into_bytes());
+                    0
+                }
+                crate::rpc::Handled::Held => 1,
             }
         }
-    };
-    let pq = match u.query() {
-        Some(q) => format!("{}?{q}", u.path()),
-        None => u.path().to_owned(),
-    };
-    match crate::rpc::handle(&pq, &ext_id, &base, initiator, body, job) {
-        crate::rpc::Handled::Now(code, json) => {
-            *status = code;
-            *out = KiteBuf::from_vec(json.into_bytes());
-            0
-        }
-        crate::rpc::Handled::Held => 1,
-    }
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn kite_rpc_job_gone(job: u64) {
-    crate::rpc::job_gone(job);
+    crate::ffi::guard("kite_rpc_job_gone", || {
+        crate::rpc::job_gone(job);
+    })
 }
 
 /// How long the interceptor waits for blocking webRequest listeners.
@@ -701,7 +867,10 @@ fn ask_web_request_listeners(url: &str, first_party: &str, initiator: &str, rtyp
     }
     if let Some((ext, to)) = d.redirect {
         if !a.runtime().redirect_allowed(&ext, &to, rtype == "mainFrame") {
-            log::warn!("webRequest: {ext} redirected {url} to {}, which is not followed: not an address an extension may send a request to", &to[..to.floor_char_boundary(80)]);
+            log::warn!(
+                "webRequest: {ext} redirected {url} to {}, which is not followed: not an address an extension may send a request to",
+                &to[..to.floor_char_boundary(80)]
+            );
             return ListenersSay::Nothing;
         }
         log::debug!("webRequest: {ext} redirected {url} to {to}");
@@ -796,77 +965,86 @@ pub unsafe extern "C" fn kite_intercept(
     method: *const c_char,
     in_private: std::ffi::c_int,
 ) -> KiteBuf {
-    let (url, first_party, initiator, rtype, method) = (s(url), s(first_party), s(initiator), s(rtype), s(method));
-    let a = app();
-    let started = std::time::Instant::now();
-    let out = (|| {
-        if !(url.starts_with("http") || url.starts_with("ws")) {
-            return String::new();
+    crate::ffi::guard("kite_intercept", || {
+        // SAFETY: `url` is null or a NUL-terminated string C++ keeps for the call;
+        // `first_party` is null or a NUL-terminated string C++ keeps for the call; `initiator`
+        // is null or a NUL-terminated string C++ keeps for the call; `rtype` is null or a
+        // NUL-terminated string C++ keeps for the call; `method` is null or a NUL-terminated
+        // string C++ keeps for the call.
+        unsafe {
+            let (url, first_party, initiator, rtype, method) = (s(&url), s(&first_party), s(&initiator), s(&rtype), s(&method));
+            let a = app();
+            let started = std::time::Instant::now();
+            let out = (|| {
+                if !(url.starts_with("http") || url.starts_with("ws")) {
+                    return String::new();
+                }
+                // A child's profile that may not open private windows: nothing loads in one.
+                // (The interface doesn't open them there; this is what holds if a way to was missed.)
+                if in_private != 0 && !a.parental.allows(kite_core::parental::Permission::PrivateWindows) {
+                    return "block".into();
+                }
+                // The connections of extensions' blocking listeners to Kite itself
+                // (webext/blocking.rs) are no one's to see, block or send elsewhere:
+                // what is sent over them says which extension it is.
+                if let Some(rest) = url.strip_prefix("ws://127.0.0.1:") {
+                    let port = a.runtime().blocking.port();
+                    if port != 0 && rest.split(['/', '?', '#']).next() == Some(port.to_string().as_str()) {
+                        return String::new();
+                    }
+                }
+                // Never interfere with add-on installs from AMO.
+                if kite_core::webext::amo::is_amo_download(url) {
+                    return String::new();
+                }
+                // A child's profile: nothing is fetched from a site it's kept from, whatever
+                // asks. (A page load gets the page saying so, below.)
+                if rtype != "mainFrame" && blocked_for_child(url).is_some() {
+                    return "block".into();
+                }
+                // Page loads: what onNavigationRequested already went through isn't asked again.
+                let decided = rtype == "mainFrame" && take_decided_page_load(url);
+                let tab = if rtype == "mainFrame" { take_page_load_tab(url) } else { None };
+                if rtype == "mainFrame" && !decided {
+                    if let Some(to) = builtin_page_redirect(url) {
+                        return format!("redirect:{to}");
+                    }
+                }
+                // (From a private window, only extensions allowed there are involved.)
+                let in_private = in_private != 0;
+                // webRequest listeners
+                if !decided {
+                    match ask_web_request_listeners(url, first_party, initiator, rtype, method, in_private, tab) {
+                        ListenersSay::Block => return "block".into(),
+                        ListenersSay::Redirect(to) => return stand_in(&to, rtype),
+                        ListenersSay::Nothing => {}
+                    }
+                }
+                let rt = a.runtime();
+                match rt.dnr_check(url, if initiator.is_empty() { first_party } else { initiator }, method, rtype, in_private) {
+                    kite_core::webext::dnr::Outcome::Block => return "block".into(),
+                    kite_core::webext::dnr::Outcome::Redirect(u) => return format!("redirect:{u}"),
+                    kite_core::webext::dnr::Outcome::Headers(h) => return format!("headers:{}", serde_json::to_string(&h).unwrap_or_default()),
+                    kite_core::webext::dnr::Outcome::None => {}
+                }
+                // An extension like uBlock Origin does the content blocking.
+                if rt.content_blocker_for(in_private).is_some() {
+                    return String::new();
+                }
+                drop(rt);
+                match a.adblock.check(url, first_party, rtype) {
+                    kite_core::adblock::Verdict::Block => "block".into(),
+                    kite_core::adblock::Verdict::Redirect(r) if r.starts_with("http") => format!("redirect:{r}"),
+                    // adblock redirect resources are data: URLs
+                    kite_core::adblock::Verdict::Redirect(r) => stand_in(&r, rtype),
+                    kite_core::adblock::Verdict::Allow => String::new(),
+                }
+            })();
+            // This runs on the UI thread: anything slow here stutters the UI and video.
+            log::trace!("intercepted {rtype} in {:?}: {}", started.elapsed(), &url[..url.floor_char_boundary(120)]);
+            KiteBuf::from_vec(out.into_bytes())
         }
-        // A child's profile that may not open private windows: nothing loads in one.
-        // (The interface doesn't open them there; this is what holds if a way to was missed.)
-        if in_private != 0 && !a.parental.allows(kite_core::parental::Permission::PrivateWindows) {
-            return "block".into();
-        }
-        // The connections of extensions' blocking listeners to Kite itself
-        // (webext/blocking.rs) are no one's to see, block or send elsewhere:
-        // what is sent over them says which extension it is.
-        if let Some(rest) = url.strip_prefix("ws://127.0.0.1:") {
-            let port = a.runtime().blocking.port();
-            if port != 0 && rest.split(['/', '?', '#']).next() == Some(port.to_string().as_str()) {
-                return String::new();
-            }
-        }
-        // Never interfere with add-on installs from AMO.
-        if kite_core::webext::amo::is_amo_download(url) {
-            return String::new();
-        }
-        // A child's profile: nothing is fetched from a site it's kept from, whatever
-        // asks. (A page load gets the page saying so, below.)
-        if rtype != "mainFrame" && blocked_for_child(url).is_some() {
-            return "block".into();
-        }
-        // Page loads: what onNavigationRequested already went through isn't asked again.
-        let decided = rtype == "mainFrame" && take_decided_page_load(url);
-        let tab = if rtype == "mainFrame" { take_page_load_tab(url) } else { None };
-        if rtype == "mainFrame" && !decided {
-            if let Some(to) = builtin_page_redirect(url) {
-                return format!("redirect:{to}");
-            }
-        }
-        // (From a private window, only extensions allowed there are involved.)
-        let in_private = in_private != 0;
-        // webRequest listeners
-        if !decided {
-            match ask_web_request_listeners(url, first_party, initiator, rtype, method, in_private, tab) {
-                ListenersSay::Block => return "block".into(),
-                ListenersSay::Redirect(to) => return stand_in(&to, rtype),
-                ListenersSay::Nothing => {}
-            }
-        }
-        let rt = a.runtime();
-        match rt.dnr_check(url, if initiator.is_empty() { first_party } else { initiator }, method, rtype, in_private) {
-            kite_core::webext::dnr::Outcome::Block => return "block".into(),
-            kite_core::webext::dnr::Outcome::Redirect(u) => return format!("redirect:{u}"),
-            kite_core::webext::dnr::Outcome::Headers(h) => return format!("headers:{}", serde_json::to_string(&h).unwrap_or_default()),
-            kite_core::webext::dnr::Outcome::None => {}
-        }
-        // An extension like uBlock Origin does the content blocking.
-        if rt.content_blocker_for(in_private).is_some() {
-            return String::new();
-        }
-        drop(rt);
-        match a.adblock.check(url, first_party, rtype) {
-            kite_core::adblock::Verdict::Block => "block".into(),
-            kite_core::adblock::Verdict::Redirect(r) if r.starts_with("http") => format!("redirect:{r}"),
-            // adblock redirect resources are data: URLs
-            kite_core::adblock::Verdict::Redirect(r) => stand_in(&r, rtype),
-            kite_core::adblock::Verdict::Allow => String::new(),
-        }
-    })();
-    // This runs on the UI thread: anything slow here stutters the UI and video.
-    log::trace!("intercepted {rtype} in {:?}: {}", started.elapsed(), &url[..url.floor_char_boundary(120)]);
-    KiteBuf::from_vec(out.into_bytes())
+    })
 }
 
 /// Qt/QML log output. QML categories `console.page` / `console.extension` /
@@ -875,37 +1053,48 @@ pub unsafe extern "C" fn kite_intercept(
 /// "private." before it comes from a private window: its addresses are scrambled.
 #[no_mangle]
 pub unsafe extern "C" fn kite_log(level: std::ffi::c_int, category: *const c_char, message: *const c_char) {
-    let level = match level {
-        1 => log::Level::Error,
-        2 => log::Level::Warn,
-        3 => log::Level::Info,
-        _ => log::Level::Debug,
-    };
-    let category = s(category);
-    // A private window's lines ("private.<category>"): addresses scrambled.
-    let (category, private) = match category.strip_prefix("private.") {
-        Some(rest) => (rest, true),
-        None => (category, false),
-    };
-    let target = match category {
-        c if c.starts_with("console.") || c.starts_with("kite.") => c.replace('.', "::"),
-        "default" => "qt".to_owned(),
-        c => format!("qt::{c}"),
-    };
-    let message = s(message);
-    if private {
-        log::log!(target: target.as_str(), level, "{}", kite_core::crashlog::scramble_urls(message));
-    } else {
-        log::log!(target: target.as_str(), level, "{message}");
-    }
+    crate::ffi::guard("kite_log", || {
+        // SAFETY: `category` is null or a NUL-terminated string C++ keeps for the call;
+        // `message` is null or a NUL-terminated string C++ keeps for the call.
+        unsafe {
+            let level = match level {
+                1 => log::Level::Error,
+                2 => log::Level::Warn,
+                3 => log::Level::Info,
+                _ => log::Level::Debug,
+            };
+            let category = s(&category);
+            // A private window's lines ("private.<category>"): addresses scrambled.
+            let (category, private) = match category.strip_prefix("private.") {
+                Some(rest) => (rest, true),
+                None => (category, false),
+            };
+            let target = match category {
+                c if c.starts_with("console.") || c.starts_with("kite.") => c.replace('.', "::"),
+                "default" => "qt".to_owned(),
+                c => format!("qt::{c}"),
+            };
+            let message = s(&message);
+            if private {
+                log::log!(target: target.as_str(), level, "{}", kite_core::crashlog::scramble_urls(message));
+            } else {
+                log::log!(target: target.as_str(), level, "{message}");
+            }
+        }
+    })
 }
 
 /// Cookie store change (from QWebEngineCookieStore signals).
 #[no_mangle]
 pub unsafe extern "C" fn kite_cookie_event(json: *const c_char, removed: i32, initial: i32) {
-    let Ok(cookie) = serde_json::from_str::<serde_json::Value>(s(json)) else { return };
-    let fx = app().runtime().browser_event("cookieChanged", &serde_json::json!({"cookie": cookie, "removed": removed != 0, "initial": initial != 0}));
-    crate::extensions::apply_effects_async(fx);
+    crate::ffi::guard("kite_cookie_event", || {
+        // SAFETY: `json` is null or a NUL-terminated string C++ keeps for the call.
+        unsafe {
+            let Ok(cookie) = serde_json::from_str::<serde_json::Value>(s(&json)) else { return };
+            let fx = app().runtime().browser_event("cookieChanged", &serde_json::json!({"cookie": cookie, "removed": removed != 0, "initial": initial != 0}));
+            crate::extensions::apply_effects_async(fx);
+        }
+    })
 }
 
 /// DNS over HTTPS from the settings ("privacy.dnsOverHttps", "privacy.dnsServer").
@@ -928,33 +1117,42 @@ fn apply_dns_if(always: bool) {
     }
     let server = CString::new(s.get_str("privacy.dnsServer")).unwrap_or_default();
     drop(s);
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `server`
+    // is a NUL-terminated CString that lives through the call.
     unsafe { kite_cpp_apply_dns(mode, server.as_ptr()) }
 }
 
 /// At startup (bootstrap.cpp, once Qt WebEngine is up).
 #[no_mangle]
 pub extern "C" fn kite_init_dns() {
-    apply_dns_if(false);
+    crate::ffi::guard("kite_init_dns", || {
+        apply_dns_if(false);
+    })
 }
 
 /// The site cookie rule for a cookie's host (glue.cpp's cookie filter):
 /// 0 = none, 1 = allow, 2 = block, 3 = allow until Kite closes.
 #[no_mangle]
 pub unsafe extern "C" fn kite_cookie_rule(host: *const c_char) -> std::ffi::c_int {
-    app().privacy.cookie_rule(s(host)) as std::ffi::c_int
+    crate::ffi::guard("kite_cookie_rule", || {
+        // SAFETY: `host` is null or a NUL-terminated string C++ keeps for the call.
+        unsafe { app().privacy.cookie_rule(s(&host)) as std::ffi::c_int }
+    })
 }
 
 /// Hosts whose cookies go when Kite closes, as a JSON array.
 #[no_mangle]
 pub extern "C" fn kite_session_cookie_hosts() -> KiteBuf {
-    KiteBuf::from_vec(serde_json::to_vec(&app().privacy.session_cookie_hosts()).unwrap_or_default())
+    crate::ffi::guard("kite_session_cookie_hosts", || KiteBuf::from_vec(serde_json::to_vec(&app().privacy.session_cookie_hosts()).unwrap_or_default()))
 }
 
 pub fn hook_container_profiles() {
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above.
     unsafe { kite_cpp_hook_container_profiles() }
 }
 
 pub fn hook_main_profiles() {
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above.
     unsafe { kite_cpp_hook_main_profiles() }
 }
 
@@ -962,6 +1160,8 @@ pub fn hook_main_profiles() {
 /// Those of these hosts and the names under them.
 pub fn delete_cookies_of(hosts: &[String]) {
     let c = CString::new(serde_json::to_string(hosts).unwrap_or_default()).unwrap_or_default();
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `c` is a
+    // NUL-terminated CString that lives through the call.
     unsafe { kite_cpp_delete_cookies_of(c.as_ptr()) }
     crate::sealed::remove_hosts("", hosts);
     #[cfg(feature = "kweb")]
@@ -971,6 +1171,8 @@ pub fn delete_cookies_of(hosts: &[String]) {
 pub fn delete_session_cookies() {
     let hosts = app().privacy.session_cookie_hosts();
     let c = CString::new(serde_json::to_string(&hosts).unwrap_or_default()).unwrap_or_default();
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `c` is a
+    // NUL-terminated CString that lives through the call.
     unsafe { kite_cpp_delete_cookies_of(c.as_ptr()) }
     crate::sealed::remove_hosts("", &hosts);
     #[cfg(feature = "kweb")]
@@ -980,32 +1182,34 @@ pub fn delete_session_cookies() {
 /// Send the Global Privacy Control header ("privacy.globalPrivacyControl").
 #[no_mangle]
 pub extern "C" fn kite_gpc() -> bool {
-    app().privacy.gpc.load(std::sync::atomic::Ordering::Relaxed)
+    crate::ffi::guard("kite_gpc", || app().privacy.gpc.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Send the Do Not Track header ("web.doNotTrack").
 #[no_mangle]
 pub extern "C" fn kite_do_not_track() -> bool {
-    app().do_not_track.load(std::sync::atomic::Ordering::Relaxed)
+    crate::ffi::guard("kite_do_not_track", || app().do_not_track.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Send referrers ("privacy.sendReferer").
 #[no_mangle]
 pub extern "C" fn kite_send_referer() -> bool {
-    app().send_referer.load(std::sync::atomic::Ordering::Relaxed)
+    crate::ffi::guard("kite_send_referer", || app().send_referer.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// The `Accept-Language` header requests go out with (Settings → Browsing, "Languages
 /// for pages"), as the profiles have it.
 #[no_mangle]
 pub extern "C" fn kite_accept_language() -> KiteBuf {
-    KiteBuf::from_vec(app().privacy.accept_language.read().unwrap().clone().into_bytes())
+    crate::ffi::guard("kite_accept_language", || {
+        KiteBuf::from_vec(app().privacy.accept_language.read().unwrap_or_else(|e| e.into_inner()).clone().into_bytes())
+    })
 }
 
 /// Cookie policy ("privacy.cookies"): 0 = all, 1 = no third-party, 2 = none.
 #[no_mangle]
 pub extern "C" fn kite_cookie_policy() -> std::ffi::c_int {
-    app().cookie_policy.load(std::sync::atomic::Ordering::Relaxed) as std::ffi::c_int
+    crate::ffi::guard("kite_cookie_policy", || app().cookie_policy.load(std::sync::atomic::Ordering::Relaxed) as std::ffi::c_int)
 }
 
 /// Should this user agent override apply: the one chosen for the site (Site
@@ -1015,25 +1219,30 @@ pub extern "C" fn kite_cookie_policy() -> std::ffi::c_int {
 /// without "QtWebEngine", is the profile's and needs none.
 #[no_mangle]
 pub unsafe extern "C" fn kite_user_agent_for(url: *const c_char) -> KiteBuf {
-    let url = s(url);
-    if url.starts_with("http") {
-        if let Some(ua) = app().privacy.site_user_agent(&kite_core::util::host_of(url)) {
-            return KiteBuf::from_vec(ua.into_bytes());
+    crate::ffi::guard("kite_user_agent_for", || {
+        // SAFETY: `url` is null or a NUL-terminated string C++ keeps for the call.
+        unsafe {
+            let url = s(&url);
+            if url.starts_with("http") {
+                if let Some(ua) = app().privacy.site_user_agent(&kite_core::util::host_of(url)) {
+                    return KiteBuf::from_vec(ua.into_bytes());
+                }
+            }
+            let spoof = app().shared.settings().get_bool("extensions.amoSpoofFirefox");
+            if spoof && kite_core::util::host_of(url) == "addons.mozilla.org" {
+                return KiteBuf::from_vec(kite_core::webext::amo::USER_AGENT.as_bytes().to_vec());
+            }
+            if kite_core::util::is_google_sign_in(url) && app().shared.settings().get_bool("web.googleSignIn") {
+                return KiteBuf::from_vec(kite_core::util::FIREFOX_USER_AGENT.as_bytes().to_vec());
+            }
+            if url.starts_with("http") {
+                if let Some(ua) = global_user_agent() {
+                    return KiteBuf::from_vec(ua.into_bytes());
+                }
+            }
+            KiteBuf::empty()
         }
-    }
-    let spoof = app().shared.settings().get_bool("extensions.amoSpoofFirefox");
-    if spoof && kite_core::util::host_of(url) == "addons.mozilla.org" {
-        return KiteBuf::from_vec(kite_core::webext::amo::USER_AGENT.as_bytes().to_vec());
-    }
-    if kite_core::util::is_google_sign_in(url) && app().shared.settings().get_bool("web.googleSignIn") {
-        return KiteBuf::from_vec(kite_core::util::FIREFOX_USER_AGENT.as_bytes().to_vec());
-    }
-    if url.starts_with("http") {
-        if let Some(ua) = global_user_agent() {
-            return KiteBuf::from_vec(ua.into_bytes());
-        }
-    }
-    KiteBuf::empty()
+    })
 }
 
 /// Another browser's user agent chosen for all sites ("web.userAgent"), if one is, for
@@ -1041,8 +1250,7 @@ pub unsafe extern "C" fn kite_user_agent_for(url: *const c_char) -> KiteBuf {
 pub fn global_user_agent() -> Option<String> {
     let ua = app().shared.settings().get_str("web.userAgent");
     let ua = ua.trim();
-    (!ua.is_empty() && ua != kite_core::util::QTWEBENGINE_USER_AGENT && ua != kite_core::util::SERVO_USER_AGENT)
-        .then(|| ua.to_owned())
+    (!ua.is_empty() && ua != kite_core::util::QTWEBENGINE_USER_AGENT && ua != kite_core::util::SERVO_USER_AGENT).then(|| ua.to_owned())
 }
 
 fn query_param(url: &str, name: &str) -> String {
@@ -1067,20 +1275,25 @@ fn web_address(url: &str) -> String {
 /// What a warning page may load and run: nothing but its own style, and its own script
 /// by that nonce. Whatever ends up in one of its links, it never runs there.
 fn warning_policy(nonce: &str) -> String {
-    format!(r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; base-uri 'none'; form-action 'none'">"#)
+    format!(
+        r#"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; base-uri 'none'; form-action 'none'">"#
+    )
 }
 
 /// A warning page's "Go back", and the script behind it.
 const GO_BACK: &str = r#"<a class="button primary" id="back" href="">Go back</a>"#;
 
 fn go_back_script(nonce: &str) -> String {
-    format!(r#"<script nonce="{nonce}">const back = document.getElementById('back'); if (back) back.addEventListener('click', e => {{ e.preventDefault(); history.back(); }});</script>"#)
+    format!(
+        r#"<script nonce="{nonce}">const back = document.getElementById('back'); if (back) back.addEventListener('click', e => {{ e.preventDefault(); history.back(); }});</script>"#
+    )
 }
 
 /// The page shown when HTTPS-only couldn't load a site over https.
 fn https_only_page(http_url: &str) -> String {
     let host = html_escape(&kite_core::util::host_of(http_url));
-    let allow = format!("kite:https-allow?url={}&key={}", url::form_urlencoded::byte_serialize(http_url.as_bytes()).collect::<String>(), crate::state::warning_key());
+    let allow =
+        format!("kite:https-allow?url={}&key={}", url::form_urlencoded::byte_serialize(http_url.as_bytes()).collect::<String>(), crate::state::warning_key());
     let nonce = kite_core::config::secret();
     let (policy, script) = (warning_policy(&nonce), go_back_script(&nonce));
     format!(
@@ -1107,15 +1320,24 @@ a.primary {{ background: #3daee9; border-color: #3daee9; color: #fff; }}
 fn dangerous_page(target: &str, threat: &str) -> String {
     let host = html_escape(&kite_core::util::host_of(target));
     let (title, text) = match threat {
-        "phishing" => ("Deceptive site ahead", "This site is listed as a phishing site: it may pretend to be another site to steal passwords, payment details or other personal information."),
-        "unwanted" => ("Site with unwanted software ahead", "This site is listed for offering software that changes your system or browser in ways you may not want."),
-        _ => ("Dangerous site ahead", "This site is listed for spreading malware: it may try to install programs that steal information or damage your computer."),
+        "phishing" => (
+            "Deceptive site ahead",
+            "This site is listed as a phishing site: it may pretend to be another site to steal passwords, payment details or other personal information.",
+        ),
+        "unwanted" => {
+            ("Site with unwanted software ahead", "This site is listed for offering software that changes your system or browser in ways you may not want.")
+        }
+        _ => (
+            "Dangerous site ahead",
+            "This site is listed for spreading malware: it may try to install programs that steal information or damage your computer.",
+        ),
     };
     let source = match app().safe_browsing.mode() {
         kite_core::safebrowsing::Mode::Google => "Google Safe Browsing",
         _ => "the malware-filter project's open lists",
     };
-    let allow = format!("kite:dangerous-allow?url={}&key={}", url::form_urlencoded::byte_serialize(target.as_bytes()).collect::<String>(), crate::state::warning_key());
+    let allow =
+        format!("kite:dangerous-allow?url={}&key={}", url::form_urlencoded::byte_serialize(target.as_bytes()).collect::<String>(), crate::state::warning_key());
     let nonce = kite_core::config::secret();
     let (policy, script) = (warning_policy(&nonce), go_back_script(&nonce));
     format!(
@@ -1149,7 +1371,8 @@ fn blocked_page(target: &str, why: &str) -> String {
         "no-lists" => ("Not ready yet", "Kite is downloading its lists of blocked sites, and no site opens until it has them. This page tries again by itself; if it stays, check the internet connection.".to_owned()),
         _ => ("This site is blocked", format!("<span class=\"host\">{host}</span> is on a list of sites that aren't for children.")),
     };
-    let allow = format!("kite:blocked-allow?url={}&key={}", url::form_urlencoded::byte_serialize(target.as_bytes()).collect::<String>(), crate::state::warning_key());
+    let allow =
+        format!("kite:blocked-allow?url={}&key={}", url::form_urlencoded::byte_serialize(target.as_bytes()).collect::<String>(), crate::state::warning_key());
     let nonce = kite_core::config::secret();
     let (policy, script) = (warning_policy(&nonce), go_back_script(&nonce));
     // (`target`: a web page's address or none, see `web_address`.)
@@ -1162,7 +1385,11 @@ fn blocked_page(target: &str, why: &str) -> String {
     };
     let note = if why == "no-lists" { "" } else { "<p class=\"small\">Allowing a site takes the parent password.</p>" };
     // (The lists are on their way when Kite starts: the page is tried again by itself.)
-    let again = if why == "no-lists" && !target.is_empty() { format!("<meta http-equiv=\"refresh\" content=\"3;url={}\">", html_escape(target)) } else { String::new() };
+    let again = if why == "no-lists" && !target.is_empty() {
+        format!("<meta http-equiv=\"refresh\" content=\"3;url={}\">", html_escape(target))
+    } else {
+        String::new()
+    };
     format!(
         r#"<!DOCTYPE html><html><head><meta charset="utf-8">{policy}<title>{title}</title>
 <meta name="color-scheme" content="light dark">{again}
@@ -1220,24 +1447,31 @@ fn may_manage_profiles() -> anyhow::Result<()> {
 /// `guarded`: managing profiles takes the parent password first (`kite_parental_verify`).
 #[no_mangle]
 pub extern "C" fn kite_profiles_json() -> KiteBuf {
-    let json = profiles()
-        .map(|p| {
-            serde_json::json!({"profiles": p.list(), "last": p.choices().last, "hasPassword": parental().is_some_and(|p| p.has_password()),
-                "guarded": may_manage_profiles().is_err(), "parentPresent": parent_present(), "minPassword": kite_core::parental::MIN_PASSWORD})
-            .to_string()
-        })
-        .unwrap_or_default();
-    KiteBuf::from_vec(json.into_bytes())
+    crate::ffi::guard("kite_profiles_json", || {
+        let json = profiles()
+            .map(|p| {
+                serde_json::json!({"profiles": p.list(), "last": p.choices().last, "hasPassword": parental().is_some_and(|p| p.has_password()),
+                    "guarded": may_manage_profiles().is_err(), "parentPresent": parent_present(), "minPassword": kite_core::parental::MIN_PASSWORD})
+                .to_string()
+            })
+            .unwrap_or_default();
+        KiteBuf::from_vec(json.into_bytes())
+    })
 }
 
 /// The parent password, given in the picker or the dialog asking for it: "" if that's it.
 #[no_mangle]
 pub unsafe extern "C" fn kite_parental_verify(password: *const c_char) -> KiteBuf {
-    let checked = kite_core::parental::Parental::open().and_then(|p| p.verify(s(password)));
-    if checked.is_ok() {
-        PARENT_PRESENT.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-    error_buf(checked)
+    crate::ffi::guard("kite_parental_verify", || {
+        // SAFETY: `password` is null or a NUL-terminated string C++ keeps for the call.
+        unsafe {
+            let checked = kite_core::parental::Parental::open().and_then(|p| p.verify(s(&password)));
+            if checked.is_ok() {
+                PARENT_PRESENT.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            error_buf(checked)
+        }
+    })
 }
 
 /// A new child's profile: with the first one the parent password is set (`password`),
@@ -1267,72 +1501,104 @@ fn error_buf(r: anyhow::Result<()>) -> KiteBuf {
 /// `child`: a child's profile, with the parent password (see `create_child_profile`).
 #[no_mangle]
 pub unsafe extern "C" fn kite_profile_create(name: *const c_char, child: std::ffi::c_int, password: *const c_char) -> KiteBuf {
-    if child != 0 {
-        return error_buf(create_child_profile(s(name), s(password)));
-    }
-    error_buf(may_manage_profiles().and_then(|_| kite_core::profiles::Profiles::open()).and_then(|p| p.create(s(name))))
+    crate::ffi::guard("kite_profile_create", || {
+        // SAFETY: `name` is null or a NUL-terminated string C++ keeps for the call; `password`
+        // is null or a NUL-terminated string C++ keeps for the call.
+        unsafe {
+            if child != 0 {
+                return error_buf(create_child_profile(s(&name), s(&password)));
+            }
+            error_buf(may_manage_profiles().and_then(|_| kite_core::profiles::Profiles::open()).and_then(|p| p.create(s(&name))))
+        }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kite_profile_delete(name: *const c_char) -> KiteBuf {
-    error_buf(may_manage_profiles().and_then(|_| kite_core::profiles::Profiles::open()).and_then(|p| p.delete(s(name))))
+    crate::ffi::guard("kite_profile_delete", || {
+        // SAFETY: `name` is null or a NUL-terminated string C++ keeps for the call.
+        unsafe { error_buf(may_manage_profiles().and_then(|_| kite_core::profiles::Profiles::open()).and_then(|p| p.delete(s(&name)))) }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kite_profile_rename(from: *const c_char, to: *const c_char) -> KiteBuf {
-    error_buf(may_manage_profiles().and_then(|_| kite_core::profiles::Profiles::open()).and_then(|p| p.rename(s(from), s(to))))
+    crate::ffi::guard("kite_profile_rename", || {
+        // SAFETY: `from` is null or a NUL-terminated string C++ keeps for the call; `to` is
+        // null or a NUL-terminated string C++ keeps for the call.
+        unsafe { error_buf(may_manage_profiles().and_then(|_| kite_core::profiles::Profiles::open()).and_then(|p| p.rename(s(&from), s(&to)))) }
+    })
 }
 
 /// A profile's picture: `len` bytes of a PNG file, or none to remove it. A child's
 /// profile's is anyone's to change; another's is the parent's, once one is a child's.
 #[no_mangle]
 pub unsafe extern "C" fn kite_profile_set_avatar(name: *const c_char, png: *const u8, len: usize) -> KiteBuf {
-    let name = s(name);
-    let png = (!png.is_null() && len > 0).then(|| std::slice::from_raw_parts(png, len));
-    let allowed = if parental().is_some_and(|p| p.is_child(name)) { Ok(()) } else { may_manage_profiles() };
-    error_buf(allowed.and_then(|_| kite_core::profiles::Profiles::open()).and_then(|p| p.set_avatar(name, png)))
+    crate::ffi::guard("kite_profile_set_avatar", || {
+        // SAFETY: `name` is null or a NUL-terminated string C++ keeps for the call; `png` is
+        // null or holds `len` items C++ keeps for the call.
+        unsafe {
+            let name = s(&name);
+            let png = (!png.is_null() && len > 0).then(|| std::slice::from_raw_parts(png, len));
+            let allowed = if parental().is_some_and(|p| p.is_child(name)) { Ok(()) } else { may_manage_profiles() };
+            error_buf(allowed.and_then(|_| kite_core::profiles::Profiles::open()).and_then(|p| p.set_avatar(name, png)))
+        }
+    })
 }
 
 /// The file of a profile's picture, "" without one (for the pictures Kite's windows show).
 #[no_mangle]
 pub unsafe extern "C" fn kite_profile_avatar_path(name: *const c_char) -> KiteBuf {
-    let name = s(name);
-    let path = profiles().and_then(|p| p.list().into_iter().find(|i| i.name == name)).map(|i| i.avatar).unwrap_or_default();
-    KiteBuf::from_vec(path.into_bytes())
+    crate::ffi::guard("kite_profile_avatar_path", || {
+        // SAFETY: `name` is null or a NUL-terminated string C++ keeps for the call.
+        unsafe {
+            let name = s(&name);
+            let path = profiles().and_then(|p| p.list().into_iter().find(|i| i.name == name)).map(|i| i.avatar).unwrap_or_default();
+            KiteBuf::from_vec(path.into_bytes())
+        }
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn kite_profiles_ask() -> i32 {
-    profiles().is_none_or(|p| p.choices().ask) as i32
+    crate::ffi::guard("kite_profiles_ask", || profiles().is_none_or(|p| p.choices().ask) as i32)
 }
 
 #[no_mangle]
 pub extern "C" fn kite_profiles_set_ask(ask: i32) {
-    if let Some(p) = profiles() {
-        let _ = p.set_choices(&kite_core::profiles::Choices { ask: ask != 0, ..p.choices() });
-    }
+    crate::ffi::guard("kite_profiles_set_ask", || {
+        if let Some(p) = profiles() {
+            let _ = p.set_choices(&kite_core::profiles::Choices { ask: ask != 0, ..p.choices() });
+        }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kite_profile_chosen(name: *const c_char) {
-    let name = s(name);
-    if let Some(p) = profiles() {
-        let _ = p.set_choices(&kite_core::profiles::Choices { last: name.to_owned(), ..p.choices() });
-    }
-    // The parent password was given here: it isn't asked again for the profile chosen.
-    let pass = parental().filter(|p| PARENT_PRESENT.load(std::sync::atomic::Ordering::Relaxed) && p.needs_password(Some(name))).and_then(|p| p.grant_pass());
-    if PICK_OPENS.load(std::sync::atomic::Ordering::Relaxed) {
-        if let Some(exe) = crate::own_executable() {
-            let mut start = std::process::Command::new(exe);
-            start.args(["--profile", name]);
-            if let Some(pass) = pass {
-                start.env(kite_core::parental::PASS_VARIABLE, pass);
+    crate::ffi::guard("kite_profile_chosen", || {
+        // SAFETY: `name` is null or a NUL-terminated string C++ keeps for the call.
+        unsafe {
+            let name = s(&name);
+            if let Some(p) = profiles() {
+                let _ = p.set_choices(&kite_core::profiles::Choices { last: name.to_owned(), ..p.choices() });
             }
-            let _ = start.spawn();
+            // The parent password was given here: it isn't asked again for the profile chosen.
+            let pass =
+                parental().filter(|p| PARENT_PRESENT.load(std::sync::atomic::Ordering::Relaxed) && p.needs_password(Some(name))).and_then(|p| p.grant_pass());
+            if PICK_OPENS.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Some(exe) = crate::own_executable() {
+                    let mut start = std::process::Command::new(exe);
+                    start.args(["--profile", name]);
+                    if let Some(pass) = pass {
+                        start.env(kite_core::parental::PASS_VARIABLE, pass);
+                    }
+                    let _ = start.spawn();
+                }
+            } else {
+                println!("{name}\n{}", pass.unwrap_or_default());
+            }
         }
-    } else {
-        println!("{name}\n{}", pass.unwrap_or_default());
-    }
+    })
 }
 
 // ---- printing (cpp/print.cpp, browser.rs) ---------------------------------
@@ -1351,19 +1617,43 @@ mod tests {
     fn warning_pages_only_take_a_web_pages_address() {
         assert_eq!(web_address("https://kde.org/a?b=1"), "https://kde.org/a?b=1");
         assert_eq!(web_address("http://localhost:8080/"), "http://localhost:8080/");
-        for other in ["javascript:alert(1)", "JaVaScRiPt:alert(1)", "java\tscript:alert(1)", "kite:start?add=x.y", "kite:config", "file:///etc/passwd", "data:text/html,x", "about:blank", "", "kde.org", "https://"] {
+        for other in [
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            "java\tscript:alert(1)",
+            "kite:start?add=x.y",
+            "kite:config",
+            "file:///etc/passwd",
+            "data:text/html,x",
+            "about:blank",
+            "",
+            "kde.org",
+            "https://",
+        ] {
             assert_eq!(web_address(other), "", "{other}");
         }
     }
 
     #[test]
     fn the_pages_with_something_to_guard_stand_alone() {
-        for alone in ["kite:config", "kite:welcome", "kite:blocked?why=listed&url=https://kde.org/", "kite:dangerous?url=x", "kite:https-only?url=x", "kite:config#x"] {
+        for alone in
+            ["kite:config", "kite:welcome", "kite:blocked?why=listed&url=https://kde.org/", "kite:dangerous?url=x", "kite:https-only?url=x", "kite:config#x"]
+        {
             assert!(stands_alone(alone), "{alone}");
         }
         // The others share an origin: the start page's form goes to kite:search, a copied
         // start page keeps its storage and loads its own files.
-        for together in ["kite:start", "kite:newtab", "kite:search?q=x", "kite:startpage/home/", "kite:reader?id=1", "kite:favicon?url=x", "kite:configuration", "moz-extension://a/config", "https://kde.org/config"] {
+        for together in [
+            "kite:start",
+            "kite:newtab",
+            "kite:search?q=x",
+            "kite:startpage/home/",
+            "kite:reader?id=1",
+            "kite:favicon?url=x",
+            "kite:configuration",
+            "moz-extension://a/config",
+            "https://kde.org/config",
+        ] {
             assert!(!stands_alone(together), "{together}");
         }
     }
@@ -1398,5 +1688,18 @@ mod tests {
             let page = blocked_page("https://kde.org/", why);
             assert!(page.contains("script-src 'nonce-") && !page.contains("javascript:"), "{why}");
         }
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    #[test]
+    fn a_panic_under_a_call_from_cpp_gives_back_the_default() {
+        assert_eq!(super::guard("test", || 7i32), 7);
+        assert_eq!(super::guard("test", || -> i32 { panic!("on purpose") }), 0);
+        assert!(super::guard("test", || -> *mut u8 { panic!("on purpose") }).is_null());
+        let buf = super::guard("test", || -> super::KiteBuf { panic!("on purpose") });
+        assert_eq!(buf.len, 0);
+        super::kite_buf_free(buf);
     }
 }

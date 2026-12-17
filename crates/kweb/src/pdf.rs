@@ -39,9 +39,7 @@ fn token() -> &'static str {
 
 /// The page shown for a PDF document.
 pub(crate) fn viewer_page() -> String {
-    embedded::VIEWER_TEMPLATE
-        .replace("{{BASE}}", &format!("{SCHEME}://{}/", token()))
-        .replace("{{ORIGIN}}", &format!("{SCHEME}://{}", token()))
+    embedded::VIEWER_TEMPLATE.replace("{{BASE}}", &format!("{SCHEME}://{}/", token())).replace("{{ORIGIN}}", &format!("{SCHEME}://{}", token()))
 }
 
 /// One of the viewer's files, for `kweb-pdfjs://<token>/<path>`.

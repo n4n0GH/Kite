@@ -78,11 +78,12 @@ fn install_notifyrc() {
     if path.exists() {
         return;
     }
-    let _ = std::fs::create_dir_all(path.parent().unwrap());
-    let _ = std::fs::write(
+    if let Err(e) = kite_core::util::write_atomic(
         &path,
-        "[Global]\nIconName=internet-web-browser\nComment=Kite Web Browser\nName=Kite\n\n[Event/notification]\nName=Web notification\nComment=A website or extension sent a notification\nAction=Popup\n",
-    );
+        b"[Global]\nIconName=internet-web-browser\nComment=Kite Web Browser\nName=Kite\n\n[Event/notification]\nName=Web notification\nComment=A website or extension sent a notification\nAction=Popup\n",
+    ) {
+        log::warn!("notifications: {} couldn't be written: {e}", path.display());
+    }
 }
 
 pub fn init(profile: &str, initial_urls: Vec<String>, private: bool) -> anyhow::Result<()> {
@@ -98,9 +99,12 @@ fn init_app(profile: &str, initial_urls: Vec<String>, private: bool) -> anyhow::
     let shared = Shared::open(profile.clone())?;
     // What removed containers kept, before any container is in use (containers.rs).
     {
-        let listed: Vec<String> = shared.settings().get("privacy.containerList").as_array().map(|list| {
-            list.iter().filter_map(|c| c["id"].as_str().map(str::to_owned)).collect()
-        }).unwrap_or_default();
+        let listed: Vec<String> = shared
+            .settings()
+            .get("privacy.containerList")
+            .as_array()
+            .map(|list| list.iter().filter_map(|c| c["id"].as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
         let cache = crate::containers::profile_cache_dir(&profile.name);
         crate::containers::tidy(profile.root(), cache.as_deref(), &listed);
         crate::containers::remove_shared_caches();
@@ -160,8 +164,25 @@ fn init_app(profile: &str, initial_urls: Vec<String>, private: bool) -> anyhow::
     spawn_safe_browsing_updater(safe_browsing.clone(), safe_browsing_wake.clone());
     let parental = ParentalSession::start(&profile.name);
     parental.keep_search_engine_usable(&shared);
-    APP.set(App { shared, runtime: Mutex::new(runtime), passwords, formfill, screen: Mutex::default(), adblock, do_not_track, send_referer, cookie_policy, privacy, safe_browsing, safe_browsing_wake, parental, qwebchannel_js: OnceLock::new(), initial_urls, private })
-        .map_err(|_| anyhow::anyhow!("already initialised"))?;
+    APP.set(App {
+        shared,
+        runtime: Mutex::new(runtime),
+        passwords,
+        formfill,
+        screen: Mutex::default(),
+        adblock,
+        do_not_track,
+        send_referer,
+        cookie_policy,
+        privacy,
+        safe_browsing,
+        safe_browsing_wake,
+        parental,
+        qwebchannel_js: OnceLock::new(),
+        initial_urls,
+        private,
+    })
+    .map_err(|_| anyhow::anyhow!("already initialised"))?;
     Ok(())
 }
 
@@ -258,11 +279,11 @@ impl Privacy {
             return None;
         }
         let host = kite_core::util::host_of(url);
-        if self.http_allowed.lock().unwrap().contains(&host) {
+        if self.http_allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(&host) {
             return None;
         }
         let to = kite_core::privacy::https_upgrade(url)?;
-        self.upgraded.lock().unwrap().insert(host, std::time::Instant::now());
+        self.upgraded.lock().unwrap_or_else(|e| e.into_inner()).insert(host, std::time::Instant::now());
         Some(to)
     }
 
@@ -270,33 +291,33 @@ impl Privacy {
     /// minute), so the http page may be offered instead.
     pub fn was_upgraded(&self, url: &str) -> bool {
         let host = kite_core::util::host_of(url);
-        self.upgraded.lock().unwrap().get(&host).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60))
+        self.upgraded.lock().unwrap_or_else(|e| e.into_inner()).get(&host).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60))
     }
 
     /// Reload the sites' cookie rules and user agents (after a site setting changed).
     pub fn load_site_rules(&self, shared: &Shared) {
-        *self.site_user_agents.write().unwrap() = kite_core::sitesettings::user_agents(&shared.db()).unwrap_or_default();
+        *self.site_user_agents.write().unwrap_or_else(|e| e.into_inner()) = kite_core::sitesettings::user_agents(&shared.db()).unwrap_or_default();
         let rules = kite_core::sitesettings::all(&shared.db())
             .unwrap_or_default()
             .into_iter()
             .filter(|(_, s)| (1..=3).contains(&s.cookies))
             .map(|(h, s)| (h, s.cookies as u8))
             .collect();
-        *self.cookie_rules.write().unwrap() = rules;
+        *self.cookie_rules.write().unwrap_or_else(|e| e.into_inner()) = rules;
     }
 
     /// The user agent chosen for `host` in kweb, if any (see
     /// `kite_core::util::resolve_kweb_user_agent`; `servo`: Servo's own).
     pub fn site_user_agent_kweb(&self, host: &str, servo: &str) -> Option<String> {
-        let chosen = self.site_user_agents.read().unwrap().get(host)?.clone();
+        let chosen = self.site_user_agents.read().unwrap_or_else(|e| e.into_inner()).get(host)?.clone();
         (!chosen.trim().is_empty()).then(|| kite_core::util::resolve_kweb_user_agent(&chosen, servo))
     }
 
     /// The user agent chosen for `host` (exactly that host, as the rest of
     /// its site settings), if any, in QtWebEngine.
     pub fn site_user_agent(&self, host: &str) -> Option<String> {
-        let chosen = self.site_user_agents.read().unwrap().get(host)?.clone();
-        let ua = kite_core::util::resolve_user_agent(&chosen, &self.qtwebengine_user_agent.read().unwrap());
+        let chosen = self.site_user_agents.read().unwrap_or_else(|e| e.into_inner()).get(host)?.clone();
+        let ua = kite_core::util::resolve_user_agent(&chosen, &self.qtwebengine_user_agent.read().unwrap_or_else(|e| e.into_inner()));
         (!ua.is_empty()).then_some(ua)
     }
 
@@ -306,7 +327,7 @@ impl Privacy {
         if !self.site_cookie_rules.load(Relaxed) {
             return 0;
         }
-        let rules = self.cookie_rules.read().unwrap();
+        let rules = self.cookie_rules.read().unwrap_or_else(|e| e.into_inner());
         let mut h = host.trim_start_matches('.');
         loop {
             if let Some(r) = rules.get(h) {
@@ -324,11 +345,11 @@ impl Privacy {
         if !self.site_cookie_rules.load(Relaxed) {
             return vec![];
         }
-        self.cookie_rules.read().unwrap().iter().filter(|(_, r)| **r == 3).map(|(h, _)| h.clone()).collect()
+        self.cookie_rules.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|(_, r)| **r == 3).map(|(h, _)| h.clone()).collect()
     }
 
     pub fn allow_http(&self, host: &str) {
-        self.http_allowed.lock().unwrap().insert(host.to_owned());
+        self.http_allowed.lock().unwrap_or_else(|e| e.into_inner()).insert(host.to_owned());
     }
 }
 
@@ -340,9 +361,9 @@ fn spawn_safe_browsing_updater(sb: Arc<kite_core::safebrowsing::SafeBrowsing>, w
         .spawn(move || loop {
             let wait = sb.update().min(std::time::Duration::from_secs(3600));
             let (lock, cvar) = &*wake;
-            let mut woken = lock.lock().unwrap();
+            let mut woken = lock.lock().unwrap_or_else(|e| e.into_inner());
             if !*woken {
-                woken = cvar.wait_timeout(woken, wait).unwrap().0;
+                woken = cvar.wait_timeout(woken, wait).unwrap_or_else(|e| e.into_inner()).0;
             }
             *woken = false;
         })
@@ -357,7 +378,7 @@ pub fn safe_browsing_changed() {
         a.safe_browsing.configure(kite_core::safebrowsing::Mode::parse(&s.get_str("browsing.safeBrowsing")), &s.get_str("browsing.safeBrowsingKey"));
     }
     let (lock, cvar) = &*a.safe_browsing_wake;
-    *lock.lock().unwrap() = true;
+    *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
     cvar.notify_one();
 }
 
@@ -381,7 +402,11 @@ impl ParentalSession {
         let filter = Arc::new(match store {
             Some(store) => kite_core::parental::SiteFilter::of(store),
             // (A folder of Kite's own making, not a name in /tmp anybody could have put there first.)
-            None => kite_core::parental::SiteFilter::new(kite_core::util::private_temp_dir().map(|d| d.join("sitefilter")).unwrap_or_else(|_| std::env::temp_dir().join(format!("kite-sitefilter-{}", std::process::id())))),
+            None => kite_core::parental::SiteFilter::new(
+                kite_core::util::private_temp_dir()
+                    .map(|d| d.join("sitefilter"))
+                    .unwrap_or_else(|_| std::env::temp_dir().join(format!("kite-sitefilter-{}", std::process::id()))),
+            ),
         });
         filter.configure(restrictions.as_ref());
         if let Some(r) = &restrictions {
@@ -445,7 +470,9 @@ impl ParentalSession {
         }
         let name = shared.settings().get_str("general.searchEngine");
         let engines = kite_core::search::load_engines(&shared.db()).unwrap_or_default();
-        let blocked = |e: &kite_core::search::SearchEngine| self.filter.check(&kite_core::util::host_of(&e.url.replace("%s", "x"))) == Some(kite_core::parental::Blocked::Search);
+        let blocked = |e: &kite_core::search::SearchEngine| {
+            self.filter.check(&kite_core::util::host_of(&e.url.replace("%s", "x"))) == Some(kite_core::parental::Blocked::Search)
+        };
         if engines.iter().find(|e| e.name == name).is_some_and(blocked) {
             log::info!("parental controls: {name} can't be held to safe search; searching with DuckDuckGo");
             let _ = shared.settings().set("general.searchEngine", serde_json::Value::String("DuckDuckGo".into()));

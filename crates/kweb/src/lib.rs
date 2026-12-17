@@ -1,3 +1,6 @@
+// Every unsafe operation in an `unsafe` block of its own, with a `// SAFETY:` comment
+// saying why it holds (the audit of 2026-12-17).
+#![warn(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 //! kweb — Kite's web engine.
 //!
 //! kweb is built on Servo: Servo parses, styles, lays out, runs scripts and paints; kweb
@@ -42,8 +45,8 @@ pub fn decode_picture(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 pub fn engine_versions() -> (&'static str, &'static str, &'static str) {
     (env!("KWEB_SERVO_VERSION"), env!("KWEB_SPIDERMONKEY_VERSION"), pdf::version())
 }
-pub mod downloads;
 mod clock;
+pub mod downloads;
 mod gpu;
 mod private_storage;
 pub use gpu::{QtShare, SharedFrame};
@@ -205,14 +208,23 @@ pub enum Event {
     Tooltip(Option<String>),
     /// The pointer's shape, by its CSS name ("default", "pointer", "text", …).
     Cursor(&'static str),
-    History { can_go_back: bool, can_go_forward: bool },
+    History {
+        can_go_back: bool,
+        can_go_forward: bool,
+    },
     /// The page's icon changed: [`View::take_favicon`].
     Favicon,
     /// The page asked to be shown full screen, or to leave it.
     FullScreen(bool),
     /// A line a page wrote to its console, and where: the script's address, line and
     /// column (an empty address where it is not known).
-    Console { level: &'static str, message: String, url: String, line: u32, column: u32 },
+    Console {
+        level: &'static str,
+        message: String,
+        url: String,
+        line: u32,
+        column: u32,
+    },
     /// What the network says of a request of this view's, while the view is watched
     /// ([`View::watch_network`]).
     Network(NetworkEvent),
@@ -237,16 +249,33 @@ pub enum Event {
     /// which browsers put in a tab behind the current one, or in front with Shift:
     /// `in_front`; a Shift+click: `new_window`). The view is already loading; dropping
     /// it closes it.
-    Opened { view: View, user_link: bool, in_front: bool, new_window: bool },
+    Opened {
+        view: View,
+        user_link: bool,
+        in_front: bool,
+        new_window: bool,
+    },
     /// The page asked for its view to be closed.
     CloseRequested,
     /// A page saves a file ([`downloads`]): it is on its way to a file of its own until
     /// the browser names the place for it ([`downloads::accept`]) or calls it off
     /// ([`downloads::cancel`]). `total`: its size, if known.
-    Download { id: u64, url: String, file_name: String, mime: String, total: Option<u64> },
+    Download {
+        id: u64,
+        url: String,
+        file_name: String,
+        mime: String,
+        total: Option<u64>,
+    },
     /// The page asked for something from the network (also what the request filter then
     /// refused: `blocked`). `kind`: what it is for ("document", "script", "image", …).
-    Request { url: String, method: String, kind: String, main_frame: bool, blocked: bool },
+    Request {
+        url: String,
+        method: String,
+        kind: String,
+        main_frame: bool,
+        blocked: bool,
+    },
     /// A page load the request filter sent elsewhere (`Verdict::Divert`): the embedder is
     /// to show this address in the view's place.
     Diverted(String),
@@ -254,14 +283,27 @@ pub enum Event {
     /// its address, whether the server's certificate was the reason, and the reason in the
     /// network's words, with what it came from ("HTTP failure: client error (Connect):
     /// tcp connect error: deadline has elapsed" for a server that never answered).
-    LoadFailed { url: String, certificate: bool, reason: String },
+    LoadFailed {
+        url: String,
+        certificate: bool,
+        reason: String,
+    },
     /// A script in one of the page's worlds wrote to its console (a world's console is
     /// its own: the page neither sees these lines nor can write one). This is how a
     /// browser's scripts talk to it. `top`: from the page itself, not from a frame in
     /// it; `url`: the address of the document the script ran in.
-    Message { world: u32, top: bool, url: String, level: String, text: String },
+    Message {
+        world: u32,
+        top: bool,
+        url: String,
+        level: String,
+        text: String,
+    },
     /// The answer to [`View::evaluate`]: the value as JSON, or what went wrong.
-    Evaluated { id: u64, result: Result<String, String> },
+    Evaluated {
+        id: u64,
+        result: Result<String, String>,
+    },
     /// The page's content process failed.
     Crashed(String),
 }
@@ -482,12 +524,12 @@ impl Shared {
     }
 
     pub fn push(&self, event: Event) {
-        self.events.lock().unwrap().push_back(event);
+        self.events.lock().unwrap_or_else(|e| e.into_inner()).push_back(event);
         self.notify();
     }
 
     pub fn notify(&self) {
-        if let Some(notify) = self.notify.lock().unwrap().as_ref() {
+        if let Some(notify) = self.notify.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             notify()
         }
     }
@@ -500,15 +542,37 @@ pub(crate) enum Cmd {
     MemoryReport(std::path::PathBuf),
     /// (`foreign`: a view of kweb's own that paints an SVG picture's `<foreignObject>`:
     /// `foreign.rs`.)
-    NewView { id: u64, shared: Arc<Shared>, width: u32, height: u32, scale: f32, url: String, dark: Option<bool>, private: bool, container: Option<String>, foreign: bool },
+    NewView {
+        id: u64,
+        shared: Arc<Shared>,
+        width: u32,
+        height: u32,
+        scale: f32,
+        url: String,
+        dark: Option<bool>,
+        private: bool,
+        container: Option<String>,
+        foreign: bool,
+    },
     View(u64, ViewCmd),
     ClearData,
-    Clear { cookies_and_storage: bool, cache: bool },
+    Clear {
+        cookies_and_storage: bool,
+        cache: bool,
+    },
     ClearSites(Vec<String>),
     SetCookies(Vec<(String, String)>),
     Cookies(Sender<Vec<Cookie>>),
-    ForgetCookie { domain: String, path: String, name: String },
-    ClearContainer { name: String, cookies_and_storage: bool, cache: bool },
+    ForgetCookie {
+        domain: String,
+        path: String,
+        name: String,
+    },
+    ClearContainer {
+        name: String,
+        cookies_and_storage: bool,
+        cache: bool,
+    },
     Shutdown(Sender<()>),
 }
 
@@ -534,14 +598,28 @@ pub(crate) enum ViewCmd {
     MouseMove(f32, f32),
     MouseButton(f32, f32, Button, bool),
     MouseLeft,
-    Wheel { x: f32, y: f32, dx: f64, dy: f64, lines: bool },
-    Touch { id: i32, phase: TouchPhase, x: f32, y: f32 },
+    Wheel {
+        x: f32,
+        y: f32,
+        dx: f64,
+        dy: f64,
+        lines: bool,
+    },
+    Touch {
+        id: i32,
+        phase: TouchPhase,
+        x: f32,
+        y: f32,
+    },
     Key(KeyInput),
     Edit(Edit),
     Focus(bool),
     Visible(bool),
     Zoom(f32),
-    Device { user_agent: Option<String>, touch: bool },
+    Device {
+        user_agent: Option<String>,
+        touch: bool,
+    },
     Dark(bool),
     Evaluate(u64, String),
     ExitFullScreen,
@@ -945,7 +1023,17 @@ impl Engine {
     /// in `profile_dir` (the folder `Config::profile_dir` names).
     pub fn clear_stored(profile_dir: &std::path::Path, cookies_and_storage: bool, cache: bool) {
         let files: &[&str] = match (cookies_and_storage, cache) {
-            (true, true) => &["cookie_jar.json", "cookie_jar.json.sealed", "localstorage.json", "webstorage", "clientstorage", "cachestorage", "http-cache.sqlite3", "http-cache.sqlite3-wal", "http-cache.sqlite3-shm"],
+            (true, true) => &[
+                "cookie_jar.json",
+                "cookie_jar.json.sealed",
+                "localstorage.json",
+                "webstorage",
+                "clientstorage",
+                "cachestorage",
+                "http-cache.sqlite3",
+                "http-cache.sqlite3-wal",
+                "http-cache.sqlite3-shm",
+            ],
             (true, false) => &["cookie_jar.json", "cookie_jar.json.sealed", "localstorage.json", "webstorage", "clientstorage"],
             (false, true) => &["cachestorage", "http-cache.sqlite3", "http-cache.sqlite3-wal", "http-cache.sqlite3-shm"],
             (false, false) => &[],
@@ -987,9 +1075,9 @@ impl View {
     /// thread and must not block; once this returns, an earlier function is not called again.
     pub fn set_notify(&self, notify: Option<Box<dyn Fn() + Send>>) {
         let pending = {
-            let mut slot = self.shared.notify.lock().unwrap();
+            let mut slot = self.shared.notify.lock().unwrap_or_else(|e| e.into_inner());
             *slot = notify;
-            slot.is_some() && !self.shared.events.lock().unwrap().is_empty()
+            slot.is_some() && !self.shared.events.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
         };
         if pending {
             self.shared.notify()
@@ -998,18 +1086,18 @@ impl View {
 
     /// What happened since the last call, oldest first.
     pub fn take_events(&self) -> Vec<Event> {
-        self.shared.events.lock().unwrap().drain(..).collect()
+        self.shared.events.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect()
     }
 
     /// The newest picture, if there is one that was not taken yet.
     pub fn take_frame(&self) -> Option<Frame> {
-        self.shared.frame.lock().unwrap().take()
+        self.shared.frame.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     /// Whether this view's pictures are textures shared with the window
     /// ([`Painting::GpuShared`]), taken with [`View::take_gpu_frame`].
     pub fn paints_shared(&self) -> bool {
-        self.shared.gpu.lock().unwrap().is_some()
+        self.shared.gpu.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
     /// (On the window's render thread, its OpenGL context current) The newest picture,
@@ -1019,13 +1107,13 @@ impl View {
     /// The returned picture's fence is to be waited for (`glWaitSync`) and deleted before
     /// its texture is drawn; its rows go up, as GL's do.
     pub fn take_gpu_frame(&self, release_fence: usize) -> Option<SharedFrame> {
-        let handoff = self.shared.gpu.lock().unwrap().clone()?;
+        let handoff = self.shared.gpu.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
         handoff.take(release_fence)
     }
 
     /// The page's icon, after [`Event::Favicon`].
     pub fn take_favicon(&self) -> Option<Frame> {
-        self.shared.favicon.lock().unwrap().take()
+        self.shared.favicon.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     pub fn load(&self, url: &str) {
@@ -1059,11 +1147,8 @@ impl View {
 
     /// The screen the view is shown on and the window it is in (see [`Screen`]).
     pub fn set_screen(&self, screen: Screen) {
-        *self.shared.screen.lock().unwrap() = Some(screen);
-        self.send(ViewCmd::Place(
-            (screen.window_x + screen.view_x) as f32,
-            (screen.window_y + screen.view_y) as f32,
-        ))
+        *self.shared.screen.lock().unwrap_or_else(|e| e.into_inner()) = Some(screen);
+        self.send(ViewCmd::Place((screen.window_x + screen.view_x) as f32, (screen.window_y + screen.view_y) as f32))
     }
     /// Pointer positions are in device pixels from the view's top left corner.
     pub fn mouse_move(&self, x: f32, y: f32) {
@@ -1182,7 +1267,7 @@ impl View {
 
 impl Drop for View {
     fn drop(&mut self) {
-        *self.shared.notify.lock().unwrap() = None;
+        *self.shared.notify.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.send(ViewCmd::Close);
     }
 }

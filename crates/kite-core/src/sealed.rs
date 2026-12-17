@@ -75,15 +75,9 @@ pub fn open(key: &[u8; 32], name: &str, data: &[u8]) -> anyhow::Result<Zeroizing
         .map_err(|_| anyhow::anyhow!("a sealed file that this key doesn't open"))
 }
 
-/// Writes through a file beside it, readable by the user alone, then renamed over.
+/// Writes atomically, readable by the user alone (`util::write_private`).
 pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let tmp = path.with_extension("tmp");
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)
+    crate::util::write_private(path, bytes)
 }
 
 /// The file QtWebEngine's sealed cookies are kept in, in its profile folder.
@@ -92,7 +86,7 @@ pub const COOKIES_FILE: &str = "Cookies.sealed";
 const CHROMIUM_COOKIES: [&str; 2] = ["Cookies", "Cookies-journal"];
 
 /// One cookie as QtWebEngine tells it (glue.cpp `cookieJson`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Cookie {
     pub name: String,
     pub value: String,
@@ -108,6 +102,19 @@ pub struct Cookie {
     pub expires: i64,
     #[serde(rename = "sameSite")]
     pub same_site: String,
+}
+
+/// (Without the value, which may be a login: a `{:?}` of a cookie, in a log or a panic
+/// message, doesn't give it away.)
+impl std::fmt::Debug for Cookie {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cookie")
+            .field("name", &self.name)
+            .field("value", &"<redacted>")
+            .field("domain", &self.domain)
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Cookie {
@@ -192,8 +199,16 @@ impl CookieStore {
             )?;
             let rows = q.query_map([], |r| {
                 Ok((
-                    r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<i64>>(3)?.unwrap_or(0),
-                    r.get::<_, String>(4)?, r.get::<_, i64>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?, r.get::<_, i64>(8)?, r.get::<_, i64>(9)?,
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, i64>(9)?,
                 ))
             })?;
             let t = now();
@@ -205,7 +220,12 @@ impl CookieStore {
                 if persistent == 0 || expires <= t || (value.is_empty() && encrypted > 0) {
                     continue;
                 }
-                let same_site = match same_site { 0 => "no_restriction", 2 => "strict", _ => "lax" }.to_owned();
+                let same_site = match same_site {
+                    0 => "no_restriction",
+                    2 => "strict",
+                    _ => "lax",
+                }
+                .to_owned();
                 self.add(Cookie { name, value, domain, path, secure: secure != 0, http_only: http_only != 0, expires, same_site });
                 n += 1;
             }
@@ -231,7 +251,9 @@ impl CookieStore {
             "name": v["name"], "value": v["value"], "domain": v["domain"], "path": v["path"],
             "secure": v["secure"], "httpOnly": v["httpOnly"],
             "expirationDate": v["expirationDate"].as_f64().unwrap_or(0.0) as i64, "sameSite": v["sameSite"],
-        })) else { return };
+        })) else {
+            return;
+        };
         if c.path.is_empty() {
             c.path = "/".into();
         }
@@ -309,7 +331,8 @@ mod tests {
 
     fn cookie_json(name: &str, domain: &str, expires: i64, session: bool) -> String {
         serde_json::json!({"name": name, "value": "v", "domain": domain, "path": "/", "secure": true, "httpOnly": true,
-            "session": session, "expirationDate": expires as f64, "sameSite": "lax"}).to_string()
+            "session": session, "expirationDate": expires as f64, "sameSite": "lax"})
+        .to_string()
     }
 
     #[test]

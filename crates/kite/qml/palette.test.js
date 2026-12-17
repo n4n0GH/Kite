@@ -42,8 +42,10 @@ test('pages exist in the Settings window', () => {
 
 test('the pages open in a child\'s profile hold only settings that are open there', () => {
   const rust = fs.readFileSync(__dirname + '/../src/browser.rs', 'utf8');
-  const looks = JSON.parse(/const LOOKS: \[&str; \d+\] = (\[[^\]]+\]);/.exec(rust)[1]);
-  const open = JSON.parse(/const OPEN: \[&str; \d+\] = (\[[^\]]+\]);/.exec(rust)[1]);
+  // (A Rust list of strings is JSON but for the comma rustfmt leaves after the last one.)
+  const list = (name) => JSON.parse(new RegExp('const ' + name + ': \\[&str; \\d+\\] = (\\[[^\\]]+\\]);').exec(rust)[1].replace(/,\s*\]$/, ']'));
+  const looks = list('LOOKS');
+  const open = list('OPEN');
   const isOpen = (key) => looks.some((l) => key.startsWith(l)) || open.includes(key);
   for (const page of P.CHILD_PAGES) assert.ok(P.PAGE_TITLES[page], page);
   const onThem = P.TOGGLES.filter((t) => P.CHILD_PAGES.includes(t.page));

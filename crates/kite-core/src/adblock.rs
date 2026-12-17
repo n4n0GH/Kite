@@ -268,12 +268,12 @@ impl AdBlock {
         self.enabled.load(std::sync::atomic::Ordering::Relaxed)
     }
     pub fn set_allowlist(&self, hosts: Vec<String>) {
-        *self.allowlist.write().unwrap() = hosts;
+        *self.allowlist.write().unwrap_or_else(|e| e.into_inner()) = hosts;
     }
 
     fn allowlisted(&self, first_party: &str) -> bool {
         let host = crate::util::host_of(first_party);
-        self.allowlist.read().unwrap().iter().any(|h| host == *h || host.ends_with(&format!(".{h}")))
+        self.allowlist.read().unwrap_or_else(|e| e.into_inner()).iter().any(|h| host == *h || host.ends_with(&format!(".{h}")))
     }
 
     /// Build a new engine from cached lists (downloading missing/stale ones
@@ -290,7 +290,7 @@ impl AdBlock {
     /// Returns the filter lines if it built one. Blocking; call off the UI thread.
     pub fn refresh(&self, subs: &[Subscription], custom_rules: &str) -> anyhow::Result<Option<usize>> {
         self.download_stale(subs);
-        if *self.built_from.lock().unwrap() == Some(self.fingerprint(subs, custom_rules)) {
+        if *self.built_from.lock().unwrap_or_else(|e| e.into_inner()) == Some(self.fingerprint(subs, custom_rules)) {
             return Ok(None);
         }
         self.build(subs, custom_rules).map(Some)
@@ -345,8 +345,8 @@ impl AdBlock {
         // Cache the compiled engine so the next start blocks from the first request.
         let cache = [CACHE_MAGIC, &fingerprint[..], &engine.serialize()].concat();
         let _ = crate::util::write_atomic(&self.dir.join("engine.dat"), &cache);
-        *self.engine.write().unwrap() = Some(Arc::new(engine));
-        *self.built_from.lock().unwrap() = Some(fingerprint);
+        *self.engine.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(engine));
+        *self.built_from.lock().unwrap_or_else(|e| e.into_inner()) = Some(fingerprint);
         Ok(lines)
     }
 
@@ -366,8 +366,8 @@ impl AdBlock {
             return false;
         }
         load_resources(&mut engine);
-        *self.engine.write().unwrap() = Some(Arc::new(engine));
-        *self.built_from.lock().unwrap() = fingerprint;
+        *self.engine.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(engine));
+        *self.built_from.lock().unwrap_or_else(|e| e.into_inner()) = fingerprint;
         true
     }
 
@@ -378,14 +378,17 @@ impl AdBlock {
         if qt_type == "mainFrame" || self.allowlisted(first_party) {
             return Verdict::Allow;
         }
-        let Some(engine) = self.engine.read().unwrap().clone() else { return Verdict::Allow };
+        let Some(engine) = self.engine.read().unwrap_or_else(|e| e.into_inner()).clone() else { return Verdict::Allow };
         let source = if first_party.is_empty() { url } else { first_party };
         let Ok(req) = Request::new(url, source, request_type(qt_type), "GET") else { return Verdict::Allow };
         let r = engine.check_network_request(&req);
         if r.should_block() {
             self.blocked_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let site = crate::util::host_of(source).trim_start_matches("www.").to_owned();
-            self.blocked_on.lock().unwrap().note(site, Blocked { url: url.to_owned(), kind: request_type(qt_type), at: crate::util::now_ms(), replaced: r.redirect.is_some() });
+            self.blocked_on
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .note(site, Blocked { url: url.to_owned(), kind: request_type(qt_type), at: crate::util::now_ms(), replaced: r.redirect.is_some() });
             if let Some(redirect) = r.redirect {
                 return Verdict::Redirect(redirect);
             }
@@ -399,16 +402,21 @@ impl AdBlock {
 
     /// How many requests were blocked on pages of this site, this session.
     pub fn blocked_on(&self, host: &str) -> u64 {
-        self.blocked_on.lock().unwrap().sites.get(host.trim_start_matches("www.")).map_or(0, |s| s.count)
+        self.blocked_on.lock().unwrap_or_else(|e| e.into_inner()).sites.get(host.trim_start_matches("www.")).map_or(0, |s| s.count)
     }
 
     /// The latest of them, newest first.
     pub fn blocked_list(&self, host: &str) -> Vec<Blocked> {
-        self.blocked_on.lock().unwrap().sites.get(host.trim_start_matches("www.")).map_or_else(Vec::new, |s| s.latest.iter().rev().cloned().collect())
+        self.blocked_on
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sites
+            .get(host.trim_start_matches("www."))
+            .map_or_else(Vec::new, |s| s.latest.iter().rev().cloned().collect())
     }
 
     pub fn clear_blocked(&self, host: &str) {
-        self.blocked_on.lock().unwrap().sites.remove(host.trim_start_matches("www."));
+        self.blocked_on.lock().unwrap_or_else(|e| e.into_inner()).sites.remove(host.trim_start_matches("www."));
     }
 
     /// What a page at this address gets, or None if blocking is off for it.
@@ -416,7 +424,7 @@ impl AdBlock {
         if !self.is_enabled() || self.allowlisted(url) {
             return None;
         }
-        let engine = self.engine.read().unwrap().clone()?;
+        let engine = self.engine.read().unwrap_or_else(|e| e.into_inner()).clone()?;
         let res = engine.url_cosmetic_resources(url);
         let script = if res.injected_script.is_empty() {
             String::new()
@@ -435,12 +443,11 @@ impl AdBlock {
 
     /// What generic rules hide among these classes and ids.
     pub fn generic_selectors(&self, classes: &[String], ids: &[String], exceptions: &[String]) -> Vec<String> {
-        let Some(engine) = self.engine.read().unwrap().clone() else { return Vec::new() };
+        let Some(engine) = self.engine.read().unwrap_or_else(|e| e.into_inner()).clone() else { return Vec::new() };
         let exceptions: std::collections::HashSet<String> = exceptions.iter().cloned().collect();
         engine.hidden_class_id_selectors(classes, ids, &exceptions)
     }
 }
-
 
 fn fetch(url: &str) -> anyhow::Result<String> {
     let mut resp = crate::net::agent().get(url).header("User-Agent", crate::webext::amo::USER_AGENT).call()?;
@@ -471,13 +478,21 @@ mod tests {
         set.add_filter_list(preprocess(rules), parse_options(trusted));
         let mut engine = Engine::new_with_filter_set(set);
         load_resources(&mut engine);
-        *ab.engine.write().unwrap() = Some(Arc::new(engine));
+        *ab.engine.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(engine));
         ab
     }
 
     #[test]
     fn conditions_like_ubo() {
-        for yes in ["env_chromium", "!env_firefox", "ext_ublock && !ext_ubol", "env_firefox || env_chromium", "!(env_firefox || env_safari)", "cap_user_stylesheet", "!unknown_thing"] {
+        for yes in [
+            "env_chromium",
+            "!env_firefox",
+            "ext_ublock && !ext_ubol",
+            "env_firefox || env_chromium",
+            "!(env_firefox || env_safari)",
+            "cap_user_stylesheet",
+            "!unknown_thing",
+        ] {
             assert!(condition_holds(yes), "{yes}");
         }
         for no in ["env_firefox", "env_safari", "cap_html_filtering", "ext_ubol", "!env_chromium", "env_chromium && env_mobile", "unknown_thing"] {
@@ -499,7 +514,10 @@ mod tests {
         }
         let bundle: Bundle = serde_json::from_str(RESOURCES).unwrap();
         assert!(bundle.resources.len() > 150);
-        let trusted = engine_with("example.org##+js(trusted-replace-xhr-response, a, b, c)\nexample.net##+js(json-prune-fetch-response, adPlacements)\nexample.com##+js(acs, x, y)\n", true);
+        let trusted = engine_with(
+            "example.org##+js(trusted-replace-xhr-response, a, b, c)\nexample.net##+js(json-prune-fetch-response, adPlacements)\nexample.com##+js(acs, x, y)\n",
+            true,
+        );
         for (host, wants) in [("example.org", "function "), ("example.net", "adPlacements"), ("example.com", "abortCurrentScript")] {
             let plan = trusted.page_plan(&format!("https://{host}/")).unwrap();
             assert!(plan.script.contains(wants), "{host}: {}", &plan.script[..plan.script.len().min(300)]);
@@ -525,7 +543,9 @@ mod tests {
     #[test]
     fn redirects_give_something_harmless_instead() {
         let ab = engine_with("||ads.example/a.js^$script,redirect=noopjs\n||ads.example/b.png^$image,redirect=1x1.gif\n", true);
-        for (url, kind, wanted) in [("https://ads.example/a.js", "script", "data:application/javascript"), ("https://ads.example/b.png", "image", "data:image/gif")] {
+        for (url, kind, wanted) in
+            [("https://ads.example/a.js", "script", "data:application/javascript"), ("https://ads.example/b.png", "image", "data:image/gif")]
+        {
             match ab.check(url, "https://news.test/", kind) {
                 Verdict::Redirect(to) => assert!(to.starts_with(wanted), "{to}"),
                 other => panic!("{url}: {other:?}"),

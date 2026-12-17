@@ -27,7 +27,7 @@ const KEY_FILE: &str = "formfill.key";
 const CHECK: &str = "kite-formfill";
 
 /// One saved address / set of contact details.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Address {
     #[serde(skip_deserializing)]
@@ -45,11 +45,45 @@ pub struct Address {
     pub tel: String,
 }
 
+/// (Personal details: a `{:?}` of an address, in a log or a panic message, gives only
+/// which of them are filled in.)
+impl std::fmt::Debug for Address {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let filled = |v: &str| if v.is_empty() { "" } else { "<redacted>" };
+        f.debug_struct("Address")
+            .field("id", &self.id)
+            .field("given_name", &filled(&self.given_name))
+            .field("family_name", &filled(&self.family_name))
+            .field("organization", &filled(&self.organization))
+            .field("street", &filled(&self.street))
+            .field("city", &filled(&self.city))
+            .field("region", &filled(&self.region))
+            .field("postal_code", &filled(&self.postal_code))
+            .field("country", &filled(&self.country))
+            .field("email", &filled(&self.email))
+            .field("tel", &filled(&self.tel))
+            .finish()
+    }
+}
+
 /// The kinds of form fields Kite fills (named after the HTML autocomplete
 /// tokens the page script recognises).
 pub const FIELDS: [&str; 15] = [
-    "name", "given-name", "family-name", "organization", "street-address", "address-line1", "address-line2", "address-line3",
-    "address-level2", "address-level1", "postal-code", "country", "email", "tel", "tel-national",
+    "name",
+    "given-name",
+    "family-name",
+    "organization",
+    "street-address",
+    "address-line1",
+    "address-line2",
+    "address-line3",
+    "address-level2",
+    "address-level1",
+    "postal-code",
+    "country",
+    "email",
+    "tel",
+    "tel-national",
 ];
 
 impl Address {
@@ -134,7 +168,18 @@ impl Address {
     }
 
     fn parts(&self) -> [&str; 10] {
-        [&self.given_name, &self.family_name, &self.organization, &self.street, &self.city, &self.region, &self.postal_code, &self.country, &self.email, &self.tel]
+        [
+            &self.given_name,
+            &self.family_name,
+            &self.organization,
+            &self.street,
+            &self.city,
+            &self.region,
+            &self.postal_code,
+            &self.country,
+            &self.email,
+            &self.tel,
+        ]
     }
 
     pub fn is_empty(&self) -> bool {
@@ -256,14 +301,7 @@ fn read_key_file(dir: &Path) -> anyhow::Result<Zeroizing<[u8; 32]>> {
 }
 
 fn write_key_file(dir: &Path, key: &[u8; 32]) -> anyhow::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let path = dir.join(KEY_FILE);
-    let tmp = dir.join(format!("{KEY_FILE}.tmp"));
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-    f.write_all(Zeroizing::new(b64(key)).as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(tmp, path)?;
+    crate::util::write_private(&dir.join(KEY_FILE), Zeroizing::new(b64(key)).as_bytes())?;
     Ok(())
 }
 
@@ -480,6 +518,14 @@ impl FormFillStore {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn debug_leaves_out_the_details() {
+        let a = Address { given_name: "Erika".into(), email: "erika@example.org".into(), tel: "+49 30 123456".into(), ..Default::default() };
+        let shown = format!("{a:?}");
+        assert!(!shown.contains("Erika") && !shown.contains("example.org") && !shown.contains("123456"), "{shown}");
+        assert!(shown.contains("<redacted>"));
+    }
+
     use super::*;
 
     fn fields(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -488,7 +534,14 @@ mod tests {
 
     #[test]
     fn values_and_parsing() {
-        let a = Address::from_fields(&fields(&[("name", "Ada  Mary Lovelace"), ("address-line1", "12 St James's Sq"), ("address-line2", "Flat 3"), ("address-level2", "London"), ("email", "ada@example.org"), ("tel", "+44 20 7946 0000")]));
+        let a = Address::from_fields(&fields(&[
+            ("name", "Ada  Mary Lovelace"),
+            ("address-line1", "12 St James's Sq"),
+            ("address-line2", "Flat 3"),
+            ("address-level2", "London"),
+            ("email", "ada@example.org"),
+            ("tel", "+44 20 7946 0000"),
+        ]));
         assert_eq!((a.given_name.as_str(), a.family_name.as_str()), ("Ada  Mary", "Lovelace"));
         assert_eq!(a.street, "12 St James's Sq\nFlat 3");
         assert_eq!(a.value("name"), "Ada  Mary Lovelace");
@@ -508,7 +561,13 @@ mod tests {
         let key = Zeroizing::new(random::<32>());
         s.set_key(&db, key.clone(), KeyStore::File).unwrap();
         assert_eq!(FormFillStore::meta_keystore(&db), Some(KeyStore::File));
-        let a = Address { given_name: "Grace".into(), family_name: "Hopper".into(), street: "1 Navy Way".into(), email: "grace@example.org".into(), ..Default::default() };
+        let a = Address {
+            given_name: "Grace".into(),
+            family_name: "Hopper".into(),
+            street: "1 Navy Way".into(),
+            email: "grace@example.org".into(),
+            ..Default::default()
+        };
         let d = s.decide(&db, &a).unwrap();
         assert_eq!(d, Decision::Save(a.clone()));
         s.apply(&db, &d).unwrap();
@@ -516,10 +575,12 @@ mod tests {
         let raw: String = db.query_row("SELECT sealed FROM kite_formfill", [], |r| r.get(0)).unwrap();
         assert!(!raw.contains("Grace") && !raw.contains("Navy"));
         // The same (or less) again: nothing to do.
-        let less = Address { given_name: "grace".into(), email: "GRACE@example.org".into(), tel: String::new(), street: "1 Navy Way".into(), ..Default::default() };
+        let less =
+            Address { given_name: "grace".into(), email: "GRACE@example.org".into(), tel: String::new(), street: "1 Navy Way".into(), ..Default::default() };
         assert_eq!(s.decide(&db, &less).unwrap(), Decision::Nothing);
         // A changed phone number for the same person: an update, merged.
-        let changed = Address { given_name: "Grace".into(), family_name: "Hopper".into(), street: "1 Navy Way".into(), tel: "555-0100".into(), ..Default::default() };
+        let changed =
+            Address { given_name: "Grace".into(), family_name: "Hopper".into(), street: "1 Navy Way".into(), tel: "555-0100".into(), ..Default::default() };
         match s.decide(&db, &changed).unwrap() {
             Decision::Update(u) => {
                 assert_eq!(u.email, "grace@example.org");

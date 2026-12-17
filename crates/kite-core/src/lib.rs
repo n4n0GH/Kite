@@ -1,3 +1,6 @@
+// Every unsafe operation in an `unsafe` block of its own, with a `// SAFETY:` comment
+// saying why it holds (the audit of 2026-12-17).
+#![warn(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 #![recursion_limit = "512"]
 //! Kite browser backend.
 //!
@@ -20,6 +23,7 @@ pub mod downloads;
 pub mod external;
 pub mod favicons;
 pub mod filemanager;
+pub mod formfill;
 pub mod history;
 pub mod instance;
 pub mod kwallet;
@@ -27,17 +31,16 @@ pub mod kwin;
 pub mod midi;
 pub mod net;
 pub mod parental;
-pub mod formfill;
 pub mod passwords;
+pub mod paths;
+pub mod plasma;
 pub mod plugins;
 pub mod privacy;
 pub mod privatecolors;
-pub mod paths;
-pub mod plasma;
 pub mod profiles;
 pub mod reader;
-pub mod screensaver;
 pub mod safebrowsing;
+pub mod screensaver;
 pub mod sealed;
 pub mod search;
 pub mod session;

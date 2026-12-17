@@ -1192,7 +1192,7 @@ ManagerWindow {
             Check { Kirigami.FormData.label: "Motion:"; text: "Move pages at most 60 frames a second"; key: "engine.kwebFrameRate60" }
             Hint { text: "Animations, smooth scrolling and moving pictures go at your screen's refresh rate. On a screen faster than 60 Hz, this saves the processor work on pages that move, and they move less smoothly." }
             Check { Kirigami.FormData.label: "Controls:"; text: "Draw buttons, fields and check boxes as the desktop does"; key: "engine.kwebDesktopControls" }
-            Check { text: "Use the desktop's accent colour for them"; key: "engine.kwebDesktopAccent" }
+            Check { text: "Use the desktop's accent colour for buttons, fields and check boxes"; key: "engine.kwebDesktopAccent" }
           }
           SectionHeader { text: "Pages and Scripts" }
           Form {

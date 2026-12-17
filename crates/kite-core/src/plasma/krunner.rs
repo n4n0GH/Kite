@@ -109,11 +109,7 @@ fn matches(terms: &[String], title: &str, url: &str) -> bool {
 /// How well it fits, of what `matches`.
 fn closeness(query: &str, title: &str, url: &str) -> f64 {
     let title = title.to_lowercase();
-    let host = url
-        .to_lowercase()
-        .split_once("://")
-        .map(|(_, rest)| rest.trim_start_matches("www.").to_owned())
-        .unwrap_or_default();
+    let host = url.to_lowercase().split_once("://").map(|(_, rest)| rest.trim_start_matches("www.").to_owned()).unwrap_or_default();
     if title == query {
         1.0
     } else if title.starts_with(query) || host.starts_with(query) {
@@ -127,7 +123,11 @@ fn closeness(query: &str, title: &str, url: &str) -> f64 {
 
 fn shown_title(title: &str, url: &str) -> String {
     let title = title.trim();
-    if title.is_empty() { url.to_owned() } else { title.to_owned() }
+    if title.is_empty() {
+        url.to_owned()
+    } else {
+        title.to_owned()
+    }
 }
 
 /// What fits the query: tabs, then bookmarks, then history, with each address once.
@@ -418,7 +418,12 @@ mod tests {
     #[test]
     fn an_address_comes_once_and_the_tab_wins() {
         let url = "https://github.com/";
-        let found = find("github", &[tab(1, "GitHub", url)], &[pair("GitHub", url), pair("My GitHub", "https://github.com/me")], &[pair("GitHub", url), pair("My GitHub", "https://github.com/me")]);
+        let found = find(
+            "github",
+            &[tab(1, "GitHub", url)],
+            &[pair("GitHub", url), pair("My GitHub", "https://github.com/me")],
+            &[pair("GitHub", url), pair("My GitHub", "https://github.com/me")],
+        );
         let ids: Vec<&str> = found.iter().map(|f| f.id.as_str()).collect();
         assert_eq!(ids, ["tab:1", "url:https://github.com/me"]);
         assert_eq!(found[1].category, "Kite Bookmarks");

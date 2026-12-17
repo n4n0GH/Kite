@@ -221,7 +221,8 @@ impl qobject::FormFill {
         let fields: BTreeMap<String, String> = serde_json::from_str(&json.to_string()).unwrap_or_default();
         let new = Address::from_fields(&fields);
         // Locked with saved entries: they can't be compared, so no prompt.
-        let decision = if *self.unlocked() || *self.count() == 0 { with_store(|s, db| s.decide(db, &new)).unwrap_or(Decision::Nothing) } else { Decision::Nothing };
+        let decision =
+            if *self.unlocked() || *self.count() == 0 { with_store(|s, db| s.decide(db, &new)).unwrap_or(Decision::Nothing) } else { Decision::Nothing };
         let (action, entry) = match &decision {
             Decision::Nothing => return q("null"),
             Decision::Save(e) => ("save", e.clone()),

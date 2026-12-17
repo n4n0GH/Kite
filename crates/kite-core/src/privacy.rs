@@ -5,10 +5,44 @@
 /// Query parameters that only carry click or campaign identifiers (the list
 /// Firefox's query stripping and Brave use, plus all `utm_*`).
 const TRACKING_PARAMS: &[&str] = &[
-    "fbclid", "gclid", "gclsrc", "dclid", "gbraid", "wbraid", "msclkid", "yclid", "ttclid", "twclid", "li_fat_id",
-    "mc_cid", "mc_eid", "_hsenc", "_hsmi", "__hssc", "__hstc", "__hsfp", "hsctatracking", "mkt_tok", "igshid",
-    "igsh", "oly_anon_id", "oly_enc_id", "vero_id", "vero_conv", "_openstat", "rb_clickid", "s_cid", "ss_email_id",
-    "bsft_clkid", "bsft_uid", "wickedid", "epik", "ref_src", "ref_url", "ml_subscriber", "ml_subscriber_hash",
+    "fbclid",
+    "gclid",
+    "gclsrc",
+    "dclid",
+    "gbraid",
+    "wbraid",
+    "msclkid",
+    "yclid",
+    "ttclid",
+    "twclid",
+    "li_fat_id",
+    "mc_cid",
+    "mc_eid",
+    "_hsenc",
+    "_hsmi",
+    "__hssc",
+    "__hstc",
+    "__hsfp",
+    "hsctatracking",
+    "mkt_tok",
+    "igshid",
+    "igsh",
+    "oly_anon_id",
+    "oly_enc_id",
+    "vero_id",
+    "vero_conv",
+    "_openstat",
+    "rb_clickid",
+    "s_cid",
+    "ss_email_id",
+    "bsft_clkid",
+    "bsft_uid",
+    "wickedid",
+    "epik",
+    "ref_src",
+    "ref_url",
+    "ml_subscriber",
+    "ml_subscriber_hash",
 ];
 
 fn is_tracking_param(name: &str) -> bool {
@@ -46,14 +80,21 @@ pub fn strip_tracking_params(url: &str) -> Option<String> {
 /// have certificates.
 pub fn is_local_host(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
-    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") || host.ends_with(".lan")
-        || host.ends_with(".internal") || host.ends_with(".home.arpa") || !host.contains('.') && !host.contains(':')
+    if host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".lan")
+        || host.ends_with(".internal")
+        || host.ends_with(".home.arpa")
+        || !host.contains('.') && !host.contains(':')
     {
         return true;
     }
     match host.parse::<std::net::IpAddr>() {
         Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified(),
-        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unspecified() || (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80,
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback() || ip.is_unspecified() || (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80
+        }
         Err(_) => false,
     }
 }
@@ -91,7 +132,15 @@ mod tests {
         assert_eq!(https_upgrade("http://example.com/a?b").as_deref(), Some("https://example.com/a?b"));
         assert_eq!(https_upgrade("http://example.com:80/").as_deref(), Some("https://example.com/"));
         assert_eq!(https_upgrade("https://example.com/"), None);
-        for local in ["http://localhost:8080/", "http://127.0.0.1/", "http://192.168.1.1/", "http://router/", "http://nas.local/", "http://[::1]/", "http://10.0.0.5:3000/"] {
+        for local in [
+            "http://localhost:8080/",
+            "http://127.0.0.1/",
+            "http://192.168.1.1/",
+            "http://router/",
+            "http://nas.local/",
+            "http://[::1]/",
+            "http://10.0.0.5:3000/",
+        ] {
             assert_eq!(https_upgrade(local), None, "{local}");
         }
     }

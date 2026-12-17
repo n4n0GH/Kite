@@ -251,9 +251,7 @@ pub fn canonicalize(url: &str) -> Option<(String, String, Option<String>)> {
         path = path.replace("//", "/");
     }
     let escape = |s: &str| -> String {
-        s.bytes()
-            .map(|b| if b <= 32 || b >= 127 || b == b'#' || b == b'%' { format!("%{b:02X}") } else { (b as char).to_string() })
-            .collect()
+        s.bytes().map(|b| if b <= 32 || b >= 127 || b == b'#' || b == b'%' { format!("%{b:02X}") } else { (b as char).to_string() }).collect()
     };
     Some((escape(&host), escape(&path), parsed.query().map(escape)))
 }
@@ -351,15 +349,15 @@ impl SafeBrowsing {
 
     pub fn configure(&self, mode: Mode, key: &str) {
         self.mode.store(mode as u8, Relaxed);
-        *self.key.write().unwrap() = key.trim().to_owned();
+        *self.key.write().unwrap_or_else(|e| e.into_inner()) = key.trim().to_owned();
     }
 
     pub fn status(&self) -> String {
-        self.status.lock().unwrap().clone()
+        self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn set_status(&self, s: String) {
-        *self.status.lock().unwrap() = s;
+        *self.status.lock().unwrap_or_else(|e| e.into_inner()) = s;
     }
 
     /// Load the lists saved by earlier runs (fast; at startup).
@@ -371,10 +369,10 @@ impl SafeBrowsing {
                 open.add(&text, threat);
             }
         }
-        *self.open.write().unwrap() = open;
+        *self.open.write().unwrap_or_else(|e| e.into_inner()) = open;
         if let Ok(text) = std::fs::read_to_string(self.dir.join("google.json")) {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                let mut db = self.google.lock().unwrap();
+                let mut db = self.google.lock().unwrap_or_else(|e| e.into_inner());
                 for (name, l) in v["lists"].as_object().into_iter().flatten() {
                     let size = l["prefixSize"].as_u64().unwrap_or(4) as usize;
                     let bytes = base64::engine::general_purpose::STANDARD.decode(l["prefixes"].as_str().unwrap_or("")).unwrap_or_default();
@@ -431,19 +429,19 @@ impl SafeBrowsing {
             }
         }
         let n = open.len();
-        *self.open.write().unwrap() = open;
+        *self.open.write().unwrap_or_else(|e| e.into_inner()) = open;
         self.set_status(if errors.is_empty() { format!("{n} dangerous addresses known") } else { format!("Update failed: {}", errors.join("; ")) });
         Duration::from_secs(3600)
     }
 
     fn update_google(&self) -> Duration {
-        let key = self.key.read().unwrap().clone();
+        let key = self.key.read().unwrap_or_else(|e| e.into_inner()).clone();
         if key.is_empty() {
             self.set_status("An API key is needed".into());
             return Duration::from_secs(3600);
         }
         {
-            let db = self.google.lock().unwrap();
+            let db = self.google.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(t) = db.next_update {
                 if let Ok(wait) = t.duration_since(SystemTime::now()) {
                     return wait;
@@ -451,7 +449,7 @@ impl SafeBrowsing {
             }
         }
         let states: Vec<(String, String)> = {
-            let db = self.google.lock().unwrap();
+            let db = self.google.lock().unwrap_or_else(|e| e.into_inner());
             GOOGLE_LISTS.iter().map(|l| (l.to_string(), db.lists.get(*l).map(|x| x.state.clone()).unwrap_or_default())).collect()
         };
         let body = json!({
@@ -462,7 +460,7 @@ impl SafeBrowsing {
             })).collect::<Vec<_>>(),
         });
         let reply = post(&format!("{GOOGLE_API}/threatListUpdates:fetch?key={key}"), &body, Duration::from_secs(30));
-        let mut db = self.google.lock().unwrap();
+        let mut db = self.google.lock().unwrap_or_else(|e| e.into_inner());
         let wait = match reply {
             Ok(v) => {
                 for u in v["listUpdateResponses"].as_array().into_iter().flatten() {
@@ -485,7 +483,7 @@ impl SafeBrowsing {
     }
 
     pub fn allow(&self, host: &str) {
-        self.allowed.lock().unwrap().insert(host.to_ascii_lowercase());
+        self.allowed.lock().unwrap_or_else(|e| e.into_inner()).insert(host.to_ascii_lowercase());
     }
 
     /// The threat a page load or download of `url` is known for, if any.
@@ -497,11 +495,11 @@ impl SafeBrowsing {
             return None;
         }
         let parsed = url::Url::parse(url).ok()?;
-        if self.allowed.lock().unwrap().contains(&parsed.host_str()?.to_ascii_lowercase()) {
+        if self.allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(&parsed.host_str()?.to_ascii_lowercase()) {
             return None;
         }
         match mode {
-            Mode::Open => self.open.read().unwrap().check(&parsed),
+            Mode::Open => self.open.read().unwrap_or_else(|e| e.into_inner()).check(&parsed),
             Mode::Google => self.check_google(url),
             Mode::Off => None,
         }
@@ -524,14 +522,14 @@ impl SafeBrowsing {
         match self.mode() {
             Mode::Off => {}
             Mode::Open => {
-                for (entry, threat) in self.open.read().unwrap().entries() {
+                for (entry, threat) in self.open.read().unwrap_or_else(|e| e.into_inner()).entries() {
                     if filter.is_empty() || entry.contains(&filter) {
                         take("open lists", entry, threat.as_str());
                     }
                 }
             }
             Mode::Google => {
-                let db = self.google.lock().unwrap();
+                let db = self.google.lock().unwrap_or_else(|e| e.into_inner());
                 let mut names: Vec<&String> = db.lists.keys().collect();
                 names.sort();
                 for name in names {
@@ -554,16 +552,16 @@ impl SafeBrowsing {
         let parsed = url::Url::parse(url.trim()).ok().filter(|u| matches!(u.scheme(), "http" | "https"));
         let Some(parsed) = parsed else { return json!({"error": "not an http(s) address"}) };
         let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
-        let allowed = self.allowed.lock().unwrap().contains(&host);
+        let allowed = self.allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(&host);
         match self.mode() {
             Mode::Off => json!({"mode": "off"}),
             Mode::Open => {
-                let found = self.open.read().unwrap().matching_entry(&parsed);
+                let found = self.open.read().unwrap_or_else(|e| e.into_inner()).matching_entry(&parsed);
                 json!({"mode": "open", "allowed": allowed, "entry": found.as_ref().map(|(e, _)| e), "threat": found.map(|(_, t)| t.as_str())})
             }
             Mode::Google => {
-                let db = self.google.lock().unwrap();
-                let cache = self.cache.lock().unwrap();
+                let db = self.google.lock().unwrap_or_else(|e| e.into_inner());
+                let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
                 let now = Instant::now();
                 let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
                 let exprs: Vec<Value> = expressions(url.trim())
@@ -593,8 +591,8 @@ impl SafeBrowsing {
         // Local prefix matches, and what the cache already knows.
         let mut ask: Vec<Vec<u8>> = vec![];
         {
-            let db = self.google.lock().unwrap();
-            let mut cache = self.cache.lock().unwrap();
+            let db = self.google.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
             cache.positive.retain(|_, (_, until)| *until > now);
             cache.negative.retain(|_, until| *until > now);
@@ -614,8 +612,8 @@ impl SafeBrowsing {
         if ask.is_empty() {
             return None;
         }
-        let key = self.key.read().unwrap().clone();
-        let states: Vec<String> = self.google.lock().unwrap().lists.values().map(|l| l.state.clone()).collect();
+        let key = self.key.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let states: Vec<String> = self.google.lock().unwrap_or_else(|e| e.into_inner()).lists.values().map(|l| l.state.clone()).collect();
         let body = json!({
             "client": {"clientId": "kite", "clientVersion": env!("CARGO_PKG_VERSION")},
             "clientStates": states,
@@ -631,7 +629,7 @@ impl SafeBrowsing {
                 return None;
             }
         };
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         let mut found = None;
         for m in reply["matches"].as_array().into_iter().flatten() {
@@ -675,7 +673,8 @@ fn post(url: &str, body: &Value, timeout: Duration) -> anyhow::Result<Value> {
     let status = resp.status();
     let text = resp.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string()?;
     if !status.is_success() {
-        let msg = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"]["message"].as_str().map(str::to_owned)).unwrap_or_else(|| status.to_string());
+        let msg =
+            serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"]["message"].as_str().map(str::to_owned)).unwrap_or_else(|| status.to_string());
         anyhow::bail!("{msg}");
     }
     Ok(serde_json::from_str(&text)?)
@@ -698,10 +697,13 @@ mod tests {
         let sb = SafeBrowsing::new(std::env::temp_dir());
         assert_eq!(sb.debug_entries("", 0, 10).0, 0, "off: nothing");
         sb.mode.store(2, Relaxed);
-        sb.open.write().unwrap().add("evil.example
+        sb.open.write().unwrap_or_else(|e| e.into_inner()).add(
+            "evil.example
 files.example.org/bad/tool.exe
 phish.test
-", Threat::Malware);
+",
+            Threat::Malware,
+        );
         let (total, page) = sb.debug_entries("", 0, 2);
         assert_eq!(total, 3);
         assert_eq!(page.iter().map(|e| e.1.as_str()).collect::<Vec<_>>(), ["evil.example", "files.example.org/bad/tool.exe"], "sorted, paged");
@@ -718,7 +720,7 @@ phish.test
         // (Kept sorted, as updates leave them.)
         let mut prefixes = vec![h[..4].to_vec(), vec![0, 1, 2, 3]];
         prefixes.sort();
-        sb.google.lock().unwrap().lists.insert("MALWARE".into(), PrefixList { state: String::new(), prefixes });
+        sb.google.lock().unwrap_or_else(|e| e.into_inner()).lists.insert("MALWARE".into(), PrefixList { state: String::new(), prefixes });
         let (total, page) = sb.debug_entries("", 0, 10);
         assert_eq!(total, 2);
         assert_eq!(page[0], ("MALWARE".to_owned(), "00010203".to_owned(), "malware".to_owned()));

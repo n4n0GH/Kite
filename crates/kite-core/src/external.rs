@@ -10,7 +10,16 @@ use std::process::{Command, Stdio};
 /// a program using its own Qt), and Kite's open files not handed down.
 pub fn command(program: &Path) -> Command {
     let mut c = Command::new(program);
-    for var in ["QTWEBENGINE_CHROMIUM_FLAGS", "QT_PLUGIN_PATH", "QML_IMPORT_PATH", "QML2_IMPORT_PATH", "QTWEBENGINEPROCESS_PATH", "QTWEBENGINE_RESOURCES_PATH", "QTWEBENGINE_LOCALES_PATH", "KITE_DATA_DIR"] {
+    for var in [
+        "QTWEBENGINE_CHROMIUM_FLAGS",
+        "QT_PLUGIN_PATH",
+        "QML_IMPORT_PATH",
+        "QML2_IMPORT_PATH",
+        "QTWEBENGINEPROCESS_PATH",
+        "QTWEBENGINE_RESOURCES_PATH",
+        "QTWEBENGINE_LOCALES_PATH",
+        "KITE_DATA_DIR",
+    ] {
         c.env_remove(var);
     }
     if std::env::var_os("APPIMAGE").is_some() {
@@ -21,6 +30,8 @@ pub fn command(program: &Path) -> Command {
     // Nor is what Kite has open theirs, such as the profile's files: Chromium doesn't
     // mark all of it to close when a program starts. (Marked rather than closed
     // here: that a program failed to start comes back through one of them.)
+    // SAFETY: what runs in the child between fork and exec only makes system calls that
+    // are async-signal-safe (`mark_close_on_exec`): no allocation, no lock.
     unsafe {
         c.pre_exec(|| {
             mark_close_on_exec();
@@ -33,6 +44,8 @@ pub fn command(program: &Path) -> Command {
 /// Runs between fork and exec, so only async-signal-safe calls.
 fn mark_close_on_exec() {
     const CLOSE_RANGE_CLOEXEC: libc::c_uint = 1 << 2;
+    // SAFETY: system calls on numbers that may or may not be open descriptors: marking
+    // one that isn't open fails harmlessly; nothing is read or written through them.
     unsafe {
         if libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC) == 0 {
             return;
@@ -63,7 +76,16 @@ pub fn find_program(program: &str) -> Option<PathBuf> {
         };
         return runnable(&p).then_some(p);
     }
-    std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|d| d.join(program)).find(|p| runnable(p)))
+    std::env::var_os("PATH").and_then(|path| find_on_path(&path, program))
+}
+
+/// A program by its name in the folders of a `PATH`. Only folders named in full: an
+/// empty entry, or a relative one, would be the working folder, wherever Kite was
+/// started.
+fn find_on_path(path: &std::ffi::OsStr, program: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let runnable = |p: &Path| p.is_file() && p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
+    std::env::split_paths(path).filter(|d| d.is_absolute()).map(|d| d.join(program)).find(|p| runnable(p))
 }
 
 /// Words of an argument line, split as a shell would (quotes and backslashes),
@@ -178,7 +200,13 @@ fn manager_file_name(given: &str) -> String {
 }
 
 pub fn start_download_manager(program: &str, arguments: &str, url: &str, file_name: &str) -> Result<String, String> {
-    let path = find_program(program).ok_or_else(|| if program.trim().is_empty() { "no program is set".to_owned() } else { format!("“{}” wasn't found or can't be run", program.trim()) })?;
+    let path = find_program(program).ok_or_else(|| {
+        if program.trim().is_empty() {
+            "no program is set".to_owned()
+        } else {
+            format!("“{}” wasn't found or can't be run", program.trim())
+        }
+    })?;
     // The file's name is the site's to say: as a download's is (no path, nothing hidden
     // or invisible), and never an option to the program, which a name starting with
     // "-" would be where %f stands as an argument of its own.
@@ -198,11 +226,25 @@ pub fn start_download_manager(program: &str, arguments: &str, url: &str, file_na
 
 #[cfg(test)]
 mod tests {
+    /// `dir` written relative to `from` (with `..`s), for a relative PATH entry.
+    fn pathdiff_relative(dir: &Path, from: &Path) -> String {
+        let ups = from.components().count().saturating_sub(1);
+        format!("{}{}", "../".repeat(ups), dir.strip_prefix("/").unwrap().display())
+    }
+
     use super::*;
 
     #[test]
     fn the_file_name_a_site_gives_is_never_an_option_or_a_path() {
-        for (given, handed) in [("video.mp4", "video.mp4"), ("--exec=rm -rf ~", "exec=rm -rf ~"), ("-o", "o"), ("../../.bashrc", "bashrc"), ("--", "download"), ("", "download"), ("a\nb", "ab")] {
+        for (given, handed) in [
+            ("video.mp4", "video.mp4"),
+            ("--exec=rm -rf ~", "exec=rm -rf ~"),
+            ("-o", "o"),
+            ("../../.bashrc", "bashrc"),
+            ("--", "download"),
+            ("", "download"),
+            ("a\nb", "ab"),
+        ] {
             assert_eq!(manager_file_name(given), handed, "{given:?}");
         }
         let args = download_arguments("-d /tmp -o %f %d", "https://kde.org/f", &manager_file_name("--config=/tmp/x")).unwrap();
@@ -235,6 +277,18 @@ mod tests {
         assert!(find_program("sh").is_some_and(|p| p.is_absolute()));
         assert!(find_program("/bin/sh").is_some());
         assert!(find_program("").is_none());
+        // Not from the working folder, by an empty or relative entry of PATH.
+        let here = std::env::current_dir().unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let prog = t.path().join("kite-test-prog");
+        std::fs::write(&prog, "#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let relative = pathdiff_relative(t.path(), &here);
+        for path in [format!(":{}", "/nonexistent"), format!("{relative}:/nonexistent")] {
+            assert!(find_on_path(std::ffi::OsStr::new(&path), "kite-test-prog").is_none(), "{path}");
+        }
+        assert_eq!(find_on_path(std::ffi::OsStr::new(&format!("/nonexistent:{}", t.path().display())), "kite-test-prog"), Some(prog));
         assert!(find_program("no-such-program-kite").is_none());
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("not-runnable");

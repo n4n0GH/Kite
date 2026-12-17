@@ -104,15 +104,15 @@ type Thread = CxxQtThread<qobject::Translator>;
 /// fresh one is fetched behind it (the panel needn't wait for the network); else fetched
 /// now. `true`: offline, no list could be fetched and only the kept copy is there.
 fn catalog(shared: &Arc<Mutex<Option<Arc<Catalog>>>>) -> Result<(Arc<Catalog>, bool), String> {
-    if let Some(c) = shared.lock().unwrap().clone() {
+    if let Some(c) = shared.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         return Ok((c, false));
     }
     if let Some(saved) = Catalog::saved() {
         let saved = Arc::new(saved);
-        *shared.lock().unwrap() = Some(saved.clone());
+        *shared.lock().unwrap_or_else(|e| e.into_inner()) = Some(saved.clone());
         let shared = shared.clone();
         std::thread::spawn(move || match Catalog::fetch() {
-            Ok(fresh) => *shared.lock().unwrap() = Some(Arc::new(fresh)),
+            Ok(fresh) => *shared.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(fresh)),
             Err(e) => log::info!("translation models: the list couldn't be fetched, the kept one is used: {e:#}"),
         });
         return Ok((saved, false));
@@ -120,7 +120,7 @@ fn catalog(shared: &Arc<Mutex<Option<Arc<Catalog>>>>) -> Result<(Arc<Catalog>, b
     match Catalog::fetch() {
         Ok(c) => {
             let c = Arc::new(c);
-            *shared.lock().unwrap() = Some(c.clone());
+            *shared.lock().unwrap_or_else(|e| e.into_inner()) = Some(c.clone());
             Ok((c, false))
         }
         Err(e) => {
@@ -210,7 +210,7 @@ impl qobject::Translator {
             return;
         }
         let key = (src.clone(), trg.clone());
-        if !self.downloading.lock().unwrap().insert(key.clone()) {
+        if !self.downloading.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) {
             return; // already under way
         }
         let thread = self.qt_thread();
@@ -233,7 +233,7 @@ impl qobject::Translator {
                 })
                 .map_err(|e| format!("{e:#}"))
             });
-            downloading.lock().unwrap().remove(&key);
+            downloading.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
             let error = result.err().unwrap_or_default();
             if !error.is_empty() {
                 log::warn!("translation models for {src} to {trg}: {error}");

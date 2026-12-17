@@ -24,6 +24,9 @@ struct DesktopClipboard;
 
 impl kweb::Clipboard for DesktopClipboard {
     fn text(&self) -> Option<String> {
+        // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; it
+        // gives back null or a NUL-terminated copy made with `malloc`, which is ours to
+        // free, and is freed once, after it is copied.
         unsafe {
             let p = kite_cpp_kweb_clipboard_text();
             if p.is_null() {
@@ -35,6 +38,8 @@ impl kweb::Clipboard for DesktopClipboard {
         }
     }
     fn set_text(&self, text: &str) {
+        // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; it
+        // reads `text.len()` bytes of `text` (no NUL needed) during the call.
         unsafe { kite_cpp_kweb_set_clipboard_text(text.as_ptr().cast(), text.len()) }
     }
 }
@@ -50,11 +55,8 @@ fn data_url(url: &str) -> Option<(String, Vec<u8>)> {
         None => (head, false),
     };
     let mime = if mime.is_empty() { "text/plain".to_owned() } else { mime.to_owned() };
-    let body = if base64 {
-        base64::engine::general_purpose::STANDARD.decode(payload.trim()).ok()?
-    } else {
-        percent_encoding::percent_decode_str(payload).collect()
-    };
+    let body =
+        if base64 { base64::engine::general_purpose::STANDARD.decode(payload.trim()).ok()? } else { percent_encoding::percent_decode_str(payload).collect() };
     Some((mime, body))
 }
 
@@ -163,7 +165,7 @@ pub(crate) fn clear_sites(hosts: Vec<String>) {
     if STARTED.get().is_some() {
         engine().clear_sites(hosts);
     } else {
-        PENDING_SITES.lock().unwrap().extend(hosts);
+        PENDING_SITES.lock().unwrap_or_else(|e| e.into_inner()).extend(hosts);
     }
 }
 static PENDING_SITES: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -173,12 +175,8 @@ static PENDING_SITES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// hasn't started this run (read again only when the file changes: the list asks each
 /// second). Sites whose clearing waits for the engine are left out.
 pub(crate) fn cookies() -> Vec<kite_core::shared::Cookie> {
-    let listed = if STARTED.get().is_some() {
-        engine().cookies()
-    } else {
-        stored_cookies()
-    };
-    let pending = PENDING_SITES.lock().unwrap().iter().map(|h| crate::ffi::site_of(h)).filter(|s| !s.is_empty()).collect::<Vec<_>>();
+    let listed = if STARTED.get().is_some() { engine().cookies() } else { stored_cookies() };
+    let pending = PENDING_SITES.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|h| crate::ffi::site_of(h)).filter(|s| !s.is_empty()).collect::<Vec<_>>();
     listed
         .into_iter()
         .filter(|c| pending.is_empty() || !pending.contains(&crate::ffi::site_of(c.domain.trim_start_matches('.'))))
@@ -203,11 +201,9 @@ fn kweb_dir() -> std::path::PathBuf {
 fn stored_cookies() -> Vec<kweb::Cookie> {
     static CACHE: Mutex<Option<(Option<std::time::SystemTime>, Vec<kweb::Cookie>)>> = Mutex::new(None);
     let dir = kweb_dir();
-    let changed = ["cookie_jar.json.sealed", "cookie_jar.json"]
-        .iter()
-        .filter_map(|name| std::fs::metadata(dir.join(name)).and_then(|m| m.modified()).ok())
-        .max();
-    let mut cache = CACHE.lock().unwrap();
+    let changed =
+        ["cookie_jar.json.sealed", "cookie_jar.json"].iter().filter_map(|name| std::fs::metadata(dir.join(name)).and_then(|m| m.modified()).ok()).max();
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     match &*cache {
         Some((when, cookies)) if *when == changed => cookies.clone(),
         _ => {
@@ -240,7 +236,7 @@ pub(crate) fn copy_cookies(cookies: &[serde_json::Value]) -> usize {
     if STARTED.get().is_some() {
         engine().set_cookies(lines);
     } else {
-        PENDING_COOKIES.lock().unwrap().extend(lines);
+        PENDING_COOKIES.lock().unwrap_or_else(|e| e.into_inner()).extend(lines);
     }
     n
 }
@@ -295,14 +291,19 @@ static DESKTOP_ACCENT: Mutex<String> = Mutex::new(String::new());
 /// The desktop's accent colour, as "#rrggbb": for the form controls of kweb's pages.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_set_accent(color: *const c_char) {
-    if color.is_null() {
-        return;
-    }
-    let color = std::ffi::CStr::from_ptr(color).to_string_lossy().into_owned();
-    // (Only a colour written so: it goes into a style sheet.)
-    if color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit()) {
-        *DESKTOP_ACCENT.lock().unwrap() = color;
-    }
+    crate::ffi::guard("kweb_set_accent", || {
+        // SAFETY: `color` is null or a NUL-terminated string C++ keeps for the call.
+        unsafe {
+            if color.is_null() {
+                return;
+            }
+            let color = std::ffi::CStr::from_ptr(color).to_string_lossy().into_owned();
+            // (Only a colour written so: it goes into a style sheet.)
+            if color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+                *DESKTOP_ACCENT.lock().unwrap_or_else(|e| e.into_inner()) = color;
+            }
+        }
+    })
 }
 
 fn engine() -> &'static kweb::Engine {
@@ -332,12 +333,10 @@ fn engine() -> &'static kweb::Engine {
                 // A harmless stand-in for what was asked (a script that does nothing, a
                 // transparent picture), as QtWebEngine's pages get it.
                 kite_core::adblock::Verdict::Redirect(to) if to.starts_with("http") => kweb::Verdict::Rewrite(to),
-                kite_core::adblock::Verdict::Redirect(to) if kind != "xhr" && kind != "mainFrame" && kind != "subFrame" => {
-                    match data_url(&to) {
-                        Some((mime, body)) => kweb::Verdict::Respond { mime, body },
-                        None => kweb::Verdict::Block,
-                    }
-                }
+                kite_core::adblock::Verdict::Redirect(to) if kind != "xhr" && kind != "mainFrame" && kind != "subFrame" => match data_url(&to) {
+                    Some((mime, body)) => kweb::Verdict::Respond { mime, body },
+                    None => kweb::Verdict::Block,
+                },
                 kite_core::adblock::Verdict::Redirect(_) => kweb::Verdict::Block,
             }
         });
@@ -347,14 +346,14 @@ fn engine() -> &'static kweb::Engine {
         // Form controls as the desktop draws them (css/kweb-controls.css), in its accent
         // colour or in Breeze's blue. Read once, here: a change counts from the next start.
         if a.shared.settings().get_bool("engine.kwebDesktopControls") {
-            let accent = Some(DESKTOP_ACCENT.lock().unwrap().clone())
+            let accent = Some(DESKTOP_ACCENT.lock().unwrap_or_else(|e| e.into_inner()).clone())
                 .filter(|accent| !accent.is_empty() && a.shared.settings().get_bool("engine.kwebDesktopAccent"))
                 .unwrap_or_else(|| "#3daee9".to_owned());
             kweb::set_control_styles(include_str!("css/kweb-controls.css").replace("__KITE_ACCENT__", &accent));
         }
         let back_forward_pages = a.shared.settings().get_i64("engine.kwebBackForwardPages").clamp(0, 20) as usize;
         let painting = if a.shared.settings().get_bool("engine.kwebGpu") {
-            match *GPU_SHARE.lock().unwrap() {
+            match *GPU_SHARE.lock().unwrap_or_else(|e| e.into_inner()) {
                 Some(share) => kweb::Painting::GpuShared(share),
                 None => kweb::Painting::Gpu,
             }
@@ -380,9 +379,7 @@ fn engine() -> &'static kweb::Engine {
             user_agent,
             proxy,
             // A site's own (Site Settings), as QtWebEngine's pages get it.
-            site_user_agent: Some(Arc::new(|host: &str| {
-                app().privacy.site_user_agent_kweb(host, &kweb::servo_user_agent())
-            })),
+            site_user_agent: Some(Arc::new(|host: &str| app().privacy.site_user_agent_kweb(host, &kweb::servo_user_agent()))),
             // Cookies as QtWebEngine's pages have them (glue.cpp's cookie filter): the site's
             // own rule (allow, block, allow until Kite closes), else the policy (Settings →
             // Privacy: all, none from third parties, none).
@@ -416,12 +413,12 @@ fn engine() -> &'static kweb::Engine {
         cross_origin_isolation_changed();
         // Sites whose cookies were deleted before it ran, and those kept "until Kite
         // closes" (left over from a session that didn't end normally, as for QtWebEngine).
-        let mut sites = std::mem::take(&mut *PENDING_SITES.lock().unwrap());
+        let mut sites = std::mem::take(&mut *PENDING_SITES.lock().unwrap_or_else(|e| e.into_inner()));
         sites.extend(a.privacy.session_cookie_hosts());
         if !sites.is_empty() {
             engine.clear_sites(sites);
         }
-        let cookies = std::mem::take(&mut *PENDING_COOKIES.lock().unwrap());
+        let cookies = std::mem::take(&mut *PENDING_COOKIES.lock().unwrap_or_else(|e| e.into_inner()));
         if !cookies.is_empty() {
             engine.set_cookies(cookies);
         }
@@ -436,10 +433,12 @@ static GPU_SHARE: Mutex<Option<kweb::QtShare>> = Mutex::new(None);
 /// (C++, at start, before any kweb view) See `GPU_SHARE`.
 #[no_mangle]
 pub extern "C" fn kweb_set_gpu_share(egl_display: *mut c_void, egl_context: *mut c_void) {
-    if egl_display.is_null() || egl_context.is_null() {
-        return;
-    }
-    *GPU_SHARE.lock().unwrap() = Some(kweb::QtShare { egl_display: egl_display as usize, egl_context: egl_context as usize });
+    crate::ffi::guard("kweb_set_gpu_share", || {
+        if egl_display.is_null() || egl_context.is_null() {
+            return;
+        }
+        *GPU_SHARE.lock().unwrap_or_else(|e| e.into_inner()) = Some(kweb::QtShare { egl_display: egl_display as usize, egl_context: egl_context as usize });
+    })
 }
 
 /// A picture of a view as a texture of the window's OpenGL share group.
@@ -456,7 +455,10 @@ pub struct KwebGpuFrame {
 /// than as pixels (`kweb_view_frame`).
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_paints_shared(h: *mut KwebHandle) -> bool {
-    (*h).view.paints_shared()
+    crate::ffi::guard("kweb_view_paints_shared", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe { (*h).view.paints_shared() }
+    })
 }
 
 /// (On the window's render thread, its context current) The newest picture into
@@ -465,13 +467,20 @@ pub unsafe extern "C" fn kweb_view_paints_shared(h: *mut KwebHandle) -> bool {
 /// When false is returned, the fence was not taken and is the caller's to delete.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_take_gpu_frame(h: *mut KwebHandle, release_fence: *mut c_void, frame: *mut KwebGpuFrame) -> bool {
-    match (*h).view.take_gpu_frame(release_fence as usize) {
-        Some(taken) => {
-            *frame = KwebGpuFrame { texture: taken.texture, width: taken.width, height: taken.height, fence: taken.fence as *mut c_void };
-            true
-        },
-        None => false,
-    }
+    crate::ffi::guard("kweb_view_take_gpu_frame", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `release_fence` is C++'s
+        // to pass on, not read here; `frame` points to C++'s KwebGpuFrame, written for the
+        // call.
+        unsafe {
+            match (*h).view.take_gpu_frame(release_fence as usize) {
+                Some(taken) => {
+                    *frame = KwebGpuFrame { texture: taken.texture, width: taken.width, height: taken.height, fence: taken.fence as *mut c_void };
+                    true
+                }
+                None => false,
+            }
+        }
+    })
 }
 
 /// An extension's file for a page kweb shows: what a content script put into the page
@@ -506,17 +515,15 @@ fn kite_page(request: &kweb::SchemeRequest) -> Option<kweb::SchemeAnswer> {
         "reader" => {
             let (status, mime, body) = crate::ffi::serve(request.url, "", false);
             (status == 200).then(|| kweb::SchemeAnswer { mime, body, headers: no_store() })
-        },
-        "start" | "speeddial" | "newtab" | "home" => Some(kweb::SchemeAnswer {
-            mime: "text/html".into(),
-            body: crate::startpage::render_for_kweb(request.url).into_bytes(),
-            headers: no_store(),
-        }),
+        }
+        "start" | "speeddial" | "newtab" | "home" => {
+            Some(kweb::SchemeAnswer { mime: "text/html".into(), body: crate::startpage::render_for_kweb(request.url).into_bytes(), headers: no_store() })
+        }
         "search" => {
             // (As from a page of Kite's that isn't the address bar: a web address only.)
             let (status, mime, body) = crate::ffi::serve(request.url, "kite:start", false);
             (status == 200).then(|| kweb::SchemeAnswer { mime, body, headers: no_store() })
-        },
+        }
         _ => None,
     }
 }
@@ -540,21 +547,23 @@ fn extension_file(request: &kweb::SchemeRequest) -> Option<kweb::SchemeAnswer> {
 /// child from a site is in QtWebEngine's path only.
 #[no_mangle]
 pub extern "C" fn kweb_available() -> c_int {
-    (!app().parental.is_child()) as c_int
+    crate::ffi::guard("kweb_available", || (!app().parental.is_child()) as c_int)
 }
 
 /// Winds the engine down before Kite ends (a process that ends under it crashes).
 #[no_mangle]
 pub extern "C" fn kweb_shutdown() {
-    static ONCE: OnceLock<()> = OnceLock::new();
-    if STARTED.get().is_some() {
-        ONCE.get_or_init(|| {
-            if !engine().shutdown() {
-                log::warn!("kweb: the engine had not wound down when Kite ended; ending without the C library's exit handlers");
-                LEFT_RUNNING.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-        });
-    }
+    crate::ffi::guard("kweb_shutdown", || {
+        static ONCE: OnceLock<()> = OnceLock::new();
+        if STARTED.get().is_some() {
+            ONCE.get_or_init(|| {
+                if !engine().shutdown() {
+                    log::warn!("kweb: the engine had not wound down when Kite ended; ending without the C library's exit handlers");
+                    LEFT_RUNNING.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+    })
 }
 
 static LEFT_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -627,7 +636,8 @@ fn opened() -> &'static Mutex<HashMap<u64, kweb::View>> {
 }
 
 struct Notify(extern "C" fn(*mut c_void), *mut c_void);
-// The pointer is only handed back to the function it came with.
+// SAFETY: the pointer is never read here, only handed back to the C++ function it came
+// with, which may be called from any thread (`kweb_view_new` says so to C++).
 unsafe impl Send for Notify {}
 
 fn watch(view: &kweb::View, notify: extern "C" fn(*mut c_void), ctx: *mut c_void) {
@@ -638,222 +648,286 @@ fn watch(view: &kweb::View, notify: extern "C" fn(*mut c_void), ctx: *mut c_void
     })));
 }
 
-unsafe fn text<'a>(p: *const c_char) -> &'a str {
+/// A string of C++'s, borrowed: "" for a null pointer or one that isn't UTF-8. It lives
+/// as long as the borrow of `p`, so no longer than the call it is made in.
+///
+/// # Safety
+/// `p` is null or points to a NUL-terminated string C++ keeps for the call.
+unsafe fn text(p: &*const c_char) -> &str {
     if p.is_null() {
         ""
     } else {
-        CStr::from_ptr(p).to_str().unwrap_or("")
+        // SAFETY: not null, and NUL-terminated and alive for the call (the caller's promise).
+        unsafe { CStr::from_ptr(*p) }.to_str().unwrap_or("")
     }
 }
 
 /// A new view. `notify(ctx)` is called on the engine's thread whenever there are events;
 /// after `kweb_view_free` it is not called again.
 #[no_mangle]
-pub unsafe extern "C" fn kweb_view_new(url: *const c_char, width: u32, height: u32, scale: f32, dark: c_int, private: c_int, container: *const c_char, notify: extern "C" fn(*mut c_void), ctx: *mut c_void) -> *mut KwebHandle {
-    let container = text(container);
-    let view = engine().new_view(width, height, scale, text(url), Some(dark != 0), private != 0, (!container.is_empty()).then_some(container));
-    let _ = STARTED.set(());
-    watch(&view, notify, ctx);
-    Box::into_raw(Box::new(KwebHandle { view, net: Default::default() }))
+pub unsafe extern "C" fn kweb_view_new(
+    url: *const c_char,
+    width: u32,
+    height: u32,
+    scale: f32,
+    dark: c_int,
+    private: c_int,
+    container: *const c_char,
+    notify: extern "C" fn(*mut c_void),
+    ctx: *mut c_void,
+) -> *mut KwebHandle {
+    crate::ffi::guard("kweb_view_new", || {
+        // SAFETY: `url` is null or a NUL-terminated string C++ keeps for the call; `container`
+        // is null or a NUL-terminated string C++ keeps for the call; `ctx` is C++'s to pass
+        // on, not read here.
+        unsafe {
+            let container = text(&container);
+            let view = engine().new_view(width, height, scale, text(&url), Some(dark != 0), private != 0, (!container.is_empty()).then_some(container));
+            let _ = STARTED.set(());
+            watch(&view, notify, ctx);
+            Box::into_raw(Box::new(KwebHandle { view, net: Default::default() }))
+        }
+    })
 }
 
 /// Takes a view a page opened (the token of its "opened" event). Null if it's gone.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_adopt(token: u64, notify: extern "C" fn(*mut c_void), ctx: *mut c_void) -> *mut KwebHandle {
-    let Some(view) = opened().lock().unwrap().remove(&token) else { return std::ptr::null_mut() };
-    watch(&view, notify, ctx);
-    Box::into_raw(Box::new(KwebHandle { view, net: Default::default() }))
+    crate::ffi::guard("kweb_view_adopt", || {
+        let Some(view) = opened().lock().unwrap_or_else(|e| e.into_inner()).remove(&token) else { return std::ptr::null_mut() };
+        watch(&view, notify, ctx);
+        Box::into_raw(Box::new(KwebHandle { view, net: Default::default() }))
+    })
 }
 
 /// Closes a view a page opened without showing it.
 #[no_mangle]
 pub extern "C" fn kweb_view_refuse(token: u64) {
-    opened().lock().unwrap().remove(&token);
+    crate::ffi::guard("kweb_view_refuse", || {
+        opened().lock().unwrap_or_else(|e| e.into_inner()).remove(&token);
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_free(h: *mut KwebHandle) {
-    if !h.is_null() {
-        let h = Box::from_raw(h);
-        h.view.set_notify(None);
-    }
+    crate::ffi::guard("kweb_view_free", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe {
+            if !h.is_null() {
+                let h = Box::from_raw(h);
+                h.view.set_notify(None);
+            }
+        }
+    })
 }
 
 /// What happened since the last call: a JSON list of `{"t": kind, ...}`.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
-    let h = &*h;
-    let mut out = Vec::new();
-    for event in h.view.take_events() {
-        out.push(match event {
-            kweb::Event::Frame => json!({"t": "frame"}),
-            kweb::Event::Url(url) => json!({"t": "url", "url": url}),
-            kweb::Event::Navigating(url) => json!({"t": "navigating", "url": url}),
-            kweb::Event::NavigationCalledOff => json!({"t": "navigating", "url": ""}),
-            kweb::Event::External(url) => json!({"t": "external", "url": url}),
-            kweb::Event::Title(title) => json!({"t": "title", "title": title}),
-            kweb::Event::Load(load) => json!({"t": "load", "state": match load {
-                kweb::Load::Started => "started",
-                kweb::Load::Showing => "showing",
-                kweb::Load::Finished => "finished",
-                kweb::Load::Stopped => "stopped",
-            }}),
-            kweb::Event::HoveredLink(url) => json!({"t": "hover", "url": url.unwrap_or_default()}),
-            kweb::Event::Tooltip(text) => json!({"t": "tooltip", "text": text.unwrap_or_default()}),
-            kweb::Event::Cursor(name) => json!({"t": "cursor", "name": name}),
-            kweb::Event::History { can_go_back, can_go_forward } => json!({"t": "history", "back": can_go_back, "forward": can_go_forward}),
-            kweb::Event::Favicon => json!({"t": "favicon"}),
-            kweb::Event::FullScreen(on) => json!({"t": "fullscreen", "on": on}),
-            kweb::Event::Console { level, message, url, line, column } => json!({"t": "console", "level": level, "message": message, "url": url, "line": line, "column": column}),
-            kweb::Event::Diverted(url) => json!({"t": "divert", "url": url}),
-            kweb::Event::LoadFailed { url, certificate, reason } => json!({"t": "loadfailed", "url": url, "certificate": certificate, "reason": reason}),
-            kweb::Event::Request { url, method, kind, main_frame, blocked } => {
-                json!({"t": "request", "url": url, "method": method, "kind": kind, "main": main_frame, "blocked": blocked})
-            }
-            kweb::Event::Network(kweb::NetworkEvent::Answered(exchange)) => {
-                let content_type = exchange.response_headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-type"));
-                if let (Ok(mut net), Some((_, content_type))) = (h.net.lock(), content_type) {
-                    net.types.insert(exchange.id, content_type.clone());
-                }
-                net_exchange("answered", &exchange)
-            }
-            kweb::Event::Network(kweb::NetworkEvent::Cached { answer, content, validated }) => {
-                let content_type = answer.response_headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-type"));
-                let mut said = net_exchange("cached", &answer);
-                said["validated"] = json!(validated);
-                if let Ok(mut net) = h.net.lock() {
-                    if let Some((_, content_type)) = content_type {
-                        net.types.insert(answer.id, content_type.clone());
+    crate::ffi::guard("kweb_view_events", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe {
+            let h = &*h;
+            let mut out = Vec::new();
+            for event in h.view.take_events() {
+                out.push(match event {
+                    kweb::Event::Frame => json!({"t": "frame"}),
+                    kweb::Event::Url(url) => json!({"t": "url", "url": url}),
+                    kweb::Event::Navigating(url) => json!({"t": "navigating", "url": url}),
+                    kweb::Event::NavigationCalledOff => json!({"t": "navigating", "url": ""}),
+                    kweb::Event::External(url) => json!({"t": "external", "url": url}),
+                    kweb::Event::Title(title) => json!({"t": "title", "title": title}),
+                    kweb::Event::Load(load) => json!({"t": "load", "state": match load {
+                        kweb::Load::Started => "started",
+                        kweb::Load::Showing => "showing",
+                        kweb::Load::Finished => "finished",
+                        kweb::Load::Stopped => "stopped",
+                    }}),
+                    kweb::Event::HoveredLink(url) => json!({"t": "hover", "url": url.unwrap_or_default()}),
+                    kweb::Event::Tooltip(text) => json!({"t": "tooltip", "text": text.unwrap_or_default()}),
+                    kweb::Event::Cursor(name) => json!({"t": "cursor", "name": name}),
+                    kweb::Event::History { can_go_back, can_go_forward } => json!({"t": "history", "back": can_go_back, "forward": can_go_forward}),
+                    kweb::Event::Favicon => json!({"t": "favicon"}),
+                    kweb::Event::FullScreen(on) => json!({"t": "fullscreen", "on": on}),
+                    kweb::Event::Console { level, message, url, line, column } => json!({"t": "console", "level": level, "message": message, "url": url, "line": line, "column": column}),
+                    kweb::Event::Diverted(url) => json!({"t": "divert", "url": url}),
+                    kweb::Event::LoadFailed { url, certificate, reason } => json!({"t": "loadfailed", "url": url, "certificate": certificate, "reason": reason}),
+                    kweb::Event::Request { url, method, kind, main_frame, blocked } => {
+                        json!({"t": "request", "url": url, "method": method, "kind": kind, "main": main_frame, "blocked": blocked})
                     }
-                    if let Some((content, length)) = content {
-                        said["length"] = json!(length);
-                        said["kept"] = json!(content.len());
-                        net.keep(answer.id, content, length);
+                    kweb::Event::Network(kweb::NetworkEvent::Answered(exchange)) => {
+                        let content_type = exchange.response_headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+                        if let (Ok(mut net), Some((_, content_type))) = (h.net.lock(), content_type) {
+                            net.types.insert(exchange.id, content_type.clone());
+                        }
+                        net_exchange("answered", &exchange)
                     }
-                }
-                said
+                    kweb::Event::Network(kweb::NetworkEvent::Cached { answer, content, validated }) => {
+                        let content_type = answer.response_headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+                        let mut said = net_exchange("cached", &answer);
+                        said["validated"] = json!(validated);
+                        if let Ok(mut net) = h.net.lock() {
+                            if let Some((_, content_type)) = content_type {
+                                net.types.insert(answer.id, content_type.clone());
+                            }
+                            if let Some((content, length)) = content {
+                                said["length"] = json!(length);
+                                said["kept"] = json!(content.len());
+                                net.keep(answer.id, content, length);
+                            }
+                        }
+                        said
+                    }
+                    kweb::Event::Network(kweb::NetworkEvent::Finished { id, content, length, times, .. }) => {
+                        let kept = content.len();
+                        if let Ok(mut net) = h.net.lock() {
+                            net.keep(id, content, length);
+                        }
+                        json!({"t": "net", "phase": "finished", "id": id.to_string(), "length": length, "kept": kept, "times": net_times(&times)})
+                    }
+                    kweb::Event::Network(kweb::NetworkEvent::Failed { id, request, error, .. }) => {
+                        let mut said = match &request {
+                            Some(exchange) => net_exchange("failed", exchange),
+                            None => json!({"t": "net", "phase": "failed", "id": id.to_string()}),
+                        };
+                        said["error"] = json!(error);
+                        said
+                    }
+                    kweb::Event::Message { world, top, url, level, text } => {
+                        json!({"t": "message", "world": world, "top": top, "url": url, "level": level, "text": text})
+                    }
+                    kweb::Event::Opened { view, user_link, in_front, new_window } => {
+                        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                        let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        opened().lock().unwrap_or_else(|e| e.into_inner()).insert(token, view);
+                        json!({"t": "opened", "token": token.to_string(), "userLink": user_link, "inFront": in_front, "newWindow": new_window})
+                    }
+                    kweb::Event::CloseRequested => json!({"t": "close"}),
+                    kweb::Event::Download { id, url, file_name, mime, total } => {
+                        json!({"t": "download", "id": id.to_string(), "url": url, "name": file_name, "mime": mime, "total": total.map_or(-1, |t| t as i64)})
+                    }
+                    kweb::Event::ContextMenu(m) => json!({"t": "menu", "id": m.id.to_string(), "x": m.x, "y": m.y, "link": m.link.unwrap_or_default(),
+                        "image": m.image.unwrap_or_default(), "editable": m.editable, "selection": m.selection,
+                        "media": m.media.as_ref().map_or("", |media| if media.video { "video" } else { "audio" }),
+                        "mediaUrl": m.media.as_ref().and_then(|media| media.url.clone()).unwrap_or_default(),
+                        "mediaLoop": m.media.as_ref().is_some_and(|media| media.looping),
+                        "mediaControls": m.media.as_ref().is_some_and(|media| media.controls)}),
+                    kweb::Event::Select(s) => json!({"t": "select", "id": s.id.to_string(), "x": s.x, "y": s.y, "width": s.width, "height": s.height, "multiple": s.multiple,
+                        "rows": s.rows.iter().map(|r| json!({"label": r.label, "option": r.option.map_or(-1, |o| o as i64), "disabled": r.disabled, "selected": r.selected, "grouped": r.grouped})).collect::<Vec<_>>()}),
+                    kweb::Event::Files(f) => json!({"t": "files", "id": f.id.to_string(), "multiple": f.multiple,
+                        // (An extension, or a MIME type kept as one: see servo-script's file_input_type.rs.)
+                        "accept": f.extensions.iter().map(|e| if e.contains('/') { e.clone() } else { format!(".{e}") }).collect::<Vec<_>>()}),
+                    kweb::Event::Pick(p) => json!({"t": "pick", "id": p.id.to_string(), "x": p.x, "y": p.y, "width": p.width, "height": p.height,
+                        "kind": match p.kind { kweb::PickKind::Color => "color", kweb::PickKind::Date => "date", kweb::PickKind::Time => "time",
+                            kweb::PickKind::DateTimeLocal => "datetime-local", kweb::PickKind::Month => "month", kweb::PickKind::Week => "week" },
+                        "value": p.value, "min": p.min, "max": p.max, "step": p.step}),
+                    kweb::Event::ClipboardRead(id) => json!({"t": "clipboardRead", "id": id.to_string()}),
+                    kweb::Event::ControlClosed(id) => json!({"t": "controlClosed", "id": id.to_string()}),
+                    kweb::Event::Evaluated { id, result } => match result {
+                        Ok(value) => json!({"t": "evaluated", "id": id.to_string(), "value": value}),
+                        Err(error) => json!({"t": "evaluated", "id": id.to_string(), "error": error}),
+                    },
+                    kweb::Event::Crashed(reason) => json!({"t": "crashed", "reason": reason}),
+                });
             }
-            kweb::Event::Network(kweb::NetworkEvent::Finished { id, content, length, times, .. }) => {
-                let kept = content.len();
-                if let Ok(mut net) = h.net.lock() {
-                    net.keep(id, content, length);
-                }
-                json!({"t": "net", "phase": "finished", "id": id.to_string(), "length": length, "kept": kept, "times": net_times(&times)})
-            }
-            kweb::Event::Network(kweb::NetworkEvent::Failed { id, request, error, .. }) => {
-                let mut said = match &request {
-                    Some(exchange) => net_exchange("failed", exchange),
-                    None => json!({"t": "net", "phase": "failed", "id": id.to_string()}),
-                };
-                said["error"] = json!(error);
-                said
-            }
-            kweb::Event::Message { world, top, url, level, text } => {
-                json!({"t": "message", "world": world, "top": top, "url": url, "level": level, "text": text})
-            }
-            kweb::Event::Opened { view, user_link, in_front, new_window } => {
-                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-                let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                opened().lock().unwrap().insert(token, view);
-                json!({"t": "opened", "token": token.to_string(), "userLink": user_link, "inFront": in_front, "newWindow": new_window})
-            }
-            kweb::Event::CloseRequested => json!({"t": "close"}),
-            kweb::Event::Download { id, url, file_name, mime, total } => {
-                json!({"t": "download", "id": id.to_string(), "url": url, "name": file_name, "mime": mime, "total": total.map_or(-1, |t| t as i64)})
-            }
-            kweb::Event::ContextMenu(m) => json!({"t": "menu", "id": m.id.to_string(), "x": m.x, "y": m.y, "link": m.link.unwrap_or_default(),
-                "image": m.image.unwrap_or_default(), "editable": m.editable, "selection": m.selection,
-                "media": m.media.as_ref().map_or("", |media| if media.video { "video" } else { "audio" }),
-                "mediaUrl": m.media.as_ref().and_then(|media| media.url.clone()).unwrap_or_default(),
-                "mediaLoop": m.media.as_ref().is_some_and(|media| media.looping),
-                "mediaControls": m.media.as_ref().is_some_and(|media| media.controls)}),
-            kweb::Event::Select(s) => json!({"t": "select", "id": s.id.to_string(), "x": s.x, "y": s.y, "width": s.width, "height": s.height, "multiple": s.multiple,
-                "rows": s.rows.iter().map(|r| json!({"label": r.label, "option": r.option.map_or(-1, |o| o as i64), "disabled": r.disabled, "selected": r.selected, "grouped": r.grouped})).collect::<Vec<_>>()}),
-            kweb::Event::Files(f) => json!({"t": "files", "id": f.id.to_string(), "multiple": f.multiple,
-                // (An extension, or a MIME type kept as one: see servo-script's file_input_type.rs.)
-                "accept": f.extensions.iter().map(|e| if e.contains('/') { e.clone() } else { format!(".{e}") }).collect::<Vec<_>>()}),
-            kweb::Event::Pick(p) => json!({"t": "pick", "id": p.id.to_string(), "x": p.x, "y": p.y, "width": p.width, "height": p.height,
-                "kind": match p.kind { kweb::PickKind::Color => "color", kweb::PickKind::Date => "date", kweb::PickKind::Time => "time",
-                    kweb::PickKind::DateTimeLocal => "datetime-local", kweb::PickKind::Month => "month", kweb::PickKind::Week => "week" },
-                "value": p.value, "min": p.min, "max": p.max, "step": p.step}),
-            kweb::Event::ClipboardRead(id) => json!({"t": "clipboardRead", "id": id.to_string()}),
-            kweb::Event::ControlClosed(id) => json!({"t": "controlClosed", "id": id.to_string()}),
-            kweb::Event::Evaluated { id, result } => match result {
-                Ok(value) => json!({"t": "evaluated", "id": id.to_string(), "value": value}),
-                Err(error) => json!({"t": "evaluated", "id": id.to_string(), "error": error}),
-            },
-            kweb::Event::Crashed(reason) => json!({"t": "crashed", "reason": reason}),
-        });
-    }
-    KiteBuf::from_vec(serde_json::to_vec(&out).unwrap_or_default())
+            KiteBuf::from_vec(serde_json::to_vec(&out).unwrap_or_default())
+        }
+    })
 }
 
+/// A frame's pixels, with its size written to C++'s `width` and `height`.
+///
+/// # Safety
+/// `width` and `height` point to C++'s `u32`s, writable for the call.
 unsafe fn picture(frame: Option<kweb::Frame>, width: *mut u32, height: *mut u32) -> KiteBuf {
-    match frame {
-        Some(frame) => {
-            *width = frame.width;
-            *height = frame.height;
-            KiteBuf::from_vec(frame.pixels)
-        }
-        None => {
-            *width = 0;
-            *height = 0;
-            KiteBuf::from_vec(Vec::new())
-        }
+    let (w, h, pixels) = match frame {
+        Some(frame) => (frame.width, frame.height, frame.pixels),
+        None => (0, 0, Vec::new()),
+    };
+    // SAFETY: both writable for the call (the caller's promise).
+    unsafe {
+        *width = w;
+        *height = h;
     }
+    KiteBuf::from_vec(pixels)
 }
 
 /// The newest picture: `width` × `height` pixels of four bytes (red, green, blue, alpha).
 /// Empty when there's none that wasn't taken. To be freed with `kite_buf_free`.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_frame(h: *mut KwebHandle, width: *mut u32, height: *mut u32) -> KiteBuf {
-    picture((*h).view.take_frame(), width, height)
+    crate::ffi::guard("kweb_view_frame", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `width` points to C++'s
+        // u32, written for the call; `height` points to C++'s u32, written for the call.
+        unsafe { picture((*h).view.take_frame(), width, height) }
+    })
 }
 
 /// The page's icon, as `kweb_view_frame`.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_favicon(h: *mut KwebHandle, width: *mut u32, height: *mut u32) -> KiteBuf {
-    picture((*h).view.take_favicon(), width, height)
+    crate::ffi::guard("kweb_view_favicon", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `width` points to C++'s
+        // u32, written for the call; `height` points to C++'s u32, written for the call.
+        unsafe { picture((*h).view.take_favicon(), width, height) }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_load(h: *mut KwebHandle, url: *const c_char) {
-    (*h).view.load(text(url))
+    crate::ffi::guard("kweb_view_load", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `url` is null or a
+        // NUL-terminated string C++ keeps for the call.
+        unsafe { (*h).view.load(text(&url)) }
+    })
 }
 
 /// 0 reload, 1 back, 2 forward, 3 leave full screen, 4 copy, 5 cut, 6 paste.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_do(h: *mut KwebHandle, what: c_int) {
-    let view = &(*h).view;
-    match what {
-        0 => view.reload(),
-        1 => view.go_back(),
-        2 => view.go_forward(),
-        3 => view.exit_full_screen(),
-        4 => view.edit(kweb::Edit::Copy),
-        5 => view.edit(kweb::Edit::Cut),
-        6 => view.edit(kweb::Edit::Paste),
-        7 => view.stop(),
-        _ => {}
-    }
+    crate::ffi::guard("kweb_view_do", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe {
+            let view = &(*h).view;
+            match what {
+                0 => view.reload(),
+                1 => view.go_back(),
+                2 => view.go_forward(),
+                3 => view.exit_full_screen(),
+                4 => view.edit(kweb::Edit::Copy),
+                5 => view.edit(kweb::Edit::Cut),
+                6 => view.edit(kweb::Edit::Paste),
+                7 => view.stop(),
+                _ => {}
+            }
+        }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_resize(h: *mut KwebHandle, width: u32, height: u32, scale: f32) {
-    (*h).view.resize(width, height, scale)
+    crate::ffi::guard("kweb_view_resize", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe { (*h).view.resize(width, height, scale) }
+    })
 }
 
 /// A download of a kweb page's (kweb::downloads): saved to `path`. 1 if it could be.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_download_accept(id: u64, path: *const c_char) -> c_int {
-    let path = std::ffi::CStr::from_ptr(path).to_string_lossy().into_owned();
-    kweb::downloads::accept(id, std::path::Path::new(&path)) as c_int
+    crate::ffi::guard("kweb_download_accept", || {
+        // SAFETY: `path` is null or a NUL-terminated string C++ keeps for the call.
+        unsafe {
+            let path = crate::ffi::owned_text(path);
+            kweb::downloads::accept(id, std::path::Path::new(&path)) as c_int
+        }
+    })
 }
 
 /// Calls a download off; its file goes.
 #[no_mangle]
 pub extern "C" fn kweb_download_cancel(id: u64) {
-    kweb::downloads::cancel(id)
+    crate::ffi::guard("kweb_download_cancel", || kweb::downloads::cancel(id))
 }
 
 /// How far a download is: `received` and `total` (-1: not known) bytes; the return value
@@ -861,32 +935,43 @@ pub extern "C" fn kweb_download_cancel(id: u64) {
 /// written, -1 not known.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_download_state(id: u64, received: *mut i64, total: *mut i64) -> c_int {
-    match kweb::downloads::state(id) {
-        Some((got, size, state)) => {
-            *received = got as i64;
-            *total = size.map_or(-1, |s| s as i64);
-            match state {
-                kweb::downloads::State::InProgress => 0,
-                kweb::downloads::State::Complete => 1,
-                kweb::downloads::State::Failed => 2,
-                kweb::downloads::State::Cancelled => 3,
-                kweb::downloads::State::FailedToWrite => 4,
+    crate::ffi::guard("kweb_download_state", || {
+        // SAFETY: `received` points to C++'s i64, written for the call; `total` points to
+        // C++'s i64, written for the call.
+        unsafe {
+            match kweb::downloads::state(id) {
+                Some((got, size, state)) => {
+                    *received = got as i64;
+                    *total = size.map_or(-1, |s| s as i64);
+                    match state {
+                        kweb::downloads::State::InProgress => 0,
+                        kweb::downloads::State::Complete => 1,
+                        kweb::downloads::State::Failed => 2,
+                        kweb::downloads::State::Cancelled => 3,
+                        kweb::downloads::State::FailedToWrite => 4,
+                    }
+                }
+                None => -1,
             }
         }
-        None => -1,
-    }
+    })
 }
 
 /// Kite is done with a download.
 #[no_mangle]
 pub extern "C" fn kweb_download_forget(id: u64) {
-    kweb::downloads::forget(id)
+    crate::ffi::guard("kweb_download_forget", || kweb::downloads::forget(id))
 }
 
 /// The refresh rate of the screen the view is on, in hertz: its frame clock's.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_set_frame_rate(h: *mut KwebHandle, hz: f64) {
-    (*h).view.set_frame_rate(hz);
+    crate::ffi::guard("kweb_view_set_frame_rate", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe {
+            (*h).view.set_frame_rate(hz);
+        }
+    })
 }
 
 /// The screen the view is on and its window with the frame, in device pixels: `screen`
@@ -894,19 +979,25 @@ pub unsafe extern "C" fn kweb_view_set_frame_rate(h: *mut KwebHandle, hz: f64) {
 /// and where the view is in the window, x and y.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_set_screen(h: *mut KwebHandle, screen: *const i32, window: *const i32) {
-    let s = std::slice::from_raw_parts(screen, 4);
-    let w = std::slice::from_raw_parts(window, 6);
-    (*h).view.set_screen(kweb::Screen {
-        width: s[0],
-        height: s[1],
-        available_width: s[2],
-        available_height: s[3],
-        window_x: w[0],
-        window_y: w[1],
-        window_width: w[2],
-        window_height: w[3],
-        view_x: w[4],
-        view_y: w[5],
+    crate::ffi::guard("kweb_view_set_screen", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `screen` is C++'s to pass
+        // on, not read here; `window` is C++'s to pass on, not read here.
+        unsafe {
+            let s = std::slice::from_raw_parts(screen, 4);
+            let w = std::slice::from_raw_parts(window, 6);
+            (*h).view.set_screen(kweb::Screen {
+                width: s[0],
+                height: s[1],
+                available_width: s[2],
+                available_height: s[3],
+                window_x: w[0],
+                window_y: w[1],
+                window_width: w[2],
+                window_height: w[3],
+                view_x: w[4],
+                view_y: w[5],
+            })
+        }
     })
 }
 
@@ -914,19 +1005,27 @@ pub unsafe extern "C" fn kweb_view_set_screen(h: *mut KwebHandle, screen: *const
 /// that a page asks to be smooth is).
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_set(h: *mut KwebHandle, what: c_int, on: c_int) {
-    let view = &(*h).view;
-    match what {
-        0 => view.set_focused(on != 0),
-        1 => view.set_visible(on != 0),
-        2 => view.set_dark(on != 0),
-        3 => kweb::set_smooth_scrolling(on != 0),
-        _ => {}
-    }
+    crate::ffi::guard("kweb_view_set", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe {
+            let view = &(*h).view;
+            match what {
+                0 => view.set_focused(on != 0),
+                1 => view.set_visible(on != 0),
+                2 => view.set_dark(on != 0),
+                3 => kweb::set_smooth_scrolling(on != 0),
+                _ => {}
+            }
+        }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_zoom(h: *mut KwebHandle, zoom: f32) {
-    (*h).view.set_zoom(zoom)
+    crate::ffi::guard("kweb_view_zoom", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe { (*h).view.set_zoom(zoom) }
+    })
 }
 
 /// A device for the view to stand in for (the developer tools' device sizes): its user
@@ -934,21 +1033,32 @@ pub unsafe extern "C" fn kweb_view_zoom(h: *mut KwebHandle, zoom: f32) {
 /// the next page the view loads.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_set_device(h: *mut KwebHandle, user_agent: *const c_char, touch: c_int) {
-    let user_agent = (!user_agent.is_null()).then(|| CStr::from_ptr(user_agent).to_string_lossy().into_owned()).filter(|ua| !ua.trim().is_empty());
-    (*h).view.set_device(user_agent, touch != 0)
+    crate::ffi::guard("kweb_view_set_device", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `user_agent` is null or a
+        // NUL-terminated string C++ keeps for the call.
+        unsafe {
+            let user_agent = (!user_agent.is_null()).then(|| CStr::from_ptr(user_agent).to_string_lossy().into_owned()).filter(|ua| !ua.trim().is_empty());
+            (*h).view.set_device(user_agent, touch != 0)
+        }
+    })
 }
 
 /// Whether the network's doings for the view are told (events of kind "net"): for the
 /// developer tools, while they are open. Off: what was kept of answers is let go.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_watch_network(h: *mut KwebHandle, on: c_int) {
-    let h = &*h;
-    h.view.watch_network(on != 0);
-    if on == 0 {
-        if let Ok(mut net) = h.net.lock() {
-            net.clear()
+    crate::ffi::guard("kweb_view_watch_network", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe {
+            let h = &*h;
+            h.view.watch_network(on != 0);
+            if on == 0 {
+                if let Ok(mut net) = h.net.lock() {
+                    net.clear()
+                }
+            }
         }
-    }
+    })
 }
 
 /// What an answer held, as JSON: `{known, type, length, kept, text}` for what reads as
@@ -956,119 +1066,184 @@ pub unsafe extern "C" fn kweb_view_watch_network(h: *mut KwebHandle, on: c_int) 
 /// and neither for anything else. `known` is false when nothing is kept for the number.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_net_content(h: *mut KwebHandle, id: u64) -> KiteBuf {
-    use base64::Engine as _;
-    const MOST_TEXT: usize = 1024 * 1024;
-    let h = &*h;
-    let said = match h.net.lock() {
-        Ok(net) => match net.contents.get(&id) {
-            Some((content, length)) => {
-                let content_type = net.types.get(&id).cloned().unwrap_or_default();
-                let essence = content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
-                let mut said = json!({"known": true, "type": content_type, "length": length, "kept": content.len()});
-                let texty = essence.starts_with("text/") ||
-                    ["json", "javascript", "ecmascript", "xml", "x-www-form-urlencoded", "x-ndjson", "csv", "yaml", "graphql", "wasm-text"]
-                        .iter()
-                        .any(|kind| essence.contains(kind)) ||
-                    (essence.is_empty() && std::str::from_utf8(&content[..content.len().min(4096)]).is_ok());
-                if essence.starts_with("image/") && !essence.contains("svg") {
-                    said["base64"] = json!(base64::engine::general_purpose::STANDARD.encode(content));
-                } else if texty || essence.contains("svg") {
-                    let shown = &content[..content.len().min(MOST_TEXT)];
-                    said["text"] = json!(String::from_utf8_lossy(shown));
-                    said["shown"] = json!(shown.len());
-                }
-                said
-            }
-            None => json!({"known": false}),
-        },
-        Err(_) => json!({"known": false}),
-    };
-    KiteBuf::from_vec(serde_json::to_vec(&said).unwrap_or_default())
+    crate::ffi::guard("kweb_view_net_content", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe {
+            use base64::Engine as _;
+            const MOST_TEXT: usize = 1024 * 1024;
+            let h = &*h;
+            let said = match h.net.lock() {
+                Ok(net) => match net.contents.get(&id) {
+                    Some((content, length)) => {
+                        let content_type = net.types.get(&id).cloned().unwrap_or_default();
+                        let essence = content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+                        let mut said = json!({"known": true, "type": content_type, "length": length, "kept": content.len()});
+                        let texty = essence.starts_with("text/")
+                            || ["json", "javascript", "ecmascript", "xml", "x-www-form-urlencoded", "x-ndjson", "csv", "yaml", "graphql", "wasm-text"]
+                                .iter()
+                                .any(|kind| essence.contains(kind))
+                            || (essence.is_empty() && std::str::from_utf8(&content[..content.len().min(4096)]).is_ok());
+                        if essence.starts_with("image/") && !essence.contains("svg") {
+                            said["base64"] = json!(base64::engine::general_purpose::STANDARD.encode(content));
+                        } else if texty || essence.contains("svg") {
+                            let shown = &content[..content.len().min(MOST_TEXT)];
+                            said["text"] = json!(String::from_utf8_lossy(shown));
+                            said["shown"] = json!(shown.len());
+                        }
+                        said
+                    }
+                    None => json!({"known": false}),
+                },
+                Err(_) => json!({"known": false}),
+            };
+            KiteBuf::from_vec(serde_json::to_vec(&said).unwrap_or_default())
+        }
+    })
 }
 
 /// What became of a context menu: 0 closed (or done by Kite), 1 cut, 2 copy, 3 paste, 4 select all.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_answer_menu(h: *mut KwebHandle, id: u64, action: c_int) {
-    let action = match action {
-        1 => Some(kweb::MenuAction::Cut),
-        2 => Some(kweb::MenuAction::Copy),
-        3 => Some(kweb::MenuAction::Paste),
-        4 => Some(kweb::MenuAction::SelectAll),
-        5 => Some(kweb::MenuAction::MediaPlayPause),
-        6 => Some(kweb::MenuAction::MediaLoop),
-        7 => Some(kweb::MenuAction::MediaControls),
-        _ => None,
-    };
-    (*h).view.answer_menu(id, action)
+    crate::ffi::guard("kweb_view_answer_menu", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe {
+            let action = match action {
+                1 => Some(kweb::MenuAction::Cut),
+                2 => Some(kweb::MenuAction::Copy),
+                3 => Some(kweb::MenuAction::Paste),
+                4 => Some(kweb::MenuAction::SelectAll),
+                5 => Some(kweb::MenuAction::MediaPlayPause),
+                6 => Some(kweb::MenuAction::MediaLoop),
+                7 => Some(kweb::MenuAction::MediaControls),
+                _ => None,
+            };
+            (*h).view.answer_menu(id, action)
+        }
+    })
 }
 
 /// Whether the user lets the page read the clipboard (`clipboardRead`).
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_answer_clipboard_read(h: *mut KwebHandle, id: u64, allowed: c_int) {
-    (*h).view.answer_clipboard_read(id, allowed != 0)
+    crate::ffi::guard("kweb_view_answer_clipboard_read", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe { (*h).view.answer_clipboard_read(id, allowed != 0) }
+    })
 }
 
 /// The files picked for a file input: `paths` a JSON list of paths, or null (or not a
 /// list) when none were.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_answer_files(h: *mut KwebHandle, id: u64, paths: *const c_char) {
-    let paths = if paths.is_null() { "" } else { std::ffi::CStr::from_ptr(paths).to_str().unwrap_or("") };
-    let paths = serde_json::from_str::<Vec<String>>(paths)
-        .ok()
-        .map(|paths| paths.into_iter().map(std::path::PathBuf::from).collect());
-    (*h).view.answer_files(id, paths)
+    crate::ffi::guard("kweb_view_answer_files", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `paths` is null or a
+        // NUL-terminated string C++ keeps for the call.
+        unsafe {
+            let paths = if paths.is_null() { "" } else { std::ffi::CStr::from_ptr(paths).to_str().unwrap_or("") };
+            let paths = serde_json::from_str::<Vec<String>>(paths).ok().map(|paths| paths.into_iter().map(std::path::PathBuf::from).collect());
+            (*h).view.answer_files(id, paths)
+        }
+    })
 }
 
 /// What was picked for a colour, date or time input: the value, or null when the picker
 /// was closed without one.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_answer_pick(h: *mut KwebHandle, id: u64, value: *const c_char) {
-    let value = (!value.is_null()).then(|| std::ffi::CStr::from_ptr(value).to_string_lossy().into_owned());
-    (*h).view.answer_pick(id, value)
+    crate::ffi::guard("kweb_view_answer_pick", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `value` is null or a
+        // NUL-terminated string C++ keeps for the call.
+        unsafe {
+            let value = (!value.is_null()).then(|| std::ffi::CStr::from_ptr(value).to_string_lossy().into_owned());
+            (*h).view.answer_pick(id, value)
+        }
+    })
 }
 
 /// How dates and times are written here, for what date and time inputs show: Qt's
 /// formats (`QLocale::dateFormat(ShortFormat)`, `timeFormat(ShortFormat)`), the months'
 /// names separated by line feeds, and the words for before and after noon.
 #[no_mangle]
-pub unsafe extern "C" fn kweb_set_date_formats(date: *const c_char, time: *const c_char, months: *const c_char, am: *const c_char, pm: *const c_char, week: *const c_char) {
-    let text = |p: *const c_char| if p.is_null() { String::new() } else { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() };
-    let mut formats = kweb::DateFormats::default();
-    if !text(date).is_empty() { formats.date = text(date); }
-    if !text(time).is_empty() { formats.time = text(time); }
-    let names: Vec<String> = text(months).split('\n').map(str::to_owned).filter(|name| !name.is_empty()).collect();
-    if names.len() == 12 { formats.months = names; }
-    if !text(am).is_empty() { formats.am = text(am); }
-    if !text(pm).is_empty() { formats.pm = text(pm); }
-    if !text(week).is_empty() { formats.week = text(week); }
-    kweb::set_date_formats(formats);
+pub unsafe extern "C" fn kweb_set_date_formats(
+    date: *const c_char,
+    time: *const c_char,
+    months: *const c_char,
+    am: *const c_char,
+    pm: *const c_char,
+    week: *const c_char,
+) {
+    crate::ffi::guard("kweb_set_date_formats", || {
+        // SAFETY: `date` is null or a NUL-terminated string C++ keeps for the call; `time` is
+        // null or a NUL-terminated string C++ keeps for the call; `months` is null or a
+        // NUL-terminated string C++ keeps for the call; `am` is null or a NUL-terminated
+        // string C++ keeps for the call; `pm` is null or a NUL-terminated string C++ keeps for
+        // the call; `week` is null or a NUL-terminated string C++ keeps for the call.
+        unsafe {
+            let text = |p: *const c_char| if p.is_null() { String::new() } else { std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned() };
+            let mut formats = kweb::DateFormats::default();
+            if !text(date).is_empty() {
+                formats.date = text(date);
+            }
+            if !text(time).is_empty() {
+                formats.time = text(time);
+            }
+            let names: Vec<String> = text(months).split('\n').map(str::to_owned).filter(|name| !name.is_empty()).collect();
+            if names.len() == 12 {
+                formats.months = names;
+            }
+            if !text(am).is_empty() {
+                formats.am = text(am);
+            }
+            if !text(pm).is_empty() {
+                formats.pm = text(pm);
+            }
+            if !text(week).is_empty() {
+                formats.week = text(week);
+            }
+            kweb::set_date_formats(formats);
+        }
+    })
 }
 
 /// What was chosen in a drop-down list: `count` option numbers, or `keep` to leave it as it was.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_answer_select(h: *mut KwebHandle, id: u64, options: *const u32, count: usize, keep: c_int) {
-    let chosen = if keep != 0 || (options.is_null() && count > 0) {
-        None
-    } else if count == 0 {
-        Some(Vec::new())
-    } else {
-        Some(std::slice::from_raw_parts(options, count).iter().map(|&o| o as usize).collect())
-    };
-    (*h).view.answer_select(id, chosen)
+    crate::ffi::guard("kweb_view_answer_select", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `options` is null or holds
+        // `count` items C++ keeps for the call.
+        unsafe {
+            let chosen = if keep != 0 || (options.is_null() && count > 0) {
+                None
+            } else if count == 0 {
+                Some(Vec::new())
+            } else {
+                Some(std::slice::from_raw_parts(options, count).iter().map(|&o| o as usize).collect())
+            };
+            (*h).view.answer_select(id, chosen)
+        }
+    })
 }
 
 /// Runs a script in one of the page's worlds (0: the page's own), with `frames` in the
 /// page's frames as well; the answer is the "evaluated" event with the returned id.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_evaluate(h: *mut KwebHandle, script: *const c_char, world: u32, frames: c_int) -> u64 {
-    (*h).view.evaluate_in(world, frames != 0, text(script))
+    crate::ffi::guard("kweb_view_evaluate", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `script` is null or a
+        // NUL-terminated string C++ keeps for the call.
+        unsafe { (*h).view.evaluate_in(world, frames != 0, text(&script)) }
+    })
 }
 
 /// Runs a script in the page's own world; what it evaluates to, or the error, goes
 /// through `__kwebFormat` of the world `format`, whose answer is the answer.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_evaluate_formatted(h: *mut KwebHandle, script: *const c_char, format: u32) -> u64 {
-    (*h).view.evaluate_formatted(format, text(script))
+    crate::ffi::guard("kweb_view_evaluate_formatted", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `script` is null or a
+        // NUL-terminated string C++ keeps for the call.
+        unsafe { (*h).view.evaluate_formatted(format, text(&script)) }
+    })
 }
 
 /// The scripts kweb runs in pages, as JSON lists of what Kite gives QtWebEngine's
@@ -1080,7 +1255,7 @@ pub unsafe extern "C" fn kweb_view_evaluate_formatted(h: *mut KwebHandle, script
 pub(crate) fn set_user_scripts(list: &str, site: bool) {
     static LISTS: Mutex<(Vec<serde_json::Value>, Vec<serde_json::Value>)> = Mutex::new((Vec::new(), Vec::new()));
     let Ok(serde_json::Value::Array(list)) = serde_json::from_str(list) else { return };
-    let mut lists = LISTS.lock().unwrap();
+    let mut lists = LISTS.lock().unwrap_or_else(|e| e.into_inner());
     if site {
         lists.1 = list;
     } else {
@@ -1113,9 +1288,8 @@ pub(crate) fn set_user_scripts(list: &str, site: bool) {
 /// those whose name contains one of its comma-separated parts (`world:<n>`: all of a
 /// world's).
 fn test_script_filter(scripts: Vec<kweb::UserScript>) -> Vec<kweb::UserScript> {
-    let skip: Vec<String> = std::env::var("KITE_TEST_KWEB_SCRIPTS_SKIP")
-        .map(|s| s.split(',').filter(|p| !p.is_empty()).map(str::to_owned).collect())
-        .unwrap_or_default();
+    let skip: Vec<String> =
+        std::env::var("KITE_TEST_KWEB_SCRIPTS_SKIP").map(|s| s.split(',').filter(|p| !p.is_empty()).map(str::to_owned).collect()).unwrap_or_default();
     let skipped = |s: &kweb::UserScript| {
         skip.iter().any(|p| match p.strip_prefix("world:") {
             Some(world) => world.parse() == Ok(s.world),
@@ -1137,57 +1311,90 @@ fn test_script_filter(scripts: Vec<kweb::UserScript>) -> Vec<kweb::UserScript> {
 
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_mouse_move(h: *mut KwebHandle, x: f32, y: f32) {
-    (*h).view.mouse_move(x, y)
+    crate::ffi::guard("kweb_view_mouse_move", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe { (*h).view.mouse_move(x, y) }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_mouse_left(h: *mut KwebHandle) {
-    (*h).view.mouse_left()
+    crate::ffi::guard("kweb_view_mouse_left", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe { (*h).view.mouse_left() }
+    })
 }
 
 /// `button`: Qt's (1 left, 2 right, 4 middle, 8 back, 16 forward).
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_mouse_button(h: *mut KwebHandle, x: f32, y: f32, button: c_int, down: c_int) {
-    let button = match button {
-        1 => kweb::Button::Left,
-        2 => kweb::Button::Right,
-        4 => kweb::Button::Middle,
-        8 => kweb::Button::Back,
-        16 => kweb::Button::Forward,
-        _ => return,
-    };
-    (*h).view.mouse_button(x, y, button, down != 0)
+    crate::ffi::guard("kweb_view_mouse_button", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe {
+            let button = match button {
+                1 => kweb::Button::Left,
+                2 => kweb::Button::Right,
+                4 => kweb::Button::Middle,
+                8 => kweb::Button::Back,
+                16 => kweb::Button::Forward,
+                _ => return,
+            };
+            (*h).view.mouse_button(x, y, button, down != 0)
+        }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_wheel(h: *mut KwebHandle, x: f32, y: f32, dx: f64, dy: f64) {
-    (*h).view.wheel(x, y, dx, dy, false)
+    crate::ffi::guard("kweb_view_wheel", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe { (*h).view.wheel(x, y, dx, dy, false) }
+    })
 }
 
 /// A finger on a touch screen. `phase`: 0 down, 1 moved, 2 up, 3 taken away.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_touch(h: *mut KwebHandle, id: c_int, phase: c_int, x: f32, y: f32) {
-    let phase = match phase {
-        0 => kweb::TouchPhase::Down,
-        1 => kweb::TouchPhase::Move,
-        2 => kweb::TouchPhase::Up,
-        _ => kweb::TouchPhase::Cancel,
-    };
-    (*h).view.touch(id, phase, x, y)
+    crate::ffi::guard("kweb_view_touch", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe {
+            let phase = match phase {
+                0 => kweb::TouchPhase::Down,
+                1 => kweb::TouchPhase::Move,
+                2 => kweb::TouchPhase::Up,
+                _ => kweb::TouchPhase::Cancel,
+            };
+            (*h).view.touch(id, phase, x, y)
+        }
+    })
 }
 
 /// A key as Qt has it: its `key()`, `text()`, `nativeScanCode()` and `modifiers()`.
 #[no_mangle]
-pub unsafe extern "C" fn kweb_view_key(h: *mut KwebHandle, down: c_int, qt_key: c_int, key_text: *const c_char, scan_code: u32, qt_modifiers: u32, repeat: c_int) {
-    let keypad = qt_modifiers & 0x2000_0000 != 0;
-    let code = code_of(scan_code);
-    (*h).view.key(kweb::KeyInput {
-        down: down != 0,
-        key: key_of(qt_key as u32, text(key_text)),
-        code,
-        location: location_of(code, keypad),
-        modifiers: modifiers_of(qt_modifiers),
-        repeat: repeat != 0,
+pub unsafe extern "C" fn kweb_view_key(
+    h: *mut KwebHandle,
+    down: c_int,
+    qt_key: c_int,
+    key_text: *const c_char,
+    scan_code: u32,
+    qt_modifiers: u32,
+    repeat: c_int,
+) {
+    crate::ffi::guard("kweb_view_key", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `key_text` is null or a
+        // NUL-terminated string C++ keeps for the call.
+        unsafe {
+            let keypad = qt_modifiers & 0x2000_0000 != 0;
+            let code = code_of(scan_code);
+            (*h).view.key(kweb::KeyInput {
+                down: down != 0,
+                key: key_of(qt_key as u32, text(&key_text)),
+                code,
+                location: location_of(code, keypad),
+                modifiers: modifiers_of(qt_modifiers),
+                repeat: repeat != 0,
+            })
+        }
     })
 }
 
@@ -1278,25 +1485,111 @@ fn key_of(qt: u32, text: &str) -> Key {
 /// The physical key, from the scan code X11 and Wayland report (the kernel's plus 8).
 fn code_of(scan: u32) -> Code {
     const KEYS: &[(u32, Code)] = &[
-        (1, Code::Escape), (2, Code::Digit1), (3, Code::Digit2), (4, Code::Digit3), (5, Code::Digit4), (6, Code::Digit5),
-        (7, Code::Digit6), (8, Code::Digit7), (9, Code::Digit8), (10, Code::Digit9), (11, Code::Digit0), (12, Code::Minus),
-        (13, Code::Equal), (14, Code::Backspace), (15, Code::Tab), (16, Code::KeyQ), (17, Code::KeyW), (18, Code::KeyE),
-        (19, Code::KeyR), (20, Code::KeyT), (21, Code::KeyY), (22, Code::KeyU), (23, Code::KeyI), (24, Code::KeyO),
-        (25, Code::KeyP), (26, Code::BracketLeft), (27, Code::BracketRight), (28, Code::Enter), (29, Code::ControlLeft),
-        (30, Code::KeyA), (31, Code::KeyS), (32, Code::KeyD), (33, Code::KeyF), (34, Code::KeyG), (35, Code::KeyH),
-        (36, Code::KeyJ), (37, Code::KeyK), (38, Code::KeyL), (39, Code::Semicolon), (40, Code::Quote), (41, Code::Backquote),
-        (42, Code::ShiftLeft), (43, Code::Backslash), (44, Code::KeyZ), (45, Code::KeyX), (46, Code::KeyC), (47, Code::KeyV),
-        (48, Code::KeyB), (49, Code::KeyN), (50, Code::KeyM), (51, Code::Comma), (52, Code::Period), (53, Code::Slash),
-        (54, Code::ShiftRight), (55, Code::NumpadMultiply), (56, Code::AltLeft), (57, Code::Space), (58, Code::CapsLock),
-        (59, Code::F1), (60, Code::F2), (61, Code::F3), (62, Code::F4), (63, Code::F5), (64, Code::F6), (65, Code::F7),
-        (66, Code::F8), (67, Code::F9), (68, Code::F10), (69, Code::NumLock), (70, Code::ScrollLock), (71, Code::Numpad7),
-        (72, Code::Numpad8), (73, Code::Numpad9), (74, Code::NumpadSubtract), (75, Code::Numpad4), (76, Code::Numpad5),
-        (77, Code::Numpad6), (78, Code::NumpadAdd), (79, Code::Numpad1), (80, Code::Numpad2), (81, Code::Numpad3),
-        (82, Code::Numpad0), (83, Code::NumpadDecimal), (86, Code::IntlBackslash), (87, Code::F11), (88, Code::F12),
-        (96, Code::NumpadEnter), (97, Code::ControlRight), (98, Code::NumpadDivide), (99, Code::PrintScreen),
-        (100, Code::AltRight), (102, Code::Home), (103, Code::ArrowUp), (104, Code::PageUp), (105, Code::ArrowLeft),
-        (106, Code::ArrowRight), (107, Code::End), (108, Code::ArrowDown), (109, Code::PageDown), (110, Code::Insert),
-        (111, Code::Delete), (119, Code::Pause), (125, Code::MetaLeft), (126, Code::MetaRight), (127, Code::ContextMenu),
+        (1, Code::Escape),
+        (2, Code::Digit1),
+        (3, Code::Digit2),
+        (4, Code::Digit3),
+        (5, Code::Digit4),
+        (6, Code::Digit5),
+        (7, Code::Digit6),
+        (8, Code::Digit7),
+        (9, Code::Digit8),
+        (10, Code::Digit9),
+        (11, Code::Digit0),
+        (12, Code::Minus),
+        (13, Code::Equal),
+        (14, Code::Backspace),
+        (15, Code::Tab),
+        (16, Code::KeyQ),
+        (17, Code::KeyW),
+        (18, Code::KeyE),
+        (19, Code::KeyR),
+        (20, Code::KeyT),
+        (21, Code::KeyY),
+        (22, Code::KeyU),
+        (23, Code::KeyI),
+        (24, Code::KeyO),
+        (25, Code::KeyP),
+        (26, Code::BracketLeft),
+        (27, Code::BracketRight),
+        (28, Code::Enter),
+        (29, Code::ControlLeft),
+        (30, Code::KeyA),
+        (31, Code::KeyS),
+        (32, Code::KeyD),
+        (33, Code::KeyF),
+        (34, Code::KeyG),
+        (35, Code::KeyH),
+        (36, Code::KeyJ),
+        (37, Code::KeyK),
+        (38, Code::KeyL),
+        (39, Code::Semicolon),
+        (40, Code::Quote),
+        (41, Code::Backquote),
+        (42, Code::ShiftLeft),
+        (43, Code::Backslash),
+        (44, Code::KeyZ),
+        (45, Code::KeyX),
+        (46, Code::KeyC),
+        (47, Code::KeyV),
+        (48, Code::KeyB),
+        (49, Code::KeyN),
+        (50, Code::KeyM),
+        (51, Code::Comma),
+        (52, Code::Period),
+        (53, Code::Slash),
+        (54, Code::ShiftRight),
+        (55, Code::NumpadMultiply),
+        (56, Code::AltLeft),
+        (57, Code::Space),
+        (58, Code::CapsLock),
+        (59, Code::F1),
+        (60, Code::F2),
+        (61, Code::F3),
+        (62, Code::F4),
+        (63, Code::F5),
+        (64, Code::F6),
+        (65, Code::F7),
+        (66, Code::F8),
+        (67, Code::F9),
+        (68, Code::F10),
+        (69, Code::NumLock),
+        (70, Code::ScrollLock),
+        (71, Code::Numpad7),
+        (72, Code::Numpad8),
+        (73, Code::Numpad9),
+        (74, Code::NumpadSubtract),
+        (75, Code::Numpad4),
+        (76, Code::Numpad5),
+        (77, Code::Numpad6),
+        (78, Code::NumpadAdd),
+        (79, Code::Numpad1),
+        (80, Code::Numpad2),
+        (81, Code::Numpad3),
+        (82, Code::Numpad0),
+        (83, Code::NumpadDecimal),
+        (86, Code::IntlBackslash),
+        (87, Code::F11),
+        (88, Code::F12),
+        (96, Code::NumpadEnter),
+        (97, Code::ControlRight),
+        (98, Code::NumpadDivide),
+        (99, Code::PrintScreen),
+        (100, Code::AltRight),
+        (102, Code::Home),
+        (103, Code::ArrowUp),
+        (104, Code::PageUp),
+        (105, Code::ArrowLeft),
+        (106, Code::ArrowRight),
+        (107, Code::End),
+        (108, Code::ArrowDown),
+        (109, Code::PageDown),
+        (110, Code::Insert),
+        (111, Code::Delete),
+        (119, Code::Pause),
+        (125, Code::MetaLeft),
+        (126, Code::MetaRight),
+        (127, Code::ContextMenu),
     ];
     let kernel = scan.wrapping_sub(8);
     KEYS.iter().find(|(k, _)| *k == kernel).map_or(Code::Unidentified, |(_, code)| *code)
@@ -1360,10 +1653,7 @@ mod cookie_copy_tests {
 /// goes as the page's own requests do. `None`: the one for all sites.
 pub(crate) fn kweb_user_agent(url: Option<&str>) -> String {
     let servo = kweb::servo_user_agent();
-    if let Some(ua) = url
-        .filter(|url| url.starts_with("http"))
-        .and_then(|url| app().privacy.site_user_agent_kweb(&kite_core::util::host_of(url), &servo))
-    {
+    if let Some(ua) = url.filter(|url| url.starts_with("http")).and_then(|url| app().privacy.site_user_agent_kweb(&kite_core::util::host_of(url), &servo)) {
         return ua;
     }
     kite_core::util::resolve_kweb_user_agent(&app().shared.settings().get_str("web.userAgent"), &servo)

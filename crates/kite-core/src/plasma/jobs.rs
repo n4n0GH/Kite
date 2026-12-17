@@ -30,8 +30,21 @@ const FAILED: u32 = 100;
 /// What's left of a path's characters in a file address. As `url` would have it, and
 /// `/` stays.
 const PATH: &AsciiSet = &CONTROLS
-    .add(b' ').add(b'"').add(b'#').add(b'%').add(b'<').add(b'>').add(b'?').add(b'[').add(b'\\')
-    .add(b']').add(b'^').add(b'`').add(b'{').add(b'|').add(b'}');
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'[')
+    .add(b'\\')
+    .add(b']')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}');
 
 fn file_url(path: &str) -> String {
     format!("file://{}", utf8_percent_encode(path, PATH))
@@ -163,11 +176,7 @@ impl Bus {
     fn connect(handler: Handler) -> zbus::Result<Self> {
         let connection = Connection::session()?;
         let paths: Arc<Mutex<HashMap<OwnedObjectPath, i32>>> = Arc::default();
-        let rule = zbus::MatchRule::builder()
-            .msg_type(zbus::message::Type::Signal)
-            .sender(SERVER)?
-            .interface(VIEW_INTERFACE)?
-            .build();
+        let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).sender(SERVER)?.interface(VIEW_INTERFACE)?.build();
         let messages = zbus::blocking::MessageIterator::for_match_rule(rule, &connection, None)?;
         let known = paths.clone();
         std::thread::Builder::new()
@@ -198,13 +207,8 @@ impl Bus {
         // (Should it not be installed, its desktop file wouldn't say.)
         hints.insert("application-display-name", Value::from("Kite".to_owned()));
         hints.insert("application-icon-name", Value::from(DESKTOP_ENTRY.to_owned()));
-        let reply = self.connection.call_method(
-            Some(SERVER),
-            SERVER_PATH,
-            Some(SERVER_INTERFACE),
-            "requestView",
-            &(DESKTOP_ENTRY, KILLABLE | SUSPENDABLE, &hints),
-        )?;
+        let reply =
+            self.connection.call_method(Some(SERVER), SERVER_PATH, Some(SERVER_INTERFACE), "requestView", &(DESKTOP_ENTRY, KILLABLE | SUSPENDABLE, &hints))?;
         let view: OwnedObjectPath = reply.body().deserialize()?;
         self.paths.lock().unwrap_or_else(|e| e.into_inner()).insert(view.clone(), id);
         Ok(view)
@@ -212,11 +216,8 @@ impl Bus {
 
     /// (Neither of these is answered: they're marked so in the interface.)
     fn send(&self, view: &OwnedObjectPath, method: &str, body: &(impl Serialize + zbus::zvariant::DynamicType)) -> zbus::Result<()> {
-        let message = Message::method_call(view.as_str(), method)?
-            .destination(SERVER)?
-            .interface(VIEW_INTERFACE)?
-            .with_flags(Flags::NoReplyExpected)?
-            .build(body)?;
+        let message =
+            Message::method_call(view.as_str(), method)?.destination(SERVER)?.interface(VIEW_INTERFACE)?.with_flags(Flags::NoReplyExpected)?.build(body)?;
         self.connection.send(&message)
     }
 

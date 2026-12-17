@@ -9,20 +9,18 @@ use std::sync::Arc;
 use dpi::PhysicalSize;
 use euclid::{Point2D, Scale};
 use servo::{
-    ClipboardAction, ConsoleLogLevel, ContextMenuAction, ContextMenuElementInformationFlags,
-    CreateNewWebViewRequest, Cursor, EmbedderControlId, SelectElementOptionOrOptgroup, DeviceIntRect, DevicePoint,
-    EmbedderControl, EventLoopWaker, InputEvent, JSValue, KeyboardEvent, LoadStatus,
-    MouseButton, MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent,
-    NavigationRequest, Opts, PixelFormat, PrefValue, Preferences, RenderingContext, Servo,
-    ServoBuilder, SoftwareRenderingContext, StorageType, Theme, WebResourceLoad,
-    TouchEvent, TouchEventType, TouchId, TouchPointerType, WebResourceResponse, WebView,
-    WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
+    ClipboardAction, ConsoleLogLevel, ContextMenuAction, ContextMenuElementInformationFlags, CreateNewWebViewRequest, Cursor, DeviceIntRect, DevicePoint,
+    EmbedderControl, EmbedderControlId, EventLoopWaker, InputEvent, JSValue, KeyboardEvent, LoadStatus, MouseButton, MouseButtonAction, MouseButtonEvent,
+    MouseLeftViewportEvent, MouseMoveEvent, NavigationRequest, Opts, PixelFormat, PrefValue, Preferences, RenderingContext, SelectElementOptionOrOptgroup,
+    Servo, ServoBuilder, SoftwareRenderingContext, StorageType, Theme, TouchEvent, TouchEventType, TouchId, TouchPointerType, WebResourceLoad,
+    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
 
 use crate::{
-    Button, Clipboard, Cmd, Config, Edit, Event, Frame, Load, MenuAction, MenuRequest, Request,
-    FilesRequest, SelectRequest, SelectRow, Shared, View, ViewCmd, Painting};
+    Button, Clipboard, Cmd, Config, Edit, Event, FilesRequest, Frame, Load, MenuAction, MenuRequest, Painting, Request, SelectRequest, SelectRow, Shared, View,
+    ViewCmd,
+};
 
 /// The menus and lists a page waits for an answer to, by the number kweb gave them.
 type Controls = Rc<RefCell<HashMap<u64, EmbedderControl>>>;
@@ -42,10 +40,7 @@ pub(crate) fn spawn(config: Config) -> Sender<Cmd> {
             }
         });
     }
-    std::thread::Builder::new()
-        .name("kweb".into())
-        .spawn(move || run(config, rx, waker, for_views))
-        .expect("the kweb thread");
+    std::thread::Builder::new().name("kweb".into()).spawn(move || run(config, rx, waker, for_views)).expect("the kweb thread");
     tx
 }
 
@@ -103,29 +98,24 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // How many threads style and layout use: Servo's 3 has a to-do to follow the
     // processors. A quarter of them, from 3 to 6: on 24, 6 made Speedometer about 3 %
     // faster than 3 (more did no better). `KWEB_LAYOUT_THREADS=n` sets it (a test hook).
-    preferences.layout_threads = std::env::var("KWEB_LAYOUT_THREADS")
-        .ok()
-        .and_then(|threads| threads.parse().ok())
-        .unwrap_or_else(|| {
-            let processors = std::thread::available_parallelism().map_or(4, |n| n.get());
-            (processors / 4).clamp(3, 6) as i64
-        });
+    preferences.layout_threads = std::env::var("KWEB_LAYOUT_THREADS").ok().and_then(|threads| threads.parse().ok()).unwrap_or_else(|| {
+        let processors = std::thread::available_parallelism().map_or(4, |n| n.get());
+        (processors / 4).clamp(3, 6) as i64
+    });
     // Test hook: `KWEB_GC=incremental,zone,malloc=MB,growth=PCT` for the collector.
     if let Ok(gc) = std::env::var("KWEB_GC") {
         for part in gc.split(',') {
             match part.split_once('=') {
                 None if part == "incremental" => preferences.js_mem_gc_incremental_enabled = true,
                 None if part == "zone" => preferences.js_mem_gc_per_zone_enabled = true,
-                Some(("malloc", value)) => {
-                    preferences.js_mem_gc_malloc_threshold_base_mb = value.parse().unwrap_or(38)
-                },
+                Some(("malloc", value)) => preferences.js_mem_gc_malloc_threshold_base_mb = value.parse().unwrap_or(38),
                 Some(("growth", value)) => {
                     let value = value.parse().unwrap_or(150);
                     preferences.js_mem_gc_low_frequency_heap_growth = value;
                     preferences.js_mem_gc_high_frequency_heap_growth_min = value;
                     preferences.js_mem_gc_high_frequency_heap_growth_max = value * 2;
-                },
-                _ => {},
+                }
+                _ => {}
             }
         }
     }
@@ -198,7 +188,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                 env(&["https_proxy", "HTTPS_PROXY"]).or(all).unwrap_or_default(),
                 env(&["no_proxy", "NO_PROXY"]).unwrap_or_default(),
             )
-        },
+        }
     };
     preferences.network_http_proxy_uri = http;
     preferences.network_https_proxy_uri = https;
@@ -228,7 +218,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             return;
         };
         let id = crate::next_id();
-        date_picks().lock().unwrap().insert(id, request.id);
+        date_picks().lock().unwrap_or_else(|e| e.into_inner()).insert(id, request.id);
         shared.push(Event::Pick(crate::PickRequest {
             id,
             kind: match request.kind {
@@ -251,7 +241,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     script::tooltips::set_tooltip_sink(Box::new(|id, text| {
         static LAST: std::sync::Mutex<Vec<(servo::WebViewId, Option<String>)>> = std::sync::Mutex::new(Vec::new());
         let Some(shared) = crate::downloads::view(id) else { return };
-        let mut last = LAST.lock().unwrap();
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         last.retain(|(view, _)| crate::downloads::view(*view).is_some());
         match last.iter_mut().find(|(view, _)| *view == id) {
             Some((_, shown)) if *shown == text => return,
@@ -408,12 +398,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     if let Some(folder) = crate::private_storage::claim(&std::env::temp_dir()) {
         servo::set_private_storage_folder(folder);
     }
-    let servo = ServoBuilder::default()
-        .opts(opts)
-        .preferences(preferences)
-        .protocol_registry(protocols)
-        .event_loop_waker(Box::new(Waker(waker)))
-        .build();
+    let servo = ServoBuilder::default().opts(opts).preferences(preferences).protocol_registry(protocols).event_loop_waker(Box::new(Waker(waker))).build();
     let _ = crate::PANIC_LOGGER.set(Box::new(servo.constellation_logger()));
     for name in &config.enable {
         servo.set_preference(name, PrefValue::Bool(true));
@@ -427,7 +412,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         let mut cmd = Some(first);
         while let Some(c) = cmd {
             match c {
-                Cmd::Wake => {},
+                Cmd::Wake => {}
                 Cmd::Shutdown(done) => {
                     // (Downloads on their way no longer hold their script threads.)
                     script::downloads::shut_down();
@@ -445,7 +430,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     crate::private_storage::release();
                     let _ = done.send(());
                     return;
-                },
+                }
                 Cmd::MemoryReport(path) => memory_report(&servo, path),
                 Cmd::ClearData => {
                     let sites = servo.site_data_manager();
@@ -455,7 +440,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
                     sites.clear_site_data(&names, all);
                     servo.network_manager().clear_cache();
-                },
+                }
                 Cmd::Clear { cookies_and_storage, cache } => {
                     let sites = servo.site_data_manager();
                     if cookies_and_storage {
@@ -468,14 +453,14 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     if cache {
                         servo.network_manager().clear_cache();
                     }
-                },
+                }
                 Cmd::ClearContainer { name, cookies_and_storage, cache } => {
                     if !servo.site_data_manager().clear_container(&name, cookies_and_storage, cache) {
                         if let Some(profile) = &core.config.profile_dir {
                             crate::Engine::clear_stored(&crate::Engine::container_dir(profile, &name), cookies_and_storage, cache);
                         }
                     }
-                },
+                }
                 Cmd::SetCookies(cookies) => {
                     let sites = servo.site_data_manager();
                     let mut set = 0;
@@ -485,13 +470,13 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         set += 1;
                     }
                     log::info!("kweb: {set} cookies put into the jar");
-                },
+                }
                 Cmd::Cookies(reply) => {
                     let _ = reply.send(servo.site_data_manager().all_cookies());
-                },
+                }
                 Cmd::ForgetCookie { domain, path, name } => {
                     servo.site_data_manager().forget_cookie(&domain, &path, &name);
-                },
+                }
                 Cmd::ClearSites(hosts) => {
                     let sites = servo.site_data_manager();
                     let all = StorageType::all();
@@ -509,10 +494,10 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     if !names.is_empty() {
                         sites.clear_site_data(&names, all);
                     }
-                },
+                }
                 Cmd::NewView { id, shared, width, height, scale, url, dark, private, container, foreign } => {
                     core.open(&servo, id, shared, width, height, scale, &url, dark, private, container, foreign)
-                },
+                }
                 Cmd::View(id, ViewCmd::Close) => {
                     let closed = core.pages.borrow_mut().remove(&id);
                     if let Some(page) = closed {
@@ -523,13 +508,13 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                             servo.site_data_manager().clear_private_data();
                         }
                     }
-                },
+                }
                 Cmd::View(id, cmd) => {
                     let page = core.pages.borrow().get(&id).map(|p| (p.webview.clone(), p.context.clone(), p.shared.clone(), p.controls.clone()));
                     if let Some((webview, context, shared, controls)) = page {
                         view_command(&webview, &context, &shared, &controls, cmd)
                     }
-                },
+                }
             }
             cmd = rx.try_recv().ok();
         }
@@ -564,9 +549,17 @@ impl Core {
             return;
         };
         let context = crate::clock::Clocked::wrap(context, shared.clone());
-        *shared.gpu.lock().unwrap() = handoff.clone();
+        *shared.gpu.lock().unwrap_or_else(|e| e.into_inner()) = handoff.clone();
         let controls = Controls::default();
-        let delegate = Rc::new(Delegate { core: self.clone(), shared: shared.clone(), context: context.clone(), handoff, wanted: Cell::new(true), controls: controls.clone(), foreign });
+        let delegate = Rc::new(Delegate {
+            core: self.clone(),
+            shared: shared.clone(),
+            context: context.clone(),
+            handoff,
+            wanted: Cell::new(true),
+            controls: controls.clone(),
+            foreign,
+        });
         let mut builder = WebViewBuilder::new(servo, context.clone())
             .hidpi_scale_factor(Scale::new(scale))
             .delegate(delegate)
@@ -607,11 +600,11 @@ fn new_context(width: u32, height: u32, painting: Painting) -> Option<(Rc<dyn Re
                     let _ = context.make_current();
                     let handoff = context.handoff();
                     return Some((Rc::new(context), handoff));
-                },
+                }
                 Err(error) => {
                     log::warn!("kweb: no painting shared with the window ({error:?}); painting on the graphics card alone");
                     FAILED_SHARED.set(true);
-                },
+                }
             }
         }
     }
@@ -620,11 +613,11 @@ fn new_context(width: u32, height: u32, painting: Painting) -> Option<(Rc<dyn Re
             Ok(context) => {
                 let _ = context.make_current();
                 return Some((Rc::new(context), None));
-            },
+            }
             Err(error) => {
                 log::warn!("kweb: no painting on the graphics card ({error:?}); painting in software");
                 FAILED_GPU.set(true);
-            },
+            }
         }
     }
     // (Servo's context on the CPU sets LIBGL_ALWAYS_SOFTWARE for the whole process.)
@@ -632,11 +625,11 @@ fn new_context(width: u32, height: u32, painting: Painting) -> Option<(Rc<dyn Re
         Ok(context) => {
             let _ = context.make_current();
             Some((Rc::new(context), None))
-        },
+        }
         Err(error) => {
             log::error!("kweb: no rendering context: {error:?}");
             None
-        },
+        }
     }
 }
 
@@ -650,10 +643,9 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
         ViewCmd::Load(url) => match Url::parse(&url) {
             Ok(url) => {
                 // (Until it has its page: a Reload meanwhile asks for it again.)
-                *shared.navigating.lock().unwrap() =
-                    matches!(url.scheme(), "http" | "https").then(|| url.as_str().to_owned());
+                *shared.navigating.lock().unwrap_or_else(|e| e.into_inner()) = matches!(url.scheme(), "http" | "https").then(|| url.as_str().to_owned());
                 webview.load(url)
-            },
+            }
             Err(error) => log::warn!("kweb: not an address: {url} ({error})"),
         },
         // (A page whose script keeps its thread busy hears nothing until it is ended: see
@@ -661,42 +653,42 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
         // not a caught one, is shorter.)
         ViewCmd::Reload => {
             script::stop_busy_script(webview.id(), BUSY_FOR_STOP);
-            let navigating = shared.navigating.lock().unwrap().clone();
+            let navigating = shared.navigating.lock().unwrap_or_else(|e| e.into_inner()).clone();
             match navigating.and_then(|url| Url::parse(&url).ok()) {
                 // The page waited for, afresh, in place of the request on its way (work.txt
                 // 2026-12-12: a page still loading could not be reloaded).
                 Some(url) => webview.load(url),
                 None => webview.reload(),
             }
-        },
+        }
         ViewCmd::Stop => {
             script::stop_busy_script(webview.id(), BUSY_FOR_STOP);
-            shared.navigating.lock().unwrap().take();
+            shared.navigating.lock().unwrap_or_else(|e| e.into_inner()).take();
             webview.stop();
-        },
+        }
         ViewCmd::GoBack => {
             nav_trace(format_args!("Back from Kite (can go back: {})", webview.can_go_back()));
             if webview.can_go_back() {
                 webview.go_back(1);
             }
-        },
+        }
         ViewCmd::GoForward => {
             nav_trace(format_args!("Forward from Kite (can go forward: {})", webview.can_go_forward()));
             if webview.can_go_forward() {
                 webview.go_forward(1);
             }
-        },
+        }
         ViewCmd::Resize(width, height, scale) => {
             if webview.hidpi_scale_factor().get() != scale {
                 webview.set_hidpi_scale_factor(Scale::new(scale));
             }
             let _ = context.make_current();
             webview.resize(PhysicalSize::new(width, height));
-        },
+        }
         ViewCmd::Place(x, y) => servo::view_places::set(webview.id(), x, y),
         ViewCmd::MouseMove(x, y) => {
             webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(at(x, y))));
-        },
+        }
         ViewCmd::MouseButton(x, y, button, down) => {
             let button = match button {
                 Button::Left => MouseButton::Primary,
@@ -707,15 +699,15 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
             };
             let action = if down { MouseButtonAction::Down } else { MouseButtonAction::Up };
             webview.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(action, button, at(x, y))));
-        },
+        }
         ViewCmd::MouseLeft => {
             webview.notify_input_event(InputEvent::MouseLeftViewport(MouseLeftViewportEvent::default()));
-        },
+        }
         ViewCmd::Wheel { x, y, dx, dy, lines } => {
             let mode = if lines { WheelMode::DeltaLine } else { WheelMode::DeltaPixel };
             let delta = WheelDelta { x: dx, y: dy, z: 0.0, mode };
             webview.notify_input_event(InputEvent::Wheel(WheelEvent::new(delta, at(x, y))));
-        },
+        }
         ViewCmd::Touch { id, phase, x, y } => {
             let kind = match phase {
                 crate::TouchPhase::Down => TouchEventType::Down,
@@ -723,18 +715,13 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                 crate::TouchPhase::Up => TouchEventType::Up,
                 crate::TouchPhase::Cancel => TouchEventType::Cancel,
             };
-            webview.notify_input_event(InputEvent::Touch(TouchEvent::new(
-                kind,
-                TouchId(id),
-                at(x, y),
-                TouchPointerType::Touch,
-            )));
-        },
+            webview.notify_input_event(InputEvent::Touch(TouchEvent::new(kind, TouchId(id), at(x, y), TouchPointerType::Touch)));
+        }
         ViewCmd::Key(key) => {
             let state = if key.down { servo::KeyState::Down } else { servo::KeyState::Up };
             let event = KeyboardEvent::new_without_event(state, key.key, key.code, key.location, key.modifiers, key.repeat, false);
             webview.notify_input_event(InputEvent::Keyboard(event));
-        },
+        }
         ViewCmd::Edit(edit) => {
             let action = match edit {
                 Edit::Copy => ClipboardAction::Copy,
@@ -742,7 +729,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                 Edit::Paste => ClipboardAction::Paste,
             };
             webview.notify_input_event(InputEvent::EditingAction(action));
-        },
+        }
         ViewCmd::Focus(focused) => webview.set_focused(focused),
         ViewCmd::Visible(visible) => {
             if visible {
@@ -750,11 +737,9 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
             } else {
                 webview.hide()
             }
-        },
+        }
         ViewCmd::Zoom(zoom) => webview.set_page_zoom(zoom),
-        ViewCmd::Device { user_agent, touch } => {
-            net_traits::user_agents::set_device(webview.id(), Some(net_traits::user_agents::Device { user_agent, touch }))
-        },
+        ViewCmd::Device { user_agent, touch } => net_traits::user_agents::set_device(webview.id(), Some(net_traits::user_agents::Device { user_agent, touch })),
         ViewCmd::Dark(dark) => webview.notify_theme_change(if dark { Theme::Dark } else { Theme::Light }),
         ViewCmd::Evaluate(id, script) => {
             let shared = shared.clone();
@@ -762,7 +747,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                 let result = result.map(|value| json(&value)).map_err(|error| format!("{error:?}"));
                 shared.push(Event::Evaluated { id, result });
             });
-        },
+        }
         ViewCmd::ExitFullScreen => webview.exit_fullscreen(),
         ViewCmd::AnswerMenu(id, action) => {
             log::debug!("kweb: control {id} answered: {action:?}");
@@ -780,7 +765,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                     None => menu.dismiss(),
                 }
             }
-        },
+        }
         ViewCmd::AnswerSelect(id, options) => {
             let control = controls.borrow_mut().remove(&id);
             if let Some(EmbedderControl::SelectElement(mut select)) = control {
@@ -789,10 +774,10 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                 }
                 select.submit();
             }
-        },
+        }
         ViewCmd::AnswerPick(id, value) => {
             // A date or time input's (the script side waits for it) or a colour's.
-            let date_pick = date_picks().lock().unwrap().remove(&id);
+            let date_pick = date_picks().lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
             if let Some(date_pick) = date_pick {
                 script::pickers::answer_picker(date_pick, value);
             } else if let Some(EmbedderControl::ColorPicker(mut picker)) = controls.borrow_mut().remove(&id) {
@@ -806,7 +791,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                     picker.submit();
                 }
             }
-        },
+        }
         ViewCmd::AnswerClipboardRead(id, allowed) => answer_page_read(id, allowed),
         ViewCmd::AnswerFiles(id, paths) => {
             let control = controls.borrow_mut().remove(&id);
@@ -815,13 +800,13 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                     Some(paths) => {
                         picker.select(&paths);
                         picker.submit();
-                    },
+                    }
                     None => picker.dismiss(),
                 }
             }
-        },
+        }
         ViewCmd::WatchNetwork(watch) => watch_network(webview.id(), watch.then(|| shared.clone())),
-        ViewCmd::Close => {},
+        ViewCmd::Close => {}
     }
 }
 
@@ -848,9 +833,7 @@ fn set_network_observer() {
                 Observed::Cached { answer, .. } => answer.webview,
                 Observed::Finished { webview, .. } | Observed::Failed { webview, .. } => *webview,
             };
-            let shared = WATCHED.lock().ok().and_then(|watched| {
-                watched.iter().find(|(id, _)| Some(*id) == webview).map(|(_, shared)| shared.clone())
-            });
+            let shared = WATCHED.lock().ok().and_then(|watched| watched.iter().find(|(id, _)| Some(*id) == webview).map(|(_, shared)| shared.clone()));
             if let Some(shared) = shared {
                 shared.push(Event::Network(observed));
             }
@@ -926,7 +909,7 @@ fn net_log(observed: &net::kweb_observer::Observed) {
                 a.response_headers.iter().for_each(|h| line.push_str(&header(h)));
             }
             line
-        },
+        }
         Observed::Finished { id, content, length, .. } => {
             let url = URLS.lock().ok().and_then(|u| u.iter().find(|(i, _)| i == id).map(|(_, u)| u.clone()));
             let mut line = format!("done {id} {length}");
@@ -937,18 +920,11 @@ fn net_log(observed: &net::kweb_observer::Observed) {
                 }
             }
             line
-        },
-        Observed::Cached { answer, content, .. } => format!(
-            "cache {} {} {} {}",
-            answer.id,
-            answer.status,
-            content.as_ref().map(|c| c.1).unwrap_or(0),
-            answer.url
-        ),
-        Observed::Failed { id, request, error, .. } => format!(
-            "fail {id} {} {error}",
-            request.as_ref().map(|r| r.url.as_str()).unwrap_or("")
-        ),
+        }
+        Observed::Cached { answer, content, .. } => {
+            format!("cache {} {} {} {}", answer.id, answer.status, content.as_ref().map(|c| c.1).unwrap_or(0), answer.url)
+        }
+        Observed::Failed { id, request, error, .. } => format!("fail {id} {} {error}", request.as_ref().map(|r| r.url.as_str()).unwrap_or("")),
     };
     if let Ok(mut file) = file.lock() {
         let _ = writeln!(file, "{line}");
@@ -984,7 +960,7 @@ fn json(value: &JSValue) -> String {
             let mut fields: Vec<_> = fields.iter().collect();
             fields.sort_by(|a, b| a.0.cmp(b.0));
             format!("{{{}}}", fields.iter().map(|(k, v)| format!("{}:{}", text(k), json(v))).collect::<Vec<_>>().join(","))
-        },
+        }
     }
 }
 
@@ -1015,21 +991,21 @@ impl WebViewDelegate for Delegate {
             return;
         };
         let (width, height) = (image.width(), image.height());
-        *self.shared.frame.lock().unwrap() = Some(Frame { width, height, pixels: image.into_raw() });
+        *self.shared.frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(Frame { width, height, pixels: image.into_raw() });
         self.shared.push(Event::Frame);
     }
 
     fn notify_url_changed(&self, _: WebView, url: Url) {
         nav_trace(format_args!("address shown: {}", url.as_str()));
         // (The navigation has its page.)
-        self.shared.navigating.lock().unwrap().take();
+        self.shared.navigating.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.shared.push(Event::Url(url.into()));
     }
 
     /// (kweb) The screen and window that `View::set_screen` gave; without them (a view
     /// drawn off screen, as in `shot`) a screen and a window of the view's own size.
     fn screen_geometry(&self, _: WebView) -> Option<servo::ScreenGeometry> {
-        let screen = (*self.shared.screen.lock().unwrap()).unwrap_or_else(|| {
+        let screen = (*self.shared.screen.lock().unwrap_or_else(|e| e.into_inner())).unwrap_or_else(|| {
             let size = self.context.size2d().to_i32();
             crate::Screen {
                 width: size.width,
@@ -1099,7 +1075,7 @@ impl WebViewDelegate for Delegate {
                 a => {
                     let plain = |c: u8| ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
                     [plain(p[0]), plain(p[1]), plain(p[2]), a]
-                },
+                }
             }
         };
         let pixels: Vec<u8> = match icon.format {
@@ -1112,7 +1088,7 @@ impl WebViewDelegate for Delegate {
         if pixels.len() != (icon.width as usize) * (icon.height as usize) * 4 {
             return;
         }
-        *self.shared.favicon.lock().unwrap() = Some(Frame { width: icon.width, height: icon.height, pixels });
+        *self.shared.favicon.lock().unwrap_or_else(|e| e.into_inner()) = Some(Frame { width: icon.width, height: icon.height, pixels });
         self.shared.push(Event::Favicon);
     }
 
@@ -1149,7 +1125,7 @@ impl WebViewDelegate for Delegate {
         // (Addresses a server answers: only those end in a page or in being called off.)
         nav_trace(format_args!("navigation asked: {} (the view's own page: {})", request.url.as_str(), request.main_frame));
         if request.main_frame && matches!(request.url.scheme(), "http" | "https") {
-            *self.shared.navigating.lock().unwrap() = Some(request.url.as_str().to_owned());
+            *self.shared.navigating.lock().unwrap_or_else(|e| e.into_inner()) = Some(request.url.as_str().to_owned());
             self.shared.push(Event::Navigating(request.url.as_str().to_owned()));
         }
         request.allow();
@@ -1157,7 +1133,7 @@ impl WebViewDelegate for Delegate {
 
     fn notify_navigation_called_off(&self, _: WebView) {
         nav_trace(format_args!("navigation called off"));
-        self.shared.navigating.lock().unwrap().take();
+        self.shared.navigating.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.shared.push(Event::NavigationCalledOff);
     }
 
@@ -1168,9 +1144,17 @@ impl WebViewDelegate for Delegate {
         // (At its opener's screen's rate until its own window says.)
         shared.frame_rate.store(self.shared.frame_rate.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
         let context = crate::clock::Clocked::wrap(context, shared.clone());
-        *shared.gpu.lock().unwrap() = handoff.clone();
+        *shared.gpu.lock().unwrap_or_else(|e| e.into_inner()) = handoff.clone();
         let controls = Controls::default();
-        let delegate = Rc::new(Delegate { core: self.core.clone(), shared: shared.clone(), context: context.clone(), handoff, wanted: Cell::new(true), controls: controls.clone(), foreign: false });
+        let delegate = Rc::new(Delegate {
+            core: self.core.clone(),
+            shared: shared.clone(),
+            context: context.clone(),
+            handoff,
+            wanted: Cell::new(true),
+            controls: controls.clone(),
+            foreign: false,
+        });
         // (A container's page opens one of the same container; a private one, a private
         // one: Servo makes that so from the opener.)
         let webview = request
@@ -1250,14 +1234,14 @@ impl WebViewDelegate for Delegate {
         let main_frame = request.is_for_main_frame;
         match verdict {
             // A load that is dropped goes on as asked.
-            crate::Verdict::Allow => {},
+            crate::Verdict::Allow => {}
             crate::Verdict::Block => load.intercept(WebResourceResponse::new(url)).cancel(),
             crate::Verdict::Divert(to) => {
                 load.intercept(WebResourceResponse::new(url)).cancel();
                 if main_frame {
                     self.shared.push(Event::Diverted(to));
                 }
-            },
+            }
             // (servo-net's request_interceptor.rs takes this answer as "go there instead".)
             crate::Verdict::Rewrite(to) => match http::HeaderValue::from_str(&to) {
                 Ok(location) => {
@@ -1265,7 +1249,7 @@ impl WebViewDelegate for Delegate {
                     answer.headers.insert(http::header::LOCATION, location);
                     answer.headers.insert("kweb-rewrite", http::HeaderValue::from_static("1"));
                     load.intercept(answer).finish();
-                },
+                }
                 Err(_) => load.intercept(WebResourceResponse::new(url)).cancel(),
             },
             crate::Verdict::Respond { mime, body } => {
@@ -1276,7 +1260,7 @@ impl WebViewDelegate for Delegate {
                 let mut intercepted = load.intercept(answer);
                 intercepted.send_body_data(body);
                 intercepted.finish();
-            },
+            }
         }
     }
 
@@ -1294,17 +1278,16 @@ impl WebViewDelegate for Delegate {
                     image: info.image_url.as_ref().map(|url| url.to_string()),
                     editable: info.flags.contains(ContextMenuElementInformationFlags::EditableText),
                     selection: info.flags.contains(ContextMenuElementInformationFlags::Selection),
-                    media: info
-                        .flags
-                        .intersects(ContextMenuElementInformationFlags::Video | ContextMenuElementInformationFlags::Audio)
-                        .then(|| crate::MenuMedia {
+                    media: info.flags.intersects(ContextMenuElementInformationFlags::Video | ContextMenuElementInformationFlags::Audio).then(|| {
+                        crate::MenuMedia {
                             video: info.flags.contains(ContextMenuElementInformationFlags::Video),
                             url: info.media_url.as_ref().map(|url| url.to_string()),
                             looping: info.flags.contains(ContextMenuElementInformationFlags::MediaLoop),
                             controls: info.flags.contains(ContextMenuElementInformationFlags::MediaControls),
-                        }),
+                        }
+                    }),
                 })
-            },
+            }
             EmbedderControl::SelectElement(select) => {
                 let chosen = select.selected_options();
                 let mut rows = Vec::new();
@@ -1321,7 +1304,7 @@ impl WebViewDelegate for Delegate {
                         SelectElementOptionOrOptgroup::Optgroup { label, options } => {
                             rows.push(SelectRow { label: label.clone(), option: None, disabled: true, selected: false, grouped: false });
                             rows.extend(options.iter().map(|option| option_row(option, true)));
-                        },
+                        }
                     }
                 }
                 let rect = select.position();
@@ -1334,7 +1317,7 @@ impl WebViewDelegate for Delegate {
                     rows,
                     multiple: select.allow_select_multiple(),
                 })
-            },
+            }
             EmbedderControl::FilePicker(picker) => Event::Files(FilesRequest {
                 id,
                 multiple: picker.allow_select_multiple(),
@@ -1355,16 +1338,23 @@ impl WebViewDelegate for Delegate {
                     width: rect.width(),
                     height: rect.height(),
                 })
-            },
+            }
             // Dialogs and input methods are not shown yet.
             // Dropping one answers it with its default (a dismissed dialog, no file), so a
             // page is never left waiting.
             other => {
                 log::debug!("kweb: a control was asked for and dismissed: {:?}", other.id());
                 return;
-            },
+            }
         };
-        log::debug!("kweb: control {id} asked for: {}", match &event { Event::ContextMenu(_) => "a context menu", Event::Files(_) => "files", _ => "a list" });
+        log::debug!(
+            "kweb: control {id} asked for: {}",
+            match &event {
+                Event::ContextMenu(_) => "a context menu",
+                Event::Files(_) => "files",
+                _ => "a list",
+            }
+        );
         self.controls.borrow_mut().insert(id, control);
         self.shared.push(event);
     }
@@ -1401,10 +1391,10 @@ impl WebViewDelegate for Delegate {
                 match (parts.next(), parts.next(), parts.next(), parts.next()) {
                     (Some(url), Some(line), Some(column), Some(text)) => {
                         (text.to_owned(), url.to_owned(), line.parse().unwrap_or(0), column.parse().unwrap_or(0))
-                    },
+                    }
                     _ => (message, String::new(), 0, 0),
                 }
-            },
+            }
             None => (message, String::new(), 0, 0),
         };
         let level = match level {
@@ -1539,7 +1529,7 @@ impl servo::protocol_handler::ProtocolHandler for OwnScheme {
         _: &mut servo::protocol_handler::DoneChannel,
         _: &servo::protocol_handler::FetchContext,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = servo::protocol_handler::Response> + Send + 'a>> {
-        use servo::protocol_handler::{HttpStatus, NetworkError, Response, ResourceFetchTiming, ResponseBody};
+        use servo::protocol_handler::{HttpStatus, NetworkError, ResourceFetchTiming, Response, ResponseBody};
         let url = request.current_url();
         // Who asks, as the engine knows it: never what a page says of itself.
         let initiator = match &request.origin {
@@ -1559,15 +1549,13 @@ impl servo::protocol_handler::ProtocolHandler for OwnScheme {
                 *response.body.lock() = ResponseBody::Done(answer.body);
                 let headers = std::iter::once(("content-type".to_owned(), answer.mime)).chain(answer.headers);
                 for (name, value) in headers {
-                    if let (Ok(name), Ok(value)) =
-                        (http::HeaderName::from_bytes(name.as_bytes()), http::HeaderValue::from_str(&value))
-                    {
+                    if let (Ok(name), Ok(value)) = (http::HeaderName::from_bytes(name.as_bytes()), http::HeaderValue::from_str(&value)) {
                         response.headers.insert(name, value);
                     }
                 }
                 response.status = HttpStatus::default();
                 response
-            },
+            }
             // A page gone to and refused: a page saying so, with 403. As a network error
             // Servo's script thread panicked loading it (servoparser encoding.rs "Can't
             // push after call to finish()": the error page parsed, then the empty body).
@@ -1579,7 +1567,7 @@ impl servo::protocol_handler::ProtocolHandler for OwnScheme {
                 response.headers.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static("text/html"));
                 response.status = HttpStatus::new_raw(403, b"Forbidden".to_vec());
                 response
-            },
+            }
             None => Response::network_error(NetworkError::ResourceLoadError("Not there, or not for this page".into())),
         };
         Box::pin(std::future::ready(response))
@@ -1615,11 +1603,17 @@ fn memory_report(_servo: &Servo, path: std::path::PathBuf) {
     extern "C" {
         fn mallinfo2() -> MallInfo2;
     }
+    // SAFETY: glibc's own account of its heap, given back by value; nothing is passed.
     let m = unsafe { mallinfo2() };
     let mb = |v: usize| v as f64 / 1048576.0;
     let out = format!(
         "malloc arenas {:.1} MB: in use {:.1} MB, free but kept {:.1} MB ({} free chunks); mmapped blocks {:.1} MB ({})\n",
-        mb(m.arena), mb(m.uordblks), mb(m.fordblks), m.ordblks, mb(m.hblkhd), m.hblks
+        mb(m.arena),
+        mb(m.uordblks),
+        mb(m.fordblks),
+        m.ordblks,
+        mb(m.hblkhd),
+        m.hblks
     );
     let _ = std::fs::write(&path, out);
 }

@@ -20,8 +20,14 @@ fn main() -> anyhow::Result<()> {
     let bytes = amo::download(&d.file_url, &d.file_hash)?;
     println!("downloaded {} bytes, checksum ok", bytes.len());
     let m = Registry::inspect(&bytes)?;
-    println!("manifest v{}: {} background={:?} content_scripts={} action={}", m.manifest_version, m.name,
-        m.background.as_ref().map(|b| (&b.scripts, &b.page)), m.content_scripts.len(), m.action.is_some());
+    println!(
+        "manifest v{}: {} background={:?} content_scripts={} action={}",
+        m.manifest_version,
+        m.name,
+        m.background.as_ref().map(|b| (&b.scripts, &b.page)),
+        m.content_scripts.len(),
+        m.action.is_some()
+    );
     for w in m.permission_warnings() {
         println!("  - {w}");
     }

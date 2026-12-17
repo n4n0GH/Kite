@@ -10,9 +10,7 @@ pub struct Settings {
 }
 
 pub fn defaults() -> Map<String, Value> {
-    let downloads = directories::UserDirs::new()
-        .and_then(|u| u.download_dir().map(|p| p.to_string_lossy().into_owned()))
-        .unwrap_or_default();
+    let downloads = directories::UserDirs::new().and_then(|u| u.download_dir().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default();
     let v = json!({
         // General
         "general.homepage": "kite:start",
@@ -392,12 +390,7 @@ impl Settings {
     pub fn save(&self) -> anyhow::Result<()> {
         // Only persist values that differ from defaults so new defaults apply.
         let defs = defaults();
-        let changed: Map<String, Value> = self
-            .values
-            .iter()
-            .filter(|(k, v)| defs.get(*k) != Some(*v))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
+        let changed: Map<String, Value> = self.values.iter().filter(|(k, v)| defs.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
         crate::util::write_atomic(&self.path, serde_json::to_string_pretty(&changed)?.as_bytes())?;
         Ok(())
     }

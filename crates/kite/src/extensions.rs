@@ -30,7 +30,18 @@ pub mod qobject {
         /// `document`: the address of the page the view shows, from the
         /// engine (qml/extcall.js, from the bridge's host). It decides whether the caller is
         /// one of the extension's pages or a content script.
-        fn call(self: Pin<&mut Extensions>, view: &QString, tab_id: i32, window_id: i32, document: &QString, token: &QString, ctx: &QString, method: &QString, args: &QString, call_id: i32);
+        fn call(
+            self: Pin<&mut Extensions>,
+            view: &QString,
+            tab_id: i32,
+            window_id: i32,
+            document: &QString,
+            token: &QString,
+            ctx: &QString,
+            method: &QString,
+            args: &QString,
+            call_id: i32,
+        );
         #[qinvokable]
         #[cxx_name = "uiReply"]
         fn ui_reply(self: Pin<&mut Extensions>, view: &QString, ctx: &QString, call_id: i32, ok: bool, json: &QString);
@@ -338,7 +349,18 @@ impl qobject::Extensions {
 
     // ---- API plumbing -------------------------------------------------------
     #[allow(clippy::too_many_arguments)]
-    fn call(self: Pin<&mut Self>, view: &QString, tab_id: i32, window_id: i32, document: &QString, token: &QString, ctx: &QString, method: &QString, args: &QString, call_id: i32) {
+    fn call(
+        self: Pin<&mut Self>,
+        view: &QString,
+        tab_id: i32,
+        window_id: i32,
+        document: &QString,
+        token: &QString,
+        ctx: &QString,
+        method: &QString,
+        args: &QString,
+        call_id: i32,
+    ) {
         let origin = Origin { view: view.to_string(), tab_id: tab_id as i64, window_id: window_id as i64, document: document.to_string() };
         let args: Value = serde_json::from_str(&args.to_string()).unwrap_or(Value::Array(vec![]));
         let fx = app().runtime().call(&origin, &token.to_string(), &ctx.to_string(), &method.to_string(), args, call_id as i64);
@@ -435,7 +457,8 @@ impl qobject::Extensions {
             return q("[]");
         }
         let rt = a.runtime();
-        let list: Vec<Value> = rt.registry.enabled().filter_map(|e| scripts::background_url(e).map(|u| json!({"ext": e.info.id, "name": e.manifest.name, "url": u}))).collect();
+        let list: Vec<Value> =
+            rt.registry.enabled().filter_map(|e| scripts::background_url(e).map(|u| json!({"ext": e.info.id, "name": e.manifest.name, "url": u}))).collect();
         js(&Value::Array(list))
     }
 
@@ -461,7 +484,13 @@ impl qobject::Extensions {
 
     fn omnibox_keywords(&self, in_private: bool) -> QString {
         let rt = app().runtime();
-        js(&Value::Array(rt.registry.enabled().filter(|e| !in_private || e.runs_in_private()).filter_map(|e| e.manifest.omnibox_keyword.as_ref().map(|k| json!({"ext": e.info.id, "keyword": k, "name": e.manifest.name}))).collect()))
+        js(&Value::Array(
+            rt.registry
+                .enabled()
+                .filter(|e| !in_private || e.runs_in_private())
+                .filter_map(|e| e.manifest.omnibox_keyword.as_ref().map(|k| json!({"ext": e.info.id, "keyword": k, "name": e.manifest.name})))
+                .collect(),
+        ))
     }
 
     // ---- management -----------------------------------------------------------
@@ -487,7 +516,12 @@ impl qobject::Extensions {
                 })
             })
             .collect();
-        out.extend(rt.registry.broken.iter().map(|(i, err)| json!({"id": i.id, "name": i.id, "version": i.version, "enabled": false, "broken": true, "error": err, "source": i.source})));
+        out.extend(
+            rt.registry
+                .broken
+                .iter()
+                .map(|(i, err)| json!({"id": i.id, "name": i.id, "version": i.version, "enabled": false, "broken": true, "error": err, "source": i.source})),
+        );
         out.sort_by_key(|v| v["name"].as_str().unwrap_or("").to_lowercase());
         drop(rt);
         js(&qml_icons(Value::Array(out)))
@@ -512,7 +546,8 @@ impl qobject::Extensions {
 
     fn url_has_permission(&self, url: &QString, permission: &QString) -> bool {
         let Ok(u) = url::Url::parse(&url.to_string()) else { return false };
-        u.scheme() == "moz-extension" && app().runtime().registry.by_uuid(u.host_str().unwrap_or("")).is_some_and(|e| e.info.enabled && e.has_permission(&permission.to_string()))
+        u.scheme() == "moz-extension"
+            && app().runtime().registry.by_uuid(u.host_str().unwrap_or("")).is_some_and(|e| e.info.enabled && e.has_permission(&permission.to_string()))
     }
 
     fn set_enabled(self: Pin<&mut Self>, id: &QString, enabled: bool) {
@@ -617,7 +652,8 @@ impl qobject::Extensions {
             }
         };
         let id = manifest.gecko_id.clone().unwrap_or_else(|| kite_core::webext::registry::fallback_id(&manifest.name));
-        let (existing, existing_source) = app().runtime().registry.get(&id).map(|e| (Some(e.manifest.version.clone()), e.info.source.clone())).unwrap_or_default();
+        let (existing, existing_source) =
+            app().runtime().registry.get(&id).map(|e| (Some(e.manifest.version.clone()), e.info.source.clone())).unwrap_or_default();
         // A website's file can't replace an add-on from addons.mozilla.org:
         // without signatures, its id is only a claim, and a fake "update"
         // would take over the real add-on (its data, its native apps).
@@ -769,7 +805,12 @@ impl qobject::Extensions {
     fn check_updates(self: Pin<&mut Self>) {
         let list: Vec<(String, String, String)> = {
             let rt = app().runtime();
-            rt.registry.extensions.iter().filter(|e| e.info.source == "amo").map(|e| (e.info.id.clone(), if e.info.amo_slug.is_empty() { e.info.id.clone() } else { e.info.amo_slug.clone() }, e.manifest.version.clone())).collect()
+            rt.registry
+                .extensions
+                .iter()
+                .filter(|e| e.info.source == "amo")
+                .map(|e| (e.info.id.clone(), if e.info.amo_slug.is_empty() { e.info.id.clone() } else { e.info.amo_slug.clone() }, e.manifest.version.clone()))
+                .collect()
         };
         let thread = self.qt_thread();
         std::thread::spawn(move || {
@@ -806,12 +847,8 @@ fn native_fetch(ext: &str, d: &Value) -> Result<Value, String> {
     let mut method = d["method"].as_str().unwrap_or("GET").to_uppercase();
     // Redirects are followed here, one at a time: each address is held to what the
     // first one was (below), where the agent would have followed them wherever they led.
-    let agent: ureq::Agent = kite_core::net::config()
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .timeout_global(Some(std::time::Duration::from_secs(60)))
-        .build()
-        .into();
+    let agent: ureq::Agent =
+        kite_core::net::config().http_status_as_error(false).max_redirects(0).timeout_global(Some(std::time::Duration::from_secs(60))).build().into();
     let mut body: Option<Vec<u8>> = d["body"].as_str().map(|b| base64::engine::general_purpose::STANDARD.decode(b).unwrap_or_default());
     let first_host = kite_core::util::host_of(&url);
     let mut hops = 0;
@@ -883,7 +920,11 @@ fn native_download(d: &Value) -> Result<Value, String> {
     let a = app();
     let dir = std::path::PathBuf::from(a.shared.settings().get_str("downloads.directory"));
     let suggested = d["filename"].as_str().map(str::to_owned).unwrap_or_else(|| {
-        url::Url::parse(&url).ok().and_then(|u| u.path_segments().and_then(|mut s| s.next_back().map(str::to_owned))).filter(|s| !s.is_empty()).unwrap_or_else(|| "download".into())
+        url::Url::parse(&url)
+            .ok()
+            .and_then(|u| u.path_segments().and_then(|mut s| s.next_back().map(str::to_owned)))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "download".into())
     });
     // Keep the file inside the downloads directory.
     let rel: std::path::PathBuf = suggested.split(['/', '\\']).filter(|c| !c.is_empty() && *c != "..").map(download_name_part).collect();
@@ -900,7 +941,18 @@ fn native_download(d: &Value) -> Result<Value, String> {
     let id = {
         let mut dl = a.shared.downloads();
         let id = dl.next_id();
-        dl.upsert(kite_core::downloads::DownloadRecord { private: false, id, url: url.clone(), path: path.to_string_lossy().into_owned(), mime: String::new(), total: 0, received: 0, state: "in_progress".into(), started: kite_core::util::now_ms(), finished: 0 });
+        dl.upsert(kite_core::downloads::DownloadRecord {
+            private: false,
+            id,
+            url: url.clone(),
+            path: path.to_string_lossy().into_owned(),
+            mime: String::new(),
+            total: 0,
+            received: 0,
+            state: "in_progress".into(),
+            started: kite_core::util::now_ms(),
+            finished: 0,
+        });
         id
     };
     std::thread::spawn(move || {
@@ -910,7 +962,11 @@ fn native_download(d: &Value) -> Result<Value, String> {
             }
             if let Some(rest) = url.strip_prefix("data:") {
                 let (meta, data) = rest.split_once(',').ok_or_else(|| anyhow::anyhow!("bad data URL"))?;
-                let bytes: Vec<u8> = if meta.ends_with(";base64") { base64::engine::general_purpose::STANDARD.decode(data.trim())? } else { percent_encoding::percent_decode_str(data).collect() };
+                let bytes: Vec<u8> = if meta.ends_with(";base64") {
+                    base64::engine::general_purpose::STANDARD.decode(data.trim())?
+                } else {
+                    percent_encoding::percent_decode_str(data).collect()
+                };
                 std::fs::write(&path, &bytes)?;
                 return Ok(bytes.len() as i64);
             }
@@ -939,7 +995,13 @@ fn native_download(d: &Value) -> Result<Value, String> {
             Ok(n) => {
                 let mut dl = app().shared.downloads();
                 if let Some(r) = dl.items.iter().find(|r| r.id == id).cloned() {
-                    dl.upsert(kite_core::downloads::DownloadRecord { total: n, received: n, state: "complete".into(), finished: kite_core::util::now_ms(), ..r });
+                    dl.upsert(kite_core::downloads::DownloadRecord {
+                        total: n,
+                        received: n,
+                        state: "complete".into(),
+                        finished: kite_core::util::now_ms(),
+                        ..r
+                    });
                 }
                 "complete"
             }

@@ -104,11 +104,7 @@ fn main() {
     // each: the address it is set from, a tab, and the `Set-Cookie` line.)
     if let Ok(file) = std::env::var("KWEB_COOKIES") {
         let lines = std::fs::read_to_string(&file).expect("KWEB_COOKIES file");
-        let cookies = lines
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .map(|(url, cookie)| (url.trim().to_owned(), cookie.trim().to_owned()))
-            .collect();
+        let cookies = lines.lines().filter_map(|line| line.split_once('\t')).map(|(url, cookie)| (url.trim().to_owned(), cookie.trim().to_owned())).collect();
         engine.set_cookies(cookies);
     }
     // (KWEB_PRIVATE=1: a private view.)
@@ -170,13 +166,13 @@ fn main() {
                     view.mouse_move(point.0, point.1);
                     view.mouse_button(point.0, point.1, button, true);
                     view.mouse_button(point.0, point.1, button, false);
-                },
+                }
                 "wheel" => view.wheel(point.0, point.1, n.get(2).copied().unwrap_or(0.0) as f64, n.get(3).copied().unwrap_or(0.0) as f64, false),
                 "reload" => view.reload(),
                 "goback" => view.go_back(),
                 "goforward" => view.go_forward(),
                 "stop" => view.stop(),
-                _ => {},
+                _ => {}
             }
             println!("{at:>6} ms  input    {what} {n:?}");
         }
@@ -184,7 +180,10 @@ fn main() {
             let at = started.elapsed().as_millis();
             match event {
                 kweb::Event::Network(kweb::NetworkEvent::Answered(exchange)) => {
-                    println!("{at:>6} ms  net      #{} {} {} -> {} {} ({}, {})", exchange.id, exchange.method, exchange.url, exchange.status, exchange.version, exchange.destination, exchange.mode);
+                    println!(
+                        "{at:>6} ms  net      #{} {} {} -> {} {} ({}, {})",
+                        exchange.id, exchange.method, exchange.url, exchange.status, exchange.version, exchange.destination, exchange.mode
+                    );
                     for (name, value) in &exchange.request_headers {
                         println!("{at:>6} ms  net        > {name}: {value}");
                     }
@@ -193,10 +192,10 @@ fn main() {
                             println!("{at:>6} ms  net        < {name}: {value}");
                         }
                     }
-                },
+                }
                 kweb::Event::Network(kweb::NetworkEvent::Failed { request, error, .. }) => {
                     println!("{at:>6} ms  net      FAILED {error}: {request:?}");
-                },
+                }
                 // (KWEB_NET_KEEP=<folder>: what each answer held goes into a file there,
                 // named by the request's number.)
                 kweb::Event::Network(kweb::NetworkEvent::Finished { id, content, length, .. }) => {
@@ -204,8 +203,8 @@ fn main() {
                         let _ = std::fs::write(format!("{folder}/{id}.bin"), &content);
                     }
                     println!("{at:>6} ms  net      #{id} done, {length} bytes");
-                },
-                kweb::Event::Network(_) => {},
+                }
+                kweb::Event::Network(_) => {}
                 kweb::Event::Frame => {
                     if let Some(frame) = view.take_frame() {
                         frames += 1;
@@ -215,7 +214,7 @@ fn main() {
                         }
                         last = Some(frame);
                     }
-                },
+                }
                 kweb::Event::Url(url) => println!("{at:>6} ms  url      {url}"),
                 kweb::Event::Title(title) => println!("{at:>6} ms  title    {title}"),
                 kweb::Event::Cursor(cursor) => println!("{at:>6} ms  cursor   {cursor}"),
@@ -228,15 +227,15 @@ fn main() {
                             first_id = Some(view.evaluate(script));
                         }
                     }
-                },
+                }
                 kweb::Event::History { can_go_back, can_go_forward } => println!("{at:>6} ms  history  back {can_go_back}, forward {can_go_forward}"),
                 kweb::Event::Console { level, message, url, line, column } => {
                     let place = if url.is_empty() { String::new() } else { format!("  [{url}:{line}:{column}]") };
                     println!("{at:>6} ms  console  {level}: {message}{place}")
-                },
+                }
                 kweb::Event::Message { world, top, url, level, text } => {
                     println!("{at:>6} ms  world {world} ({}, {url})  {level}: {text}", if top { "top" } else { "frame" })
-                },
+                }
                 kweb::Event::Crashed(reason) => println!("{at:>6} ms  crashed  {reason}"),
                 kweb::Event::Tooltip(text) => println!("{at:>6} ms  tooltip  {text:?}"),
                 // (KWEB_DOWNLOADS: a folder downloads are saved in, by the names they come with.)
@@ -254,20 +253,19 @@ fn main() {
                                     kweb::downloads::cancel(id);
                                 });
                             }
-                        },
+                        }
                         Err(_) => kweb::downloads::cancel(id),
                     }
-                },
+                }
                 kweb::Event::Favicon => {
                     println!("{at:>6} ms  favicon");
                     // (KWEB_FAVICON: a file to write the page's icon to, as a PNG.)
                     if let (Ok(file), Some(icon)) = (std::env::var("KWEB_FAVICON"), view.take_favicon()) {
-                        image::save_buffer(&file, &icon.pixels, icon.width, icon.height, image::ColorType::Rgba8)
-                            .expect("write the icon");
+                        image::save_buffer(&file, &icon.pixels, icon.width, icon.height, image::ColorType::Rgba8).expect("write the icon");
                         println!("{at:>6} ms  favicon  {}x{} written to {file}", icon.width, icon.height);
                     }
-                },
-                kweb::Event::Evaluated { id, .. } if Some(id) == first_id => {},
+                }
+                kweb::Event::Evaluated { id, .. } if Some(id) == first_id => {}
                 kweb::Event::Evaluated { result, .. } => {
                     if answered && then_asked {
                         then_answered = true;
@@ -280,8 +278,8 @@ fn main() {
                         Ok(value) => println!("{at:>6} ms  script   {value}"),
                         Err(error) => println!("{at:>6} ms  script failed: {error}"),
                     }
-                },
-                _ => {},
+                }
+                _ => {}
             }
         }
         // A little time after the load for late pictures and fonts.
@@ -314,11 +312,11 @@ fn main() {
         Some(frame) => {
             image::save_buffer(&out, &frame.pixels, frame.width, frame.height, image::ColorType::Rgba8).expect("write the picture");
             println!("wrote {out} ({}x{})", frame.width, frame.height);
-        },
+        }
         None => {
             println!("no frame was painted");
             std::process::exit(1);
-        },
+        }
     }
     engine.shutdown();
 }

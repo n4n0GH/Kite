@@ -47,9 +47,12 @@ fn system_certs() -> Vec<Vec<u8>> {
 
 /// The authorities p11-kit knows for servers (`trust extract`), as DER.
 fn p11_kit_certs() -> Option<Vec<Vec<u8>>> {
+    // (p11-kit's program where systems and the Flatpak runtime put it, not whatever
+    // `PATH` finds first.)
+    let program = ["/usr/bin/trust", "/usr/local/bin/trust", "/bin/trust"].into_iter().map(std::path::Path::new).find(|p| p.is_file())?;
     let dir = tempfile::tempdir().ok()?;
     let file = dir.path().join("roots.pem");
-    let done = std::process::Command::new("trust")
+    let done = std::process::Command::new(program)
         .args(["extract", "--format=pem-bundle", "--filter=ca-anchors", "--purpose=server-auth", "--overwrite"])
         .arg(&file)
         .stdin(std::process::Stdio::null())
@@ -97,7 +100,11 @@ pub enum Route {
     System,
     Direct,
     /// Through the proxy the user named. SOCKS5 also looks names up through it.
-    Proxy { socks: bool, host: String, port: u16 },
+    Proxy {
+        socks: bool,
+        host: String,
+        port: u16,
+    },
     /// A proxy was asked for, and what is set can't be one. Nothing goes out: going
     /// out directly instead would be the opposite of what was asked.
     Broken,
@@ -121,7 +128,9 @@ impl Route {
         let host = host.trim();
         match mode {
             "none" => Route::Direct,
-            "manual" if valid_proxy_host(host) && (1..=65535).contains(&port) => Route::Proxy { socks: kind != "http", host: host.to_owned(), port: port as u16 },
+            "manual" if valid_proxy_host(host) && (1..=65535).contains(&port) => {
+                Route::Proxy { socks: kind != "http", host: host.to_owned(), port: port as u16 }
+            }
             "manual" => Route::Broken,
             _ => Route::System,
         }
@@ -193,7 +202,8 @@ pub fn config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
         (Route::System, _) => config,
         (Route::Direct, _) => config.proxy(None),
         // (One that can't be made is no reason to go without: nowhere it is then.)
-        (_, Some(address)) => config.proxy(Some(ureq::Proxy::new(&address).or_else(|_| ureq::Proxy::new(&format!("socks5h://{}:{}", NOWHERE.0, NOWHERE.1))).expect("a proxy address"))),
+        (_, Some(address)) => config
+            .proxy(Some(ureq::Proxy::new(&address).or_else(|_| ureq::Proxy::new(&format!("socks5h://{}:{}", NOWHERE.0, NOWHERE.1))).expect("a proxy address"))),
         _ => config,
     }
 }
@@ -231,14 +241,25 @@ mod tests {
     fn a_proxy_that_cant_be_one_is_no_way_out() {
         // Asked for, and not usable: nothing goes out directly instead. And nothing of
         // what was typed becomes a switch of Chromium's.
-        for (host, port) in [("", 1080), ("proxy.lan", 0), ("proxy.lan", 70000), ("1.2.3.4 --no-sandbox", 8080), ("a\t--remote-debugging-port=9222", 8080), ("--no-sandbox", 8080), ("a;b", 8080), ("a/b", 8080)] {
+        for (host, port) in [
+            ("", 1080),
+            ("proxy.lan", 0),
+            ("proxy.lan", 70000),
+            ("1.2.3.4 --no-sandbox", 8080),
+            ("a\t--remote-debugging-port=9222", 8080),
+            ("--no-sandbox", 8080),
+            ("a;b", 8080),
+            ("a/b", 8080),
+        ] {
             let route = Route::from_settings("manual", "http", host, port);
             assert_eq!(route, Route::Broken, "{host:?} {port}");
             assert_eq!(route.chromium_flags(), ["--proxy-server=socks5://127.0.0.1:1"]);
             assert_eq!(route.proxy_address().as_deref(), Some("socks5h://127.0.0.1:1"));
         }
         // The addresses made are ones the client takes.
-        for route in [Route::Broken, Route::Proxy { socks: true, host: "127.0.0.1".into(), port: 9050 }, Route::Proxy { socks: false, host: "[::1]".into(), port: 3128 }] {
+        for route in
+            [Route::Broken, Route::Proxy { socks: true, host: "127.0.0.1".into(), port: 9050 }, Route::Proxy { socks: false, host: "[::1]".into(), port: 3128 }]
+        {
             assert!(ureq::Proxy::new(&route.proxy_address().unwrap()).is_ok(), "{route:?}");
         }
     }

@@ -152,10 +152,8 @@ fn substitute(msg: &str, placeholders: Option<&Map<String, Value>>, subs: &[Stri
             if let Some(end) = chars[i + 1..].iter().position(|&c| c == '$') {
                 let name: String = chars[i + 1..i + 1 + end].iter().collect::<String>().to_lowercase();
                 if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '@') {
-                    let content = placeholders
-                        .and_then(|p| p.iter().find(|(k, _)| k.to_lowercase() == name))
-                        .and_then(|(_, v)| v.get("content")?.as_str())
-                        .unwrap_or("");
+                    let content =
+                        placeholders.and_then(|p| p.iter().find(|(k, _)| k.to_lowercase() == name)).and_then(|(_, v)| v.get("content")?.as_str()).unwrap_or("");
                     out += &substitute(content, None, subs);
                     i += end + 2;
                     continue;

@@ -113,12 +113,7 @@ fn fetch(url: &str, referrer: &str, user_agent: &str, job: &Job) -> Option<Fetch
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return None;
     }
-    let response = kite_core::net::agent()
-        .get(url)
-        .header("Referer", referrer)
-        .header("User-Agent", user_agent)
-        .call()
-        .ok()?;
+    let response = kite_core::net::agent().get(url).header("Referer", referrer).header("User-Agent", user_agent).call().ok()?;
     let mime = response
         .headers()
         .get("content-type")
@@ -244,16 +239,9 @@ fn css_references(css: &str, base: &str) -> Vec<(std::ops::Range<usize>, String)
 /// A file name for a resource in the `_files` folder: its address's last part, tidied,
 /// unique among `taken`.
 fn file_name(url: &str, mime: &str, taken: &mut std::collections::HashSet<String>) -> String {
-    let last = url::Url::parse(url)
-        .ok()
-        .and_then(|u| u.path_segments().and_then(|mut s| s.next_back().map(str::to_owned)))
-        .unwrap_or_default();
+    let last = url::Url::parse(url).ok().and_then(|u| u.path_segments().and_then(|mut s| s.next_back().map(str::to_owned))).unwrap_or_default();
     let decoded = percent_encoding::percent_decode_str(&last).decode_utf8_lossy().into_owned();
-    let mut name: String = decoded
-        .chars()
-        .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
-        .take(80)
-        .collect();
+    let mut name: String = decoded.chars().map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).take(80).collect();
     if name.trim_matches(['.', '_']).is_empty() {
         name = "file".into();
     }
@@ -324,7 +312,7 @@ fn save(job: &Job, page: &Page, path: &Path, format: i32, user_agent: &str) -> R
                         urls.push(url.clone());
                         more.push(url);
                         urls.len() - 1
-                    },
+                    }
                 };
                 refs.push((range, index));
             }
@@ -358,15 +346,13 @@ fn write_complete(
     let folder_name = format!("{stem}_files");
     let folder = path.with_file_name(&folder_name);
     let mut taken = std::collections::HashSet::new();
-    let names: Vec<Option<String>> = urls
-        .iter()
-        .zip(fetched)
-        .map(|(url, got)| got.as_ref().map(|got| file_name(url, &got.mime, &mut taken)))
-        .collect();
+    let names: Vec<Option<String>> = urls.iter().zip(fetched).map(|(url, got)| got.as_ref().map(|got| file_name(url, &got.mime, &mut taken))).collect();
     if names.iter().any(Option::is_some) {
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     }
-    let encode = |name: &str| percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC).to_string().replace("%2E", ".").replace("%2D", "-").replace("%5F", "_");
+    let encode = |name: &str| {
+        percent_encoding::utf8_percent_encode(name, percent_encoding::NON_ALPHANUMERIC).to_string().replace("%2E", ".").replace("%2D", "-").replace("%5F", "_")
+    };
     for (at, got) in fetched.iter().enumerate() {
         let (Some(got), Some(name)) = (got, &names[at]) else { continue };
         let body = match css_refs.get(&at) {
@@ -385,7 +371,7 @@ fn write_complete(
                 }
                 out.push_str(&text[last..]);
                 out.into_bytes()
-            },
+            }
             _ => got.body.clone(),
         };
         std::fs::write(folder.join(name), body).map_err(|e| e.to_string())?;
@@ -405,7 +391,8 @@ fn html_attr(url: &str) -> String {
 /// The page and its resources in one MHTML file (RFC 2557): each by its web address.
 fn write_mhtml(page: &Page, urls: &[String], fetched: &[Option<Fetched>], path: &Path) -> Result<(), String> {
     use base64::Engine as _;
-    let boundary = format!("----MultipartBoundary--{:x}----", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    let boundary =
+        format!("----MultipartBoundary--{:x}----", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
     let html = replace_marks(&page.html, page.resources.len(), |n| html_attr(&urls[n]));
     let mut out = String::new();
     out += "From: <Saved by Kite>\r\n";
@@ -416,11 +403,16 @@ fn write_mhtml(page: &Page, urls: &[String], fetched: &[Option<Fetched>], path: 
         let text = base64::engine::general_purpose::STANDARD.encode(bytes);
         text.as_bytes().chunks(76).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join("\r\n")
     };
-    out += &format!("--{boundary}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\nContent-Location: {}\r\n\r\n{}\r\n\r\n", page.url, b64(html.as_bytes()));
+    out += &format!(
+        "--{boundary}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\nContent-Location: {}\r\n\r\n{}\r\n\r\n",
+        page.url,
+        b64(html.as_bytes())
+    );
     for (url, got) in urls.iter().zip(fetched) {
         let Some(got) = got else { continue };
         let mime = if got.mime.is_empty() { "application/octet-stream" } else { &got.mime };
-        out += &format!("--{boundary}\r\nContent-Type: {mime}\r\nContent-Transfer-Encoding: base64\r\nContent-Location: {url}\r\n\r\n{}\r\n\r\n", b64(&got.body));
+        out +=
+            &format!("--{boundary}\r\nContent-Type: {mime}\r\nContent-Transfer-Encoding: base64\r\nContent-Location: {url}\r\n\r\n{}\r\n\r\n", b64(&got.body));
     }
     out += &format!("--{boundary}--\r\n");
     std::fs::write(path, out).map_err(|e| e.to_string())
@@ -433,7 +425,9 @@ pub(crate) fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
     let (meta, data) = rest.split_once(',')?;
     if meta.split(';').any(|part| part.trim().eq_ignore_ascii_case("base64")) {
         let clean: String = percent_encoding::percent_decode_str(data).decode_utf8_lossy().chars().filter(|c| !c.is_whitespace()).collect();
-        base64::engine::general_purpose::STANDARD.decode(clean.trim_end_matches('=').to_owned() + &"=".repeat((4 - clean.trim_end_matches('=').len() % 4) % 4)).ok()
+        base64::engine::general_purpose::STANDARD
+            .decode(clean.trim_end_matches('=').to_owned() + &"=".repeat((4 - clean.trim_end_matches('=').len() % 4) % 4))
+            .ok()
     } else {
         Some(percent_encoding::percent_decode_str(data).collect())
     }
@@ -448,11 +442,10 @@ mod tests {
         let css = r#"a{background:url("img/a.png")} b{background:url( 'b.gif' )} c{x:url(data:image/png;base64,AA)} @import "more.css"; d{y:url(#frag)}"#;
         let refs = css_references(css, "https://example.org/css/site.css");
         let found: Vec<(&str, &str)> = refs.iter().map(|(r, u)| (&css[r.clone()], u.as_str())).collect();
-        assert_eq!(found, [
-            ("img/a.png", "https://example.org/css/img/a.png"),
-            ("b.gif", "https://example.org/css/b.gif"),
-            ("more.css", "https://example.org/css/more.css"),
-        ]);
+        assert_eq!(
+            found,
+            [("img/a.png", "https://example.org/css/img/a.png"), ("b.gif", "https://example.org/css/b.gif"), ("more.css", "https://example.org/css/more.css"),]
+        );
     }
 
     #[test]

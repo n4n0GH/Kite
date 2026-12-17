@@ -74,10 +74,26 @@ fn valid_id(id: &str) -> bool {
 
 /// What of QtWebEngine's profile folder is cookies and site data (not its permissions).
 const WEBENGINE_SITE_DATA: &[&str] = &[
-    "Cookies", "Cookies-journal", "Local Storage", "Session Storage", "IndexedDB", "Service Worker", "WebStorage",
-    "File System", "blob_storage", "databases", "Shared Dictionary", "SharedStorage", "shared_proto_db",
-    "Trust Tokens", "Trust Tokens-journal", "InterestGroups", "InterestGroups-wal", "Network Persistent State",
-    "TransportSecurity", "Cookies.sealed",
+    "Cookies",
+    "Cookies-journal",
+    "Local Storage",
+    "Session Storage",
+    "IndexedDB",
+    "Service Worker",
+    "WebStorage",
+    "File System",
+    "blob_storage",
+    "databases",
+    "Shared Dictionary",
+    "SharedStorage",
+    "shared_proto_db",
+    "Trust Tokens",
+    "Trust Tokens-journal",
+    "InterestGroups",
+    "InterestGroups-wal",
+    "Network Persistent State",
+    "TransportSecurity",
+    "Cookies.sealed",
 ];
 
 fn remove(path: &Path) {
@@ -93,6 +109,8 @@ pub(crate) fn clear(id: &str, cookies: bool, cache: bool) {
     // QtWebEngine: through its profile if in use (its stored site data can't be cleared
     // under it: QtWebEngine has no call for that), else its files.
     let c = std::ffi::CString::new(id).unwrap_or_default();
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `c`
+    // is a NUL-terminated CString that lives through the call.
     let in_use = unsafe { kite_cpp_clear_container(c.as_ptr(), cookies as std::ffi::c_int, cache as std::ffi::c_int) } != 0;
     if cookies {
         crate::sealed::clear(id);
@@ -148,7 +166,9 @@ pub(crate) fn removed(id: &str) {
     if !ids.iter().any(|i| i == id) {
         ids.push(id.to_owned());
     }
-    let _ = std::fs::write(&path, serde_json::to_vec(&ids).unwrap_or_default());
+    if let Err(e) = kite_core::util::write_atomic(&path, &serde_json::to_vec(&ids).unwrap_or_default()) {
+        log::warn!("containers: the list of removed ones couldn't be written: {e}");
+    }
 }
 
 /// At start, before any container is in use: the folders of removed containers, and of

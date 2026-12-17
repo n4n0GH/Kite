@@ -1,3 +1,6 @@
+// Every unsafe operation in an `unsafe` block of its own, with a `// SAFETY:` comment
+// saying why it holds (the audit of 2026-12-17).
+#![warn(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 //! Kite — a KDE web browser in Rust with native Firefox WebExtension support.
 //!
 //! Architecture:
@@ -8,8 +11,8 @@
 
 mod browser;
 mod containers;
-mod sealed;
 mod crash;
+mod devstats;
 mod extensions;
 mod ffi;
 mod formfill;
@@ -18,13 +21,13 @@ mod kwebview;
 mod native_hosts;
 mod pagesave;
 mod passwords;
-mod devstats;
 mod postscreen;
-mod ytdlp;
-mod translator;
 mod rpc;
+mod sealed;
 mod startpage;
 mod state;
+mod translator;
+mod ytdlp;
 
 use std::ffi::CString;
 use std::os::raw::{c_char, c_int};
@@ -64,6 +67,8 @@ fn pick_profile(args: &[String], open: bool) -> ! {
     let mut argv: Vec<*mut c_char> = args.iter().map(|a| a.as_ptr() as *mut c_char).collect();
     argv.push(std::ptr::null_mut());
     std::mem::forget(args);
+    // SAFETY: C++'s entry point, with the C signature declared above; `argv` holds as many
+    // NUL-terminated strings as it says and a null after them, never freed (forgotten).
     std::process::exit(unsafe { kite_pick_profile((argv.len() - 1) as c_int, argv.as_mut_ptr()) });
 }
 
@@ -98,6 +103,9 @@ fn ask_parent_password(args: &[String], profile: &str, changed: bool) -> ! {
     let mut argv: Vec<*mut c_char> = args.iter().map(|a| a.as_ptr() as *mut c_char).collect();
     argv.push(std::ptr::null_mut());
     std::mem::forget(args);
+    // SAFETY: C++'s entry point, with the C signature declared above; `argv` holds as many
+    // NUL-terminated strings as it says and a null after them, never freed (forgotten),
+    // and `profile` is a NUL-terminated CString that lives through the call.
     std::process::exit(unsafe { kite_ask_parent_password((argv.len() - 1) as c_int, argv.as_mut_ptr(), profile.as_ptr(), changed) });
 }
 
@@ -194,6 +202,7 @@ fn tune_allocator() {
         if std::env::var("GLIBC_TUNABLES").is_ok_and(|t| t.contains("glibc.malloc.")) {
             return;
         }
+        // SAFETY: tunes glibc's allocator at start, before other threads allocate.
         unsafe {
             libc::mallopt(libc::M_MMAP_THRESHOLD, 32 * 1024 * 1024);
             libc::mallopt(libc::M_TRIM_THRESHOLD, 1024 * 1024);
@@ -221,6 +230,8 @@ fn no_huge_pages() {
         // (Since Linux 6.18: off except where asked for with madvise. Before that the
         // flag is refused, and they are off altogether.)
         const PR_THP_DISABLE_EXCEPT_ADVISED: libc::c_ulong = 1 << 1;
+        // SAFETY: `prctl` with plain numbers; it changes how the kernel backs this
+        // process's memory, nothing of Rust's.
         unsafe {
             if libc::prctl(libc::PR_SET_THP_DISABLE, 1 as libc::c_ulong, PR_THP_DISABLE_EXCEPT_ADVISED, 0 as libc::c_ulong, 0 as libc::c_ulong) != 0 {
                 libc::prctl(libc::PR_SET_THP_DISABLE, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong);
@@ -410,7 +421,12 @@ fn main() {
             flags.push("--enable-features=FluentOverlayScrollbar".into());
         }
         // One route for the pages and for Kite's own requests (kite_core::net).
-        let route = kite_core::net::Route::from_settings(&s.get_str("privacy.proxy"), &s.get_str("privacy.proxyType"), &s.get_str("privacy.proxyHost"), s.get_i64("privacy.proxyPort"));
+        let route = kite_core::net::Route::from_settings(
+            &s.get_str("privacy.proxy"),
+            &s.get_str("privacy.proxyType"),
+            &s.get_str("privacy.proxyHost"),
+            s.get_i64("privacy.proxyPort"),
+        );
         if route == kite_core::net::Route::Broken {
             eprintln!("kite: the proxy that is set can't be used: nothing is loaded until it is put right");
             let mut notice = state::STARTUP_NOTICE.lock().unwrap_or_else(|e| e.into_inner());
@@ -448,6 +464,9 @@ fn main() {
     std::mem::forget(args);
     ffi::set_wheel_pixels(state::app().shared.settings().get_i64("web.wheelScrollPixels"));
     let version = concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast();
+    // SAFETY: C++'s entry point, with the C signature declared above; `argv` holds as many
+    // NUL-terminated strings as it says and a null after them, never freed (forgotten, as
+    // Qt keeps them), and `version` is a NUL-terminated static.
     let code = unsafe { kite_bootstrap((argv.len() - 1) as c_int, argv.as_mut_ptr(), version) };
     sealed::save_all(true);
     crash::clean_exit();
@@ -460,6 +479,7 @@ fn main() {
         use std::io::Write;
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
+        // SAFETY: ends the process at once; everything of Kite's that must be saved is.
         unsafe { libc::_exit(code) }
     }
     std::process::exit(code);

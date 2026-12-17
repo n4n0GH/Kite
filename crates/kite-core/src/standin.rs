@@ -24,11 +24,7 @@ pub fn parse_data_url(url: &str) -> Option<(String, Vec<u8>)> {
         None => (meta, false),
     };
     let mime = if meta.is_empty() { "text/plain;charset=US-ASCII".to_owned() } else { meta.to_owned() };
-    let bytes = if base64 {
-        base64::engine::general_purpose::STANDARD.decode(data.trim()).ok()?
-    } else {
-        percent_encoding::percent_decode_str(data).collect()
-    };
+    let bytes = if base64 { base64::engine::general_purpose::STANDARD.decode(data.trim()).ok()? } else { percent_encoding::percent_decode_str(data).collect() };
     Some((mime, bytes))
 }
 

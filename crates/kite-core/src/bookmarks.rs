@@ -71,11 +71,7 @@ impl Node {
 }
 
 /// Root folder keys, in the order Falkon displays them.
-pub const ROOTS: [(&str, &str); 3] = [
-    ("bookmark_bar", "Bookmarks Toolbar"),
-    ("bookmark_menu", "Bookmarks Menu"),
-    ("other", "Unsorted Bookmarks"),
-];
+pub const ROOTS: [(&str, &str); 3] = [("bookmark_bar", "Bookmarks Toolbar"), ("bookmark_menu", "Bookmarks Menu"), ("other", "Unsorted Bookmarks")];
 
 pub struct Bookmarks {
     path: PathBuf,
@@ -256,9 +252,7 @@ impl Bookmarks {
         let needle = text.to_lowercase();
         let mut out = vec![];
         fn walk<'a>(n: &'a Node, needle: &str, out: &mut Vec<&'a Node>) {
-            if n.kind == Kind::Url
-                && (n.name.to_lowercase().contains(needle) || n.url.to_lowercase().contains(needle) || n.keyword.to_lowercase() == needle)
-            {
+            if n.kind == Kind::Url && (n.name.to_lowercase().contains(needle) || n.url.to_lowercase().contains(needle) || n.keyword.to_lowercase() == needle) {
                 out.push(n);
             }
             for c in &n.children {

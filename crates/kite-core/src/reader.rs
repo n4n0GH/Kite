@@ -89,7 +89,7 @@ pub fn open(source: &str, json: &str, colors: Colors) -> Option<String> {
         colors,
     };
     let id = uuid::Uuid::new_v4().to_string();
-    let mut store = STORE.lock().unwrap();
+    let mut store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     store.order.push_back(id.clone());
     store.articles.insert(id.clone(), Arc::new(article));
     while store.order.len() > MAX_ARTICLES {
@@ -102,7 +102,7 @@ pub fn open(source: &str, json: &str, colors: Colors) -> Option<String> {
 
 fn article(url: &str) -> Option<Arc<Article>> {
     let id = url.strip_prefix(PREFIX)?.split(['&', '#']).next()?;
-    STORE.lock().unwrap().articles.get(id).cloned()
+    STORE.lock().unwrap_or_else(|e| e.into_inner()).articles.get(id).cloned()
 }
 
 /// The page a `kite:reader` address was extracted from.
@@ -224,12 +224,22 @@ pub fn page(url: &str, prefs: &Prefs) -> String {
         )
     };
     let Some(a) = article(url) else {
-        return shell("", "", &look(&Colors::default()), "Reader View", "<h1>This article is no longer available</h1><p>Kite keeps articles in reader view only for a while. Go back to the page to open it again.</p>");
+        return shell(
+            "",
+            "",
+            &look(&Colors::default()),
+            "Reader View",
+            "<h1>This article is no longer available</h1><p>Kite keeps articles in reader view only for a while. Go back to the page to open it again.</p>",
+        );
     };
     let lang_ok = !a.lang.is_empty() && a.lang.len() <= 35 && a.lang.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     let lang = if lang_ok { format!(" lang=\"{}\"", a.lang) } else { String::new() };
     let dir = if matches!(a.dir.as_str(), "ltr" | "rtl") { format!(" dir=\"{}\"", a.dir) } else { String::new() };
-    let site = if a.site_name.is_empty() { url::Url::parse(&a.source).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default() } else { a.site_name.clone() };
+    let site = if a.site_name.is_empty() {
+        url::Url::parse(&a.source).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default()
+    } else {
+        a.site_name.clone()
+    };
     let byline = if a.byline.is_empty() { String::new() } else { format!("<div class=\"meta\">{}</div>", esc(&a.byline)) };
     let body = format!(
         "<header><div class=\"meta\"><a href=\"{}\">{}</a> · {} min read</div><h1>{}</h1>{byline}</header><main>{}</main>",
@@ -251,7 +261,8 @@ mod tests {
     }
 
     fn json(title: &str, content: &str) -> String {
-        serde_json::json!({"title": title, "byline": "A. Writer", "siteName": "Example", "lang": "en", "dir": "ltr", "content": content, "length": 2400}).to_string()
+        serde_json::json!({"title": title, "byline": "A. Writer", "siteName": "Example", "lang": "en", "dir": "ltr", "content": content, "length": 2400})
+            .to_string()
     }
 
     fn opened(title: &str, content: &str) -> String {
@@ -261,7 +272,10 @@ mod tests {
 
     #[test]
     fn keeps_the_article() {
-        let html = opened("Title", r#"<div><h2>Heading</h2><p>Some <em>text</em> <a href="https://example.org/b">link</a></p><img src="https://example.org/i.png" alt="pic" width="900"><pre><code>x</code></pre></div>"#);
+        let html = opened(
+            "Title",
+            r#"<div><h2>Heading</h2><p>Some <em>text</em> <a href="https://example.org/b">link</a></p><img src="https://example.org/i.png" alt="pic" width="900"><pre><code>x</code></pre></div>"#,
+        );
         assert!(html.contains("<title>Title</title>"));
         assert!(html.contains("<h2>Heading</h2>"));
         assert!(html.contains("<em>text</em>"));
@@ -288,7 +302,10 @@ mod tests {
     #[test]
     fn removes_addresses_of_kite_pages() {
         // Requests from kite: pages may change the speed dial.
-        let html = opened("T", r#"<img src="kite:start?add=https://evil.example"><a href="kite:start?add=https://evil.example">a</a><img src="moz-extension://x/y"><img src="data:image/svg+xml,x"><a href="relative">r</a>"#);
+        let html = opened(
+            "T",
+            r#"<img src="kite:start?add=https://evil.example"><a href="kite:start?add=https://evil.example">a</a><img src="moz-extension://x/y"><img src="data:image/svg+xml,x"><a href="relative">r</a>"#,
+        );
         assert!(!html.contains("evil.example"));
         assert!(!html.contains("moz-extension"));
         assert!(!html.contains("data:image"));

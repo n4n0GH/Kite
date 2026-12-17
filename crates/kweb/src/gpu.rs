@@ -28,12 +28,9 @@ use std::sync::{Arc, Mutex};
 use dpi::PhysicalSize;
 use euclid::default::Size2D as UntypedSize2D;
 use gleam::gl::{self, Gl};
-use servo::{RenderingContext, RgbaImage};
-use surfman::{
-    Connection, Context, ContextAttributeFlags, ContextAttributes, Device, GLApi, GLVersion,
-    Surface, SurfaceTexture,
-};
 use servo::DeviceIntRect;
+use servo::{RenderingContext, RgbaImage};
+use surfman::{Connection, Context, ContextAttributeFlags, ContextAttributes, Device, GLApi, GLVersion, Surface, SurfaceTexture};
 
 /// Kite's EGL display and Qt's global share context, as Qt made them, for a context that
 /// shares textures with Qt's window (see the module's notes). Both are pointers that live
@@ -76,7 +73,7 @@ struct HandoffInner {
 impl Handoff {
     /// (Engine) A new picture; one Qt had not taken yet is free again.
     fn publish(&self, frame: SharedFrame) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = inner.newest.replace(frame) {
             inner.unseen.push((old.texture, old.fence));
         }
@@ -85,26 +82,26 @@ impl Handoff {
     /// (Qt's render thread) The newest picture, to be drawn now. The one drawn before
     /// is given back with `release_fence`, a fence made after the last frame that drew it.
     pub fn take(&self, release_fence: usize) -> Option<SharedFrame> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let frame = inner.newest.take()?;
         match inner.shown.replace(frame.texture) {
             Some(previous) => inner.released.push((previous, release_fence)),
             // (A fence with no texture to give back is still the engine's to delete.)
             None if release_fence != 0 => inner.released.push((0, release_fence)),
-            None => {},
+            None => {}
         }
         Some(frame)
     }
 
     /// (Engine) A texture that may be drawn into, and the fence to wait for first.
     fn free_texture(&self) -> Option<(u32, usize)> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.unseen.pop().or_else(|| inner.released.pop())
     }
 
     /// (Engine) Whether a texture is with Qt (handed over and not given back).
     fn is_with_qt(&self, texture: u32) -> bool {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.shown == Some(texture) || inner.newest.is_some_and(|frame| frame.texture == texture)
     }
 }
@@ -157,6 +154,8 @@ impl GpuContext {
             // (The context is made here with EGL itself: surfman can share only with a
             // context of its own, and wrap only one that is current on this thread, which
             // Qt's is not. surfman then wraps this one; it is destroyed in `drop`.)
+            // SAFETY: Qt's EGL display and context (`QtShare`), alive while Kite runs; the
+            // context made from them is destroyed once, on every way out below or in `drop`.
             Some(share) => unsafe {
                 use surfman::wayland::{connection, context};
                 let wayland = connection::Connection::from_native_connection(connection::NativeConnection(share.egl_display as _))?;
@@ -177,14 +176,10 @@ impl GpuContext {
                     Err(error) => {
                         egl::destroy_context(share.egl_display, native);
                         return Err(error);
-                    },
+                    }
                 };
                 own_egl_context = Some((share.egl_display, native));
-                (
-                    Device::Default(surfman::multi::device::Device::Default(device)),
-                    Context::Default(surfman::multi::context::Context::Default(wrapped)),
-                    api,
-                )
+                (Device::Default(surfman::multi::device::Device::Default(device)), Context::Default(surfman::multi::context::Context::Default(wrapped)), api)
             },
             None => {
                 let connection = Connection::new()?;
@@ -193,7 +188,7 @@ impl GpuContext {
                 let descriptor = with_environment_kept(|| device.create_context_descriptor(&attributes(api)))?;
                 let context = device.create_context(&descriptor, None)?;
                 (device, context, api)
-            },
+            }
         };
         if let Err(error) = device.make_context_current(&context) {
             let _ = device.destroy_context(&mut context);
@@ -203,9 +198,13 @@ impl GpuContext {
             return Err(error);
         }
         let gleam: Rc<dyn Gl> = match gl_api {
+            // SAFETY: the context is current on this thread (just above), and the
+            // functions are looked up by name in it.
             GLApi::GL => unsafe { gl::GlFns::load_with(|name| device.get_proc_address(&context, name)) },
+            // SAFETY: as above.
             GLApi::GLES => unsafe { gl::GlesFns::load_with(|name| device.get_proc_address(&context, name)) },
         };
+        // SAFETY: as above: the context is current, its functions looked up in it.
         let glow = Arc::new(unsafe { glow::Context::from_loader_function(|name| device.get_proc_address(&context, name)) });
         let renderer = gleam.get_string(gl::RENDERER);
         // A context that would draw on the CPU after all is no gain.
@@ -264,7 +263,7 @@ impl GpuContext {
             None => {
                 let next = self.current.get().map_or(0, |current| (current + 1) % 2);
                 (next < targets.len() && targets[next].size == size).then_some(next)
-            },
+            }
             // Shared: one Qt gave back (waiting for Qt to be done with it on the card), or
             // one it never had.
             Some(handoff) => {
@@ -279,10 +278,12 @@ impl GpuContext {
                 });
                 handed_back.or_else(|| {
                     targets.iter().position(|target| {
-                        target.size == size && !handoff.is_with_qt(target.texture) && Some(target.texture) != self.current.get().map(|current| targets[current].texture)
+                        target.size == size
+                            && !handoff.is_with_qt(target.texture)
+                            && Some(target.texture) != self.current.get().map(|current| targets[current].texture)
                     })
                 })
-            },
+            }
         };
         if let Some(index) = pick {
             return index;
@@ -322,7 +323,7 @@ pub(crate) fn with_environment_kept<T>(make: impl FnOnce() -> T) -> T {
     let before: Vec<Option<std::ffi::OsString>> = KEPT.iter().map(std::env::var_os).collect();
     let made = make();
     for (name, value) in KEPT.iter().zip(before) {
-        // SAFETY (as surfman's own setting): changed here only, on the engine's thread,
+        // SAFETY: (as surfman's own setting) changed here only, on the engine's thread,
         // while Kite's other threads do not read these.
         unsafe {
             match value {
@@ -381,6 +382,9 @@ mod egl {
     pub(super) fn create_shared_context(share: QtShare) -> Option<usize> {
         let display = share.egl_display as Display;
         let qt = share.egl_context as Context;
+        // SAFETY: Qt's EGL display and context, alive while Kite runs; the attribute lists
+        // end with EGL_NONE and the answers are this frame's locals; the bound API is put
+        // back as it was.
         unsafe {
             let mut config_id = 0;
             if eglQueryContext(display, qt, EGL_CONFIG_ID, &mut config_id) == 0 {
@@ -406,10 +410,12 @@ mod egl {
     }
 
     pub(super) fn make_current(display: usize, context: usize) -> bool {
+        // SAFETY: an EGL display and context of `create_shared_context`, not yet destroyed.
         unsafe { eglMakeCurrent(display as Display, std::ptr::null_mut(), std::ptr::null_mut(), context as Context) != 0 }
     }
 
     pub(super) fn destroy_context(display: usize, context: usize) {
+        // SAFETY: an EGL display and context of `create_shared_context`, destroyed once.
         unsafe {
             eglDestroyContext(display as Display, context as Context);
         }

@@ -2,6 +2,9 @@
 name = "kite"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
 license.workspace = true
 description = "Kite — a KDE web browser written in Rust, with native support for Firefox WebExtensions"
 

@@ -62,7 +62,7 @@ pub(crate) fn set_folder(folder: PathBuf) {
             }
         }
     }
-    *FOLDER.lock().unwrap() = Some(folder);
+    *FOLDER.lock().unwrap_or_else(|e| e.into_inner()) = Some(folder);
 }
 
 /// The name a file has while it comes: the name asked for with `.part` after it.
@@ -73,22 +73,18 @@ fn part_of(path: &Path) -> PathBuf {
 }
 
 fn folder() -> PathBuf {
-    FOLDER
-        .lock()
-        .unwrap()
-        .clone()
-        .unwrap_or_else(|| std::env::temp_dir().join(format!("kweb-downloads-{}", std::process::id())))
+    FOLDER.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| std::env::temp_dir().join(format!("kweb-downloads-{}", std::process::id())))
 }
 
 /// A view and its events, for telling it of the downloads its pages start.
 pub(crate) fn register_view(id: servo::WebViewId, shared: &Arc<Shared>) {
-    let mut views = VIEWS.lock().unwrap();
+    let mut views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
     views.retain(|(_, shared)| shared.strong_count() > 0);
     views.push((id, Arc::downgrade(shared)));
 }
 
 pub(crate) fn view(id: servo::WebViewId) -> Option<Arc<Shared>> {
-    VIEWS.lock().unwrap().iter().find(|(view, _)| *view == id).and_then(|(_, shared)| shared.upgrade())
+    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(view, _)| *view == id).and_then(|(_, shared)| shared.upgrade())
 }
 
 /// What Servo's script crate hands over (`script::set_download_sink`). On its thread.
@@ -102,14 +98,15 @@ pub(crate) fn sink(event: script::downloads::DownloadEvent<'_>) {
             let file = File::create(&path).ok();
             let failed = file.is_none();
             with(|downloads| {
-                downloads.insert(id, Download { file, path, named: None, received: 0, total, state: if failed { State::FailedToWrite } else { State::InProgress } })
+                downloads
+                    .insert(id, Download { file, path, named: None, received: 0, total, state: if failed { State::FailedToWrite } else { State::InProgress } })
             });
             match view(webview_id) {
                 Some(shared) => shared.push(Event::Download { id, url, file_name, mime, total }),
                 // (No view to ask where it goes: it is not kept.)
                 None => cancel(id),
             }
-        },
+        }
         DownloadEvent::Data { id, bytes } => with(|downloads| {
             if let Some(download) = downloads.get_mut(&id).filter(|download| download.state == State::InProgress) {
                 match download.file.as_mut().map(|file| file.write_all(bytes)) {
@@ -118,7 +115,7 @@ pub(crate) fn sink(event: script::downloads::DownloadEvent<'_>) {
                         download.state = State::FailedToWrite;
                         download.file = None;
                         script::downloads::cancel_download(id);
-                    },
+                    }
                 }
             }
         }),
@@ -140,23 +137,20 @@ pub(crate) fn sink(event: script::downloads::DownloadEvent<'_>) {
                         } else {
                             download.state = State::FailedToWrite;
                         }
-                    },
+                    }
                     // (Its part stays, to go on from: `retry`.)
-                    (Some(_), _) => {},
-                    (None, State::Complete) => {},
+                    (Some(_), _) => {}
+                    (None, State::Complete) => {}
                     (None, _) => {
                         let _ = std::fs::remove_file(&download.path);
-                    },
+                    }
                 }
             }
         }),
         // Fetched again, it comes from its start: what there was of it goes.
         DownloadEvent::Restart { id, total } => with(|downloads| {
             if let Some(download) = downloads.get_mut(&id).filter(|download| download.state == State::InProgress) {
-                let emptied = download
-                    .file
-                    .as_mut()
-                    .is_some_and(|file| file.set_len(0).is_ok() && file.rewind().is_ok());
+                let emptied = download.file.as_mut().is_some_and(|file| file.set_len(0).is_ok() && file.rewind().is_ok());
                 download.received = 0;
                 download.total = total;
                 if !emptied {

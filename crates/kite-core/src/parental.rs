@@ -93,10 +93,17 @@ impl Restrictions {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct PasswordHash {
     salt: String,
     hash: String,
+}
+
+/// (Not the hash: a `{:?}` in a log or a panic message gives nothing to guess against.)
+impl std::fmt::Debug for PasswordHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PasswordHash(<redacted>)")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -216,10 +223,8 @@ impl Parental {
     }
 
     fn write(path: &Path, text: &str) -> anyhow::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
-        crate::util::write_atomic(path, text.as_bytes())?;
         // (The password's hash is nobody else's to try passwords against.)
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        crate::util::write_private(path, text.as_bytes())?;
         Ok(())
     }
 
@@ -454,10 +459,12 @@ impl Parental {
     /// A pass for the Kite about to be started: it opens a profile without the password
     /// being asked again. Good once, and not for long.
     pub fn grant_pass(&self) -> Option<String> {
-        use std::os::unix::fs::PermissionsExt;
         let dir = self.pass_dir();
-        std::fs::create_dir_all(&dir).ok()?;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        // (No pass in a folder others can read: whoever saw it could open a profile.)
+        if let Err(e) = crate::util::private_dir(&dir) {
+            log::warn!("parental controls: no pass, as {} can't be made private: {e}", dir.display());
+            return None;
+        }
         // (Ones never used go.)
         for old in std::fs::read_dir(&dir).ok()?.flatten() {
             if !pass_is_fresh(&old.path()) {
@@ -1039,7 +1046,11 @@ mod tests {
         assert!(p.set_child("default", Some(Restrictions::default())).is_err());
         assert!(p.set_child("../x", Some(Restrictions::default())).is_err());
         assert!(!p.guards_profiles(), "nothing to guard yet");
-        p.set_child("Kid", Some(Restrictions { blocked: vec!["https://www.Example.com/page".into(), "example.com".into(), "not a site".into()], ..Default::default() })).unwrap();
+        p.set_child(
+            "Kid",
+            Some(Restrictions { blocked: vec!["https://www.Example.com/page".into(), "example.com".into(), "not a site".into()], ..Default::default() }),
+        )
+        .unwrap();
         assert!(p.is_child("Kid") && !p.is_child("default"));
         assert_eq!(p.restrictions("Kid").unwrap().blocked, ["example.com"], "sites are kept as names, each once");
         assert!(p.guards_profiles());
@@ -1114,7 +1125,8 @@ mod tests {
     #[test]
     fn the_parents_own_lists_come_first() {
         let dir = tempfile::tempdir().unwrap();
-        let r = Restrictions { blocked: vec!["games.example".into()], allowed: vec!["fine.adult.example".into(), "startpage.com".into()], ..Default::default() };
+        let r =
+            Restrictions { blocked: vec!["games.example".into()], allowed: vec!["fine.adult.example".into(), "startpage.com".into()], ..Default::default() };
         let f = filter(dir.path(), &[("stevenblack", "adult.example\n")], &r);
         assert_eq!(f.check("games.example"), Some(Blocked::Listed));
         assert_eq!(f.check("play.games.example"), Some(Blocked::Listed));

@@ -18,8 +18,7 @@ fn main() {
     kweb_mse::register().unwrap();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let seek: Option<f64> = if args.len() % 2 == 1 { args.pop().and_then(|s| s.parse().ok()) } else { None };
-    let streams: Vec<(String, Vec<u8>)> =
-        args.chunks(2).map(|pair| (pair[0].clone(), std::fs::read(&pair[1]).expect("a readable file"))).collect();
+    let streams: Vec<(String, Vec<u8>)> = args.chunks(2).map(|pair| (pair[0].clone(), std::fs::read(&pair[1]).expect("a readable file"))).collect();
     for (kind, _) in &streams {
         println!("supported {kind}: {}", MediaSource::is_type_supported(kind));
     }
@@ -73,7 +72,7 @@ fn main() {
                     Err(error) => {
                         println!("{:>6} no source buffer for {kind}: {error:?}", at());
                         continue;
-                    },
+                    }
                 };
                 // Hands the file over in pieces, the next when the one before is taken.
                 let rest = Arc::new(Mutex::new(data.clone()));
@@ -114,7 +113,7 @@ fn main() {
                 buffer.connect_update(move |update| match update {
                     Update::End => give_again(),
                     Update::Error => println!("{:>6} buffer error {kind}", at()),
-                    _ => {},
+                    _ => {}
                 });
                 give();
                 buffers.lock().unwrap().push(buffer);

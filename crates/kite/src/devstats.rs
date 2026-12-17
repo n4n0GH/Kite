@@ -13,6 +13,7 @@ fn cpu_ms_of_stat(text: &str) -> Option<f64> {
     // (After the name: state is field 3, so utime, field 14, is the 12th here.)
     let user: f64 = fields.get(11)?.parse().ok()?;
     let system: f64 = fields.get(12)?.parse().ok()?;
+    // SAFETY: asks a number of the system; nothing else.
     let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
     (ticks > 0.0).then(|| (user + system) * 1000.0 / ticks)
 }
@@ -21,17 +22,14 @@ fn cpu_ms_of_stat(text: &str) -> Option<f64> {
 /// thread of Kite's), `kite` (Kite's in all), `rssKb` (Kite's memory in use), `cores`,
 /// `at` (a monotonic clock in ms, to divide by).
 pub fn stats(thread: i32) -> serde_json::Value {
-    let thread_ms = (thread > 0)
-        .then(|| std::fs::read_to_string(format!("/proc/self/task/{thread}/stat")).ok())
-        .flatten()
-        .and_then(|text| cpu_ms_of_stat(&text));
+    let thread_ms =
+        (thread > 0).then(|| std::fs::read_to_string(format!("/proc/self/task/{thread}/stat")).ok()).flatten().and_then(|text| cpu_ms_of_stat(&text));
     let kite_ms = std::fs::read_to_string("/proc/self/stat").ok().and_then(|text| cpu_ms_of_stat(&text));
     let rss_kb = std::fs::read_to_string("/proc/self/status").ok().and_then(|text| {
-        text.lines()
-            .find_map(|line| line.strip_prefix("VmRSS:"))
-            .and_then(|value| value.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()))
+        text.lines().find_map(|line| line.strip_prefix("VmRSS:")).and_then(|value| value.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()))
     });
     let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: writes the clock into `now`, a `timespec` of this frame.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
     serde_json::json!({
         "thread": thread_ms,
@@ -48,6 +46,7 @@ mod tests {
 
     #[test]
     fn reads_a_stat_line_with_an_awkward_name() {
+        // SAFETY: asks a number of the system; nothing else.
         let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
         let line = "1234 (Script#1 (x) y) S 1 2 3 4 5 6 7 8 9 10 250 50 0 0 20 0 1 0";
         assert_eq!(cpu_ms_of_stat(line), Some(300.0 * 1000.0 / ticks));
@@ -55,6 +54,7 @@ mod tests {
 
     #[test]
     fn its_own_thread_counts_and_a_stranger_does_not() {
+        // SAFETY: asks this thread's id; nothing else.
         let own = unsafe { libc::gettid() };
         let s = stats(own);
         assert!(s["thread"].as_f64().is_some());

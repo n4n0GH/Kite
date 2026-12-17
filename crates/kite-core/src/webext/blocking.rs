@@ -150,7 +150,8 @@ impl BlockingHub {
         // A second handle on the same socket for writing, so the interceptor
         // can send while this thread is blocked reading.
         let Ok(write_stream) = reader.get_ref().try_clone() else { return };
-        let conn = Arc::new(Conn { id: self.next.fetch_add(1, Ordering::Relaxed), ws: Mutex::new(WebSocket::from_raw_socket(write_stream, Role::Server, None)) });
+        let conn =
+            Arc::new(Conn { id: self.next.fetch_add(1, Ordering::Relaxed), ws: Mutex::new(WebSocket::from_raw_socket(write_stream, Role::Server, None)) });
         lock(&self.conns).entry(ext.clone()).or_default().push(conn.clone());
         log::debug!("webRequest: {ext} connected for blocking listeners");
         // Probe with a request nobody blocks to learn when the listeners
@@ -269,11 +270,8 @@ pub fn combine(replies: &[Verdict]) -> Decision {
             }
         }
         if let Some(h) = r["requestHeaders"].as_array() {
-            d.request_headers = Some(
-                h.iter()
-                    .filter_map(|h| Some((h["name"].as_str()?.to_owned(), h["value"].as_str().unwrap_or_default().to_owned())))
-                    .collect(),
-            );
+            d.request_headers =
+                Some(h.iter().filter_map(|h| Some((h["name"].as_str()?.to_owned(), h["value"].as_str().unwrap_or_default().to_owned()))).collect());
         }
     }
     d
@@ -368,11 +366,7 @@ mod tests {
 
     #[test]
     fn combine_prefers_cancel_then_first_redirect() {
-        let d = combine(&[
-            ("a".into(), json!({"redirectUrl": "https://x/"})),
-            ("b".into(), json!({"redirectUrl": "https://y/"})),
-            ("c".into(), Value::Null),
-        ]);
+        let d = combine(&[("a".into(), json!({"redirectUrl": "https://x/"})), ("b".into(), json!({"redirectUrl": "https://y/"})), ("c".into(), Value::Null)]);
         assert!(!d.cancel);
         assert_eq!(d.redirect, Some(("a".into(), "https://x/".into())));
         assert!(combine(&[("a".into(), json!({"cancel": true}))]).cancel);

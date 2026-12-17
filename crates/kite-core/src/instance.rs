@@ -97,6 +97,7 @@ impl Instance {
 fn answer(mut stream: UnixStream, on_request: &impl Fn(Request)) -> anyhow::Result<()> {
     // The profile's directory doesn't have to be private. Opening a URL here is
     // for this user only.
+    // SAFETY: asks this process's user; nothing else.
     anyhow::ensure!(peer_uid(&stream) == Some(unsafe { libc::geteuid() }), "from another user");
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
     let mut text = Vec::new();
@@ -107,8 +108,11 @@ fn answer(mut stream: UnixStream, on_request: &impl Fn(Request)) -> anyhow::Resu
 }
 
 fn peer_uid(stream: &UnixStream) -> Option<u32> {
+    // SAFETY: `ucred` is plain numbers, for which all zeroes is a value.
     let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: the socket is open (borrowed for the call); the kernel writes at most `len`
+    // bytes into `cred`, which has room for them.
     let got = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &mut len) };
     (got == 0).then_some(cred.uid)
 }

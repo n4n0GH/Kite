@@ -136,7 +136,7 @@ const CHILD_PAGES = ["appearance", "tabs", "sites", "shortcuts"]
 const CHILD_PAGES_IN_PART = ["extensions"]
 
 const PAGE_TITLES = {
-    general: "General", appearance: "Appearance", tabs: "Tabs", browsing: "Browsing", search: "Search Engines", privacy: "Privacy",
+    general: "General", appearance: "Appearance", tabs: "Tabs", browsing: "Browsing", engine: "Web Engine", search: "Search Engines", privacy: "Privacy",
     passwords: "Passwords", adblock: "Content Blocking", downloads: "Downloads", sites: "Site Settings",
     extensions: "Plugins & Extensions", shortcuts: "Shortcuts",
 }

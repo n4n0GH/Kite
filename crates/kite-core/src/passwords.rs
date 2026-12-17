@@ -19,7 +19,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Zeroize)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Zeroize)]
 pub struct Entry {
     pub id: i64,
     /// `host[:port]` (Falkon's PasswordManager::createHost).
@@ -29,6 +29,21 @@ pub struct Entry {
     /// URL-encoded form fields (`name=value&...`) used to refill the form.
     pub data: String,
     pub last_used: i64,
+}
+
+/// (Without the password and the form's data, which may hold it too: a `{:?}` of an
+/// entry, in a log or a panic message, gives neither.)
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entry")
+            .field("id", &self.id)
+            .field("host", &self.host)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("data", &"<redacted>")
+            .field("last_used", &self.last_used)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -48,17 +63,36 @@ struct Wallet {
     next_id: i64,
 }
 
-fn wallet_map(e: &Entry) -> std::collections::BTreeMap<String, String> {
-    [
-        ("host", e.host.clone()),
-        ("username", e.username.clone()),
-        ("password", e.password.clone()),
-        ("updated", (e.last_used / 1000).to_string()),
-        ("data", e.data.clone()),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_owned(), v))
-    .collect()
+/// An entry as KWallet keeps it: a map whose values (the password among them) are
+/// wiped when it is dropped.
+struct WalletMap(std::collections::BTreeMap<String, String>);
+
+impl std::ops::Deref for WalletMap {
+    type Target = std::collections::BTreeMap<String, String>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for WalletMap {
+    fn drop(&mut self) {
+        self.0.values_mut().for_each(Zeroize::zeroize);
+    }
+}
+
+fn wallet_map(e: &Entry) -> WalletMap {
+    WalletMap(
+        [
+            ("host", e.host.clone()),
+            ("username", e.username.clone()),
+            ("password", e.password.clone()),
+            ("updated", (e.last_used / 1000).to_string()),
+            ("data", e.data.clone()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect(),
+    )
 }
 
 /// What to do after a login form was submitted.
@@ -138,9 +172,7 @@ impl Sealer {
         if raw.len() < 24 {
             anyhow::bail!("corrupted entry");
         }
-        self.0
-            .decrypt(XNonce::from_slice(&raw[..24]), &raw[24..])
-            .map_err(|_| anyhow::anyhow!("wrong master password or corrupted entry"))
+        self.0.decrypt(XNonce::from_slice(&raw[..24]), &raw[24..]).map_err(|_| anyhow::anyhow!("wrong master password or corrupted entry"))
     }
     pub(crate) fn open_str(&self, sealed: &str) -> anyhow::Result<String> {
         Ok(String::from_utf8(self.open(sealed)?)?)
@@ -402,7 +434,16 @@ impl PasswordStore {
                     if host.is_some() { "WHERE server = ?1" } else { "" }
                 );
                 let mut stmt = db.prepare(&sql)?;
-                let map = |r: &rusqlite::Row| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, i64>(5)?));
+                let map = |r: &rusqlite::Row| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, i64>(5)?,
+                    ))
+                };
                 let rows = match host {
                     Some(h) => stmt.query_map([h], map)?.collect::<Result<Vec<_>, _>>()?,
                     None => stmt.query_map([], map)?.collect::<Result<Vec<_>, _>>()?,
@@ -618,7 +659,13 @@ impl PasswordStore {
             let entry_re = regex::Regex::new(r"(?s)<entry>(.*?)</entry>").unwrap();
             for c in entry_re.captures_iter(trimmed) {
                 let b = &c[1];
-                entries.push(Entry { host: field(b, "server"), username: field(b, "username"), password: field(b, "password"), data: field(b, "data"), ..Default::default() });
+                entries.push(Entry {
+                    host: field(b, "server"),
+                    username: field(b, "username"),
+                    password: field(b, "password"),
+                    data: field(b, "data"),
+                    ..Default::default()
+                });
             }
             let exc_re = regex::Regex::new(r"(?s)<exception>(.*?)</exception>").unwrap();
             for c in exc_re.captures_iter(trimmed) {
@@ -628,7 +675,11 @@ impl PasswordStore {
             let mut r = csv::ReaderBuilder::new().flexible(true).from_reader(trimmed.as_bytes());
             let headers: Vec<String> = r.headers()?.iter().map(|h| h.trim().to_lowercase()).collect();
             let col = |names: &[&str]| headers.iter().position(|h| names.contains(&h.as_str()));
-            let (Some(u), Some(n), Some(p)) = (col(&["url", "origin", "login_uri", "website", "hostname"]), col(&["username", "login_username", "login"]), col(&["password", "login_password"])) else {
+            let (Some(u), Some(n), Some(p)) = (
+                col(&["url", "origin", "login_uri", "website", "hostname"]),
+                col(&["username", "login_username", "login"]),
+                col(&["password", "login_password"]),
+            ) else {
                 anyhow::bail!("unrecognised CSV: need url, username and password columns");
             };
             for rec in r.records() {
@@ -702,6 +753,22 @@ pub fn generate_password(len: usize, symbols: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn debug_leaves_out_the_password() {
+        let e = Entry {
+            host: "example.org".into(),
+            username: "me".into(),
+            password: "hunter2-secret".into(),
+            data: "pw=hunter2-secret".into(),
+            ..Default::default()
+        };
+        let shown = format!("{e:?} {e:#?}");
+        assert!(!shown.contains("hunter2-secret"), "{shown}");
+        assert!(shown.contains("example.org") && shown.contains("<redacted>"));
+        let map = wallet_map(&e);
+        assert_eq!(map.get("password").map(String::as_str), Some("hunter2-secret"));
+    }
+
     use super::*;
 
     fn db() -> Connection {

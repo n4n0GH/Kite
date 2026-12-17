@@ -57,18 +57,29 @@ macro_rules! alsa_api {
         #[allow(non_snake_case)]
         struct Alsa { $($name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)* }
         impl Alsa {
+            /// Loads ALSA's library and takes its functions.
+            ///
+            /// # Safety
+            /// Loads code into the process: once (`alsa()` does it).
             unsafe fn load() -> Option<Alsa> {
-                let lib = libc::dlopen(c"libasound.so.2".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
-                if lib.is_null() {
-                    return None;
-                }
-                Some(Alsa { $($name: {
-                    let symbol = libc::dlsym(lib, concat!(stringify!($name), "\0").as_ptr().cast());
-                    if symbol.is_null() {
+                // SAFETY: the names given to `dlopen` and `dlsym` are NUL-terminated; each symbol
+                // found is a function of ALSA's stable interface, whose C signature is the one
+                // listed in `alsa_api!` (alsa/seq.h, alsa/seq_midi_event.h), so the transmute gives
+                // it its own type. The library stays loaded for the process.
+                unsafe {
+                    let lib = libc::dlopen(c"libasound.so.2".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+                    if lib.is_null() {
                         return None;
                     }
-                    std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($arg),*) $(-> $ret)?>(symbol)
-                },)* })
+                    Some(Alsa { $($name: {
+                        let symbol = libc::dlsym(lib, concat!(stringify!($name), "\0").as_ptr().cast());
+                        if symbol.is_null() {
+                            return None;
+                        }
+                        std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($arg),*) $(-> $ret)?>(symbol)
+                    },)* })
+
+                }
             }
         }
     };
@@ -112,6 +123,7 @@ alsa_api! {
 
 fn alsa() -> Option<&'static Alsa> {
     static ALSA: OnceLock<Option<Alsa>> = OnceLock::new();
+    // SAFETY: once, through the `OnceLock`.
     ALSA.get_or_init(|| unsafe { Alsa::load() }).as_ref()
 }
 
@@ -152,11 +164,14 @@ impl Session {
     /// everywhere, which could tell sites they have the same visitor.
     pub fn open(site: &str, allow_sysex: bool, on_event: impl Fn(Event) + Send + 'static) -> anyhow::Result<(Session, Vec<Port>)> {
         let alsa = alsa().ok_or_else(|| anyhow::anyhow!("ALSA isn't available"))?;
+        // SAFETY: `alsa` holds ALSA's functions (`alsa()`).
         let client = unsafe { Client::open(alsa)? };
+        // SAFETY: the client was just opened.
         let table = unsafe { client.ports(site) };
         let ports = table.iter().map(|p| p.port.clone()).collect();
         let (commands, received) = channel();
         let mut pipe = [0; 2];
+        // SAFETY: `pipe` has room for the two descriptors pipe2 writes.
         if unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
             anyhow::bail!("no pipe: {}", std::io::Error::last_os_error());
         }
@@ -165,6 +180,7 @@ impl Session {
         let woken = pipe[0];
         std::thread::Builder::new().name("kite-midi".into()).spawn(move || {
             worker.run(woken);
+            // SAFETY: the pipe's read end, this thread's, closed once as the worker ends.
             unsafe { libc::close(woken) };
         })?;
         Ok((Session { commands, wake: pipe[1] }, ports))
@@ -172,6 +188,7 @@ impl Session {
 
     fn send_command(&self, command: Command) {
         let _ = self.commands.send(command);
+        // SAFETY: one byte of a static to the pipe's write end, open while `self` is.
         unsafe { libc::write(self.wake, b"x".as_ptr().cast(), 1) };
     }
 
@@ -198,6 +215,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.send_command(Command::Stop);
+        // SAFETY: the write end, closed once, as the session goes.
         unsafe { libc::close(self.wake) };
     }
 }
@@ -267,93 +285,122 @@ struct Client {
     decoder: *mut c_void,
 }
 
-// (Only used by one thread at a time: made on one, and then given to the worker's.)
+// SAFETY: ALSA's objects of a client are used by one thread at a time: made on one,
+// then given to the worker's, which alone uses them until it drops them.
 unsafe impl Send for Client {}
 
 impl Client {
+    /// A client of the sequencer, with a port each way.
+    ///
+    /// # Safety
+    /// `alsa` holds ALSA's own functions (`Alsa::load`).
     unsafe fn open(alsa: &'static Alsa) -> anyhow::Result<Client> {
-        let mut seq = std::ptr::null_mut();
-        let opened = (alsa.snd_seq_open)(&mut seq, c"default".as_ptr(), OPEN_DUPLEX, NONBLOCK);
-        anyhow::ensure!(opened >= 0, "can't open the ALSA sequencer ({opened})");
-        // (Before anything else could fail, for what's below to close it.)
-        let mut client = Client { alsa, seq, id: 0, input: 0, output: 0, encoder: std::ptr::null_mut(), decoder: std::ptr::null_mut() };
-        (alsa.snd_seq_set_client_name)(seq, c"Kite".as_ptr());
-        client.id = (alsa.snd_seq_client_id)(seq);
-        // Not for others to connect to: a site's messages are only for where it sends them.
-        client.input = (alsa.snd_seq_create_simple_port)(seq, c"Kite in".as_ptr(), CAP_WRITE | CAP_SUBS_WRITE | CAP_NO_EXPORT, TYPE_APPLICATION | TYPE_MIDI_GENERIC);
-        client.output = (alsa.snd_seq_create_simple_port)(seq, c"Kite out".as_ptr(), CAP_READ | CAP_SUBS_READ | CAP_NO_EXPORT, TYPE_APPLICATION | TYPE_MIDI_GENERIC);
-        anyhow::ensure!(client.input >= 0 && client.output >= 0, "can't make ALSA sequencer ports");
-        anyhow::ensure!((alsa.snd_midi_event_new)(256, &mut client.encoder) >= 0, "no MIDI encoder");
-        anyhow::ensure!((alsa.snd_midi_event_new)(256, &mut client.decoder) >= 0, "no MIDI decoder");
-        (alsa.snd_midi_event_no_status)(client.decoder, 1);
-        (alsa.snd_seq_connect_from)(seq, client.input, CLIENT_SYSTEM, PORT_SYSTEM_ANNOUNCE);
-        Ok(client)
+        // SAFETY: ALSA's functions, called as its documentation says: the sequencer and the
+        // encoder and decoder are made here and kept in the client, which gives them back
+        // once (`Drop`); the names are NUL-terminated literals.
+        unsafe {
+            let mut seq = std::ptr::null_mut();
+            let opened = (alsa.snd_seq_open)(&mut seq, c"default".as_ptr(), OPEN_DUPLEX, NONBLOCK);
+            anyhow::ensure!(opened >= 0, "can't open the ALSA sequencer ({opened})");
+            // (Before anything else could fail, for what's below to close it.)
+            let mut client = Client { alsa, seq, id: 0, input: 0, output: 0, encoder: std::ptr::null_mut(), decoder: std::ptr::null_mut() };
+            (alsa.snd_seq_set_client_name)(seq, c"Kite".as_ptr());
+            client.id = (alsa.snd_seq_client_id)(seq);
+            // Not for others to connect to: a site's messages are only for where it sends them.
+            client.input =
+                (alsa.snd_seq_create_simple_port)(seq, c"Kite in".as_ptr(), CAP_WRITE | CAP_SUBS_WRITE | CAP_NO_EXPORT, TYPE_APPLICATION | TYPE_MIDI_GENERIC);
+            client.output =
+                (alsa.snd_seq_create_simple_port)(seq, c"Kite out".as_ptr(), CAP_READ | CAP_SUBS_READ | CAP_NO_EXPORT, TYPE_APPLICATION | TYPE_MIDI_GENERIC);
+            anyhow::ensure!(client.input >= 0 && client.output >= 0, "can't make ALSA sequencer ports");
+            anyhow::ensure!((alsa.snd_midi_event_new)(256, &mut client.encoder) >= 0, "no MIDI encoder");
+            anyhow::ensure!((alsa.snd_midi_event_new)(256, &mut client.decoder) >= 0, "no MIDI decoder");
+            (alsa.snd_midi_event_no_status)(client.decoder, 1);
+            (alsa.snd_seq_connect_from)(seq, client.input, CLIENT_SYSTEM, PORT_SYSTEM_ANNOUNCE);
+            Ok(client)
+        }
     }
 
+    /// The ports of the other clients, as a page may see them.
+    ///
+    /// # Safety
+    /// The client is open (it is while it lives).
     unsafe fn ports(&self, site: &str) -> Vec<Known> {
-        let a = self.alsa;
-        let (mut client, mut port) = (std::ptr::null_mut(), std::ptr::null_mut());
-        (a.snd_seq_client_info_malloc)(&mut client);
-        (a.snd_seq_port_info_malloc)(&mut port);
-        let mut found = Vec::new();
-        let mut seen: HashMap<(&'static str, String), usize> = HashMap::new();
-        (a.snd_seq_client_info_set_client)(client, -1);
-        while (a.snd_seq_query_next_client)(self.seq, client) >= 0 {
-            let id = (a.snd_seq_client_info_get_client)(client);
-            if id == CLIENT_SYSTEM || id == self.id {
-                continue;
-            }
-            (a.snd_seq_port_info_set_client)(port, id);
-            (a.snd_seq_port_info_set_port)(port, -1);
-            while (a.snd_seq_query_next_port)(self.seq, port) >= 0 {
-                let caps = (a.snd_seq_port_info_get_capability)(port);
-                if caps & CAP_NO_EXPORT != 0 {
+        // SAFETY: the info objects are ALSA's, made here and freed at the end; `self.seq` is
+        // open; the name ALSA gives back is NUL-terminated and copied at once, before the next
+        // call changes it.
+        unsafe {
+            let a = self.alsa;
+            let (mut client, mut port) = (std::ptr::null_mut(), std::ptr::null_mut());
+            (a.snd_seq_client_info_malloc)(&mut client);
+            (a.snd_seq_port_info_malloc)(&mut port);
+            let mut found = Vec::new();
+            let mut seen: HashMap<(&'static str, String), usize> = HashMap::new();
+            (a.snd_seq_client_info_set_client)(client, -1);
+            while (a.snd_seq_query_next_client)(self.seq, client) >= 0 {
+                let id = (a.snd_seq_client_info_get_client)(client);
+                if id == CLIENT_SYSTEM || id == self.id {
                     continue;
                 }
-                let name = CStr::from_ptr((a.snd_seq_port_info_get_name)(port)).to_string_lossy().into_owned();
-                let number = (a.snd_seq_port_info_get_port)(port);
-                for (kind, needs) in [("input", CAP_READ | CAP_SUBS_READ), ("output", CAP_WRITE | CAP_SUBS_WRITE)] {
-                    if caps & needs == needs {
-                        let nth = seen.entry((kind, name.clone())).or_default();
-                        found.push(Known { port: Port { id: port_id(site, kind, &name, *nth), name: name.clone(), kind }, address: (id, number) });
-                        *nth += 1;
+                (a.snd_seq_port_info_set_client)(port, id);
+                (a.snd_seq_port_info_set_port)(port, -1);
+                while (a.snd_seq_query_next_port)(self.seq, port) >= 0 {
+                    let caps = (a.snd_seq_port_info_get_capability)(port);
+                    if caps & CAP_NO_EXPORT != 0 {
+                        continue;
+                    }
+                    let name = CStr::from_ptr((a.snd_seq_port_info_get_name)(port)).to_string_lossy().into_owned();
+                    let number = (a.snd_seq_port_info_get_port)(port);
+                    for (kind, needs) in [("input", CAP_READ | CAP_SUBS_READ), ("output", CAP_WRITE | CAP_SUBS_WRITE)] {
+                        if caps & needs == needs {
+                            let nth = seen.entry((kind, name.clone())).or_default();
+                            found.push(Known { port: Port { id: port_id(site, kind, &name, *nth), name: name.clone(), kind }, address: (id, number) });
+                            *nth += 1;
+                        }
                     }
                 }
             }
+            (a.snd_seq_port_info_free)(port);
+            (a.snd_seq_client_info_free)(client);
+            found
         }
-        (a.snd_seq_port_info_free)(port);
-        (a.snd_seq_client_info_free)(client);
-        found
     }
 
+    /// Sends whole messages to a port.
+    ///
+    /// # Safety
+    /// The client is open (it is while it lives).
     unsafe fn send(&self, to: (c_int, c_int), data: &[u8]) {
-        let a = self.alsa;
-        (a.snd_midi_event_reset_encode)(self.encoder);
-        let mut rest = data;
-        while !rest.is_empty() {
-            let mut event = SeqEvent::default();
-            let used = (a.snd_midi_event_encode)(self.encoder, rest.as_ptr(), rest.len() as c_long, &mut event);
-            if used <= 0 {
-                return;
-            }
-            rest = &rest[used as usize..];
-            if event.kind == EVENT_NONE {
-                continue;
-            }
-            event.queue = QUEUE_DIRECT;
-            event.source = [self.id as u8, self.output as u8];
-            event.dest = [to.0 as u8, to.1 as u8];
-            let mut sent = -EAGAIN;
-            for _ in 0..SEND_TRIES {
-                sent = (a.snd_seq_event_output_direct)(self.seq, &mut event);
-                if sent != -EAGAIN {
-                    break;
+        // SAFETY: the client's open encoder and sequencer; `rest` holds `rest.len()` bytes and
+        // `event` is a whole `snd_seq_event_t` (`SeqEvent`, its layout), both for the call.
+        unsafe {
+            let a = self.alsa;
+            (a.snd_midi_event_reset_encode)(self.encoder);
+            let mut rest = data;
+            while !rest.is_empty() {
+                let mut event = SeqEvent::default();
+                let used = (a.snd_midi_event_encode)(self.encoder, rest.as_ptr(), rest.len() as c_long, &mut event);
+                if used <= 0 {
+                    return;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            if sent < 0 {
-                log::warn!("MIDI to {to:?} failed: {sent}");
-                return;
+                rest = &rest[used as usize..];
+                if event.kind == EVENT_NONE {
+                    continue;
+                }
+                event.queue = QUEUE_DIRECT;
+                event.source = [self.id as u8, self.output as u8];
+                event.dest = [to.0 as u8, to.1 as u8];
+                let mut sent = -EAGAIN;
+                for _ in 0..SEND_TRIES {
+                    sent = (a.snd_seq_event_output_direct)(self.seq, &mut event);
+                    if sent != -EAGAIN {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                if sent < 0 {
+                    log::warn!("MIDI to {to:?} failed: {sent}");
+                    return;
+                }
             }
         }
     }
@@ -361,6 +408,7 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
+        // SAFETY: the encoder, decoder and sequencer `open` made, each given back once.
         unsafe {
             if !self.encoder.is_null() {
                 (self.alsa.snd_midi_event_free)(self.encoder);
@@ -388,10 +436,13 @@ struct Worker {
 impl Worker {
     fn run(mut self, woken: c_int) {
         let a = self.client.alsa;
+        // SAFETY: the client's open sequencer.
         let count = unsafe { (a.snd_seq_poll_descriptors_count)(self.client.seq, libc::POLLIN) }.max(0) as usize;
         let mut fds = vec![libc::pollfd { fd: woken, events: libc::POLLIN, revents: 0 }; count + 1];
+        // SAFETY: the client's open sequencer; `fds[1..]` has room for `count` descriptors.
         unsafe { (a.snd_seq_poll_descriptors)(self.client.seq, fds[1..].as_mut_ptr(), count as c_uint, libc::POLLIN) };
         loop {
+            // SAFETY: `fds` holds `fds.len()` descriptors.
             if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
                 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                     continue;
@@ -399,6 +450,7 @@ impl Worker {
                 return;
             }
             let mut drain = [0u8; 64];
+            // SAFETY: into `drain`, at most its length.
             while unsafe { libc::read(woken, drain.as_mut_ptr().cast(), drain.len()) } > 0 {}
             if !self.commands() {
                 return;
@@ -421,6 +473,7 @@ impl Worker {
                             if !self.opened.contains(&id) {
                                 self.connect(&id);
                             }
+                            // SAFETY: the client is open while the worker lives.
                             unsafe { self.client.send(address, &data) };
                         }
                     }
@@ -438,8 +491,10 @@ impl Worker {
         self.opened.insert(id.to_owned());
         let (a, c) = (self.client.alsa, &self.client);
         let connected = if let Some(address) = self.address(id, "input") {
+            // SAFETY: the client's open sequencer and port, to an address ALSA listed.
             unsafe { (a.snd_seq_connect_from)(c.seq, c.input, address.0, address.1) }
         } else if let Some(address) = self.address(id, "output") {
+            // SAFETY: the client's open sequencer and port, to an address ALSA listed.
             unsafe { (a.snd_seq_connect_to)(c.seq, c.output, address.0, address.1) }
         } else {
             return;
@@ -455,8 +510,10 @@ impl Worker {
         }
         let (a, c) = (self.client.alsa, &self.client);
         if let Some(address) = self.address(id, "input") {
+            // SAFETY: the client's open sequencer and port, to an address ALSA listed.
             unsafe { (a.snd_seq_disconnect_from)(c.seq, c.input, address.0, address.1) };
         } else if let Some(address) = self.address(id, "output") {
+            // SAFETY: the client's open sequencer and port, to an address ALSA listed.
             unsafe { (a.snd_seq_disconnect_to)(c.seq, c.output, address.0, address.1) };
         }
     }
@@ -466,6 +523,7 @@ impl Worker {
         let mut changed = false;
         loop {
             let mut event = std::ptr::null_mut();
+            // SAFETY: the client's open sequencer; ALSA writes an event's address into `event`.
             let got = unsafe { (a.snd_seq_event_input)(self.client.seq, &mut event) };
             if got == -ENOSPC {
                 // Too much came too fast, and some was lost: pieces of SysEx wouldn't add up.
@@ -475,6 +533,7 @@ impl Worker {
             if got < 0 || event.is_null() {
                 break;
             }
+            // SAFETY: not null, and ALSA's event stays as it is until the next input call.
             let event = unsafe { &*event };
             if (EVENT_CLIENT_START..=EVENT_PORT_CHANGE).contains(&event.kind) {
                 changed = true;
@@ -489,6 +548,7 @@ impl Worker {
 
     /// Devices come and go, and may have gone with an input that was open.
     fn refresh(&mut self) {
+        // SAFETY: the client is open while the worker lives.
         let table = unsafe { self.client.ports(&self.site) };
         let same = table.len() == self.table.len() && table.iter().zip(&self.table).all(|(a, b)| a.port == b.port && a.address == b.address);
         if same {
@@ -518,7 +578,10 @@ impl Worker {
         let mut bytes = vec![0u8; 512];
         let mut size;
         loop {
+            // SAFETY: the client's open decoder; `bytes` has `bytes.len()` bytes of room.
             unsafe { (a.snd_midi_event_reset_decode)(self.client.decoder) };
+            // SAFETY: the client's open decoder; `bytes` has `bytes.len()` bytes of room, and
+            // `event` is ALSA's, as it gave it.
             size = unsafe { (a.snd_midi_event_decode)(self.client.decoder, bytes.as_mut_ptr(), bytes.len() as c_long, event) };
             // (Longer than it had room for: SysEx.)
             if size == -(ENOMEM as c_long) && bytes.len() < MAX_SYSEX {
@@ -654,9 +717,11 @@ mod tests {
     impl Device {
         fn new(name: &str) -> Option<Device> {
             let alsa = alsa()?;
+            // SAFETY: `alsa` holds ALSA's functions (`alsa()`).
             let client = unsafe { Client::open(alsa).ok()? };
             let name = CString::new(name).unwrap();
             let caps = CAP_READ | CAP_SUBS_READ | CAP_WRITE | CAP_SUBS_WRITE;
+            // SAFETY: the client's open sequencer; `name` is a NUL-terminated CString.
             let port = unsafe { (alsa.snd_seq_create_simple_port)(client.seq, name.as_ptr(), caps, TYPE_MIDI_GENERIC) };
             (port >= 0).then_some(Device { client, port })
         }
@@ -664,6 +729,8 @@ mod tests {
         /// To whoever's connected to it, as a device would.
         fn play(&self, data: &[u8]) {
             let a = self.client.alsa;
+            // SAFETY: the client's open encoder and sequencer; `rest` holds `rest.len()`
+            // bytes and `event` is a whole `snd_seq_event_t`, both for the calls.
             unsafe {
                 (a.snd_midi_event_reset_encode)(self.client.encoder);
                 let mut rest = data;
@@ -691,6 +758,7 @@ mod tests {
             let mut quiet = 0;
             while std::time::Instant::now() < deadline && quiet < 20 {
                 let mut event = std::ptr::null_mut();
+                // SAFETY: the client's open sequencer; ALSA writes an event's address into `event`.
                 let got = unsafe { (a.snd_seq_event_input)(self.client.seq, &mut event) };
                 if got < 0 || event.is_null() {
                     quiet += 1;
@@ -698,12 +766,16 @@ mod tests {
                     continue;
                 }
                 quiet = 0;
+                // SAFETY: not null, and ALSA's event stays as it is until the next input call.
                 let event = unsafe { &*event };
                 if (EVENT_CLIENT_START..=67).contains(&event.kind) {
                     continue;
                 }
                 let mut bytes = vec![0u8; 4096];
+                // SAFETY: the client's open decoder; `bytes` has `bytes.len()` bytes of room.
                 unsafe { (a.snd_midi_event_reset_decode)(self.client.decoder) };
+                // SAFETY: the client's open decoder; `bytes` has `bytes.len()` bytes of room, and
+                // `event` is ALSA's, as it gave it.
                 let size = unsafe { (a.snd_midi_event_decode)(self.client.decoder, bytes.as_mut_ptr(), bytes.len() as c_long, event) };
                 if size > 0 {
                     all.extend_from_slice(&bytes[..size as usize]);

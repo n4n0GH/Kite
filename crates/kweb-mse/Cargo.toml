@@ -2,6 +2,9 @@
 name = "kweb-mse"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
 # The library in gst-mse/ is GStreamer's, LGPL-2.1-or-later; what is around it is Kite's.
 license = "GPL-3.0-or-later AND LGPL-2.1-or-later"
 description = "Media Source Extensions for kweb: GStreamer's Media Source library, with kweb's fixes, built in"

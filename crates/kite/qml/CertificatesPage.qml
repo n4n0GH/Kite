@@ -12,7 +12,7 @@ Kirigami.ScrollablePage {
     function reload() { list = JSON.parse(Browser.certExceptions()) }
 
     actions: [
-        Kirigami.Action { text: "Add Site…"; icon.name: "list-add"; onTriggered: { siteField.text = ""; addSite.bad = false; addSite.open() } }
+        Kirigami.Action { text: "Add Site…"; icon.name: "list-add"; onTriggered: { siteField.text = ""; addSite.bad = false; understood.checked = false; addSite.open() } }
     ]
 
     // The column of every settings page (PreferencesWindow's columnWidthIn): in an
@@ -29,7 +29,7 @@ Kirigami.ScrollablePage {
             wrapMode: Text.Wrap
             opacity: 0.7
             font: Kirigami.Theme.smallFont
-            text: "Sites whose certificate problems you accepted for good, with “Always Accept This Certificate” on the warning page. Removing one takes full effect after restarting Kite, as what was accepted is remembered until then."
+            text: "Sites whose certificate problems you accepted for good, with “Always Accept This Certificate” on the warning page, and sites added here, whose every certificate is accepted for 30 days. Removing one, or its end, takes full effect after restarting Kite, as what was accepted is remembered until then."
         }
         QQC2.Label {
             visible: page.list.length === 0
@@ -55,7 +55,8 @@ Kirigami.ScrollablePage {
                         elide: Text.ElideRight
                         opacity: 0.7
                         color: row.modelData.fingerprint ? Kirigami.Theme.textColor : Kirigami.Theme.neutralTextColor
-                        text: row.modelData.fingerprint ? "This certificate only: " + row.modelData.fingerprint.substring(0, 32) + "…" : "Any certificate"
+                        text: row.modelData.fingerprint ? "This certificate only: " + row.modelData.fingerprint.substring(0, 32) + "…"
+                            : "Any certificate, until " + new Date(row.modelData.expires * 1000).toLocaleDateString(Qt.locale(), Locale.LongFormat)
                     }
                     QQC2.Label {
                         visible: !!row.modelData.description
@@ -92,7 +93,9 @@ Kirigami.ScrollablePage {
             Kirigami.Action {
                 text: "Add Site"
                 icon.name: "list-add"
-                enabled: siteField.text.trim() !== ""
+                // (A second, explicit yes: such an exception silences every warning of the
+                // site, for 30 days: kite_core::certs::SITE_WIDE_DAYS.)
+                enabled: siteField.text.trim() !== "" && understood.checked
                 onTriggered: {
                     if (Browser.addCertExceptionForSite(siteField.text)) { addSite.close(); page.reload() }
                     else addSite.bad = true
@@ -119,7 +122,12 @@ Kirigami.ScrollablePage {
                 Layout.fillWidth: true
                 visible: true
                 type: Kirigami.MessageType.Warning
-                text: "Kite won't warn about this site's certificate at all, so nothing tells you if someone is listening in. Only for your own devices that make themselves new certificates. For anything else, use “Always Accept This Certificate” on the warning page."
+                text: "For 30 days Kite won't warn about this site's certificate at all, so nothing tells you if someone is listening in. Only for your own devices that make themselves new certificates; add the site again when it ends. For anything else, use “Always Accept This Certificate” on the warning page."
+            }
+            QQC2.CheckBox {
+                id: understood
+                Layout.fillWidth: true
+                text: "I understand: for 30 days any certificate of this site will be accepted, also a stranger's"
             }
         }
     }

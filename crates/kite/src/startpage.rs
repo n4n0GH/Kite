@@ -43,7 +43,12 @@ pub fn edit(url: &str, initiator: &str) -> Option<(String, String)> {
     }
     let q: std::collections::HashMap<String, String> = url::Url::parse(url).ok()?.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
     // Resolve an added address first: resolve_input reads the settings.
-    let added = q.get("add").map(|i| i.trim().to_owned()).filter(|i| i.contains("://") || (i.contains('.') && !i.contains(' ')) || i.starts_with("localhost")).map(|i| crate::browser::resolve_input(&i)).filter(|u| is_web(u));
+    let added = q
+        .get("add")
+        .map(|i| i.trim().to_owned())
+        .filter(|i| i.contains("://") || (i.contains('.') && !i.contains(' ')) || i.starts_with("localhost"))
+        .map(|i| crate::browser::resolve_input(&i))
+        .filter(|u| is_web(u));
     let a = app();
     let mut settings = a.shared.settings();
     let mut pinned: Vec<serde_json::Value> = settings.get("speeddial.pinned").as_array().cloned().unwrap_or_default();
@@ -53,7 +58,11 @@ pub fn edit(url: &str, initiator: &str) -> Option<(String, String)> {
         let Some(target) = added else {
             return Some(("Enter a web address, like kde.org".into(), String::new()));
         };
-        let title = q.get("title").map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).unwrap_or_else(|| kite_core::util::host_of(&target).trim_start_matches("www.").to_owned());
+        let title = q
+            .get("title")
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| kite_core::util::host_of(&target).trim_start_matches("www.").to_owned());
         pinned.retain(|p| !same_site(p["url"].as_str().unwrap_or(""), &target));
         pinned.push(serde_json::json!({"url": target, "title": title}));
         hidden.retain(|h| !same_site(h, &target));
@@ -69,7 +78,11 @@ pub fn edit(url: &str, initiator: &str) -> Option<(String, String)> {
         if pinned.len() != before {
             // A tile the user added: undo adds it back.
             let title = q.get("title").cloned().unwrap_or_default();
-            out.1 = format!("add={}&title={}", url::form_urlencoded::byte_serialize(target.as_bytes()).collect::<String>(), url::form_urlencoded::byte_serialize(title.as_bytes()).collect::<String>());
+            out.1 = format!(
+                "add={}&title={}",
+                url::form_urlencoded::byte_serialize(target.as_bytes()).collect::<String>(),
+                url::form_urlencoded::byte_serialize(title.as_bytes()).collect::<String>()
+            );
         }
     } else if let Some(target) = q.get("restore") {
         hidden.retain(|h| !same_site(h, target));
@@ -99,7 +112,8 @@ pub fn render(message: &str, undo: &str, in_private: bool) -> String {
     // The user's tiles first, then the most visited sites not removed.
     let pinned = list("speeddial.pinned");
     let hidden: Vec<String> = list("speeddial.hidden").iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-    let mut sites: Vec<(String, String, bool)> = pinned.iter().filter_map(|p| Some((p["url"].as_str().filter(|u| is_web(u))?.to_owned(), p["title"].as_str().unwrap_or("").to_owned(), true))).collect();
+    let mut sites: Vec<(String, String, bool)> =
+        pinned.iter().filter_map(|p| Some((p["url"].as_str().filter(|u| is_web(u))?.to_owned(), p["title"].as_str().unwrap_or("").to_owned(), true))).collect();
     let from_history = !in_private || a.shared.settings().get_bool("privacy.privateHistoryTiles");
     let top_sites = if from_history { kite_core::history::top_sites(&a.shared.db(), MAX_TILES * 3).unwrap_or_default() } else { vec![] };
     for s in top_sites {
@@ -146,15 +160,23 @@ pub fn render(message: &str, undo: &str, in_private: bool) -> String {
             )
         })
         .collect();
-    if show_tiles { tiles.push_str(r#"<div class="cell"><button class="tile add" type="button" onclick="document.getElementById('addform').hidden=false;document.getElementById('addurl').focus()" title="Add a site"><span class="ic"><b>+</b></span><span class="t">Add site</span></button></div>"#); }
+    if show_tiles {
+        tiles.push_str(r#"<div class="cell"><button class="tile add" type="button" onclick="document.getElementById('addform').hidden=false;document.getElementById('addurl').focus()" title="Add a site"><span class="ic"><b>+</b></span><span class="t">Add site</span></button></div>"#);
+    }
     let empty = match (sites.is_empty() && show_tiles, from_history) {
         (false, _) => "",
         (true, true) => r#"<p class="empty">Sites you visit often will appear here.</p>"#,
         (true, false) => r#"<p class="empty">Sites you add will appear here.</p>"#,
     };
     let removed = REMOVED_THIS_RUN.lock().unwrap_or_else(|e| e.into_inner()).len();
-    let restore = if removed == 0 || !show_tiles { String::new() } else { format!(r#"<p class="foot"><a href="?restoreAll">Show the {} removed site{} again</a></p>"#, removed, if removed == 1 { "" } else { "s" }) };
-    let bar = if message.is_empty() { String::new() } else {
+    let restore = if removed == 0 || !show_tiles {
+        String::new()
+    } else {
+        format!(r#"<p class="foot"><a href="?restoreAll">Show the {} removed site{} again</a></p>"#, removed, if removed == 1 { "" } else { "s" })
+    };
+    let bar = if message.is_empty() {
+        String::new()
+    } else {
         let undo = if undo.is_empty() { String::new() } else { format!(r#" <a href="?{}">Undo</a>"#, esc(undo)) };
         format!(r#"<div class="bar">{}{undo}</div>"#, esc(message))
     };
@@ -271,9 +293,7 @@ pub(crate) fn kweb_secret() -> &'static str {
 /// alone. Never for a private window: kweb can't tell which window asks.
 pub(crate) fn render_for_kweb(url: &str) -> String {
     let secret = kweb_secret();
-    let given = url::Url::parse(url)
-        .ok()
-        .and_then(|u| u.query_pairs().find(|(k, _)| k == "k").map(|(_, v)| v.into_owned()));
+    let given = url::Url::parse(url).ok().and_then(|u| u.query_pairs().find(|(k, _)| k == "k").map(|(_, v)| v.into_owned()));
     let (message, undo) = if given.as_deref() == Some(secret) { edit(url, "").unwrap_or_default() } else { Default::default() };
     // (Its own address in full: `kite:start` has an opaque path to the URL standard, which
     // kweb follows, so `?add=…` relative to it is no address at all.)

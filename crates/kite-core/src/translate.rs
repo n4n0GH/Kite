@@ -78,16 +78,16 @@ impl Catalog {
         data.retain(|r| for_desktop_release(r.get("filter_expression").and_then(|f| f.as_str()).unwrap_or("")));
         let mut sizes = HashMap::new();
         for r in data.iter() {
-            if let (Some(location), Some(size)) = (r.pointer("/attachment/location").and_then(|l| l.as_str()), r.pointer("/attachment/size").and_then(|s| s.as_u64())) {
+            if let (Some(location), Some(size)) =
+                (r.pointer("/attachment/location").and_then(|l| l.as_str()), r.pointer("/attachment/size").and_then(|s| s.as_u64()))
+            {
                 sizes.insert(location.to_owned(), size);
             }
         }
         let all = remote::parse_records(&json.to_string()).map_err(|e| anyhow!(e))?;
         // The version of each pair's model (as the engine picks it: the newest it supports).
-        let versions: HashMap<(String, String), String> = remote::pairs(&all)
-            .into_iter()
-            .filter_map(|(s, t)| remote::pick(&all, "model", &s, &t).map(|m| ((s, t), m.version.clone())))
-            .collect();
+        let versions: HashMap<(String, String), String> =
+            remote::pairs(&all).into_iter().filter_map(|(s, t)| remote::pick(&all, "model", &s, &t).map(|m| ((s, t), m.version.clone()))).collect();
         let records = all.into_iter().filter(|r| versions.get(&(r.src.clone(), r.trg.clone())) == Some(&r.version)).collect();
         Ok(Catalog { records, sizes })
     }
@@ -195,19 +195,17 @@ pub fn installed() -> Vec<Installed> {
 /// `de-en` → (`de`, `en`); `zh-Hans-en` → (`zh-Hans`, `en`).
 fn split_pair(name: &str) -> Option<(String, String)> {
     let parts: Vec<&str> = name.split('-').collect();
-    (1..parts.len())
-        .map(|i| (parts[..i].join("-"), parts[i..].join("-")))
-        .find(|(s, t)| valid_tag(s) && valid_tag(t))
+    (1..parts.len()).map(|i| (parts[..i].join("-"), parts[i..].join("-"))).find(|(s, t)| valid_tag(s) && valid_tag(t))
 }
 
 /// A language tag as Mozilla writes them: `de`, `zh-Hans`.
 pub fn valid_tag(tag: &str) -> bool {
     let mut parts = tag.split('-');
     let lang = parts.next().unwrap_or("");
-    (2..=3).contains(&lang.len()) &&
-        lang.bytes().all(|b| b.is_ascii_lowercase()) &&
-        parts.all(|p| p.len() == 4 && p.bytes().all(|b| b.is_ascii_alphabetic())) &&
-        tag.split('-').count() <= 2
+    (2..=3).contains(&lang.len())
+        && lang.bytes().all(|b| b.is_ascii_lowercase())
+        && parts.all(|p| p.len() == 4 && p.bytes().all(|b| b.is_ascii_alphabetic()))
+        && tag.split('-').count() <= 2
 }
 
 /// Removes the model `src`→`trg` from disk.
@@ -291,17 +289,63 @@ fn load(src: &str, trg: &str) -> anyhow::Result<Translation> {
 pub fn detect(text: &str) -> Option<String> {
     let info = whatlang::detect(text)?;
     let tag = match info.lang().code() {
-        "afr" => "af", "ara" => "ar", "aze" => "az", "bel" => "be", "ben" => "bn", "bul" => "bg",
-        "cat" => "ca", "ces" => "cs", "dan" => "da", "deu" => "de", "ell" => "el", "eng" => "en",
-        "est" => "et", "fin" => "fi", "fra" => "fr", "guj" => "gu", "heb" => "he", "hin" => "hi",
-        "hrv" => "hr", "hun" => "hu", "ind" => "id", "ita" => "it", "jpn" => "ja", "kan" => "kn",
-        "kor" => "ko", "lit" => "lt", "lav" => "lv", "mal" => "ml", "mar" => "mr", "nob" => "nb",
-        "nld" => "nl", "pes" => "fa", "pol" => "pl", "por" => "pt", "ron" => "ro", "rus" => "ru",
-        "slk" => "sk", "slv" => "sl", "spa" => "es", "srp" => "sr", "swe" => "sv", "tam" => "ta",
-        "tel" => "te", "tgl" => "tl", "tha" => "th", "tur" => "tr", "ukr" => "uk", "urd" => "ur",
+        "afr" => "af",
+        "ara" => "ar",
+        "aze" => "az",
+        "bel" => "be",
+        "ben" => "bn",
+        "bul" => "bg",
+        "cat" => "ca",
+        "ces" => "cs",
+        "dan" => "da",
+        "deu" => "de",
+        "ell" => "el",
+        "eng" => "en",
+        "est" => "et",
+        "fin" => "fi",
+        "fra" => "fr",
+        "guj" => "gu",
+        "heb" => "he",
+        "hin" => "hi",
+        "hrv" => "hr",
+        "hun" => "hu",
+        "ind" => "id",
+        "ita" => "it",
+        "jpn" => "ja",
+        "kan" => "kn",
+        "kor" => "ko",
+        "lit" => "lt",
+        "lav" => "lv",
+        "mal" => "ml",
+        "mar" => "mr",
+        "nob" => "nb",
+        "nld" => "nl",
+        "pes" => "fa",
+        "pol" => "pl",
+        "por" => "pt",
+        "ron" => "ro",
+        "rus" => "ru",
+        "slk" => "sk",
+        "slv" => "sl",
+        "spa" => "es",
+        "srp" => "sr",
+        "swe" => "sv",
+        "tam" => "ta",
+        "tel" => "te",
+        "tgl" => "tl",
+        "tha" => "th",
+        "tur" => "tr",
+        "ukr" => "uk",
+        "urd" => "ur",
         "vie" => "vi",
         // Mandarin: whatlang can't tell the scripts apart; traditional characters can.
-        "cmn" => if text.chars().any(traditional_only) { "zh-Hant" } else { "zh-Hans" },
+        "cmn" => {
+            if text.chars().any(traditional_only) {
+                "zh-Hant"
+            } else {
+                "zh-Hans"
+            }
+        }
         _ => return None,
     };
     Some(tag.to_owned())

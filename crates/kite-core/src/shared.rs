@@ -122,7 +122,17 @@ mod tests {
     use super::*;
 
     fn cookie(name: &str, domain: &str) -> Cookie {
-        Cookie { name: name.into(), value: String::new(), domain: domain.into(), path: "/".into(), secure: false, http_only: false, session: true, expiration_date: 0.0, same_site: String::new() }
+        Cookie {
+            name: name.into(),
+            value: String::new(),
+            domain: domain.into(),
+            path: "/".into(),
+            secure: false,
+            http_only: false,
+            session: true,
+            expiration_date: 0.0,
+            same_site: String::new(),
+        }
     }
 
     #[test]

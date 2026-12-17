@@ -3,12 +3,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=gst-mse");
     let mut build = cc::Build::new();
-    build
-        .include("gst-mse")
-        .include("gst-mse/kweb/mse")
-        .define("BUILDING_KWEB_MSE", None)
-        .define("GST_USE_UNSTABLE_API", None)
-        .warnings(false);
+    build.include("gst-mse").include("gst-mse/kweb/mse").define("BUILDING_KWEB_MSE", None).define("GST_USE_UNSTABLE_API", None).warnings(false);
     // The library needs GStreamer's headers (the development files of gstreamer and
     // gstreamer-plugins-base), and its parts for streams and for application sources.
     for package in ["gstreamer-1.0", "gstreamer-base-1.0", "gstreamer-app-1.0"] {

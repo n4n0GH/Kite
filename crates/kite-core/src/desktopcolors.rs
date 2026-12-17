@@ -78,7 +78,10 @@ static CURRENT: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 fn files() -> Vec<PathBuf> {
     let Ok(base) = crate::paths::base_dir() else { return vec![] };
     let Ok(dir) = std::fs::read_dir(base) else { return vec![] };
-    dir.flatten().map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(FILE_PREFIX) && n.ends_with(FILE_SUFFIX))).collect()
+    dir.flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(FILE_PREFIX) && n.ends_with(FILE_SUFFIX)))
+        .collect()
 }
 
 fn read(connection: &Connection) -> anyhow::Result<Groups> {
@@ -168,9 +171,19 @@ mod tests {
     #[test]
     fn the_inactive_titlebar_is_put_back_from_the_wm_group() {
         let mut groups = Groups::new();
-        groups.insert("Colors:Header".into(), BTreeMap::from([("BackgroundNormal".into(), "1,1,1".into()), ("ForegroundNormal".into(), "2,2,2".into()), ("ForegroundLink".into(), "3,3,3".into())]));
+        groups.insert(
+            "Colors:Header".into(),
+            BTreeMap::from([
+                ("BackgroundNormal".into(), "1,1,1".into()),
+                ("ForegroundNormal".into(), "2,2,2".into()),
+                ("ForegroundLink".into(), "3,3,3".into()),
+            ]),
+        );
         groups.insert("WM".into(), BTreeMap::from([("inactiveBackground".into(), "4,4,4".into()), ("inactiveForeground".into(), "5,5,5".into())]));
         let text = scheme_text(&groups);
-        assert!(text.ends_with("[Colors:Header][Inactive]\nBackgroundAlternate=1,1,1\nBackgroundNormal=4,4,4\nForegroundLink=3,3,3\nForegroundNormal=5,5,5\n\n"), "{text}");
+        assert!(
+            text.ends_with("[Colors:Header][Inactive]\nBackgroundAlternate=1,1,1\nBackgroundNormal=4,4,4\nForegroundLink=3,3,3\nForegroundNormal=5,5,5\n\n"),
+            "{text}"
+        );
     }
 }

@@ -57,7 +57,8 @@ pub fn split_main_world_injector(code: &str) -> Option<MainWorldInjection> {
          {scriptlets}\n\
          }})();"
     );
-    let stub = format!("if (self.uBO_scriptletsInjected === undefined && ({host} === '' || location.hostname === {host})) self.uBO_scriptletsInjected = {filters};");
+    let stub =
+        format!("if (self.uBO_scriptletsInjected === undefined && ({host} === '' || location.hostname === {host})) self.uBO_scriptletsInjected = {filters};");
     Some(MainWorldInjection { isolated: format!("{}{stub}{}", &code[..start], &code[end..]), main })
 }
 

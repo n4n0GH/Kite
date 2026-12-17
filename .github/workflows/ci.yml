@@ -1,0 +1,122 @@
+# Kite's tests, on every push to master and every pull request: the Rust tests of the
+# whole workspace (kweb and its patched Servo crates included) and the JavaScript tests,
+# the README's test command. And `cargo audit`: Cargo.lock against RustSec's advisories,
+# also once a week, as advisories come out without a push.
+#
+# And the layout of Kite's own Rust code: rustfmt's, by rustfmt.toml (the user's choice,
+# 2026-12-17). Not here yet: `cargo clippy -D warnings`, as the code has clippy's warnings.
+#
+# As in appimage.yml and flatpak.yml, what runs here is named by what it is: each action
+# by its commit (the tag it was is in the comment beside it), the container by its
+# digest. To take a newer one, look at what changed, then put its commit or digest here:
+#   git ls-remote https://github.com/<owner>/<action> 'refs/tags/<tag>^{}'
+
+name: Tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    # Mondays, 05:17 UTC.
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+# (A newer push to the same branch makes an older run of it pointless.)
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Rust and JavaScript tests
+    # (The weekly run is for the advisories only.)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    container:
+      # The system Kite is developed and released on (as appimage.yml; the image as it
+      # was on 2026-11-24, brought to what the repository has by the first step).
+      image: opensuse/tumbleweed@sha256:f26ddcca0da4c43ceb68118dff95ded51cde50effadbf95a8f94536920abe47d
+    env:
+      # A debug build of kweb's Servo with debugging information doesn't fit on the
+      # runner's disk; the tests don't need it, nor incremental builds.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Bring the container in step with its repository
+        run: |
+          zypper --non-interactive refresh
+          zypper --non-interactive dup --allow-downgrade --no-recommends
+
+      # What Kite is built with (appimage.yml's first half), and Node for the
+      # JavaScript tests.
+      - name: Install what Kite is built with
+        run: |
+          zypper --non-interactive install --no-recommends \
+            git tar gzip file binutils gawk findutils sed which \
+            gcc-c++ cargo rust pkgconf-pkg-config \
+            wayland-devel \
+            unzip patch python3 clang-devel fontconfig-devel freetype2-devel \
+            gstreamer-devel gstreamer-plugins-base-devel gstreamer-plugins-bad-devel \
+            qt6-base-devel qt6-declarative-devel qt6-quickcontrols2-devel \
+            qt6-network-devel qt6-widgets-devel qt6-printsupport-devel \
+            qt6-webenginecore-devel qt6-webchannel-devel \
+            nodejs-default
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # kweb's Servo crates with Kite's patches, and pdf.js (README: Building).
+      - name: Prepare kweb's Servo crates
+        run: crates/kweb/servo-patches/prepare.sh
+
+      # (What contributors run too: scripts/check.sh, but for the audit, a job of its own.)
+      - name: Rust tests
+        run: cargo test --workspace --locked
+
+      # That Kite is built and starts: its libraries are found and it answers. (Pages,
+      # profiles and the engines starting are the local regression suite's, which needs
+      # a display: target/kite-test.)
+      - name: Kite starts
+        run: |
+          cargo build -p kite --locked
+          target/debug/kite --version
+
+      - name: JavaScript tests
+        run: node --test crates/kite-core/src/webext/js/*.test.js crates/kite/qml/*.test.js crates/kite/plugins/*/*.test.js
+
+  format:
+    name: Layout (rustfmt)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # rustfmt itself on Kite's files, not `cargo fmt`: that needs the workspace, and so
+      # kweb's Servo crates, prepared. (The runner's Rust has rustfmt.)
+      - name: Check the layout
+        run: rustfmt --check --edition 2021 $(git ls-files 'crates/*.rs')
+
+  audit:
+    name: Advisories (cargo audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # (By its version, built from what its own lock file names.)
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked --version 0.23.0
+
+      # Only Cargo.lock is read: no Servo crates needed. Advisories of crates that are
+      # unmaintained or yanked are warnings; a vulnerability fails the job.
+      - name: Check Cargo.lock
+        run: cargo audit

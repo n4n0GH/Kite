@@ -86,10 +86,7 @@ impl KWallet {
     pub fn available() -> bool {
         let Ok(conn) = bus() else { return false };
         SERVICES.iter().any(|(s, p)| {
-            conn.call_method(Some(*s), *p, Some("org.kde.KWallet"), "isEnabled", &())
-                .ok()
-                .and_then(|m| m.body().deserialize::<bool>().ok())
-                .unwrap_or(false)
+            conn.call_method(Some(*s), *p, Some("org.kde.KWallet"), "isEnabled", &()).ok().and_then(|m| m.body().deserialize::<bool>().ok()).unwrap_or(false)
         })
     }
 
@@ -111,10 +108,8 @@ impl KWallet {
                     continue;
                 }
             };
-            let handle: i32 = conn
-                .call_method(Some(service), path, Some("org.kde.KWallet"), "open", &(wallet.as_str(), window_id, APP_ID))?
-                .body()
-                .deserialize()?;
+            let handle: i32 =
+                conn.call_method(Some(service), path, Some("org.kde.KWallet"), "open", &(wallet.as_str(), window_id, APP_ID))?.body().deserialize()?;
             if handle < 0 {
                 anyhow::bail!("the wallet could not be opened (access denied or cancelled)");
             }
@@ -127,7 +122,11 @@ impl KWallet {
         Err(last_err)
     }
 
-    fn call<R: for<'d> serde::Deserialize<'d> + zbus::zvariant::Type>(&self, method: &str, body: &(impl serde::Serialize + zbus::zvariant::DynamicType)) -> anyhow::Result<R> {
+    fn call<R: for<'d> serde::Deserialize<'d> + zbus::zvariant::Type>(
+        &self,
+        method: &str,
+        body: &(impl serde::Serialize + zbus::zvariant::DynamicType),
+    ) -> anyhow::Result<R> {
         let m = self.conn.call_method(Some(self.service), self.path, Some("org.kde.KWallet"), method, body)?;
         Ok(m.body().deserialize()?)
     }
@@ -137,8 +136,9 @@ impl KWallet {
         let list: HashMap<String, OwnedValue> = self.call("mapList", &(self.handle, self.folder, APP_ID))?;
         let mut out = vec![];
         for (key, v) in list {
-            let bytes: Vec<u8> = match Vec::<u8>::try_from(v) {
-                Ok(b) => b,
+            // (Wiped once read: an entry holds a password.)
+            let bytes = match Vec::<u8>::try_from(v) {
+                Ok(b) => zeroize::Zeroizing::new(b),
                 Err(_) => continue,
             };
             if let Ok(map) = decode_map(&bytes) {
@@ -150,7 +150,9 @@ impl KWallet {
     }
 
     pub fn write(&self, key: &str, map: &BTreeMap<String, String>) -> anyhow::Result<()> {
-        let rc: i32 = self.call("writeMap", &(self.handle, self.folder, key, encode_map(map), APP_ID))?;
+        // (The encoded entry holds a password: wiped once sent.)
+        let bytes = zeroize::Zeroizing::new(encode_map(map));
+        let rc: i32 = self.call("writeMap", &(self.handle, self.folder, key, bytes.as_slice(), APP_ID))?;
         if rc != 0 {
             anyhow::bail!("KWallet refused to store the entry ({rc})");
         }

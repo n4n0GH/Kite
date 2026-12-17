@@ -40,11 +40,11 @@ fn literals(line: &str) -> Vec<String> {
                             other => other,
                         });
                     }
-                },
+                }
                 '"' => {
                     closed = true;
                     break;
-                },
+                }
                 other => s.push(other),
             }
         }
@@ -58,10 +58,10 @@ fn literals(line: &str) -> Vec<String> {
 /// A text worth finding: words, not a key, an icon name or a lone symbol.
 fn is_text(s: &str) -> bool {
     let s = s.trim();
-    s.chars().filter(|c| c.is_alphabetic()).count() >= 3 &&
-        (s.contains(' ') || s.chars().next().is_some_and(|c| c.is_uppercase())) &&
-        !s.starts_with("qrc:") &&
-        !s.contains("://")
+    s.chars().filter(|c| c.is_alphabetic()).count() >= 3
+        && (s.contains(' ') || s.chars().next().is_some_and(|c| c.is_uppercase()))
+        && !s.starts_with("qrc:")
+        && !s.contains("://")
 }
 
 /// What follows `key:` on the line, if the key is there as a property.
@@ -137,12 +137,7 @@ fn entries_of(qml: &str, page: &str, anchor: Option<&str>, out: &mut Vec<Entry>)
             if out.iter().any(|e| e.page == page && e.text == text) {
                 continue;
             }
-            out.push(Entry {
-                page: page.to_owned(),
-                anchor: anchor.map_or_else(|| text.clone(), str::to_owned),
-                text,
-                kind,
-            });
+            out.push(Entry { page: page.to_owned(), anchor: anchor.map_or_else(|| text.clone(), str::to_owned), text, kind });
         }
     }
 }
@@ -161,10 +156,8 @@ pub fn build(prefs: &str, pages: &[(&str, &str)], own_pages: &[(&str, &str)], pl
             page_of.push((id.trim().to_owned(), "general".to_owned()));
         }
     }
-    let mut out: Vec<Entry> = pages
-        .iter()
-        .map(|(key, title)| Entry { page: (*key).to_owned(), text: (*title).to_owned(), kind: "page", anchor: String::new() })
-        .collect();
+    let mut out: Vec<Entry> =
+        pages.iter().map(|(key, title)| Entry { page: (*key).to_owned(), text: (*title).to_owned(), kind: "page", anchor: String::new() }).collect();
     // The window's text, cut at its components of four spaces in: each page's text is
     // that of its component.
     let lines: Vec<&str> = prefs.lines().collect();

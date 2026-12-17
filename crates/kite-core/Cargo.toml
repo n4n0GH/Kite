@@ -2,6 +2,9 @@
 name = "kite-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
 license.workspace = true
 description = "Browser backend for Kite: profiles, history, bookmarks, sessions, search, adblock and the WebExtension runtime"
 
@@ -12,7 +15,7 @@ libc = "0.2"
 anyhow.workspace = true
 url.workspace = true
 # 0.38 is the version Servo (under kweb) uses; only one SQLite may be linked into Kite.
-rusqlite = { version = "0.38", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 ureq = { version = "3", features = ["json", "socks-proxy"] }
 rustls-native-certs = "0.8"

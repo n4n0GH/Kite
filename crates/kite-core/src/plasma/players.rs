@@ -44,7 +44,11 @@ fn cut(text: &mut String, max: usize) {
 }
 
 fn finite(value: f64, otherwise: f64) -> f64 {
-    if value.is_finite() { value } else { otherwise }
+    if value.is_finite() {
+        value
+    } else {
+        otherwise
+    }
 }
 
 impl Report {
@@ -188,8 +192,13 @@ impl Players {
         }
         Changes {
             status: old.playing != new.playing,
-            metadata: other_track || old.title != new.title || old.artist != new.artist || old.album != new.album || old.art != new.art
-                || old.url != new.url || old.duration != new.duration,
+            metadata: other_track
+                || old.title != new.title
+                || old.artist != new.artist
+                || old.album != new.album
+                || old.art != new.art
+                || old.url != new.url
+                || old.duration != new.duration,
             rate: old.rate != new.rate,
             volume: old.volume != new.volume || old.muted != new.muted,
             controls: old.next != new.next || old.previous != new.previous || (old.duration.is_some() != new.duration.is_some()),
@@ -305,7 +314,8 @@ mod tests {
 
     #[test]
     fn what_a_page_says_is_kept_in_bounds() {
-        let r = Report { title: "é".repeat(MAX_TEXT), rate: -1.0, volume: 7.0, position: f64::NAN, duration: Some(f64::INFINITY), ..Default::default() }.clean();
+        let r =
+            Report { title: "é".repeat(MAX_TEXT), rate: -1.0, volume: 7.0, position: f64::NAN, duration: Some(f64::INFINITY), ..Default::default() }.clean();
         assert!(r.title.len() <= MAX_TEXT && r.title.is_char_boundary(r.title.len()));
         assert_eq!((r.rate, r.volume, r.position, r.duration), (1.0, 1.0, 0.0, None));
     }

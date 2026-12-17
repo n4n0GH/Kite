@@ -62,11 +62,7 @@ pub fn show_item(path: &Path, token: &str) -> anyhow::Result<()> {
 
     // The portal answers at once with a request, and says how that went in a
     // signal later: listened for before asking, so it can't be missed.
-    let rule = zbus::MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .interface("org.freedesktop.portal.Request")?
-        .member("Response")?
-        .build();
+    let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface("org.freedesktop.portal.Request")?.member("Response")?.build();
     let responses = zbus::blocking::MessageIterator::for_match_rule(rule, &conn, None)?;
     let file = std::fs::File::open(path)?;
     let mut options: HashMap<&str, Value> = HashMap::new();

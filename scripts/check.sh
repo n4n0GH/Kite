@@ -1,0 +1,20 @@
+#!/bin/sh
+# Kite's checks, as CI runs them (.github/workflows/ci.yml): the layout of Kite's Rust
+# code (rustfmt.toml; `cargo fmt -p kite -p kite-core -p kweb -p kweb-mse` mends it), the
+# Rust tests of the whole workspace, that the kite binary starts, the JavaScript tests,
+# and, where cargo-audit is installed, Cargo.lock against RustSec's advisories. From the repository's root, after
+# crates/kweb/servo-patches/prepare.sh:
+#
+#   scripts/check.sh
+set -eu
+cd "$(dirname "$0")/.."
+rustfmt --check --edition 2021 $(git ls-files 'crates/*.rs')
+cargo test --workspace --locked
+cargo build -p kite --locked
+target/debug/kite --version
+node --test crates/kite-core/src/webext/js/*.test.js crates/kite/qml/*.test.js crates/kite/plugins/*/*.test.js
+if command -v cargo-audit >/dev/null 2>&1; then
+    cargo audit
+else
+    echo "(cargo-audit isn't installed: advisories not checked)"
+fi

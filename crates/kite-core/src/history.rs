@@ -15,13 +15,7 @@ pub struct HistoryEntry {
 }
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<HistoryEntry> {
-    Ok(HistoryEntry {
-        id: r.get(0)?,
-        url: r.get(1)?,
-        title: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-        date: r.get(3)?,
-        count: r.get(4)?,
-    })
+    Ok(HistoryEntry { id: r.get(0)?, url: r.get(1)?, title: r.get::<_, Option<String>>(2)?.unwrap_or_default(), date: r.get(3)?, count: r.get(4)? })
 }
 
 /// URLs that should never be recorded.
@@ -47,9 +41,7 @@ pub fn add_visit(db: &Connection, url: &str, title: &str) -> anyhow::Result<Opti
             title = CASE WHEN ?2 = '' THEN title ELSE ?2 END",
         params![url, title, now],
     )?;
-    Ok(db
-        .query_row("SELECT id FROM history WHERE url = ?1", [url], |r| r.get(0))
-        .optional()?)
+    Ok(db.query_row("SELECT id FROM history WHERE url = ?1", [url], |r| r.get(0)).optional()?)
 }
 
 pub fn update_title(db: &Connection, url: &str, title: &str) -> anyhow::Result<()> {
@@ -60,9 +52,7 @@ pub fn update_title(db: &Connection, url: &str, title: &str) -> anyhow::Result<(
 }
 
 pub fn get(db: &Connection, url: &str) -> anyhow::Result<Option<HistoryEntry>> {
-    Ok(db
-        .query_row("SELECT id, url, title, date, count FROM history WHERE url = ?1", [url], row)
-        .optional()?)
+    Ok(db.query_row("SELECT id, url, title, date, count FROM history WHERE url = ?1", [url], row).optional()?)
 }
 
 /// How often pages of a site were visited, and how many of its pages: for the
@@ -88,10 +78,7 @@ pub fn search(db: &Connection, text: &str, start: i64, end: i64, limit: usize) -
 }
 
 fn matching(db: &Connection, text: &str, start: i64, end: i64, limit: usize, order: &str) -> anyhow::Result<Vec<HistoryEntry>> {
-    let terms: Vec<String> = text
-        .split_whitespace()
-        .map(|t| format!("%{}%", t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")))
-        .collect();
+    let terms: Vec<String> = text.split_whitespace().map(|t| format!("%{}%", t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))).collect();
     let mut sql = String::from("SELECT id, url, title, date, count FROM history WHERE 1=1");
     for i in 0..terms.len() {
         sql += &format!(" AND (url LIKE ?{0} ESCAPE '\\' OR title LIKE ?{0} ESCAPE '\\')", i + 1);
@@ -149,9 +136,7 @@ pub fn search_ranked(db: &Connection, text: &str, start: i64, end: i64, limit: u
 
 /// Most visited sites, used for the speed dial / topSites API.
 pub fn top_sites(db: &Connection, limit: usize) -> anyhow::Result<Vec<HistoryEntry>> {
-    let mut stmt = db.prepare(
-        "SELECT id, url, title, date, count FROM history ORDER BY count DESC, date DESC LIMIT ?1",
-    )?;
+    let mut stmt = db.prepare("SELECT id, url, title, date, count FROM history ORDER BY count DESC, date DESC LIMIT ?1")?;
     let rows = stmt.query_map([limit as i64], row)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
@@ -256,7 +241,16 @@ mod tests {
     #[test]
     fn visits_are_counted_for_a_site_and_no_other() {
         let db = crate::db::open_in_memory().unwrap();
-        for url in ["https://a.org/", "https://a.org/", "https://a.org/x?y", "http://a.org:8080/z", "https://b.a.org/", "https://a.org.evil.example/", "https://xa.org/", "https://a_org/"] {
+        for url in [
+            "https://a.org/",
+            "https://a.org/",
+            "https://a.org/x?y",
+            "http://a.org:8080/z",
+            "https://b.a.org/",
+            "https://a.org.evil.example/",
+            "https://xa.org/",
+            "https://a_org/",
+        ] {
             add_visit(&db, url, "t").unwrap();
         }
         assert_eq!(site_visits(&db, "a.org").unwrap(), (4, 3), "visits, pages");

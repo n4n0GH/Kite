@@ -1,0 +1,12 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/sea-query-rusqlite/Cargo.toml b/sea-query-rusqlite/Cargo.toml
+--- a/sea-query-rusqlite/Cargo.toml
++++ b/sea-query-rusqlite/Cargo.toml
+@@ -67,7 +67,7 @@
+ path = "src/lib.rs"
+ 
+ [dependencies.rusqlite]
+-version = "0.38"
++version = "0.41"
+ features = ["fallible_uint"]
+ 
+ [dependencies.sea-query]

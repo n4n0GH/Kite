@@ -75,8 +75,18 @@ impl log::Log for Logger {
         }
         let message = record.args().to_string();
         let message = if scrambling() { crashlog::scramble_urls(&message) } else { message };
-        self.inner.log(&log::Record::builder().args(format_args!("{message}")).level(record.level()).target(record.target()).module_path(record.module_path()).file(record.file()).line(record.line()).build());
-        let line = format!("{} {:<5} {}: {message}", kite_core::util::local_time_fmt(std::time::SystemTime::now(), false, true), record.level(), record.target());
+        self.inner.log(
+            &log::Record::builder()
+                .args(format_args!("{message}"))
+                .level(record.level())
+                .target(record.target())
+                .module_path(record.module_path())
+                .file(record.file())
+                .line(record.line())
+                .build(),
+        );
+        let line =
+            format!("{} {:<5} {}: {message}", kite_core::util::local_time_fmt(std::time::SystemTime::now(), false, true), record.level(), record.target());
         let mut sink = self.sink.lock().unwrap_or_else(|e| e.into_inner());
         if record.target().starts_with("console::") {
             if sink.window.elapsed().as_secs() >= 1 {
@@ -119,7 +129,8 @@ static LOGGER: OnceLock<&'static Logger> = OnceLock::new();
 pub fn init_logging() {
     let inner = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,console::page=error")).build();
     let filter = inner.filter();
-    let logger: &'static Logger = Box::leak(Box::new(Logger { inner, sink: Mutex::new(Sink { file: None, early: Vec::new(), window: Instant::now(), console_lines: 0, dropped: 0 }) }));
+    let logger: &'static Logger =
+        Box::leak(Box::new(Logger { inner, sink: Mutex::new(Sink { file: None, early: Vec::new(), window: Instant::now(), console_lines: 0, dropped: 0 }) }));
     if log::set_logger(logger).is_ok() {
         log::set_max_level(filter);
         let _ = LOGGER.set(logger);
@@ -141,7 +152,12 @@ pub fn start(profile: &str, private: bool) {
     if let Some(logger) = LOGGER.get() {
         let mut sink = logger.sink.lock().unwrap_or_else(|e| e.into_inner());
         let mut file = opened.log;
-        file.write_line(&format!("Kite {} with {}, started {}", env!("CARGO_PKG_VERSION"), crate::ffi::engine_version(), kite_core::util::local_time(std::time::SystemTime::now())));
+        file.write_line(&format!(
+            "Kite {} with {}, started {}",
+            env!("CARGO_PKG_VERSION"),
+            crate::ffi::engine_version(),
+            kite_core::util::local_time(std::time::SystemTime::now())
+        ));
         for line in sink.early.drain(..) {
             file.write_line(&line);
         }
@@ -164,7 +180,12 @@ fn add_system_view(dir: &std::path::Path) {
     let Some(pid) = crashlog::crashed_pid(&report).filter(|_| crashlog::is_native(&report)) else { return };
     let dir = dir.to_owned();
     std::thread::spawn(move || {
-        let out = std::process::Command::new("coredumpctl").args(["info", "--no-pager", &pid.to_string()]).env("SYSTEMD_COLORS", "0").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
+        let out = std::process::Command::new("coredumpctl")
+            .args(["info", "--no-pager", &pid.to_string()])
+            .env("SYSTEMD_COLORS", "0")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output();
         let text = match out {
             Ok(o) if o.status.success() && !o.stdout.is_empty() => {
                 let t = String::from_utf8_lossy(&o.stdout);
@@ -208,7 +229,8 @@ pub fn clean_exit() {
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let message = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+        let message =
+            info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
         if let Some(dir) = DIR.get() {
             let thread = std::thread::current();
             // (The `backtrace` crate's, not std's: naming the frames reads the program's
@@ -244,7 +266,8 @@ fn install_panic_hook() {
 
 // ---- native crashes --------------------------------------------------------------
 
-const SIGNALS: [(libc::c_int, &str); 5] = [(libc::SIGSEGV, "SIGSEGV"), (libc::SIGBUS, "SIGBUS"), (libc::SIGILL, "SIGILL"), (libc::SIGFPE, "SIGFPE"), (libc::SIGABRT, "SIGABRT")];
+const SIGNALS: [(libc::c_int, &str); 5] =
+    [(libc::SIGSEGV, "SIGSEGV"), (libc::SIGBUS, "SIGBUS"), (libc::SIGILL, "SIGILL"), (libc::SIGFPE, "SIGFPE"), (libc::SIGABRT, "SIGABRT")];
 /// What handled each signal before Kite (std's stack overflow check, the default…).
 static mut PREVIOUS: [Option<libc::sigaction>; 32] = [None; 32];
 static IN_HANDLER: AtomicBool = AtomicBool::new(false);
@@ -270,6 +293,8 @@ pub fn install_signal_handlers() {
         return;
     }
     static ALT_STACK: std::sync::Once = std::sync::Once::new();
+    // SAFETY: the stack given to `sigaltstack` is leaked, so it stays for the process; the
+    // first `backtrace` fills a local array of the length it is told.
     ALT_STACK.call_once(|| unsafe {
         // A stack of its own, for a crash from running out of stack.
         let size = 64 * 1024;
@@ -280,6 +305,10 @@ pub fn install_signal_handlers() {
         backtrace(frames.as_mut_ptr(), 4);
     });
     for (sig, name) in SIGNALS {
+        // SAFETY: `sigaction` with zeroed structures (plain numbers and a mask, for which
+        // zeroes are a value) and a handler of the C signature SA_SIGINFO calls; PREVIOUS
+        // is written only here, on the thread that sets the handlers up, before they can
+        // read it for this signal.
         unsafe {
             let mut current: libc::sigaction = std::mem::zeroed();
             libc::sigaction(sig, std::ptr::null(), &mut current);
@@ -300,6 +329,7 @@ pub fn install_signal_handlers() {
 }
 
 fn write_fd(fd: libc::c_int, bytes: &[u8]) {
+    // SAFETY: `bytes` holds `bytes.len()` bytes; `write` is async-signal-safe.
     unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
 }
 
@@ -322,10 +352,12 @@ fn resumes_at(context: *mut libc::c_void) -> usize {
     if context.is_null() {
         return 0;
     }
+    // SAFETY: not null, and the kernel's `ucontext_t` for the signal being handled.
     #[cfg(target_arch = "x86_64")]
     unsafe {
         (*(context as *const libc::ucontext_t)).uc_mcontext.gregs[libc::REG_RIP as usize] as usize
     }
+    // SAFETY: not null, and the kernel's `ucontext_t` for the signal being handled.
     #[cfg(target_arch = "aarch64")]
     unsafe {
         (*(context as *const libc::ucontext_t)).uc_mcontext.pc as usize
@@ -347,8 +379,10 @@ extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, context: *
     let mut report: Option<(libc::c_int, libc::off_t)> = None;
     if !IN_HANDLER.swap(true, Relaxed) {
         if let Some(path) = CRASH_PATH.get() {
+            // SAFETY: a NUL-terminated path made before any signal (`CRASH_PATH`).
             let fd = unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND | libc::O_CLOEXEC, 0o600) };
             if fd >= 0 {
+                // SAFETY: the descriptor just opened.
                 let before = unsafe { libc::lseek(fd, 0, libc::SEEK_END) }.max(0);
                 let name = SIGNALS.iter().find(|(s, _)| *s == sig).map(|(_, n)| *n).unwrap_or("?");
                 write_fd(fd, concat!("Kite ", env!("CARGO_PKG_VERSION"), " crashed\nsignal: ").as_bytes());
@@ -356,12 +390,17 @@ extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, context: *
                 write_fd(fd, b" (");
                 write_fd(fd, name.as_bytes());
                 write_fd(fd, b")\npid: ");
+                // SAFETY: asks this process's id; async-signal-safe.
                 write_number(fd, unsafe { libc::getpid() } as u64);
                 write_fd(fd, b"\nthread: ");
+                // SAFETY: asks this thread's id; async-signal-safe.
                 write_number(fd, unsafe { libc::gettid() } as u64);
                 write_fd(fd, b"\n\nBacktrace (addresses; coredumpctl's below names them, if the system kept the core):\n");
                 let mut frames = [std::ptr::null_mut(); 64];
+                // SAFETY: fills `frames`, at most its length; libgcc was loaded beforehand
+                // (`install_signal_handlers`), so nothing is allocated here.
                 let n = unsafe { backtrace(frames.as_mut_ptr(), frames.len() as libc::c_int) };
+                // SAFETY: the `n` frames just filled, written to the open report.
                 unsafe { backtrace_symbols_fd(frames.as_ptr(), n, fd) };
                 report = Some((fd, before));
             }
@@ -370,6 +409,9 @@ extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, context: *
     // On to the handler from before (std's stack overflow check, Chromium's, the
     // JavaScript engine's…).
     let at = resumes_at(context);
+    // SAFETY: the handler from before was saved by `sigaction` with its flags, so it has the
+    // C signature those flags say (`SA_SIGINFO` or not), and is called with what the kernel
+    // gave this one; then only async-signal-safe calls on the report's descriptor and path.
     unsafe {
         if let Some(previous) = (*std::ptr::addr_of!(PREVIOUS))[sig as usize] {
             let h = previous.sa_sigaction;

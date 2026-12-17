@@ -121,10 +121,13 @@ pub fn init(profile_root: &Path, wanted: bool, private: bool) {
     let seal = st.seal;
     *state() = Some(st);
     if seal {
-        std::thread::Builder::new().name("kite-cookies".into()).spawn(|| loop {
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            save_all(false);
-        }).ok();
+        std::thread::Builder::new()
+            .name("kite-cookies".into())
+            .spawn(|| loop {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                save_all(false);
+            })
+            .ok();
     }
 }
 
@@ -176,43 +179,54 @@ pub fn remove_hosts(store: &str, hosts: &[String]) {
 /// The cookies to give a QtWebEngine profile as it is made (a JSON array).
 #[no_mangle]
 pub unsafe extern "C" fn kite_sealed_cookies(store: *const c_char) -> KiteBuf {
-    let store = std::ffi::CStr::from_ptr(store).to_string_lossy();
-    let json = state().as_ref().and_then(|s| s.stores.get(store.as_ref())).map(CookieStore::restore_json).unwrap_or_else(|| "[]".into());
-    KiteBuf::from_vec(json.into_bytes())
+    crate::ffi::guard("kite_sealed_cookies", || {
+        // SAFETY: `store` is null or a NUL-terminated string C++ keeps for the call.
+        unsafe {
+            let store = crate::ffi::owned_text(store);
+            let json = state().as_ref().and_then(|s| s.stores.get(store.as_str())).map(CookieStore::restore_json).unwrap_or_else(|| "[]".into());
+            KiteBuf::from_vec(json.into_bytes())
+        }
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn kite_cookies_sealed() -> i32 {
-    sealed() as i32
+    crate::ffi::guard("kite_cookies_sealed", || sealed() as i32)
 }
 
 /// A cookie of a QtWebEngine profile changed (glue.cpp `cookieJson`).
 #[no_mangle]
 pub unsafe extern "C" fn kite_sealed_cookie_event(store: *const c_char, json: *const c_char, removed: i32) {
-    let store = std::ffi::CStr::from_ptr(store).to_string_lossy();
-    if !valid_store(&store) {
-        return;
-    }
-    let json = std::ffi::CStr::from_ptr(json).to_string_lossy();
-    let mut guard = state();
-    let Some(st) = guard.as_mut() else { return };
-    if !st.seal {
-        return;
-    }
-    let Some(key) = st.key.as_ref() else { return };
-    if !st.stores.contains_key(store.as_ref()) {
-        let dir = store_dir(&st.profile_root, &store);
-        match CookieStore::load(&dir, key) {
-            Ok(c) => {
-                st.stores.insert(store.to_string(), c);
-            }
-            Err(e) => {
-                log::warn!("cookies: the sealed store of {dir:?} doesn't open: {e}");
+    crate::ffi::guard("kite_sealed_cookie_event", || {
+        // SAFETY: `store` is null or a NUL-terminated string C++ keeps for the call; `json` is
+        // null or a NUL-terminated string C++ keeps for the call.
+        unsafe {
+            let store = crate::ffi::owned_text(store);
+            if !valid_store(&store) {
                 return;
             }
+            let json = crate::ffi::owned_text(json);
+            let mut guard = state();
+            let Some(st) = guard.as_mut() else { return };
+            if !st.seal {
+                return;
+            }
+            let Some(key) = st.key.as_ref() else { return };
+            if !st.stores.contains_key(store.as_str()) {
+                let dir = store_dir(&st.profile_root, &store);
+                match CookieStore::load(&dir, key) {
+                    Ok(c) => {
+                        st.stores.insert(store.to_string(), c);
+                    }
+                    Err(e) => {
+                        log::warn!("cookies: the sealed store of {dir:?} doesn't open: {e}");
+                        return;
+                    }
+                }
+            }
+            if let Some(c) = st.stores.get_mut(store.as_str()) {
+                c.event(&json, removed != 0);
+            }
         }
-    }
-    if let Some(c) = st.stores.get_mut(store.as_ref()) {
-        c.event(&json, removed != 0);
-    }
+    })
 }

@@ -69,9 +69,7 @@ pub fn parse(text: &str) -> anyhow::Result<Backup> {
     anyhow::ensure!(kind <= VERSION as u64, "This settings file is from a newer version of Kite.");
     let mut backup: Backup = serde_json::from_value(value).map_err(|e| anyhow::anyhow!("This settings file is damaged: {e}"))?;
     let defs = defaults();
-    backup.settings.retain(|k, v| {
-        !belongs_here(k, v) && !v.is_null() && defs.get(k).is_none_or(|d| std::mem::discriminant(d) == std::mem::discriminant(v))
-    });
+    backup.settings.retain(|k, v| !belongs_here(k, v) && !v.is_null() && defs.get(k).is_none_or(|d| std::mem::discriminant(d) == std::mem::discriminant(v)));
     // Addresses Kite goes to by itself are the web's or its own pages: a `javascript:`
     // one would run in whatever page is open when Home is pressed or a search is made.
     let goes_somewhere = |v: &Value, kite: bool| v.as_str().is_none_or(|u| is_web(u) || (kite && u.starts_with("kite:")));
@@ -96,11 +94,17 @@ pub fn cautions(backup: &Backup) -> Vec<String> {
     if matches!(text("privacy.dnsOverHttps"), "auto" | "secure") && !text("privacy.dnsServer").is_empty() {
         out.push(format!("It looks up the names of the sites you visit at {}.", text("privacy.dnsServer")));
     }
-    let plugins: Vec<&str> = backup.settings.iter().filter(|(_, v)| **v == Value::Bool(true)).filter_map(|(k, _)| k.strip_prefix("plugins.")?.strip_suffix(".enabled")).collect();
+    let plugins: Vec<&str> =
+        backup.settings.iter().filter(|(_, v)| **v == Value::Bool(true)).filter_map(|(k, _)| k.strip_prefix("plugins.")?.strip_suffix(".enabled")).collect();
     if !plugins.is_empty() {
         out.push(format!("It turns on these plugins, if they are installed: {}.", plugins.join(", ")));
     }
-    let granted: Vec<&str> = backup.site_settings.iter().filter(|s| [s.settings.notifications, s.settings.geolocation, s.settings.midi, s.settings.midi_sysex].contains(&1) || !s.settings.handlers.is_empty()).map(|s| s.host.as_str()).collect();
+    let granted: Vec<&str> = backup
+        .site_settings
+        .iter()
+        .filter(|s| [s.settings.notifications, s.settings.geolocation, s.settings.midi, s.settings.midi_sysex].contains(&1) || !s.settings.handlers.is_empty())
+        .map(|s| s.host.as_str())
+        .collect();
     if !granted.is_empty() {
         out.push(format!("It lets these sites send notifications, see your location, use MIDI devices or open links of some kinds: {}.", granted.join(", ")));
     }
@@ -226,7 +230,17 @@ mod tests {
         from.set("shortcuts", json!({"newTab": ["Ctrl+Y"]})).unwrap();
         from.set("plugins.vim-keys.enabled", json!(true)).unwrap();
         let db = crate::db::open_in_memory().unwrap();
-        search::save_engines(&db, &[SearchEngine { name: "Mine".into(), url: "https://mine.example/?q=%s".into(), shortcut: "m".into(), suggestions_url: String::new(), post_data: String::new() }]).unwrap();
+        search::save_engines(
+            &db,
+            &[SearchEngine {
+                name: "Mine".into(),
+                url: "https://mine.example/?q=%s".into(),
+                shortcut: "m".into(),
+                suggestions_url: String::new(),
+                post_data: String::new(),
+            }],
+        )
+        .unwrap();
         sitesettings::set(&db, "a.example", "zoom", 150).unwrap();
         sitesettings::set_text(&db, "b.example", "css", "body{}").unwrap();
         let text = serde_json::to_string(&export(&from, &db).unwrap()).unwrap();
@@ -249,7 +263,13 @@ mod tests {
     fn what_belongs_to_this_machine_stays_out() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = settings(&dir);
-        for (k, v) in [("window.width", json!(900)), ("downloads.directory", json!("/home/me/x")), ("browsing.safeBrowsingKey", json!("SECRET")), ("startpage.home.file", json!("/a.html")), ("general.homepageMode", json!("file"))] {
+        for (k, v) in [
+            ("window.width", json!(900)),
+            ("downloads.directory", json!("/home/me/x")),
+            ("browsing.safeBrowsingKey", json!("SECRET")),
+            ("startpage.home.file", json!("/a.html")),
+            ("general.homepageMode", json!("file")),
+        ] {
             s.set(k, v).unwrap();
         }
         let db = crate::db::open_in_memory().unwrap();
@@ -258,7 +278,8 @@ mod tests {
             assert!(!text.contains(hidden), "{hidden}");
         }
         // Nor do they get in from a file someone made.
-        let b = parse(r#"{"kiteSettings": 1, "settings": {"browsing.safeBrowsingKey": "THEIRS", "window.width": 1, "downloads.directory": "/tmp/evil"}}"#).unwrap();
+        let b =
+            parse(r#"{"kiteSettings": 1, "settings": {"browsing.safeBrowsingKey": "THEIRS", "window.width": 1, "downloads.directory": "/tmp/evil"}}"#).unwrap();
         assert!(b.settings.is_empty());
     }
 

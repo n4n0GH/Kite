@@ -10,7 +10,11 @@ use std::path::{Path, PathBuf};
 pub const TARGETS: [&str; 2] = ["home", "newtab"];
 
 fn check(target: &str) -> std::io::Result<()> {
-    if TARGETS.contains(&target) { Ok(()) } else { Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "unknown start page")) }
+    if TARGETS.contains(&target) {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "unknown start page"))
+    }
 }
 
 /// A target's folder in the profile.

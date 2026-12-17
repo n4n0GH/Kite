@@ -57,7 +57,7 @@ impl Applies {
                 "@match" => applies.patterns.extend(Pattern::parse(value)),
                 "@include" => applies.includes.push(value.to_owned()),
                 "@exclude" => applies.excludes.push(value.to_owned()),
-                _ => {},
+                _ => {}
             }
         }
         applies
@@ -67,9 +67,9 @@ impl Applies {
         let Ok(url) = Url::parse(address) else {
             return false;
         };
-        (self.patterns.is_empty() || self.patterns.iter().any(|p| p.matches(&url))) &&
-            (self.includes.is_empty() || self.includes.iter().any(|g| glob(g, address))) &&
-            !self.excludes.iter().any(|g| glob(g, address))
+        (self.patterns.is_empty() || self.patterns.iter().any(|p| p.matches(&url)))
+            && (self.includes.is_empty() || self.includes.iter().any(|g| glob(g, address)))
+            && !self.excludes.iter().any(|g| glob(g, address))
     }
 }
 
@@ -101,10 +101,7 @@ impl Pattern {
         let host_fits = match host.as_str() {
             "*" => true,
             host => match host.strip_prefix("*.") {
-                Some(domain) => {
-                    its_host == domain ||
-                        its_host.strip_suffix(domain).is_some_and(|sub| sub.ends_with('.'))
-                },
+                Some(domain) => its_host == domain || its_host.strip_suffix(domain).is_some_and(|sub| sub.ends_with('.')),
                 None => its_host == host,
             },
         };
@@ -164,9 +161,7 @@ mod tests {
 
     #[test]
     fn includes_and_excludes() {
-        let applies = Applies::of(
-            "// ==UserScript==\n// @name x\n// @match <all_urls>\n// @include *wiki*\n// @exclude *://*/private/*\n// ==/UserScript==",
-        );
+        let applies = Applies::of("// ==UserScript==\n// @name x\n// @match <all_urls>\n// @include *wiki*\n// @exclude *://*/private/*\n// ==/UserScript==");
         assert!(applies.to("https://en.wikipedia.org/wiki/Kite"));
         assert!(!applies.to("https://example.org/"));
         assert!(!applies.to("https://wiki.example.org/private/x"));

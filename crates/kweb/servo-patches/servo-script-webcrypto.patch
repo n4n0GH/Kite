@@ -1,3 +1,28 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webcrypto/Cargo.toml b/servo-script-webcrypto/Cargo.toml
+--- a/servo-script-webcrypto/Cargo.toml
++++ b/servo-script-webcrypto/Cargo.toml
+@@ -260,7 +260,8 @@
+ version = "0.10"
+ 
+ [dependencies.rsa]
+-version = "=0.10.0-rc.19"
++version = "0.10"
++features = ["pkcs1v15"]
+ optional = true
+ 
+ [dependencies.rustc-hash]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webcrypto/subtlecrypto/rsa_common.rs b/servo-script-webcrypto/subtlecrypto/rsa_common.rs
+--- a/servo-script-webcrypto/subtlecrypto/rsa_common.rs
++++ b/servo-script-webcrypto/subtlecrypto/rsa_common.rs
+@@ -866,7 +866,7 @@
+                             .expect("Prime numbers must be greater than one"),
+                     );
+                     let non_zero_pi =
+-                        NonZero::new(p_i.clone()).expect("Prime numbers must be non-zero");
++                        NonZero::new(p_i.as_ref().clone()).expect("Prime numbers must be non-zero");
+                     let t_i = primes
+                         .iter()
+                         .take(i - 1)
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webcrypto/subtlecrypto.rs b/servo-script-webcrypto/subtlecrypto.rs
 --- a/servo-script-webcrypto/subtlecrypto.rs
 +++ b/servo-script-webcrypto/subtlecrypto.rs

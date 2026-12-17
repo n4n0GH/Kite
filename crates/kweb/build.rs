@@ -35,9 +35,7 @@ fn main() {
             let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
             encoder.write_all(&data).unwrap();
             std::fs::write(packed.join(&name), encoder.finish().unwrap()).unwrap();
-            table.push_str(&format!(
-                "    ({relative:?}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/pdfjs/{name}\"))),\n"
-            ));
+            table.push_str(&format!("    ({relative:?}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/pdfjs/{name}\"))),\n"));
         }
     }
     table.push_str("];\n");
@@ -72,11 +70,7 @@ fn patch_viewer(mut viewer: String) -> String {
     replace("localStorage.getItem(", "kwebPdfStorage.getItem(", true);
     // The document shown is the one the page is: a `file` parameter in the PDF's own
     // address does not send the viewer elsewhere.
-    replace(
-        "params.get(\"file\") ?? AppOptions.get(\"defaultUrl\")",
-        "AppOptions.get(\"defaultUrl\")",
-        false,
-    );
+    replace("params.get(\"file\") ?? AppOptions.get(\"defaultUrl\")", "AppOptions.get(\"defaultUrl\")", false);
     // The document's own bytes, given by the engine (Servo's `give_pdf_to_viewer`) as a
     // `blob:` address when they have all come, with the PDF's address for its title and
     // name; not fetched again from there.
@@ -135,9 +129,7 @@ fn make_template(page: String) -> String {
     // kweb's address for them (`{{ORIGIN}}`), which is allowed beside it.
     let policy_start = page.find("content=\"default-src").expect("pdf.js's viewer.html has its Content-Security-Policy");
     let policy_end = policy_start + page[policy_start..].find("\"\n").expect("the policy ends");
-    let policy = page[policy_start..policy_end]
-        .replace("'self'", "'self' {{ORIGIN}}")
-        .replace("connect-src *", "connect-src * {{ORIGIN}}");
+    let policy = page[policy_start..policy_end].replace("'self'", "'self' {{ORIGIN}}").replace("connect-src *", "connect-src * {{ORIGIN}}");
     assert!(policy.contains("script-src 'self' {{ORIGIN}}"), "pdf.js's viewer.html policy changed: update kweb's build.rs");
     page.replace_range(policy_start..policy_end, &policy);
     let head = page.find("<head>").expect("pdf.js's viewer.html has a <head>") + "<head>".len();

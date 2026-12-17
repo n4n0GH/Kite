@@ -1,0 +1,14 @@
+# cargo audit's settings (the CI's "Advisories" job, scripts/check.sh). An advisory is
+# ignored here only when what it is about cannot happen in Kite; the reason is beside it.
+# Look again whenever the crate's version changes (2026-12-17).
+[advisories]
+ignore = [
+    # cookie 0.16.2, through Servo's webdriver: repeating nonces of *private* cookies.
+    # webdriver takes cookie without its default features, so there are no private
+    # cookies in the build (`cargo tree -e features -i cookie@0.16.2`).
+    "RUSTSEC-2026-0594",
+    # ruzstd 0.7.3, through fxtranslate (pinned on purpose, see crates/kite-core/Cargo.toml):
+    # a decompression bomb. ruzstd unpacks only the translation models fxtranslate fetches
+    # from Mozilla's model server over HTTPS; fxtranslate 0.5.1 is still on ruzstd 0.7.
+    "RUSTSEC-2026-0344",
+]

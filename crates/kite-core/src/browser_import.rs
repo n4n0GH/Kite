@@ -26,7 +26,11 @@ pub struct Source {
 
 impl Source {
     pub fn label(&self) -> String {
-        if self.profile.is_empty() { self.browser.clone() } else { format!("{} ({})", self.browser, self.profile) }
+        if self.profile.is_empty() {
+            self.browser.clone()
+        } else {
+            format!("{} ({})", self.browser, self.profile)
+        }
     }
 }
 
@@ -168,7 +172,13 @@ fn read_firefox(path: &Path) -> anyhow::Result<Vec<Node>> {
         std::fs::copy(wal, copy.0.join("places.sqlite-wal"))?;
     }
     let db = rusqlite::Connection::open(&db_path)?;
-    struct Row { id: i64, kind: i64, title: String, url: String, guid: String }
+    struct Row {
+        id: i64,
+        kind: i64,
+        title: String,
+        url: String,
+        guid: String,
+    }
     let mut stmt = db.prepare(
         "SELECT b.id, b.parent, b.type, COALESCE(b.title, ''), COALESCE(p.url, ''), COALESCE(b.guid, '')
          FROM moz_bookmarks b LEFT JOIN moz_places p ON b.fk = p.id ORDER BY b.parent, b.position",
@@ -197,7 +207,9 @@ fn read_firefox(path: &Path) -> anyhow::Result<Vec<Node>> {
     }
     let root = db.query_row("SELECT id FROM moz_bookmarks WHERE guid = 'root________'", [], |r| r.get::<_, i64>(0))?;
     let mut out = Vec::new();
-    for (guid, title) in [("toolbar_____", "Bookmarks Toolbar"), ("menu________", "Bookmarks Menu"), ("unfiled_____", "Other Bookmarks"), ("mobile______", "Mobile Bookmarks")] {
+    for (guid, title) in
+        [("toolbar_____", "Bookmarks Toolbar"), ("menu________", "Bookmarks Menu"), ("unfiled_____", "Other Bookmarks"), ("mobile______", "Mobile Bookmarks")]
+    {
         if let Some(r) = by_parent.get(&root).and_then(|v| v.iter().find(|r| r.guid == guid)) {
             let mut f = Node::folder(title);
             f.children = children(r.id, &by_parent);
@@ -308,9 +320,10 @@ mod tests {
         write(&config.join("BraveSoftware/Brave-Browser/Default/Bookmarks"), "{}");
         write(&config.join("falkon/profiles/default/bookmarks.json"), "{}");
         let found: Vec<String> = detect(&home, &config).iter().map(Source::label).collect();
-        assert_eq!(found, [
-            "Firefox (default-release)", "Firefox (Flatpak) (work)", "Chromium (Default)", "Chromium (Work)", "Brave (Default)", "Falkon (default)",
-        ]);
+        assert_eq!(
+            found,
+            ["Firefox (default-release)", "Firefox (Flatpak) (work)", "Chromium (Default)", "Chromium (Work)", "Brave (Default)", "Falkon (default)",]
+        );
     }
 
     #[test]
@@ -343,7 +356,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("places.sqlite");
         let open = places(&path);
-        open.execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE; INSERT INTO moz_places VALUES (9, 'https://wal.example/'); COMMIT; BEGIN EXCLUSIVE;").unwrap();
+        open.execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE; INSERT INTO moz_places VALUES (9, 'https://wal.example/'); COMMIT; BEGIN EXCLUSIVE;")
+            .unwrap();
         let nodes = read(&Source { browser: "F".into(), profile: String::new(), family: Family::Firefox, path }).unwrap();
         assert_eq!(nodes.len(), 4);
     }
@@ -365,14 +379,18 @@ mod tests {
     fn reads_chromium() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Bookmarks");
-        write(&path, &json!({"roots": {
-            "bookmark_bar": {"type": "folder", "name": "Lesezeichenleiste", "children": [
-                {"type": "url", "name": "A", "url": "https://a.example/"},
-                {"type": "folder", "name": "Sub", "children": [{"type": "url", "name": "B", "url": "https://b.example/"}]}
-            ]},
-            "other": {"type": "folder", "name": "x", "children": [{"type": "url", "name": "S", "url": "chrome://settings"}]},
-            "synced": {"type": "folder", "name": "y", "children": []}
-        }}).to_string());
+        write(
+            &path,
+            &json!({"roots": {
+                "bookmark_bar": {"type": "folder", "name": "Lesezeichenleiste", "children": [
+                    {"type": "url", "name": "A", "url": "https://a.example/"},
+                    {"type": "folder", "name": "Sub", "children": [{"type": "url", "name": "B", "url": "https://b.example/"}]}
+                ]},
+                "other": {"type": "folder", "name": "x", "children": [{"type": "url", "name": "S", "url": "chrome://settings"}]},
+                "synced": {"type": "folder", "name": "y", "children": []}
+            }})
+            .to_string(),
+        );
         let nodes = read(&Source { browser: "C".into(), profile: String::new(), family: Family::Chromium, path }).unwrap();
         assert_eq!(nodes[0].name, "Bookmarks Toolbar");
         assert_eq!(nodes[0].children[1].children[0].url, "https://b.example/");

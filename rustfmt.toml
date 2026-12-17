@@ -1,0 +1,5 @@
+# Kite's own crates' layout (the user's choice, 2026-12-17): rustfmt's, with lines as long
+# as Kite has always had them. `cargo fmt -p kite -p kite-core -p kweb -p kweb-mse`; not
+# `--all`, which would also format the Servo crates in third_party/servo.
+max_width = 160
+use_small_heuristics = "Max"

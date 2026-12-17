@@ -4,7 +4,11 @@ fn main() {
     fn files(dir: &std::path::Path, out: &mut Vec<String>) {
         for e in std::fs::read_dir(dir).expect("resource dir").filter_map(|e| e.ok()) {
             let p = e.path();
-            if p.is_dir() { files(&p, out) } else { out.push(p.to_string_lossy().into_owned()) }
+            if p.is_dir() {
+                files(&p, out)
+            } else {
+                out.push(p.to_string_lossy().into_owned())
+            }
         }
     }
     let mut qml: Vec<String> = std::fs::read_dir("qml")
@@ -40,7 +44,23 @@ fn main() {
     files(std::path::Path::new("icons"), &mut icons);
     icons.sort();
     // Plain JavaScript the QML files import (tested with node, not QML types).
-    for js in ["qml/tabtree.js", "qml/fuzzy.js", "qml/palette.js", "qml/contextmenu.js", "qml/mediafile.js", "qml/extcall.js", "qml/plaintext.js", "qml/sourcepretty.js", "qml/consolecomplete.js", "qml/designgrid.js", "qml/devicesizes.js", "qml/postscreen.js", "qml/postlogo.js", "qml/devperf.js", "qml/sourcemap.js"] {
+    for js in [
+        "qml/tabtree.js",
+        "qml/fuzzy.js",
+        "qml/palette.js",
+        "qml/contextmenu.js",
+        "qml/mediafile.js",
+        "qml/extcall.js",
+        "qml/plaintext.js",
+        "qml/sourcepretty.js",
+        "qml/consolecomplete.js",
+        "qml/designgrid.js",
+        "qml/devicesizes.js",
+        "qml/postscreen.js",
+        "qml/postlogo.js",
+        "qml/devperf.js",
+        "qml/sourcemap.js",
+    ] {
         icons.push(js.to_owned());
     }
     icons.extend(plugin_files.iter().filter(|f| f.ends_with(".js") && !f.ends_with(".test.js")).cloned());
@@ -115,10 +135,8 @@ fn main() {
     // is another version and takes it for something else (a video with captions took
     // Kite down in `hb_ot_color_has_png`). The program's own are kept to itself.
     if kweb {
-        let script = std::path::Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR"))
-            .join("keep-bundled-libraries.ld");
-        std::fs::write(&script, "{\n  local:\n    hb_*;\n    FT_*;\n    TT_*;\n    dav1d_*;\n};\n")
-            .expect("writing the linker's version script");
+        let script = std::path::Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("keep-bundled-libraries.ld");
+        std::fs::write(&script, "{\n  local:\n    hb_*;\n    FT_*;\n    TT_*;\n    dav1d_*;\n};\n").expect("writing the linker's version script");
         println!("cargo::rustc-link-arg=-Wl,--version-script={}", script.display());
     }
 }

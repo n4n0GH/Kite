@@ -26,11 +26,7 @@ static HELD: Mutex<Option<(PathBuf, File)>> = Mutex::new(None);
 /// those that no running engine holds. None if it cannot be made; the engine then does
 /// as Servo did.
 pub(crate) fn claim(temp: &Path) -> Option<PathBuf> {
-    let unique = format!(
-        "{}-{:x}",
-        std::process::id(),
-        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos())
-    );
+    let unique = format!("{}-{:x}", std::process::id(), SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos()));
     // Made under another name, and given its own only once the lock is held: an engine
     // that starts at the same moment never finds it without one.
     let making = temp.join(format!(".{PREFIX}{unique}.making"));
@@ -75,11 +71,7 @@ fn remove_stale(temp: &Path, user: u32) {
         }
         let stale = match File::open(path.join("lock")) {
             Ok(lock) => lock.try_lock().is_ok(),
-            Err(_) => metadata
-                .modified()
-                .ok()
-                .and_then(|modified| modified.elapsed().ok())
-                .is_some_and(|age| age > Duration::from_secs(60)),
+            Err(_) => metadata.modified().ok().and_then(|modified| modified.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(60)),
         };
         if stale {
             let _ = std::fs::remove_dir_all(&path);

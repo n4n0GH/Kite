@@ -39,11 +39,14 @@ pub fn settings_for(level: Level) -> Vec<(&'static str, Value)> {
         ("privacy.privateHistoryTiles", json!(level == Low)),
         ("privacy.privateHistorySuggestions", json!(level == Low)),
         ("privacy.privateNotifications", json!(level == Low)),
-        ("privacy.cookies", json!(match level {
-            Low | Medium => "all",
-            High => "noThirdParty",
-            Extreme => "none",
-        })),
+        (
+            "privacy.cookies",
+            json!(match level {
+                Low | Medium => "all",
+                High => "noThirdParty",
+                Extreme => "none",
+            }),
+        ),
         // With every cookie blocked, sites have to be let in one by one.
         ("privacy.siteCookieRules", json!(extreme)),
         ("privacy.globalPrivacyControl", json!(at(High))),

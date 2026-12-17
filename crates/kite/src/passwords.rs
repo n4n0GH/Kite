@@ -392,7 +392,9 @@ impl qobject::Passwords {
         match entry {
             // (`origin`: whose login it is. The page it reaches fills it in only if that
             // is the page's own, forms.js: the tab may be on its way to another by then.)
-            Some(e) if e.host == create_host(&url) => js(&json!({"username": e.username, "password": e.password, "data": e.data, "origin": kite_core::util::origin_of(&url)})),
+            Some(e) if e.host == create_host(&url) => {
+                js(&json!({"username": e.username, "password": e.password, "data": e.data, "origin": kite_core::util::origin_of(&url)}))
+            }
             _ => q("null"),
         }
     }
@@ -408,7 +410,13 @@ impl qobject::Passwords {
         // dialog (one without a form's fields) is offered then, never the one for the
         // site's form, which was typed over https.
         let plain_http = !url.starts_with("https://");
-        let e = with_store(|s, db| if s.is_locked(db) { None } else { s.entries_for(db, &url).ok().and_then(|v| v.into_iter().find(|e| !plain_http || e.data.is_empty())) });
+        let e = with_store(|s, db| {
+            if s.is_locked(db) {
+                None
+            } else {
+                s.entries_for(db, &url).ok().and_then(|v| v.into_iter().find(|e| !plain_http || e.data.is_empty()))
+            }
+        });
         match e {
             Some(e) => js(&json!({"username": e.username, "password": e.password})),
             None => q("null"),
@@ -463,7 +471,8 @@ impl qobject::Passwords {
         if host.is_empty() || v["password"].as_str().unwrap_or("").is_empty() {
             return q("Site and password are required");
         }
-        let e = Entry { host, username: v["username"].as_str().unwrap_or("").into(), password: v["password"].as_str().unwrap_or("").into(), ..Default::default() };
+        let e =
+            Entry { host, username: v["username"].as_str().unwrap_or("").into(), password: v["password"].as_str().unwrap_or("").into(), ..Default::default() };
         let r = with_store(|s, db| s.add(db, &e));
         self.as_mut().changed();
         q(r.err().map(|e| e.to_string()).unwrap_or_default())
@@ -504,11 +513,9 @@ impl qobject::Passwords {
         let p = path.to_string();
         let p = p.strip_prefix("file://").unwrap_or(&p).to_owned();
         let r = with_store(|s, db| if p.ends_with(".xml") { s.export_falkon_xml(db) } else { s.export_csv(db) }).and_then(|text| {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            // The file contains passwords in clear text: owner-only permissions.
-            let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&p)?;
-            f.write_all(text.as_bytes())?;
+            // The file contains passwords in clear text: owner-only permissions, also
+            // when it replaces a file others could read.
+            kite_core::util::write_private(std::path::Path::new(&p), text.as_bytes())?;
             Ok(())
         });
         match r {

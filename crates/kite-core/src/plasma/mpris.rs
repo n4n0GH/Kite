@@ -257,10 +257,8 @@ struct Bus {
 
 impl Bus {
     fn connect(shared: &Shared) -> zbus::Result<Self> {
-        let connection = zbus::blocking::connection::Builder::session()?
-            .serve_at(PATH, Root(shared.clone()))?
-            .serve_at(PATH, Player(shared.clone()))?
-            .build()?;
+        let connection =
+            zbus::blocking::connection::Builder::session()?.serve_at(PATH, Root(shared.clone()))?.serve_at(PATH, Player(shared.clone()))?.build()?;
         Ok(Self { connection, name: None })
     }
 

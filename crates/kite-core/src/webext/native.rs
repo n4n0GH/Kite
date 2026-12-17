@@ -82,9 +82,45 @@ pub fn find_host(name: &str, ext: &str, dirs: &[PathBuf]) -> Result<Host, String
         if !path.is_absolute() {
             return bad("its path isn't absolute");
         }
+        if let Err(why) = trusted_file(&manifest_path, false) {
+            return bad(&format!("the manifest {why}"));
+        }
+        if let Err(why) = trusted_file(&path, true) {
+            return bad(&format!("the program {} {why}", path.display()));
+        }
         return Ok(Host { path, manifest_path });
     }
     Err(format!("no manifest for {name}"))
+}
+
+/// Whether a manifest or a host's program is one only its owner could have put there: a
+/// regular file (links followed), owned by root or by the user Kite runs as, that no one
+/// else may change, and for a program, one that can be run. Changeable by its group only
+/// where that group is the user's own (the user's private group, whose umask 002 makes
+/// such files on many systems). Another user who could change it could have Kite's
+/// extensions run their program.
+fn trusted_file(path: &Path, program: bool) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).map_err(|e| format!("can't be read ({e})"))?;
+    if !meta.is_file() {
+        return Err("isn't a file".into());
+    }
+    // SAFETY: asks this process's user and group; nothing else.
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    if meta.uid() != 0 && meta.uid() != uid {
+        return Err("belongs to another user".into());
+    }
+    let mode = meta.mode();
+    if mode & 0o002 != 0 {
+        return Err("may be changed by anyone".into());
+    }
+    if mode & 0o020 != 0 && meta.gid() != gid {
+        return Err("may be changed by a group of other users".into());
+    }
+    if program && mode & 0o111 == 0 {
+        return Err("can't be run".into());
+    }
+    Ok(())
 }
 
 pub fn write_frame(w: &mut impl Write, body: &[u8]) -> std::io::Result<()> {
@@ -239,7 +275,7 @@ pub fn send_once(host: &Host, ext: &str, message: &Value) -> Result<Value, Strin
 mod tests {
     use super::*;
     use serde_json::json;
-    
+
     // A shell script for a host. It's read rather than executed (`$0` is what would be
     // the manifest): executing a file just written fails now and then, when another
     // test's fork still holds it open for writing.
@@ -273,29 +309,68 @@ mod tests {
         assert!(d.contains(&PathBuf::from("/usr/lib64/mozilla/native-messaging-hosts")));
     }
 
+    /// An executable file to name as a host's program, only its owner may change.
+    fn program(dir: &Path, name: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_host_and_its_manifest_are_its_owners_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("hosts");
+        let dirs = vec![dir.clone()];
+        let bin = program(t.path(), "host");
+        manifest(&dir, "h", good("h", &bin, "e@x"));
+        let mode = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        assert!(find_host("h", "e@x", &dirs).is_ok());
+        // (Changeable by the user's own group: as a umask of 002 makes files.)
+        mode(Path::new(&bin), 0o775);
+        assert!(find_host("h", "e@x", &dirs).is_ok());
+        mode(Path::new(&bin), 0o757);
+        assert!(find_host("h", "e@x", &dirs).unwrap_err().contains("by anyone"));
+        mode(Path::new(&bin), 0o644);
+        assert!(find_host("h", "e@x", &dirs).unwrap_err().contains("can't be run"));
+        mode(Path::new(&bin), 0o755);
+        let json = dir.join("h.json");
+        mode(&json, 0o666);
+        assert!(find_host("h", "e@x", &dirs).unwrap_err().contains("manifest"));
+        mode(&json, 0o644);
+        // A folder, or nothing, where the program should be.
+        manifest(&dir, "d", good("d", &t.path().to_string_lossy(), "e@x"));
+        assert!(find_host("d", "e@x", &dirs).unwrap_err().contains("isn't a file"));
+        manifest(&dir, "gone", good("gone", "/nonexistent/host", "e@x"));
+        assert!(find_host("gone", "e@x", &dirs).unwrap_err().contains("can't be read"));
+    }
+
     #[test]
     fn a_host_has_to_allow_the_extension() {
         let t = tempfile::tempdir().unwrap();
         let (a, b) = (t.path().join("a"), t.path().join("b"));
         let dirs = vec![a.clone(), b.clone()];
+        let (bin_a, bin_b) = (program(t.path(), "host-a"), program(t.path(), "host-b"));
         assert!(find_host("h", "e@x", &dirs).is_err(), "nothing there");
-        manifest(&b, "h", good("h", "/bin/b", "e@x"));
-        assert_eq!(find_host("h", "e@x", &dirs).unwrap().path, Path::new("/bin/b"));
+        manifest(&b, "h", good("h", &bin_b, "e@x"));
+        assert_eq!(find_host("h", "e@x", &dirs).unwrap().path, Path::new(&bin_b));
         assert!(find_host("h", "other@x", &dirs).unwrap_err().contains("allowed_extensions"));
         // The first one found decides: it can't be got around by the next.
-        manifest(&a, "h", good("h", "/bin/a", "other@x"));
+        manifest(&a, "h", good("h", &bin_a, "other@x"));
         assert!(find_host("h", "e@x", &dirs).is_err());
-        assert_eq!(find_host("h", "other@x", &dirs).unwrap().path, Path::new("/bin/a"));
-        manifest(&a, "wrongname", good("another", "/bin/a", "e@x"));
+        assert_eq!(find_host("h", "other@x", &dirs).unwrap().path, Path::new(&bin_a));
+        manifest(&a, "wrongname", good("another", &bin_a, "e@x"));
         assert!(find_host("wrongname", "e@x", &dirs).is_err());
         manifest(&a, "relative", good("relative", "bin/a", "e@x"));
         assert!(find_host("relative", "e@x", &dirs).is_err());
-        let mut pkcs = good("pk", "/bin/a", "e@x");
+        let mut pkcs = good("pk", &bin_a, "e@x");
         pkcs["type"] = json!("pkcs11");
         manifest(&a, "pk", pkcs);
         assert!(find_host("pk", "e@x", &dirs).is_err());
         // Chromium's kind of manifest allows no Firefox extension.
-        manifest(&a, "cr", json!({"name": "cr", "path": "/bin/a", "type": "stdio", "allowed_origins": ["chrome-extension://abc/"]}));
+        manifest(&a, "cr", json!({"name": "cr", "path": &bin_a, "type": "stdio", "allowed_origins": ["chrome-extension://abc/"]}));
         assert!(find_host("cr", "e@x", &dirs).is_err());
         std::fs::write(a.join("broken.json"), "{").unwrap();
         assert!(find_host("broken", "e@x", &dirs).is_err());
@@ -381,12 +456,14 @@ mod tests {
         let open = std::fs::File::create(t.path().join("secret")).unwrap();
         // (The kind Rust's own files never are: not closed when a program starts.)
         const LEAK: i32 = 437;
+        // SAFETY: copies an open descriptor of this test to a number no one else uses here.
         assert_eq!(unsafe { libc::dup2(open.as_raw_fd(), LEAK) }, LEAK);
         let out = t.path().join("fds");
         let h = script(t.path(), "fds", &format!("ls /proc/$$/fd > {}", out.display()));
         let (tx, rx) = channel();
         Session::start(&h, "e@x", |_| {}, move |e| tx.send(e).unwrap()).unwrap();
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), None);
+        // SAFETY: the copy made above, closed once.
         unsafe { libc::close(LEAK) };
         let fds = std::fs::read_to_string(out).unwrap();
         assert!(!fds.lines().any(|l| l == LEAK.to_string()), "{fds}");

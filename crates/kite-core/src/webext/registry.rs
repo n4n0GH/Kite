@@ -115,10 +115,7 @@ pub struct Registry {
 /// (`..`, `.`, an empty id) would point the install, and the removal of the
 /// old copy that comes with it, somewhere else in the profile.
 pub fn valid_id(id: &str) -> bool {
-    let guid = id.len() == 38
-        && id.starts_with('{')
-        && id.ends_with('}')
-        && id[1..37].chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    let guid = id.len() == 38 && id.starts_with('{') && id.ends_with('}') && id[1..37].chars().all(|c| c.is_ascii_hexdigit() || c == '-');
     let email = id.split_once('@').is_some_and(|(local, domain)| {
         let ok = |s: &str| s.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c));
         ok(local) && !domain.is_empty() && ok(domain)
@@ -155,10 +152,7 @@ pub struct InstallResult {
 
 impl Registry {
     pub fn open(dir: PathBuf) -> Self {
-        let infos: Vec<InstallInfo> = std::fs::read_to_string(dir.join("registry.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let infos: Vec<InstallInfo> = std::fs::read_to_string(dir.join("registry.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let mut r = Registry { dir, extensions: vec![], broken: vec![] };
         for info in infos {
             // Temporary add-ons only live for one session, as in Firefox.
@@ -178,8 +172,7 @@ impl Registry {
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
-        let infos: Vec<&InstallInfo> =
-            self.extensions.iter().map(|e| &e.info).chain(self.broken.iter().map(|(i, _)| i)).collect();
+        let infos: Vec<&InstallInfo> = self.extensions.iter().map(|e| &e.info).chain(self.broken.iter().map(|(i, _)| i)).collect();
         crate::util::write_atomic(&self.dir.join("registry.json"), serde_json::to_string_pretty(&infos)?.as_bytes())?;
         Ok(())
     }
@@ -216,8 +209,7 @@ impl Registry {
 
     /// Whether `path` is an add-on folder this registry may delete.
     fn owns(&self, path: &Path) -> bool {
-        path.parent() == Some(self.dir.as_path())
-            && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| !n.starts_with('.') && n != "registry.json")
+        path.parent() == Some(self.dir.as_path()) && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| !n.starts_with('.') && n != "registry.json")
     }
 
     /// Install or update from XPI bytes.
@@ -282,8 +274,7 @@ impl Registry {
     /// Load an unpacked extension from a folder for this session only
     /// (Firefox's "Load Temporary Add-on").
     pub fn load_temporary(&mut self, dir: &Path) -> anyhow::Result<InstallResult> {
-        let text = std::fs::read_to_string(dir.join("manifest.json"))
-            .map_err(|_| anyhow::anyhow!("{} contains no manifest.json", dir.display()))?;
+        let text = std::fs::read_to_string(dir.join("manifest.json")).map_err(|_| anyhow::anyhow!("{} contains no manifest.json", dir.display()))?;
         let pre = Manifest::parse(&text, None)?;
         let id = pre.gecko_id.clone().unwrap_or_else(|| fallback_id(&pre.name));
         let uuid = self.get(&id).map(|e| e.info.uuid.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -403,7 +394,12 @@ mod tests {
     fn one_from_elsewhere_doesnt_inherit_what_the_other_was_allowed() {
         let d = tempfile::tempdir().unwrap();
         let mut r = Registry::open(d.path().into());
-        let xpi = |version: &str| make_xpi(&[("manifest.json", format!(r#"{{"manifest_version":2,"name":"T","version":"{version}","browser_specific_settings":{{"gecko":{{"id":"t@x"}}}}}}"#).as_str())]);
+        let xpi = |version: &str| {
+            make_xpi(&[(
+                "manifest.json",
+                format!(r#"{{"manifest_version":2,"name":"T","version":"{version}","browser_specific_settings":{{"gecko":{{"id":"t@x"}}}}}}"#).as_str(),
+            )])
+        };
         r.install_xpi(&xpi("1.0"), "amo", "t-slug").unwrap();
         r.set_allow_private("t@x", true).unwrap();
         r.get_mut("t@x").unwrap().info.granted_optional = vec!["history".into()];
@@ -422,7 +418,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut r = Registry::open(d.path().into());
         let v1 = make_xpi(&[
-            ("manifest.json", r#"{"manifest_version":2,"name":"__MSG_n__","version":"1.0","default_locale":"en","browser_specific_settings":{"gecko":{"id":"t@x"}}}"#),
+            (
+                "manifest.json",
+                r#"{"manifest_version":2,"name":"__MSG_n__","version":"1.0","default_locale":"en","browser_specific_settings":{"gecko":{"id":"t@x"}}}"#,
+            ),
             ("_locales/en/messages.json", r#"{"n":{"message":"Test Ext"}}"#),
         ]);
         let res = r.install_xpi(&v1, "file", "").unwrap();

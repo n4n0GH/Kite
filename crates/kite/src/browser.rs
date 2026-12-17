@@ -1118,7 +1118,18 @@ fn may_change_setting(key: &str) -> bool {
     use kite_core::parental::Permission;
     const LOOKS: [&str; 6] = ["window.", "devtools.", "speeddial.", "toolbar.", "appearance.", "tabs."];
     // (The last two: what Save Page As notes of where it was used.)
-    const OPEN: [&str; 10] = ["shortcuts", "extensions.unpinned", "general.crashReportNotice", "general.welcome", "adblock.customRules", "browsing.fileFolderPath", "web.spellcheck", "web.spellcheckLanguages", "downloads.saveAsFolder", "downloads.saveAsFormat"];
+    const OPEN: [&str; 10] = [
+        "shortcuts",
+        "extensions.unpinned",
+        "general.crashReportNotice",
+        "general.welcome",
+        "adblock.customRules",
+        "browsing.fileFolderPath",
+        "web.spellcheck",
+        "web.spellcheckLanguages",
+        "downloads.saveAsFolder",
+        "downloads.saveAsFormat",
+    ];
     let p = &app().parental;
     if let Some(rest) = key.strip_prefix("plugins.") {
         // ("plugins.<id>.<setting>": ids have no dots.)
@@ -1354,7 +1365,11 @@ impl qobject::Browser {
         let rank = |url: &str| kite_core::history::match_rank(url, &text);
         // What fits the address best first, bookmarks before the history among equals.
         // (A bookmark's keyword is the address it stands for.)
-        let mut bookmarks: Vec<(u8, String, String)> = a.shared.bookmarks().search(&text).into_iter()
+        let mut bookmarks: Vec<(u8, String, String)> = a
+            .shared
+            .bookmarks()
+            .search(&text)
+            .into_iter()
             .map(|b| (if b.keyword.to_lowercase() == needle { 0 } else { rank(&b.url) }, b.url.clone(), b.name.clone()))
             .collect();
         bookmarks.sort_by_key(|b| b.0);
@@ -1365,7 +1380,8 @@ impl qobject::Browser {
         found.extend(history.into_iter().map(|h| (rank(&h.url), 1, h.url, h.title)));
         found.sort_by_key(|f| (f.0, f.1));
         let mut seen = std::collections::HashSet::new();
-        let out: Vec<Value> = found.into_iter()
+        let out: Vec<Value> = found
+            .into_iter()
             .filter(|f| seen.insert(f.2.clone()))
             .take(10)
             .map(|(_, source, url, title)| json!({"type": if source == 0 { "bookmark" } else { "history" }, "url": url, "title": title}))
@@ -1414,7 +1430,10 @@ impl qobject::Browser {
         if let Some(id) = added {
             let entry = kite_core::history::get(&a.shared.db(), &url).ok().flatten();
             if let Some(e) = entry {
-                let fx = a.runtime().browser_event("historyVisited", &json!({"entry": {"id": id.to_string(), "url": e.url, "title": e.title, "lastVisitTime": e.date, "visitCount": e.count, "typedCount": 0}}));
+                let fx = a.runtime().browser_event(
+                    "historyVisited",
+                    &json!({"entry": {"id": id.to_string(), "url": e.url, "title": e.title, "lastVisitTime": e.date, "visitCount": e.count, "typedCount": 0}}),
+                );
                 crate::extensions::apply_effects_async(fx);
             }
             self.history_changed();
@@ -1744,7 +1763,11 @@ impl qobject::Browser {
                 state: v["state"].as_str().map(str::to_owned).or(old.as_ref().map(|o| o.state.clone())).unwrap_or_else(|| "in_progress".into()),
                 started: old.as_ref().map(|o| o.started).unwrap_or_else(kite_core::util::now_ms),
                 private: v["private"].as_bool().or(old.as_ref().map(|o| o.private)).unwrap_or(false),
-                finished: if v["state"].as_str().is_some_and(|s| s != "in_progress") { kite_core::util::now_ms() } else { old.as_ref().map(|o| o.finished).unwrap_or(0) },
+                finished: if v["state"].as_str().is_some_and(|s| s != "in_progress") {
+                    kite_core::util::now_ms()
+                } else {
+                    old.as_ref().map(|o| o.finished).unwrap_or(0)
+                },
             };
             if !a.private {
                 d.upsert(rec.clone());
@@ -1920,9 +1943,7 @@ impl qobject::Browser {
         let a = app();
         // (kweb's user agent for the page's site: the one its page was fetched with.)
         let _ = &a;
-        let page = serde_json::from_str::<Value>(&json.to_string())
-            .ok()
-            .and_then(|page| page["url"].as_str().map(str::to_owned));
+        let page = serde_json::from_str::<Value>(&json.to_string()).ok().and_then(|page| page["url"].as_str().map(str::to_owned));
         let user_agent = kweb_user_agent_for(page.as_deref());
         match crate::pagesave::start(&json.to_string(), &path.to_string(), format, user_agent) {
             0 => QString::default(),
@@ -1998,7 +2019,9 @@ impl qobject::Browser {
             return q("{}");
         }
         let (total, page) = app().safe_browsing.debug_entries(&filter.to_string(), offset.max(0) as usize, limit.clamp(0, 5000) as usize);
-        js(&json!({"total": total, "entries": page.into_iter().map(|(list, entry, threat)| json!({"list": list, "entry": entry, "threat": threat})).collect::<Vec<_>>()}))
+        js(
+            &json!({"total": total, "entries": page.into_iter().map(|(list, entry, threat)| json!({"list": list, "entry": entry, "threat": threat})).collect::<Vec<_>>()}),
+        )
     }
     fn safe_browsing_explain(&self, url: &QString) -> QString {
         if !self.debug_mode() {
@@ -2023,7 +2046,7 @@ impl qobject::Browser {
         js(&Value::Array(list))
     }
     fn set_qtwebengine_user_agent(&self, ua: &QString) {
-        *app().privacy.qtwebengine_user_agent.write().unwrap() = ua.to_string();
+        *app().privacy.qtwebengine_user_agent.write().unwrap_or_else(|e| e.into_inner()) = ua.to_string();
     }
     fn spell_dictionaries(&self) -> QString {
         js(&json!(kite_core::util::spell_dictionary_dir().map(|d| kite_core::util::spell_dictionaries(&d)).unwrap_or_default()))
@@ -2040,7 +2063,7 @@ impl qobject::Browser {
     fn accept_language(&self) -> QString {
         let languages = kite_core::util::page_languages(&app().shared.settings().get_str("web.languages"));
         let header = kite_core::util::accept_language_header(&languages);
-        *app().privacy.accept_language.write().unwrap() = header.clone();
+        *app().privacy.accept_language.write().unwrap_or_else(|e| e.into_inner()) = header.clone();
         q(header)
     }
     fn system_languages(&self) -> QString {
@@ -2163,7 +2186,9 @@ impl qobject::Browser {
         if app().private {
             return q("A private Kite doesn't keep sessions.");
         }
-        let result = serde_json::from_str(&windows.to_string()).map_err(anyhow::Error::from).and_then(|w| named_sessions().save(&name.to_string(), w, kite_core::util::now_ms()));
+        let result = serde_json::from_str(&windows.to_string())
+            .map_err(anyhow::Error::from)
+            .and_then(|w| named_sessions().save(&name.to_string(), w, kite_core::util::now_ms()));
         q(result.err().map(|e| e.to_string()).unwrap_or_default())
     }
 
@@ -2210,14 +2235,18 @@ impl qobject::Browser {
     fn print_dialog(self: Pin<&mut Self>, title: &QString) {
         *PRINT_THREAD.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.qt_thread());
         let Ok(title) = std::ffi::CString::new(title.to_string()) else { return };
+        // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `title`
+        // is a NUL-terminated CString that lives through the call.
         unsafe { crate::ffi::kite_cpp_print_dialog(title.as_ptr()) }
     }
 
     fn print_submit(&self) {
+        // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above.
         unsafe { crate::ffi::kite_cpp_print_submit() }
     }
 
     fn print_cancel(&self) {
+        // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above.
         unsafe { crate::ffi::kite_cpp_print_cancel() }
     }
 
@@ -2344,7 +2373,8 @@ impl qobject::Browser {
         let (profile, json) = (profile.to_string(), json.to_string());
         let done = (|| -> Result<(), String> {
             let store = parent_is_here()?;
-            let restrictions = if json.is_empty() { None } else { Some(serde_json::from_str::<kite_core::parental::Restrictions>(&json).map_err(|e| e.to_string())?) };
+            let restrictions =
+                if json.is_empty() { None } else { Some(serde_json::from_str::<kite_core::parental::Restrictions>(&json).map_err(|e| e.to_string())?) };
             store.set_child(&profile, restrictions).map_err(|e| e.to_string())?;
             // This profile's own: followed from here on. (Another's that's open follows
             // when it's opened next.)
@@ -2390,8 +2420,6 @@ impl qobject::Browser {
     fn parental_update_lists(&self) {
         app().parental.update_lists(true);
     }
-
-
 
     fn reader_open(&self, source: &QString, json: &QString, background: &QString, text: &QString, link: &QString) -> QString {
         let colors = kite_core::reader::Colors { background: background.to_string(), text: text.to_string(), link: link.to_string() };
@@ -2596,7 +2624,8 @@ impl qobject::Browser {
         let mut cookies = a.shared.cookies().clone();
         #[cfg(feature = "kweb")]
         cookies.extend(crate::kwebview::cookies());
-        let cookies = kite_core::shared::cookies_by_site(&cookies, &crate::ffi::site_of).into_iter().find(|(s, _)| *s == site).map_or(0, |(_, list)| list.len());
+        let cookies =
+            kite_core::shared::cookies_by_site(&cookies, &crate::ffi::site_of).into_iter().find(|(s, _)| *s == site).map_or(0, |(_, list)| list.len());
         js(&json!({"host": host, "site": site, "visits": visits, "pages": pages, "cookies": cookies}))
     }
     fn web_midi_script(&self) -> QString {
@@ -2848,7 +2877,7 @@ impl qobject::Browser {
     }
 
     fn cert_accepted(&self, host: &QString, fingerprint: &QString) -> bool {
-        kite_core::certs::accepted(&app().shared.db(), &host.to_string(), &fingerprint.to_string())
+        kite_core::certs::accepted(&app().shared.db(), &host.to_string(), &fingerprint.to_string(), kite_core::util::now_ms() / 1000)
     }
 
     fn add_cert_exception(&self, host: &QString, fingerprint: &QString, description: &QString) {
@@ -2872,7 +2901,7 @@ impl qobject::Browser {
     }
 
     fn cert_exceptions(&self) -> QString {
-        js(&json!(kite_core::certs::list(&app().shared.db()).unwrap_or_default()))
+        js(&json!(kite_core::certs::list(&app().shared.db(), kite_core::util::now_ms() / 1000).unwrap_or_default()))
     }
 
     fn export_settings(&self, path: &QString) -> QString {
@@ -3008,7 +3037,14 @@ impl qobject::Browser {
         if kite_core::welcome::hides_kite_from_search(level) {
             let db = a.shared.db();
             if let Ok(engines) = search::load_engines(&db) {
-                let plain: Vec<search::SearchEngine> = engines.iter().cloned().map(|mut e| { e.url = search::without_kite_params(&e.url); e }).collect();
+                let plain: Vec<search::SearchEngine> = engines
+                    .iter()
+                    .cloned()
+                    .map(|mut e| {
+                        e.url = search::without_kite_params(&e.url);
+                        e
+                    })
+                    .collect();
                 if plain != engines {
                     let _ = search::save_engines(&db, &plain);
                 }
@@ -3051,11 +3087,8 @@ impl qobject::Browser {
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             // (A `data:` picture is in its address; others are fetched.)
-            let bytes = if url.starts_with("data:") {
-                crate::pagesave::data_url_bytes(&url)
-            } else {
-                crate::pagesave::fetch_bytes(&url, &referrer, &user_agent)
-            };
+            let bytes =
+                if url.starts_with("data:") { crate::pagesave::data_url_bytes(&url) } else { crate::pagesave::fetch_bytes(&url, &referrer, &user_agent) };
             #[cfg(feature = "kweb")]
             let decoded = bytes.as_deref().and_then(kweb::decode_picture);
             #[cfg(not(feature = "kweb"))]
@@ -3085,12 +3118,10 @@ impl qobject::Browser {
             let picture = if url.starts_with("data:") {
                 // (A picture in its address: the type it names.)
                 let mime = url[5..].split([';', ',']).next().unwrap_or("").to_ascii_lowercase();
-                crate::pagesave::data_url_bytes(&url)
-                    .filter(|bytes| bytes.len() <= LIMIT)
-                    .and_then(|bytes| {
-                        let mime = if mime.starts_with("image/") { mime } else { crate::pagesave::sniff_picture(&bytes)?.to_string() };
-                        Some((bytes, mime))
-                    })
+                crate::pagesave::data_url_bytes(&url).filter(|bytes| bytes.len() <= LIMIT).and_then(|bytes| {
+                    let mime = if mime.starts_with("image/") { mime } else { crate::pagesave::sniff_picture(&bytes)?.to_string() };
+                    Some((bytes, mime))
+                })
             } else {
                 crate::pagesave::fetch_picture(&url, &referrer, &user_agent, LIMIT)
             };
@@ -3147,7 +3178,8 @@ impl qobject::Browser {
     }
     fn adblock_generic(&self, found: &QString) -> QString {
         let Ok(found) = serde_json::from_str::<Value>(&found.to_string()) else { return q("[]") };
-        let list = |key: &str| -> Vec<String> { found[key].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
+        let list =
+            |key: &str| -> Vec<String> { found[key].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
         js(&json!(app().adblock.generic_selectors(&list("c"), &list("i"), &list("x"))))
     }
     fn element_picker_script(&self) -> QString {
@@ -3174,6 +3206,7 @@ impl qobject::Browser {
             return;
         }
         // (First what the QML engine holds of panels that are gone: this is the GUI thread.)
+        // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above.
         unsafe { kite_cpp_release_qml() };
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         {
@@ -3183,6 +3216,7 @@ impl qobject::Browser {
                 return;
             }
             let _ = std::thread::Builder::new().name("kite-trim".into()).spawn(|| {
+                // SAFETY: only hands free memory back to the system.
                 unsafe { libc::malloc_trim(0) };
                 // (Test hook, KITE_TEST_MALLOC_INFO=<file>: glibc's own account of every
                 // arena after that, what it holds of the system and what of it is free.)
@@ -3192,8 +3226,10 @@ impl qobject::Browser {
                         fn malloc_info(options: libc::c_int, stream: *mut libc::FILE) -> libc::c_int;
                     }
                     if let Ok(path) = std::ffi::CString::new(path.as_bytes()) {
+                        // SAFETY: two NUL-terminated strings that live through the call.
                         let file = unsafe { libc::fopen(path.as_ptr(), c"w".as_ptr()) };
                         if !file.is_null() {
+                            // SAFETY: the stream just opened, closed once after glibc wrote to it.
                             unsafe {
                                 malloc_info(0, file);
                                 libc::fclose(file);
@@ -3286,20 +3322,18 @@ impl qobject::Browser {
 
 /// The ids of the containers in Settings ("privacy.containerList").
 pub(crate) fn container_ids() -> Vec<String> {
-    app().shared.settings().get("privacy.containerList").as_array().map(|list| {
-        list.iter().filter_map(|c| c["id"].as_str().map(str::to_owned)).collect()
-    }).unwrap_or_default()
+    app()
+        .shared
+        .settings()
+        .get("privacy.containerList")
+        .as_array()
+        .map(|list| list.iter().filter_map(|c| c["id"].as_str().map(str::to_owned)).collect())
+        .unwrap_or_default()
 }
 
 fn ureq_get(url: &str) -> String {
     let agent: ureq::Agent = kite_core::net::config().timeout_global(Some(std::time::Duration::from_secs(4))).build().into();
-    agent
-        .get(url)
-        .header("User-Agent", kite_core::webext::amo::USER_AGENT)
-        .call()
-        .ok()
-        .and_then(|mut r| r.body_mut().read_to_string().ok())
-        .unwrap_or_default()
+    agent.get(url).header("User-Agent", kite_core::webext::amo::USER_AGENT).call().ok().and_then(|mut r| r.body_mut().read_to_string().ok()).unwrap_or_default()
 }
 
 /// Minimal Netscape bookmark-file parser.
@@ -3416,12 +3450,7 @@ const PLUGIN_SETTINGS_PAGES: &[(&str, &str, &str)] = &[
 /// Kite has it.
 fn settings_index_entries() -> Vec<kite_core::settings_index::Entry> {
     let plugins: Vec<(&str, &str)> = PLUGIN_SETTINGS_PAGES.iter().map(|(_, name, qml)| (*name, *qml)).collect();
-    kite_core::settings_index::build(
-        include_str!("../qml/PreferencesWindow.qml"),
-        &[],
-        &[("parental", include_str!("../qml/ParentalPage.qml"))],
-        &plugins,
-    )
+    kite_core::settings_index::build(include_str!("../qml/PreferencesWindow.qml"), &[], &[("parental", include_str!("../qml/ParentalPage.qml"))], &plugins)
 }
 
 /// Each plugin of crates/kite/plugins/. They are checked by a test below, so a
@@ -3474,7 +3503,22 @@ mod tests {
         assert!(on("engine", "Decode video with the graphics card"), "a check box");
         assert!(!index.iter().any(|e| e.text == "In kweb, identify as Firefox"), "the user agent list took its place");
         assert!(on("general", "General") || index.iter().any(|e| e.page == "general"), "the general page");
-        for page in ["general", "appearance", "tabs", "browsing", "engine", "search", "privacy", "passwords", "adblock", "downloads", "sites", "extensions", "shortcuts", "parental"] {
+        for page in [
+            "general",
+            "appearance",
+            "tabs",
+            "browsing",
+            "engine",
+            "search",
+            "privacy",
+            "passwords",
+            "adblock",
+            "downloads",
+            "sites",
+            "extensions",
+            "shortcuts",
+            "parental",
+        ] {
             assert!(index.iter().any(|e| e.page == page), "nothing found on {page}");
         }
         // Every built-in plugin with a settings page is in the search.
@@ -3591,18 +3635,28 @@ static PRINT_THREAD: std::sync::Mutex<Option<cxx_qt::CxxQtThread<qobject::Browse
 
 #[no_mangle]
 pub unsafe extern "C" fn kite_print_chosen(json: *const std::os::raw::c_char) {
-    let json = std::ffi::CStr::from_ptr(json).to_string_lossy().into_owned();
-    if let Some(t) = PRINT_THREAD.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        let _ = t.queue(move |o| o.print_chosen(q(json)));
-    }
+    crate::ffi::guard("kite_print_chosen", || {
+        // SAFETY: `json` is C++'s to pass on, not read here.
+        unsafe {
+            let json = crate::ffi::owned_text(json);
+            if let Some(t) = PRINT_THREAD.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                let _ = t.queue(move |o| o.print_chosen(q(json)));
+            }
+        }
+    })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn kite_print_done(ok: i32, message: *const std::os::raw::c_char) {
-    let message = std::ffi::CStr::from_ptr(message).to_string_lossy().into_owned();
-    if let Some(t) = PRINT_THREAD.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        let _ = t.queue(move |o| o.print_done(ok != 0, q(message)));
-    }
+    crate::ffi::guard("kite_print_done", || {
+        // SAFETY: `message` is C++'s to pass on, not read here.
+        unsafe {
+            let message = crate::ffi::owned_text(message);
+            if let Some(t) = PRINT_THREAD.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                let _ = t.queue(move |o| o.print_done(ok != 0, q(message)));
+            }
+        }
+    })
 }
 
 /// The user agent kweb sends to `url`'s site (see `kwebview::kweb_user_agent`); without

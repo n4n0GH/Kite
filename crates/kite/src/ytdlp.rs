@@ -281,30 +281,22 @@ impl qobject::YtDownloader {
 
         // (Started as Kite's other outside programs are: without Kite's own environment
         // and open files, external.rs. It runs ffmpeg and a JavaScript runtime in turn.)
-        let mut child = match kite_core::external::command(&yt_dlp)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                log::warn!("YtDownloader.start: yt-dlp didn't start: {e}");
-                return false;
-            }
-        };
+        let mut child =
+            match kite_core::external::command(&yt_dlp).args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn()
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    log::warn!("YtDownloader.start: yt-dlp didn't start: {e}");
+                    return false;
+                }
+            };
         let pid = child.id();
         self.as_mut().rust_mut().active.insert(url.clone(), pid);
 
         let mut readers = Vec::new();
-        for stream in [
-            child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
-            child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
-        ]
-        .into_iter()
-        .flatten()
+        for stream in [child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>), child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>)]
+            .into_iter()
+            .flatten()
         {
             let thread = self.qt_thread();
             let url = url.clone();
@@ -405,7 +397,11 @@ mod tests {
         assert_eq!(fmt("720", false).as_deref(), Some("b[height<=720]/b"));
         assert!(build_args("u", "d", "audio", true, "", &kite_core::net::Route::System).iter().any(|x| x == "-x"));
         assert!(!build_args("u", "d", "audio", false, "", &kite_core::net::Route::System).iter().any(|x| x == "-x"));
-        assert_eq!(build_args("u", "d", "best", true, "node", &kite_core::net::Route::System)[build_args("u", "d", "best", true, "node", &kite_core::net::Route::System).iter().position(|x| x == "--js-runtimes").unwrap() + 1], "node");
+        assert_eq!(
+            build_args("u", "d", "best", true, "node", &kite_core::net::Route::System)
+                [build_args("u", "d", "best", true, "node", &kite_core::net::Route::System).iter().position(|x| x == "--js-runtimes").unwrap() + 1],
+            "node"
+        );
     }
 
     #[test]

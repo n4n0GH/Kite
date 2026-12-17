@@ -147,10 +147,7 @@ impl Manifest {
         if !(2..=3).contains(&mv) {
             anyhow::bail!("unsupported manifest_version {mv}");
         }
-        let gecko = raw
-            .get("browser_specific_settings")
-            .or_else(|| raw.get("applications"))
-            .and_then(|b| b.get("gecko"));
+        let gecko = raw.get("browser_specific_settings").or_else(|| raw.get("applications")).and_then(|b| b.get("gecko"));
         let gecko_id = gecko.and_then(|g| g.get("id")).and_then(Value::as_str).map(str::to_owned);
 
         let loc = |x: String| match messages {
@@ -238,11 +235,7 @@ impl Manifest {
                 .iter()
                 .map(|(name, c)| {
                     let key = c.get("suggested_key");
-                    let shortcut = key
-                        .and_then(|k| k.get("linux").or_else(|| k.get("default")))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned();
+                    let shortcut = key.and_then(|k| k.get("linux").or_else(|| k.get("default"))).and_then(Value::as_str).unwrap_or_default().to_owned();
                     Command { name: name.clone(), description: loc(s(c, "description")), shortcut }
                 })
                 .collect(),
@@ -266,11 +259,7 @@ impl Manifest {
             .get("declarative_net_request")
             .and_then(|d| d.get("rule_resources"))
             .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .map(|r| (s(r, "id"), r.get("enabled").and_then(Value::as_bool).unwrap_or(true), norm_path(&s(r, "path"))))
-                    .collect()
-            })
+            .map(|a| a.iter().map(|r| (s(r, "id"), r.get("enabled").and_then(Value::as_bool).unwrap_or(true), norm_path(&s(r, "path")))).collect())
             .unwrap_or_default();
 
         Ok(Manifest {
@@ -292,11 +281,7 @@ impl Manifest {
             sidebar_action,
             options_page,
             options_open_in_tab,
-            newtab_override: raw
-                .get("chrome_url_overrides")
-                .and_then(|o| o.get("newtab"))
-                .and_then(Value::as_str)
-                .map(norm_path),
+            newtab_override: raw.get("chrome_url_overrides").and_then(|o| o.get("newtab")).and_then(Value::as_str).map(norm_path),
             permissions,
             optional_permissions,
             host_permissions,
@@ -314,11 +299,7 @@ impl Manifest {
 
     /// Best icon path for a requested pixel size.
     pub fn icon_for(icons: &BTreeMap<u32, String>, size: u32) -> Option<String> {
-        icons
-            .iter()
-            .find(|(s, _)| **s >= size)
-            .or_else(|| icons.iter().next_back())
-            .map(|(_, p)| norm_path(p))
+        icons.iter().find(|(s, _)| **s >= size).or_else(|| icons.iter().next_back()).map(|(_, p)| norm_path(p))
     }
 
     pub fn has_permission(&self, p: &str) -> bool {
@@ -397,13 +378,46 @@ pub fn permission_warnings(perms: &[String], hosts: &[String]) -> Vec<String> {
 /// Keys in the raw manifest object (for diagnostics in the add-on details page).
 pub fn unsupported_keys(raw: &Map<String, Value>) -> Vec<String> {
     const KNOWN: &[&str] = &[
-        "manifest_version", "name", "short_name", "version", "version_name", "description", "author", "homepage_url",
-        "developer", "browser_specific_settings", "applications", "default_locale", "icons", "background",
-        "content_scripts", "action", "browser_action", "page_action", "sidebar_action", "options_ui", "options_page",
-        "chrome_url_overrides", "permissions", "optional_permissions", "host_permissions", "optional_host_permissions",
-        "commands", "web_accessible_resources", "omnibox", "content_security_policy", "incognito",
-        "declarative_net_request", "minimum_chrome_version", "offline_enabled", "key", "update_url", "storage",
-        "browser_url_overrides", "short_name", "externally_connectable",
+        "manifest_version",
+        "name",
+        "short_name",
+        "version",
+        "version_name",
+        "description",
+        "author",
+        "homepage_url",
+        "developer",
+        "browser_specific_settings",
+        "applications",
+        "default_locale",
+        "icons",
+        "background",
+        "content_scripts",
+        "action",
+        "browser_action",
+        "page_action",
+        "sidebar_action",
+        "options_ui",
+        "options_page",
+        "chrome_url_overrides",
+        "permissions",
+        "optional_permissions",
+        "host_permissions",
+        "optional_host_permissions",
+        "commands",
+        "web_accessible_resources",
+        "omnibox",
+        "content_security_policy",
+        "incognito",
+        "declarative_net_request",
+        "minimum_chrome_version",
+        "offline_enabled",
+        "key",
+        "update_url",
+        "storage",
+        "browser_url_overrides",
+        "short_name",
+        "externally_connectable",
     ];
     raw.keys().filter(|k| !KNOWN.contains(&k.as_str())).cloned().collect()
 }
@@ -451,7 +465,10 @@ mod tests {
         )
         .unwrap();
         assert!(m.web_accessible_resources.is_empty());
-        assert_eq!(m.web_accessible_for, [(vec!["https://one.example/*".to_owned()], vec!["inject.js".to_owned()]), (vec!["<all_urls>".to_owned()], vec!["all.css".to_owned()])]);
+        assert_eq!(
+            m.web_accessible_for,
+            [(vec!["https://one.example/*".to_owned()], vec!["inject.js".to_owned()]), (vec!["<all_urls>".to_owned()], vec!["all.css".to_owned()])]
+        );
     }
 
     #[test]

@@ -29,8 +29,7 @@ pub struct Downloads {
 
 impl Downloads {
     pub fn load(path: PathBuf) -> Self {
-        let mut items: Vec<DownloadRecord> =
-            std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut items: Vec<DownloadRecord> = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         // Anything still "in progress" from a previous run was interrupted.
         for i in &mut items {
             if i.state == "in_progress" {
@@ -95,7 +94,18 @@ mod tests {
     use super::*;
 
     fn rec(id: u64, url: &str, private: bool, state: &str) -> DownloadRecord {
-        DownloadRecord { id, url: url.into(), path: "/tmp/x".into(), mime: String::new(), total: 0, received: 0, state: state.into(), started: 0, finished: 0, private }
+        DownloadRecord {
+            id,
+            url: url.into(),
+            path: "/tmp/x".into(),
+            mime: String::new(),
+            total: 0,
+            received: 0,
+            state: state.into(),
+            started: 0,
+            finished: 0,
+            private,
+        }
     }
 
     #[test]

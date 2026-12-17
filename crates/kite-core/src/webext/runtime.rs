@@ -18,10 +18,10 @@
 //! process that got hold of a token has a content script's reach, not the
 //! extension's.
 
-use super::native::NativeOp;
 use super::blocking::BlockingHub;
 use super::dnr::{self, RuleSet};
 use super::matchpattern::{MatchPattern, MatchSet};
+use super::native::NativeOp;
 use super::registry::{Extension, Registry};
 use super::storage::Storage;
 use crate::shared::Shared;
@@ -79,7 +79,8 @@ struct Context {
 /// Events only delivered to contexts that listen for them: their payloads
 /// can be large (storage changes carry old and new values, megabytes for
 /// uBlock Origin's caches), and every delivery has to cross into the view.
-const LISTENED_EVENTS: [&str; 5] = ["storage.onChanged", "storage.local.onChanged", "storage.sync.onChanged", "storage.session.onChanged", "storage.managed.onChanged"];
+const LISTENED_EVENTS: [&str; 5] =
+    ["storage.onChanged", "storage.local.onChanged", "storage.sync.onChanged", "storage.session.onChanged", "storage.managed.onChanged"];
 
 struct PendingMsg {
     reply_view: String,
@@ -433,7 +434,13 @@ impl Runtime {
         } else {
             self.drop_ext_state(id);
         }
-        vec![Effect::Changed("extensions".into()), Effect::Changed("scripts".into()), Effect::Changed("background".into()), Effect::Changed("actions".into()), Effect::Changed("menus".into())]
+        vec![
+            Effect::Changed("extensions".into()),
+            Effect::Changed("scripts".into()),
+            Effect::Changed("background".into()),
+            Effect::Changed("actions".into()),
+            Effect::Changed("menus".into()),
+        ]
     }
 
     /// Call before removing from the registry; returns the uninstall URL to open, if any.
@@ -584,12 +591,7 @@ impl Runtime {
             fx.extend(self.respond(id, ctx, Value::Null, false));
         }
         // Ports
-        let port_ids: Vec<String> = self
-            .ports
-            .iter()
-            .filter(|(_, p)| p.opener == ctx || p.others.iter().any(|o| o == ctx))
-            .map(|(k, _)| k.clone())
-            .collect();
+        let port_ids: Vec<String> = self.ports.iter().filter(|(_, p)| p.opener == ctx || p.others.iter().any(|o| o == ctx)).map(|(k, _)| k.clone()).collect();
         for p in port_ids {
             fx.extend(self.port_disconnect_from(&p, ctx, None));
         }
@@ -715,7 +717,8 @@ impl Runtime {
         if id < 0 && in_private {
             id = self.tab_for_first_party(origin, true);
         }
-        let window = self.tabs.get(&id).or_else(|| if in_private { self.private_tabs.get(&id) } else { None }).and_then(|t| t["windowId"].as_i64()).unwrap_or(-1);
+        let window =
+            self.tabs.get(&id).or_else(|| if in_private { self.private_tabs.get(&id) } else { None }).and_then(|t| t["windowId"].as_i64()).unwrap_or(-1);
         (id, window)
     }
 
@@ -725,8 +728,7 @@ impl Runtime {
         let origin = |u: &str| url::Url::parse(u).map(|u| u.origin().ascii_serialization()).unwrap_or_default();
         let fp = origin(first_party);
         let tabs = if in_private { &self.private_tabs } else { &self.tabs };
-        tabs
-            .values()
+        tabs.values()
             .filter(|t| origin(t["url"].as_str().unwrap_or("")) == fp)
             .max_by_key(|t| (t["active"] == true, t["lastAccessed"].as_i64().unwrap_or(0)))
             .and_then(|t| t["id"].as_i64())
@@ -735,7 +737,11 @@ impl Runtime {
 
     /// Is `id` a tab of that kind (of a private window, or not)?
     pub fn knows_tab(&self, id: i64, in_private: bool) -> bool {
-        if in_private { self.private_tabs.contains_key(&id) } else { self.tabs.contains_key(&id) }
+        if in_private {
+            self.private_tabs.contains_key(&id)
+        } else {
+            self.tabs.contains_key(&id)
+        }
     }
 
     pub fn tab(&self, id: i64) -> Option<&Value> {
@@ -758,7 +764,13 @@ impl Runtime {
                 for (k, v) in &q {
                     let ok = match k.as_str() {
                         "active" | "pinned" | "audible" | "muted" | "highlighted" | "discarded" | "hidden" => {
-                            let actual = if k == "muted" { t["mutedInfo"]["muted"].clone() } else if k == "highlighted" { t["active"].clone() } else { t.get(k).cloned().unwrap_or(json!(false)) };
+                            let actual = if k == "muted" {
+                                t["mutedInfo"]["muted"].clone()
+                            } else if k == "highlighted" {
+                                t["active"].clone()
+                            } else {
+                                t.get(k).cloned().unwrap_or(json!(false))
+                            };
                             actual.as_bool().unwrap_or(false) == v.as_bool().unwrap_or(false)
                         }
                         "currentWindow" => (wid == current_window) == v.as_bool().unwrap_or(true),
@@ -769,8 +781,14 @@ impl Runtime {
                         "windowType" => v == "normal",
                         // Only over tabs it may see the address of: otherwise
                         // the filter answers what tabs.get leaves out.
-                        "url" => self.can_see_tab_details(ext, t["url"].as_str().unwrap_or("")) && url_set.as_ref().map(|s| s.matches(t["url"].as_str().unwrap_or(""))).unwrap_or(true),
-                        "title" => self.can_see_tab_details(ext, t["url"].as_str().unwrap_or("")) && title_re.as_ref().map(|r| r.is_match(t["title"].as_str().unwrap_or(""))).unwrap_or(true),
+                        "url" => {
+                            self.can_see_tab_details(ext, t["url"].as_str().unwrap_or(""))
+                                && url_set.as_ref().map(|s| s.matches(t["url"].as_str().unwrap_or(""))).unwrap_or(true)
+                        }
+                        "title" => {
+                            self.can_see_tab_details(ext, t["url"].as_str().unwrap_or(""))
+                                && title_re.as_ref().map(|r| r.is_match(t["title"].as_str().unwrap_or(""))).unwrap_or(true)
+                        }
                         "incognito" => t["incognito"].as_bool().unwrap_or(false) == v.as_bool().unwrap_or(false),
                         _ => true,
                     };
@@ -948,9 +966,11 @@ impl Runtime {
                     o.entry("parentFrameId").or_insert(json!(-1));
                     o.entry("processId").or_insert(json!(-1));
                 }
-                fx.extend(self.fire_all(&format!("webNavigation.{ev}"), |e| {
-                    (e.has_permission("webNavigation") && !url.starts_with("kite:")).then(|| json!([details]))
-                }));
+                fx.extend(
+                    self.fire_all(&format!("webNavigation.{ev}"), |e| {
+                        (e.has_permission("webNavigation") && !url.starts_with("kite:")).then(|| json!([details]))
+                    }),
+                );
             }
             "historyVisited" => {
                 let entry = d["entry"].clone();
@@ -1033,7 +1053,11 @@ impl Runtime {
                 }
                 if q.method.ends_with("connect") {
                     let port = q.args.first().and_then(Value::as_str).unwrap_or_default();
-                    fx.push(Effect::Deliver { view: q.origin.view.clone(), ctxs: vec![q.ctx.clone()], payload: json!({"type": "portDisconnect", "portId": port, "error": NO_RECEIVER}) });
+                    fx.push(Effect::Deliver {
+                        view: q.origin.view.clone(),
+                        ctxs: vec![q.ctx.clone()],
+                        payload: json!({"type": "portDisconnect", "portId": port, "error": NO_RECEIVER}),
+                    });
                 } else {
                     fx.push(Effect::Reply { view: q.origin.view.clone(), ctx: q.ctx.clone(), call_id: q.call_id, result: Err(NO_RECEIVER.into()) });
                 }
@@ -1043,12 +1067,14 @@ impl Runtime {
         self.waiting_for_background.retain(|_, q| !q.is_empty());
         let due: Vec<(String, String)> = self.alarms.iter().filter(|(_, a)| a.scheduled <= now).map(|(k, _)| k.clone()).collect();
         for key in due {
-            let a = self.alarms.get(&key).cloned().unwrap();
+            let Some(a) = self.alarms.get(&key).cloned() else { continue };
             let info = json!({"name": key.1, "scheduledTime": a.scheduled, "periodInMinutes": a.period});
             fx.extend(self.fire(&key.0, "alarms.onAlarm", json!([info]), false));
             match a.period {
                 Some(p) => {
-                    self.alarms.get_mut(&key).unwrap().scheduled = now + p * 60_000.0;
+                    if let Some(alarm) = self.alarms.get_mut(&key) {
+                        alarm.scheduled = now + p * 60_000.0;
+                    }
                 }
                 None => {
                     self.alarms.remove(&key);
@@ -1069,12 +1095,12 @@ impl Runtime {
         }
         m.targets.retain(|t| t != from);
         if handled {
-            let m = self.msgs.remove(&msg_id).unwrap();
+            let Some(m) = self.msgs.remove(&msg_id) else { return vec![] };
             return vec![Effect::Reply { view: m.reply_view, ctx: m.reply_ctx, call_id: m.call_id, result: Ok(value) }];
         }
         m.remaining = m.remaining.saturating_sub(1);
         if m.remaining == 0 {
-            let m = self.msgs.remove(&msg_id).unwrap();
+            let Some(m) = self.msgs.remove(&msg_id) else { return vec![] };
             return vec![Effect::Reply { view: m.reply_view, ctx: m.reply_ctx, call_id: m.call_id, result: Ok(Value::Null) }];
         }
         vec![]
@@ -1205,7 +1231,15 @@ impl Runtime {
                 .or_else(|| super::manifest::Manifest::icon_for(&ext.manifest.icons, 32))
                 .map(|p| ext.url(&p)),
             enabled: Some(true),
-            shown: Some(ns != "pageAction" || man.is_some_and(|m| !m.show_matches.is_empty() && tab.and_then(|t| self.tabs.get(&t).or_else(|| self.private_tabs.get(&t))).is_some_and(|t| MatchSet::parse(m.show_matches.iter().map(String::as_str)).matches(t["url"].as_str().unwrap_or(""))))),
+            shown: Some(
+                ns != "pageAction"
+                    || man.is_some_and(|m| {
+                        !m.show_matches.is_empty()
+                            && tab
+                                .and_then(|t| self.tabs.get(&t).or_else(|| self.private_tabs.get(&t)))
+                                .is_some_and(|t| MatchSet::parse(m.show_matches.iter().map(String::as_str)).matches(t["url"].as_str().unwrap_or("")))
+                    }),
+            ),
         };
         let map = match ns {
             "pageAction" => &self.page_actions,
@@ -1321,7 +1355,9 @@ impl Runtime {
             }
             // Firefox groups multiple top-level items under the extension name.
             if top.len() > 1 {
-                out.push(json!({"id": "", "ext": e.info.id, "type": "normal", "enabled": true, "title": e.manifest.name, "icon": e.icon_url(16), "children": top}));
+                out.push(
+                    json!({"id": "", "ext": e.info.id, "type": "normal", "enabled": true, "title": e.manifest.name, "icon": e.icon_url(16), "children": top}),
+                );
             } else {
                 out.extend(top);
             }
@@ -1391,7 +1427,11 @@ impl Runtime {
                 .enabled()
                 .filter(|e| !in_private || e.runs_in_private())
                 .flat_map(|e| {
-                    e.manifest.commands.iter().filter(|c| !c.shortcut.is_empty()).map(move |c| json!({"ext": e.info.id, "name": c.name, "shortcut": c.shortcut, "description": c.description}))
+                    e.manifest
+                        .commands
+                        .iter()
+                        .filter(|c| !c.shortcut.is_empty())
+                        .map(move |c| json!({"ext": e.info.id, "name": c.name, "shortcut": c.shortcut, "description": c.description}))
                 })
                 .collect(),
         )
@@ -1407,7 +1447,8 @@ impl Runtime {
     /// reading across origins): the web, on one of its hosts. Asked again for each
     /// address a fetch is sent on to.
     pub fn may_fetch(&self, ext_id: &str, url: &str) -> bool {
-        (url.starts_with("http://") || url.starts_with("https://")) && self.registry.get(ext_id).is_some_and(|e| MatchSet::parse(e.host_patterns().iter().map(String::as_str)).matches(url))
+        (url.starts_with("http://") || url.starts_with("https://"))
+            && self.registry.get(ext_id).is_some_and(|e| MatchSet::parse(e.host_patterns().iter().map(String::as_str)).matches(url))
     }
 
     /// Whether `ext_id` may send a request to `to` (see [`redirect_target_allowed`]).
@@ -1423,13 +1464,19 @@ impl Runtime {
         dnr::combine(
             self.dnr
                 .iter()
-                .filter_map(|(id, set)| Some((self.registry.get(id).filter(|e| e.info.enabled && (!in_private || e.runs_in_private()) && has_dnr_permission(e))?, set)))
+                .filter_map(|(id, set)| {
+                    Some((self.registry.get(id).filter(|e| e.info.enabled && (!in_private || e.runs_in_private()) && has_dnr_permission(e))?, set))
+                })
                 .map(|(e, set)| match set.evaluate(&req) {
                     // Blocking and upgrading need no more; redirecting or
                     // changing headers needs the request's host (Chrome's rule).
                     o @ (dnr::Outcome::Redirect(_) | dnr::Outcome::Headers(_)) if !dnr_may_modify(e, url, &o) => dnr::Outcome::None,
                     dnr::Outcome::Redirect(to) if !redirect_target_allowed(e, &to, qt_type == "mainFrame") => {
-                        log::warn!("{}: a rule's redirect of {url} to {} is not followed: not an address an extension may send a request to", e.info.id, &to[..to.floor_char_boundary(80)]);
+                        log::warn!(
+                            "{}: a rule's redirect of {url} to {} is not followed: not an address an extension may send a request to",
+                            e.info.id,
+                            &to[..to.floor_char_boundary(80)]
+                        );
                         dnr::Outcome::None
                     }
                     o => o,
@@ -1492,7 +1539,9 @@ impl Runtime {
     /// an extension page that is no longer anyone's.
     pub fn request_owner(&self, initiator: &str, first_party: &str) -> Option<String> {
         let prefix = format!("{}:", super::SCHEME);
-        let of = |u: &str| u.starts_with(&prefix).then(|| self.registry.extensions.iter().find(|e| own_document(e, u)).map(|e| e.info.id.clone()).unwrap_or_default());
+        let of = |u: &str| {
+            u.starts_with(&prefix).then(|| self.registry.extensions.iter().find(|e| own_document(e, u)).map(|e| e.info.id.clone()).unwrap_or_default())
+        };
         of(initiator).or_else(|| of(first_party))
     }
 
@@ -1593,19 +1642,23 @@ impl Runtime {
     }
 
     fn css_code(css: &str, key: &str, remove: bool) -> String {
-        let key = serde_json::to_string(key).unwrap();
+        let key = serde_json::to_string(key).unwrap_or_default();
         if remove {
             format!("(function(){{for(const s of document.querySelectorAll('style[data-kite-css]'))if(s.dataset.kiteCss==={key})s.remove();}})();")
         } else {
             format!(
                 "(function(){{const s=document.createElement('style');s.dataset.kiteCss={key};s.textContent={};(document.head||document.documentElement).appendChild(s);}})();",
-                serde_json::to_string(css).unwrap()
+                serde_json::to_string(css).unwrap_or_default()
             )
         }
     }
 
     fn dispatch(&mut self, origin: &Origin, ext_id: &str, ctx: &str, method: &str, args: &[Value], call_id: i64) -> Handled {
-        let ext = self.registry.get(ext_id).cloned().expect("checked");
+        // (Checked before a call is first taken; one queued while the background page
+        // loaded may come after the extension was removed.)
+        let Some(ext) = self.registry.get(ext_id).cloned() else {
+            return Handled::Now(Err("The extension is no longer installed".into()));
+        };
         let e = &ext;
         let (ns, name) = method.split_once('.').unwrap_or((method, ""));
         // Aliases: Firefox `menus` == `contextMenus`, MV3 `action` == `browserAction`.
@@ -2085,7 +2138,7 @@ impl Runtime {
                 let Some(own_world) = self.world_of(ext_id) else { return now!(Err(NO_WORLD.into())) };
                 let (code, world) = if name == "executeScript" {
                     let body = if let Some(func) = d["func"].as_str() {
-                        format!("({func})(...{})", serde_json::to_string(&d["args"].as_array().cloned().unwrap_or_default()).unwrap())
+                        format!("({func})(...{})", serde_json::to_string(&d["args"].as_array().cloned().unwrap_or_default()).unwrap_or_default())
                     } else {
                         file_src
                     };
@@ -2867,7 +2920,14 @@ impl Runtime {
                 let ids: Vec<String> = self
                     .registry
                     .get(ext_id)
-                    .map(|e| e.manifest.dnr_rulesets.iter().filter(|(id, en, _)| (*en && !dis.contains(id)) || dis.contains(&format!("+{id}"))).map(|(id, _, _)| id.clone()).collect())
+                    .map(|e| {
+                        e.manifest
+                            .dnr_rulesets
+                            .iter()
+                            .filter(|(id, en, _)| (*en && !dis.contains(id)) || dis.contains(&format!("+{id}")))
+                            .map(|(id, _, _)| id.clone())
+                            .collect()
+                    })
                     .unwrap_or_default();
                 Handled::Now(Ok(json!(ids)))
             }
@@ -2875,7 +2935,12 @@ impl Runtime {
             "getAvailableStaticRuleCount" => Handled::Now(Ok(json!(330_000))),
             "setExtensionActionOptions" | "getMatchedRules" => Handled::Now(Ok(json!({"rulesMatchedInfo": []}))),
             "testMatchOutcome" => {
-                let req = dnr::Request::new(d["url"].as_str().unwrap_or(""), d["initiator"].as_str().unwrap_or(""), d["method"].as_str().unwrap_or("get"), d["type"].as_str().unwrap_or("other"));
+                let req = dnr::Request::new(
+                    d["url"].as_str().unwrap_or(""),
+                    d["initiator"].as_str().unwrap_or(""),
+                    d["method"].as_str().unwrap_or("get"),
+                    d["type"].as_str().unwrap_or("other"),
+                );
                 let o = set.evaluate(&req);
                 Handled::Now(Ok(json!({"matchedRules": if o == dnr::Outcome::None { json!([]) } else { json!([{"ruleId": 0, "rulesetId": "_dynamic"}]) }})))
             }
@@ -2889,7 +2954,13 @@ impl Runtime {
         let r: R = match name {
             "search" => {
                 let max = d["maxResults"].as_u64().unwrap_or(100) as usize;
-                let start = d["startTime"].as_f64().map(|v| v as i64).unwrap_or_else(|| if d["text"].as_str().unwrap_or("").is_empty() { now_ms() - 24 * 3600 * 1000 } else { 0 });
+                let start = d["startTime"].as_f64().map(|v| v as i64).unwrap_or_else(|| {
+                    if d["text"].as_str().unwrap_or("").is_empty() {
+                        now_ms() - 24 * 3600 * 1000
+                    } else {
+                        0
+                    }
+                });
                 let end = d["endTime"].as_f64().map(|v| v as i64).unwrap_or(0);
                 crate::history::search(&db, d["text"].as_str().unwrap_or(""), start, end, max)
                     .map(|v| Value::Array(v.into_iter().map(|h| json!({"id": h.id.to_string(), "url": h.url, "title": h.title, "lastVisitTime": h.date, "visitCount": h.count, "typedCount": 0})).collect()))
@@ -2900,7 +2971,9 @@ impl Runtime {
                 .flatten()
                 .map(|h| json!([{"id": h.id.to_string(), "visitId": h.id.to_string(), "visitTime": h.date, "referringVisitId": "-1", "transition": "link"}]))
                 .unwrap_or(json!([]))),
-            "addUrl" => crate::history::add_visit(&db, d["url"].as_str().unwrap_or(""), d["title"].as_str().unwrap_or("")).map(|_| Value::Null).map_err(|e| e.to_string()),
+            "addUrl" => crate::history::add_visit(&db, d["url"].as_str().unwrap_or(""), d["title"].as_str().unwrap_or(""))
+                .map(|_| Value::Null)
+                .map_err(|e| e.to_string()),
             "deleteUrl" => {
                 let u = d["url"].as_str().unwrap_or("").to_owned();
                 let r = crate::history::delete_url(&db, &u).map(|_| Value::Null).map_err(|e| e.to_string());
@@ -2908,7 +2981,9 @@ impl Runtime {
                 let fx = self.browser_event("historyRemoved", &json!({"allHistory": false, "urls": [u]}));
                 return Handled::With(r, [fx, vec![Effect::Changed("history".into())]].concat());
             }
-            "deleteRange" => crate::history::delete_range(&db, d["startTime"].as_f64().unwrap_or(0.0) as i64, d["endTime"].as_f64().unwrap_or(0.0) as i64).map(|_| Value::Null).map_err(|e| e.to_string()),
+            "deleteRange" => crate::history::delete_range(&db, d["startTime"].as_f64().unwrap_or(0.0) as i64, d["endTime"].as_f64().unwrap_or(0.0) as i64)
+                .map(|_| Value::Null)
+                .map_err(|e| e.to_string()),
             "deleteAll" => {
                 let r = crate::history::clear(&db).map(|_| Value::Null).map_err(|e| e.to_string());
                 drop(db);
@@ -2937,13 +3012,34 @@ impl Runtime {
                     Value::Array(a) => a,
                     v => vec![v],
                 };
-                let out: Option<Vec<Value>> = ids.iter().map(|i| id_of(i).and_then(|i| b.node_json(i, false))).map(|v| v.map(|mut v| { v.as_object_mut().map(|o| o.remove("children")); v })).collect();
+                let out: Option<Vec<Value>> = ids
+                    .iter()
+                    .map(|i| id_of(i).and_then(|i| b.node_json(i, false)))
+                    .map(|v| {
+                        v.map(|mut v| {
+                            v.as_object_mut().map(|o| o.remove("children"));
+                            v
+                        })
+                    })
+                    .collect();
                 out.map(|o| (Value::Array(o), None)).ok_or_else(|| "Bookmark not found".into())
             }
             "getChildren" => {
                 let id = id_of(&arg(args, 0)).ok_or("invalid id")?;
                 let n = b.node_json(id, true).ok_or("Bookmark not found")?;
-                let children = n["children"].as_array().cloned().unwrap_or_default().into_iter().map(|mut c| { c.as_object_mut().map(|o| o.insert("children".into(), json!([]))); if c["type"] != "folder" { c.as_object_mut().map(|o| o.remove("children")); } c }).collect();
+                let children = n["children"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|mut c| {
+                        c.as_object_mut().map(|o| o.insert("children".into(), json!([])));
+                        if c["type"] != "folder" {
+                            c.as_object_mut().map(|o| o.remove("children"));
+                        }
+                        c
+                    })
+                    .collect();
                 Ok((Value::Array(children), None))
             }
             "getSubTree" => {
@@ -2987,14 +3083,14 @@ impl Runtime {
                     _ => Node::folder(d["title"].as_str().unwrap_or("")),
                 };
                 let id = b.insert(parent, d["index"].as_u64().map(|i| i as usize), node).map_err(|e| e.to_string())?;
-                let j = b.node_json(id, false).unwrap();
+                let j = b.node_json(id, false).ok_or("Bookmark not found")?;
                 Ok((j.clone(), Some(json!({"name": "onCreated", "args": [id.to_string(), j]}))))
             }
             "update" => {
                 let id = id_of(&arg(args, 0)).ok_or("invalid id")?;
                 let ch = arg(args, 1);
                 b.update(id, ch["title"].as_str(), ch["url"].as_str(), None, None).map_err(|e| e.to_string())?;
-                let j = b.node_json(id, false).unwrap();
+                let j = b.node_json(id, false).ok_or("Bookmark not found")?;
                 Ok((j, Some(json!({"name": "onChanged", "args": [id.to_string(), ch]}))))
             }
             "move" => {
@@ -3003,7 +3099,7 @@ impl Runtime {
                 let (old_parent, old_index) = b.parent_of(id).ok_or("Bookmark not found")?;
                 let parent = dest.get("parentId").and_then(id_of).unwrap_or(old_parent);
                 b.move_to(id, parent, dest["index"].as_u64().map(|i| i as usize)).map_err(|e| e.to_string())?;
-                let j = b.node_json(id, false).unwrap();
+                let j = b.node_json(id, false).ok_or("Bookmark not found")?;
                 let info = json!({"parentId": parent.to_string(), "index": j["index"], "oldParentId": old_parent.to_string(), "oldIndex": old_index});
                 Ok((j, Some(json!({"name": "onMoved", "args": [id.to_string(), info]}))))
             }
@@ -3013,7 +3109,7 @@ impl Runtime {
                 if name == "remove" && b.find(id).is_some_and(|n| n.kind == Kind::Folder && !n.children.is_empty()) {
                     return Err("Cannot remove a non-empty folder".into());
                 }
-                let node = b.node_json(id, true).unwrap();
+                let node = b.node_json(id, true).ok_or("Bookmark not found")?;
                 b.remove(id).map_err(|e| e.to_string())?;
                 Ok((Value::Null, Some(json!({"name": "onRemoved", "args": [id.to_string(), {"parentId": parent.to_string(), "index": index, "node": node}]}))))
             }
@@ -3135,13 +3231,28 @@ mod tests {
         // Calling itself a page doesn't make it one.
         assert!(reply(&rt.call(&web, &tok, "cs", "_.register", json!([{"kind": "background", "url": "https://evil.example/"}]), 1)).is_ok());
         assert_eq!(reply(&rt.call(&bg, &tok, "bg", "runtime.getContexts", json!([{}]), 2)).unwrap().as_array().unwrap().len(), 1);
-        for method in ["tabs.query", "tabs.executeScript", "cookies.getAll", "history.search", "runtime.getContexts", "runtime.reload", "_.ready", "_.fetch", "webRequest._listen", "storage.local.setAccessLevel", "storage.session.setAccessLevel"] {
+        for method in [
+            "tabs.query",
+            "tabs.executeScript",
+            "cookies.getAll",
+            "history.search",
+            "runtime.getContexts",
+            "runtime.reload",
+            "_.ready",
+            "_.fetch",
+            "webRequest._listen",
+            "storage.local.setAccessLevel",
+            "storage.session.setAccessLevel",
+        ] {
             assert!(reply(&rt.call(&web, &tok, "cs", method, json!([{}]), 3)).unwrap_err().contains("content scripts"), "{method}");
         }
         // What content scripts are for still works.
         assert!(reply(&rt.call(&web, &tok, "cs", "storage.local.set", json!([{"k": 1}]), 4)).is_ok());
         assert_eq!(reply(&rt.call(&web, &tok, "cs", "storage.local.get", json!(["k"]), 5)), Ok(json!({"k": 1})));
-        assert!(rt.call(&web, &tok, "cs", "runtime.sendMessage", json!(["", "hi"]), 6).iter().any(|e| matches!(e, Effect::Deliver { view, .. } if view == "bg:t@x")));
+        assert!(rt
+            .call(&web, &tok, "cs", "runtime.sendMessage", json!(["", "hi"]), 6)
+            .iter()
+            .any(|e| matches!(e, Effect::Deliver { view, .. } if view == "bg:t@x")));
         // Nor can it speak as the background page's context.
         assert!(reply(&rt.call(&web, &tok, "bg", "runtime.sendMessage", json!(["", "hi"]), 7)).is_err());
         assert!(reply(&rt.call(&web, &tok, "bg", "_.unregister", json!([]), 8)).is_err());
@@ -3160,7 +3271,9 @@ mod tests {
     fn with_permissions(permissions: &str) -> (tempfile::TempDir, Runtime, String) {
         let dir = tempfile::tempdir().unwrap();
         let mut rt = Runtime::new(Shared::temporary(dir.path()).unwrap()).unwrap();
-        let manifest = format!(r#"{{"manifest_version":2,"name":"One","version":"1","browser_specific_settings":{{"gecko":{{"id":"one@x"}}}},"permissions":{permissions},"background":{{"scripts":["bg.js"]}}}}"#);
+        let manifest = format!(
+            r#"{{"manifest_version":2,"name":"One","version":"1","browser_specific_settings":{{"gecko":{{"id":"one@x"}}}},"permissions":{permissions},"background":{{"scripts":["bg.js"]}}}}"#
+        );
         rt.registry.install_xpi(&make_xpi(&[("manifest.json", manifest.as_str())]), "file", "").unwrap();
         rt.on_installed("one@x", false, "", false);
         let tok = rt.token_of("one@x").unwrap().to_owned();
@@ -3181,7 +3294,10 @@ mod tests {
         // Not to another site when registered, and not afterwards either.
         assert!(reply(&rt.call(&bg, &tok, "bg", "scripting.registerContentScripts", script(json!(["<all_urls>"])), 2)).is_err());
         for wider in [json!(["<all_urls>"]), json!(["https://one.example/*", "https://bank.example/*"]), json!(["*://*/*"])] {
-            assert!(reply(&rt.call(&bg, &tok, "bg", "scripting.updateContentScripts", script(wider.clone()), 3)).unwrap_err().contains("host permission"), "{wider}");
+            assert!(
+                reply(&rt.call(&bg, &tok, "bg", "scripting.updateContentScripts", script(wider.clone()), 3)).unwrap_err().contains("host permission"),
+                "{wider}"
+            );
         }
         assert_eq!(rt.dynamic_scripts("one@x")[0]["matches"], json!(["https://one.example/*"]), "as it was");
         // Nor a pattern that would be two lines of the script's header.
@@ -3191,7 +3307,15 @@ mod tests {
             assert!(reply(&rt.call(&bg, &tok, "bg", "scripting.updateContentScripts", json!([[two_lines]]), 4)).is_err(), "{key}");
         }
         // What it may change, it still can.
-        assert!(reply(&rt.call(&bg, &tok, "bg", "scripting.updateContentScripts", json!([[{"id": "s", "matches": ["https://one.example/a/*"], "runAt": "document_start"}]]), 5)).is_ok());
+        assert!(reply(&rt.call(
+            &bg,
+            &tok,
+            "bg",
+            "scripting.updateContentScripts",
+            json!([[{"id": "s", "matches": ["https://one.example/a/*"], "runAt": "document_start"}]]),
+            5
+        ))
+        .is_ok());
         assert_eq!(rt.dynamic_scripts("one@x")[0]["matches"], json!(["https://one.example/a/*"]));
     }
 
@@ -3245,7 +3369,15 @@ mod tests {
             rt.call(origin, token, ctx, "_.register", json!([{"kind": "background"}]), 1);
             rt.call(origin, token, ctx, "_.ready", json!([]), 2);
         }
-        let told = |fx: &[Effect]| fx.iter().find_map(|e| if let Effect::Deliver { view, payload, .. } = e { Some((view.clone(), payload["type"].as_str().unwrap_or_default().to_owned(), payload["sender"]["id"].clone())) } else { None });
+        let told = |fx: &[Effect]| {
+            fx.iter().find_map(|e| {
+                if let Effect::Deliver { view, payload, .. } = e {
+                    Some((view.clone(), payload["type"].as_str().unwrap_or_default().to_owned(), payload["sender"]["id"].clone()))
+                } else {
+                    None
+                }
+            })
+        };
         // a@x connects to t@x: for t@x's onConnectExternal, with who it is.
         let fx = rt.call(&theirs, &other, "bg-a", "runtime.connect", json!(["p1", "t@x", {"name": "n"}]), 3);
         assert_eq!(told(&fx), Some(("bg:t@x".into(), "connectExternal".into(), json!("a@x"))));
@@ -3259,13 +3391,28 @@ mod tests {
         rt.call(&web, &other, "cs", "_.register", json!([{"kind": "tab"}]), 6);
         assert!(reply(&rt.call(&web, &other, "cs", "runtime.connect", json!(["p3", "t@x", {}]), 7)).unwrap_err().contains("content scripts"));
         assert!(reply(&rt.call(&web, &other, "cs", "runtime.sendMessage", json!(["t@x", "hi"]), 8)).unwrap_err().contains("content scripts"));
-        assert!(told(&rt.call(&web, &other, "cs", "runtime.connect", json!(["p4", "", {}]), 9)).is_some_and(|(view, kind, _)| view == "bg:a@x" && kind == "connect"));
+        assert!(told(&rt.call(&web, &other, "cs", "runtime.connect", json!(["p4", "", {}]), 9))
+            .is_some_and(|(view, kind, _)| view == "bg:a@x" && kind == "connect"));
     }
 
     #[test]
     fn opening_a_download_takes_its_own_permission() {
-        let record = |id: u64, private: bool| crate::downloads::DownloadRecord { id, url: "https://kde.org/f".into(), path: format!("/tmp/f{id}"), mime: String::new(), total: 1, received: 1, state: "complete".into(), started: 0, finished: 1, private };
-        let opens = |fx: &[Effect]| fx.iter().any(|e| matches!(e, Effect::Ui { method, .. } if method == "downloads.open" || method == "downloads.show" || method == "downloads.cancel"));
+        let record = |id: u64, private: bool| crate::downloads::DownloadRecord {
+            id,
+            url: "https://kde.org/f".into(),
+            path: format!("/tmp/f{id}"),
+            mime: String::new(),
+            total: 1,
+            received: 1,
+            state: "complete".into(),
+            started: 0,
+            finished: 1,
+            private,
+        };
+        let opens = |fx: &[Effect]| {
+            fx.iter()
+                .any(|e| matches!(e, Effect::Ui { method, .. } if method == "downloads.open" || method == "downloads.show" || method == "downloads.cancel"))
+        };
         // With "downloads" alone: shown in its folder, not opened.
         let (_d, mut rt, tok) = with_permissions(r#"["downloads"]"#);
         rt.shared.downloads().upsert(record(1, false));
@@ -3311,7 +3458,10 @@ mod tests {
         for elsewhere in ["file:///etc/passwd", "kite:config", "javascript:0", ""] {
             assert!(reply(&rt.call(&bg, &tok, "bg", "identity.launchWebAuthFlow", json!([{"url": elsewhere}]), 3)).is_err(), "{elsewhere:?}");
         }
-        assert!(rt.call(&bg, &tok, "bg", "identity.launchWebAuthFlow", json!([{"url": "https://login.example/"}]), 4).iter().any(|e| matches!(e, Effect::Ui { method, .. } if method == "identity.launchWebAuthFlow")));
+        assert!(rt
+            .call(&bg, &tok, "bg", "identity.launchWebAuthFlow", json!([{"url": "https://login.example/"}]), 4)
+            .iter()
+            .any(|e| matches!(e, Effect::Ui { method, .. } if method == "identity.launchWebAuthFlow")));
     }
 
     #[test]
@@ -3319,7 +3469,9 @@ mod tests {
         let (_d, mut rt, tok) = setup();
         let bg = page(&rt, "t@x", "bg:t@x", -1);
         let base = rt.registry.get("t@x").unwrap().base_url();
-        for elsewhere in ["https://evil.example/popup.html", "kite://config", "file:///etc/passwd", "moz-extension://00000000-0000-4000-8000-000000000000/p.html"] {
+        for elsewhere in
+            ["https://evil.example/popup.html", "kite://config", "file:///etc/passwd", "moz-extension://00000000-0000-4000-8000-000000000000/p.html"]
+        {
             assert!(reply(&rt.call(&bg, &tok, "bg", "browserAction.setPopup", json!([{"popup": elsewhere}]), 1)).is_err(), "{elsewhere}");
             assert!(reply(&rt.call(&bg, &tok, "bg", "sidebarAction.setPanel", json!([{"panel": elsewhere}]), 2)).is_err(), "{elsewhere}");
         }
@@ -3339,10 +3491,12 @@ mod tests {
     #[test]
     fn a_page_closes_what_shows_it() {
         let (_d, mut rt, tok) = setup();
-        let closes = |fx: &[Effect]| fx.iter().find_map(|e| match e {
-            Effect::Ui { method, args, .. } if method == "view.close" => Some(args.clone()),
-            _ => None,
-        });
+        let closes = |fx: &[Effect]| {
+            fx.iter().find_map(|e| match e {
+                Effect::Ui { method, args, .. } if method == "view.close" => Some(args.clone()),
+                _ => None,
+            })
+        };
         // window.close() in the popup, and in the extension's page in a tab.
         let popup = page(&rt, "t@x", "popup:t@x", 1);
         rt.call(&popup, &tok, "p", "_.register", json!([{"kind": "popup"}]), 1);
@@ -3485,7 +3639,8 @@ mod tests {
     fn detects_content_blocking_extensions() {
         let (_d, mut rt, tok) = setup();
         let bg = page(&rt, "t@x", "bg:t@x", -1);
-        let listen = |rt: &mut Runtime, filter: Value, extra: Value| rt.call(&bg, &tok, "bg", "webRequest._listen", json!(["onBeforeRequest", filter, extra]), 1);
+        let listen =
+            |rt: &mut Runtime, filter: Value, extra: Value| rt.call(&bg, &tok, "bg", "webRequest._listen", json!(["onBeforeRequest", filter, extra]), 1);
         assert_eq!(rt.content_blocker(), None);
         // Observing, or blocking only some sites, isn't content blocking.
         listen(&mut rt, json!({"urls": ["<all_urls>"]}), json!([]));
@@ -3522,7 +3677,9 @@ mod tests {
         rt.call(&o, &tok, "c2", "_.listen", json!(["storage.local.onChanged", true]), 2);
         rt.call(&o, &tok, "c2", "_.register", json!([{"kind": "popup", "url": "moz-extension://x/p.html"}]), 1);
         let fx = rt.call(&o, &tok, "c1", "storage.local.set", json!([{"k": 2}]), 2);
-        assert!(fx.iter().any(|e| matches!(e, Effect::Deliver { payload, ctxs, .. } if payload["name"] == "storage.local.onChanged" && ctxs == &vec!["c2".to_string()])));
+        assert!(fx
+            .iter()
+            .any(|e| matches!(e, Effect::Deliver { payload, ctxs, .. } if payload["name"] == "storage.local.onChanged" && ctxs == &vec!["c2".to_string()])));
         rt.call(&o, &tok, "c1", "_.listen", json!(["storage.onChanged", false]), 2);
         assert!(!changed(&rt.call(&o, &tok, "c1", "storage.local.set", json!([{"k": 1}]), 2)));
         assert_eq!(reply(&rt.call(&o, &tok, "c1", "storage.local.get", json!(["k"]), 3)), Ok(json!({"k": 1})));
@@ -3605,7 +3762,9 @@ mod tests {
         let fx = rt.call(&bg, &tok, "bg", "_.portPost", json!(["n1", {"a": 1}]), 3);
         assert_eq!(native_ops(&fx), vec![NativeOp::Post { port: "n1".into(), message: json!({"a": 1}) }]);
         let fx = rt.native_message("n1", json!({"b": 2}));
-        assert!(fx.iter().any(|e| matches!(e, Effect::Deliver { view, payload, .. } if view == "bg:n@x" && payload["type"] == "portMessage" && payload["message"]["b"] == 2)));
+        assert!(fx.iter().any(
+            |e| matches!(e, Effect::Deliver { view, payload, .. } if view == "bg:n@x" && payload["type"] == "portMessage" && payload["message"]["b"] == 2)
+        ));
         // Disconnecting ends the host, and nothing arrives after.
         let fx = rt.call(&bg, &tok, "bg", "_.portDisconnect", json!(["n1"]), 4);
         assert_eq!(native_ops(&fx), vec![NativeOp::Close { port: "n1".into() }]);
@@ -3652,7 +3811,10 @@ mod tests {
         rt.browser_event("windowCreated", &json!({"window": {"id": 1, "type": "normal", "state": "normal"}}));
         rt.browser_event("windowFocused", &json!({"windowId": 1}));
         for (id, active) in [(1, false), (2, true)] {
-            rt.browser_event("tabCreated", &json!({"tab": {"id": id, "windowId": 1, "index": id - 1, "url": format!("https://s{id}.test/"), "title": "t", "active": active}}));
+            rt.browser_event(
+                "tabCreated",
+                &json!({"tab": {"id": id, "windowId": 1, "index": id - 1, "url": format!("https://s{id}.test/"), "title": "t", "active": active}}),
+            );
         }
         let r = reply(&rt.call(&bg, &tok, "bg", "tabs.query", json!([{"active": true, "currentWindow": true}]), 2)).unwrap();
         assert_eq!(r.as_array().unwrap().len(), 1);
@@ -3692,12 +3854,17 @@ mod tests {
         rt.browser_event("windowCreated", &json!({"window": {"id": 1, "type": "normal", "state": "normal"}}));
         rt.browser_event("windowFocused", &json!({"windowId": 1}));
         for (id, active) in [(1, false), (2, true)] {
-            rt.browser_event("tabCreated", &json!({"tab": {"id": id, "windowId": 1, "index": id - 1, "url": format!("https://s{id}.test/"), "title": "t", "active": active}}));
+            rt.browser_event(
+                "tabCreated",
+                &json!({"tab": {"id": id, "windowId": 1, "index": id - 1, "url": format!("https://s{id}.test/"), "title": "t", "active": active}}),
+            );
         }
-        let sent_to = |fx: &[Effect]| fx.iter().find_map(|e| match e {
-            Effect::Ui { method, args, .. } if method == "tabs.update" => args["tabId"].as_i64(),
-            _ => None,
-        });
+        let sent_to = |fx: &[Effect]| {
+            fx.iter().find_map(|e| match e {
+                Effect::Ui { method, args, .. } if method == "tabs.update" => args["tabId"].as_i64(),
+                _ => None,
+            })
+        };
         // The tab it names; without one, the active tab.
         assert_eq!(sent_to(&rt.call(&bg, &tok, "bg", "tabs.update", json!([1, {"url": "https://a.test/"}]), 2)), Some(1));
         assert_eq!(sent_to(&rt.call(&bg, &tok, "bg", "tabs.update", json!([{"url": "https://a.test/"}]), 3)), Some(2));
@@ -3837,7 +4004,8 @@ mod tests {
         let (_d, mut rt, tok, allowed) = private_setup();
         rt.browser_event("windowFocused", &json!({"windowId": 1}));
         rt.browser_event("windowFocused", &json!({"windowId": 2}));
-        let focused = |rt: &mut Runtime, id: &str, tok: &str| reply(&rt.call(&bg(rt, id), tok, "bg", "windows.getLastFocused", json!([{}]), 1)).unwrap()["id"].clone();
+        let focused =
+            |rt: &mut Runtime, id: &str, tok: &str| reply(&rt.call(&bg(rt, id), tok, "bg", "windows.getLastFocused", json!([{}]), 1)).unwrap()["id"].clone();
         assert_eq!(focused(&mut rt, "t@x", &tok), 1);
         assert_eq!(focused(&mut rt, "a@x", &allowed), 2);
         // Nothing is lost when a private tab closes.
@@ -3848,7 +4016,12 @@ mod tests {
     #[test]
     fn manifest_can_rule_out_private_windows_and_the_choice_persists() {
         let dir = tempfile::tempdir().unwrap();
-        let xpi = |id: &str, version: &str, extra: &str| make_xpi(&[("manifest.json", &*format!(r#"{{"manifest_version":2,"name":"X","version":"{version}","browser_specific_settings":{{"gecko":{{"id":"{id}"}}}}{extra}}}"#))]);
+        let xpi = |id: &str, version: &str, extra: &str| {
+            make_xpi(&[(
+                "manifest.json",
+                &*format!(r#"{{"manifest_version":2,"name":"X","version":"{version}","browser_specific_settings":{{"gecko":{{"id":"{id}"}}}}{extra}}}"#),
+            )])
+        };
         let mut reg = Registry::open(dir.path().to_owned());
         reg.install_xpi(&xpi("yes@x", "1", ""), "file", "").unwrap();
         reg.install_xpi(&xpi("no@x", "1", r#","incognito":"not_allowed""#), "file", "").unwrap();
@@ -3867,7 +4040,10 @@ mod tests {
 
 /// Pages no extension may script (Firefox keeps the add-on site too).
 fn is_restricted_host(url: &str) -> bool {
-    url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)).is_some_and(|h| h == "addons.mozilla.org" || h.ends_with(".addons.mozilla.org"))
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|h| h == "addons.mozilla.org" || h.ends_with(".addons.mozilla.org"))
 }
 
 /// Where an extension may send a tab or window: the web, its own pages, or
@@ -3937,4 +4113,3 @@ fn dnr_may_modify(e: &Extension, url: &str, outcome: &dnr::Outcome) -> bool {
     }
     MatchSet::parse(e.host_patterns().iter().map(String::as_str)).matches(url)
 }
-

@@ -126,7 +126,18 @@ pub fn set_text(db: &Connection, host: &str, key: &str, value: &str) -> anyhow::
 /// All of a site's settings at once, in place of what it had.
 pub fn store(db: &Connection, host: &str, s: &SiteSettings) -> anyhow::Result<()> {
     clear(db, host)?;
-    for (key, value) in [("zoom", s.zoom), ("cookies", s.cookies), ("javascript", s.javascript), ("images", s.images), ("notifications", s.notifications), ("geolocation", s.geolocation), ("darkMode", s.dark_mode), ("fingerprint", s.fingerprint), ("midi", s.midi), ("midiSysex", s.midi_sysex)] {
+    for (key, value) in [
+        ("zoom", s.zoom),
+        ("cookies", s.cookies),
+        ("javascript", s.javascript),
+        ("images", s.images),
+        ("notifications", s.notifications),
+        ("geolocation", s.geolocation),
+        ("darkMode", s.dark_mode),
+        ("fingerprint", s.fingerprint),
+        ("midi", s.midi),
+        ("midiSysex", s.midi_sysex),
+    ] {
         set(db, host, key, value)?;
     }
     set_text(db, host, "css", &s.css)?;
@@ -210,8 +221,39 @@ fn store_handlers(db: &Connection, host: &str, handlers: &BTreeMap<String, LinkH
 /// address a tab shows itself.
 pub fn link_scheme_allowed(scheme: &str) -> bool {
     const SAFE: &[&str] = &[
-        "bitcoin", "cabal", "dat", "did", "dweb", "ethereum", "ftp", "ftps", "geo", "hyper", "im", "ipfs", "ipns", "irc", "ircs", "magnet", "mailto",
-        "matrix", "mms", "news", "nntp", "openpgp4fpr", "sftp", "sip", "sms", "smsto", "ssb", "ssh", "tel", "urn", "webcal", "wtai", "xmpp",
+        "bitcoin",
+        "cabal",
+        "dat",
+        "did",
+        "dweb",
+        "ethereum",
+        "ftp",
+        "ftps",
+        "geo",
+        "hyper",
+        "im",
+        "ipfs",
+        "ipns",
+        "irc",
+        "ircs",
+        "magnet",
+        "mailto",
+        "matrix",
+        "mms",
+        "news",
+        "nntp",
+        "openpgp4fpr",
+        "sftp",
+        "sip",
+        "sms",
+        "smsto",
+        "ssb",
+        "ssh",
+        "tel",
+        "urn",
+        "webcal",
+        "wtai",
+        "xmpp",
     ];
     SAFE.contains(&scheme) || scheme.strip_prefix("web+").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase()))
 }
@@ -265,7 +307,8 @@ pub fn link_target(db: &Connection, link: &str) -> anyhow::Result<Option<String>
 
 /// What stays as it is when a link is put into the site's address
 /// (JavaScript's encodeURIComponent, which is what Chromium does there).
-const LINK_IN_ADDRESS: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'!').remove(b'~').remove(b'*').remove(b'\'').remove(b'(').remove(b')');
+const LINK_IN_ADDRESS: &AsciiSet =
+    &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'!').remove(b'~').remove(b'*').remove(b'\'').remove(b'(').remove(b')');
 
 #[cfg(test)]
 mod tests {
@@ -280,7 +323,10 @@ mod tests {
         let s = get(&db, "mail.example").unwrap();
         assert_eq!((s.handlers["mailto"].decision, s.handlers["magnet"].decision), (1, 2));
         assert!(!s.is_empty());
-        assert_eq!(link_target(&db, "mailto:a@b.org?subject=Hi there&x=1").unwrap().as_deref(), Some("https://mail.example/compose?to=mailto%3Aa%40b.org%3Fsubject%3DHi%20there%26x%3D1"));
+        assert_eq!(
+            link_target(&db, "mailto:a@b.org?subject=Hi there&x=1").unwrap().as_deref(),
+            Some("https://mail.example/compose?to=mailto%3Aa%40b.org%3Fsubject%3DHi%20there%26x%3D1")
+        );
         assert_eq!(link_target(&db, "MAILTO:a@b.org").unwrap().as_deref(), Some("https://mail.example/compose?to=MAILTO%3Aa%40b.org"));
         assert_eq!(link_target(&db, "magnet:?xt=1").unwrap(), None, "blocked");
         assert_eq!(link_target(&db, "https://mail.example/").unwrap(), None);

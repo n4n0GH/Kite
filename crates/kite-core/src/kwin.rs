@@ -87,7 +87,10 @@ fn run_script(source: &str, what: &str) -> anyhow::Result<()> {
     std::fs::write(&file, source)?;
     let result = (|| -> anyhow::Result<()> {
         let conn = Connection::session()?;
-        let id: i32 = conn.call_method(Some(SERVICE), "/Scripting", Some("org.kde.kwin.Scripting"), "loadScript", &(file.to_string_lossy().as_ref(), name.as_str()))?.body().deserialize()?;
+        let id: i32 = conn
+            .call_method(Some(SERVICE), "/Scripting", Some("org.kde.kwin.Scripting"), "loadScript", &(file.to_string_lossy().as_ref(), name.as_str()))?
+            .body()
+            .deserialize()?;
         anyhow::ensure!(id >= 0, "KWin refused the script");
         let path = format!("/Scripting/Script{id}");
         conn.call_method(Some(SERVICE), path.as_str(), Some("org.kde.kwin.Script"), "run", &())?;

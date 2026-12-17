@@ -5,14 +5,79 @@ pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-/// Write `data` to `path` atomically (write temp file, then rename).
+/// Writes `data` to `path` atomically: readers see the old file or the new one, never a
+/// part, and a crash leaves one of them. The file replaced keeps its permissions (a new
+/// one gets the usual, by the umask); see `write_private` for a file the user's alone.
 pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
+    write_replacing(path, data, None)
+}
+
+/// As `write_atomic`, for a file only the user may read (0600), whatever the file it
+/// replaces allowed.
+pub fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    write_replacing(path, data, Some(0o600))
+}
+
+/// The data goes to a new file of a random name beside `path`, made with `create_new`
+/// (so no link there is followed and no file left by someone else is written into), is
+/// synced, and is renamed over `path`; then the folder is synced, so the rename itself
+/// lasts. A link at `path` is replaced, not written through. On a failure the new file
+/// is removed and `path` is as it was.
+fn write_replacing(path: &std::path::Path, data: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    let name = path.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name to write"))?;
+    std::fs::create_dir_all(parent)?;
+    // (Kept: the permissions of the regular file replaced, unless told.)
+    let mode = mode.or_else(|| std::fs::symlink_metadata(path).ok().filter(|m| m.file_type().is_file()).map(|m| m.permissions().mode() & 0o7777));
+    let tmp = parent.join(format!(".{}.{}.tmp", name.to_string_lossy(), uuid::Uuid::new_v4().simple()));
+    let result = (|| {
+        let mut file =
+            std::fs::OpenOptions::new().write(true).create_new(true).mode(mode.unwrap_or(0o666)).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW).open(&tmp)?;
+        if let Some(mode) = mode {
+            // (Exactly so: the umask may have taken bits of a mode kept.)
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        }
+        file.write_all(data)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    // (Not every file system lets a folder be synced; the file is in place either way.)
+    if let Ok(dir) = std::fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+/// Makes `dir` a folder only the user can enter (0700), creating it (with the folders
+/// above it, as usual) if needed. An error when it can't be made so, and is open to
+/// others: the caller decides whether to go on (warning) or refuse.
+pub fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("tmp~");
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(tmp, path)
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+        Err(e) => return Err(e),
+    }
+    let changed = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    let mode = std::fs::metadata(dir)?.permissions().mode();
+    if mode & 0o077 != 0 {
+        return Err(changed
+            .err()
+            .unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("still open to others (mode {:o})", mode & 0o777))));
+    }
+    Ok(())
 }
 
 /// The files in a folder and its subfolders, without following links, up to `limit`.
@@ -49,7 +114,10 @@ pub fn host_of(url: &str) -> String {
 /// which "evil\u{202e}fdp.exe" reads as "evilexe.pdf". "download" if nothing is left.
 pub fn download_file_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
-    let invisible = |c: char| c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'..='\u{200d}' | '\u{feff}');
+    let invisible = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'..='\u{200d}' | '\u{feff}')
+    };
     let clean: String = base.chars().filter(|c| !invisible(*c)).collect();
     let clean = clean.trim().trim_start_matches(['.', ' ']).trim_end();
     if clean.is_empty() {
@@ -93,7 +161,9 @@ pub fn local_path(text: &str) -> std::path::PathBuf {
 pub fn local_time_fmt(t: std::time::SystemTime, with_date: bool, with_ms: bool) -> String {
     let d = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let secs = d.as_secs() as libc::time_t;
+    // SAFETY: `tm` is plain numbers and a pointer, for which all zeroes is a value (null).
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: reads `secs` and writes `tm`, both of this frame (the reentrant version).
     if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
         return String::new();
     }
@@ -245,7 +315,11 @@ pub fn system_languages() -> Vec<String> {
 /// The languages pages are asked for: those chosen, or the system's.
 pub fn page_languages(chosen: &str) -> Vec<String> {
     let own = chosen_languages(chosen);
-    if own.is_empty() { system_languages() } else { own }
+    if own.is_empty() {
+        system_languages()
+    } else {
+        own
+    }
 }
 
 /// The `Accept-Language` header for these languages, written as Chrome writes it: the
@@ -286,10 +360,7 @@ pub fn firefox_user_agent_for(today_days: i64) -> String {
 
 /// [`firefox_user_agent_for`] today.
 pub fn firefox_user_agent_now() -> String {
-    let days = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| (d.as_secs() / 86_400) as i64)
-        .unwrap_or(0);
+    let days = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| (d.as_secs() / 86_400) as i64).unwrap_or(0);
     firefox_user_agent_for(days)
 }
 
@@ -312,7 +383,10 @@ pub const USER_AGENT_PRESETS: &[(&str, &str)] = &[
     ("Edge on Windows", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0"),
     ("Safari on macOS", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"),
     ("Chrome on Android", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36"),
-    ("Safari on iPhone", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"),
+    (
+        "Safari on iPhone",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1",
+    ),
 ];
 
 /// What a site's chosen user agent stands for in QtWebEngine, given its own: nothing
@@ -397,7 +471,13 @@ mod google_tests {
     #[test]
     fn only_google_s_own_sign_in() {
         assert!(super::is_google_sign_in("https://accounts.google.com/signin?x=1"));
-        for other in ["http://accounts.google.com/", "https://accounts.google.com.evil.org/", "https://evil.org/accounts.google.com/", "https://mail.google.com/", "https://evil.org/?https://accounts.google.com/"] {
+        for other in [
+            "http://accounts.google.com/",
+            "https://accounts.google.com.evil.org/",
+            "https://evil.org/accounts.google.com/",
+            "https://mail.google.com/",
+            "https://evil.org/?https://accounts.google.com/",
+        ] {
             assert!(!super::is_google_sign_in(other), "{other}");
         }
     }
@@ -450,7 +530,11 @@ mod language_tests {
         assert_eq!(chosen_languages(" DE_de;en-us  zh-hant-tw,de-DE "), ["de-DE", "en-US", "zh-Hant-TW"], "however they're written, each once");
         assert_eq!(chosen_languages("es-419"), ["es-419"]);
         assert!(chosen_languages("").is_empty());
-        assert!(chosen_languages("english, x, de\r\nX-Evil: 1, q=0.5, *").iter().eq(["de"].iter()), "{:?}", chosen_languages("english, x, de\r\nX-Evil: 1, q=0.5, *"));
+        assert!(
+            chosen_languages("english, x, de\r\nX-Evil: 1, q=0.5, *").iter().eq(["de"].iter()),
+            "{:?}",
+            chosen_languages("english, x, de\r\nX-Evil: 1, q=0.5, *")
+        );
     }
 
     #[test]
@@ -538,5 +622,71 @@ mod origin_tests {
         for none in ["", "kite:start", "file:///etc/passwd", "about:blank", "javascript:0", "blob:https://kde.org/x"] {
             assert_eq!(origin_of(none), "", "{none}");
         }
+    }
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::{private_dir, write_atomic, write_private};
+
+    #[test]
+    fn atomic_writes_replace_safely() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let leftovers = |d: &std::path::Path| std::fs::read_dir(d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).count();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+        // A new file, and its content.
+        let file = dir.path().join("sub/settings.json");
+        write_atomic(&file, b"one").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"one");
+        assert_eq!(leftovers(file.parent().unwrap()), 0);
+
+        // The permissions of the file replaced are kept.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomic(&file, b"two").unwrap();
+        assert_eq!((std::fs::read(&file).unwrap(), mode(&file)), (b"two".to_vec(), 0o640));
+
+        // A private file is 0600, even over one others could read.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&file, b"secret").unwrap();
+        assert_eq!(mode(&file), 0o600);
+
+        // A link at the place is replaced, not written through.
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::write(&elsewhere, b"untouched").unwrap();
+        let link = dir.path().join("link.json");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        write_private(&link, b"new").unwrap();
+        assert_eq!(std::fs::read(&elsewhere).unwrap(), b"untouched");
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_file());
+        assert_eq!(std::fs::read(&link).unwrap(), b"new");
+
+        // A failure (a folder where the file would go) leaves no new file behind.
+        let taken = dir.path().join("taken");
+        std::fs::create_dir(&taken).unwrap();
+        std::fs::write(taken.join("inside"), b"x").unwrap();
+        assert!(write_atomic(&taken, b"data").is_err());
+        assert!(taken.join("inside").exists());
+        assert_eq!(leftovers(dir.path()), 0);
+    }
+
+    #[test]
+    fn private_dirs_are_made_and_mended() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let new = dir.path().join("a/b/profile");
+        private_dir(&new).unwrap();
+        assert_eq!(mode(&new), 0o700);
+        let open = dir.path().join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        private_dir(&open).unwrap();
+        assert_eq!(mode(&open), 0o700);
+        // (A file in the way is an error, not a folder.)
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"").unwrap();
+        assert!(private_dir(&file).is_err());
     }
 }

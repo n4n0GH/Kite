@@ -132,7 +132,11 @@ impl SavedWindow {
             t.group = if t.pinned { String::new() } else { group_ids.get(&t.group).cloned().unwrap_or_default() };
             // (Split view is the window's it was in.)
             t.pane = 0;
-            if t.pinned { pinned.push(t) } else { rest.push(t) }
+            if t.pinned {
+                pinned.push(t)
+            } else {
+                rest.push(t)
+            }
         }
         self.tabs.splice(pinned_here..pinned_here, pinned);
         self.tabs.extend(rest);
@@ -269,8 +273,11 @@ impl NamedSessions {
 
     /// Most recently saved first.
     pub fn list(&self) -> Vec<NamedSessionInfo> {
-        let mut out: Vec<NamedSessionInfo> =
-            self.items.iter().map(|s| NamedSessionInfo { name: s.name.clone(), saved: s.saved, windows: s.windows.len(), tabs: s.windows.iter().map(|w| w.tabs.len()).sum() }).collect();
+        let mut out: Vec<NamedSessionInfo> = self
+            .items
+            .iter()
+            .map(|s| NamedSessionInfo { name: s.name.clone(), saved: s.saved, windows: s.windows.len(), tabs: s.windows.iter().map(|w| w.tabs.len()).sum() })
+            .collect();
         out.sort_by(|a, b| b.saved.cmp(&a.saved).then_with(|| a.name.cmp(&b.name)));
         out
     }
@@ -415,7 +422,10 @@ mod tests {
 
         let again = NamedSessions::load(path);
         let s = again.get("Work").unwrap();
-        assert_eq!(s.windows[0].tabs.iter().map(|t| t.url.as_str()).collect::<Vec<_>>(), ["https://a.example/", "https://b.example/", "https://d.example/", "https://e.example/"]);
+        assert_eq!(
+            s.windows[0].tabs.iter().map(|t| t.url.as_str()).collect::<Vec<_>>(),
+            ["https://a.example/", "https://b.example/", "https://d.example/", "https://e.example/"]
+        );
         assert_eq!(s.windows[1], window(&["https://c.example/"]));
         // It is the one changed last, and the other is as it was.
         assert_eq!(again.list().iter().map(|s| (s.name.as_str(), s.tabs)).collect::<Vec<_>>(), [("Work", 5), ("Other", 1)]);
@@ -448,7 +458,14 @@ mod tests {
         // Sent: a pinned tab, a collapsed parent with two children in a group that
         // is also called "g1", a tab of a group that didn't come, a tab from the
         // right pane with a collapsed mark and no children.
-        let mut sent = vec![tab("https://p.example/"), tab("https://x.example/"), tab("https://y.example/"), tab("https://z.example/"), tab("https://q.example/"), tab("https://r.example/")];
+        let mut sent = vec![
+            tab("https://p.example/"),
+            tab("https://x.example/"),
+            tab("https://y.example/"),
+            tab("https://z.example/"),
+            tab("https://q.example/"),
+            tab("https://r.example/"),
+        ];
         sent[0].pinned = true;
         sent[0].group = "g1".into();
         for i in 1..4 {
@@ -464,7 +481,20 @@ mod tests {
         groups.insert("g1".into(), serde_json::json!({"name": "Sent"}));
         w.take_tabs(sent, &groups);
 
-        assert_eq!(w.tabs.iter().map(|t| t.url.as_str()).collect::<Vec<_>>(), ["https://pin.example/", "https://p.example/", "https://a.example/", "https://b.example/", "https://x.example/", "https://y.example/", "https://z.example/", "https://q.example/", "https://r.example/"]);
+        assert_eq!(
+            w.tabs.iter().map(|t| t.url.as_str()).collect::<Vec<_>>(),
+            [
+                "https://pin.example/",
+                "https://p.example/",
+                "https://a.example/",
+                "https://b.example/",
+                "https://x.example/",
+                "https://y.example/",
+                "https://z.example/",
+                "https://q.example/",
+                "https://r.example/"
+            ]
+        );
         assert_eq!(w.tabs.iter().map(|t| t.pinned).collect::<Vec<_>>(), [true, true, false, false, false, false, false, false, false]);
         // What was here is as it was, one further along.
         assert_eq!((w.current, &w.pane_current, w.tabs[3].tree_parent), (3, &vec![3, -1], 2));

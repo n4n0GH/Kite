@@ -131,7 +131,7 @@ pub fn game(session: &str, line: &str, start: bool) -> Value {
                 games.remove(session);
             }
             said
-        },
+        }
         None => json!({"text": "", "over": true, "status": null}),
     }
 }

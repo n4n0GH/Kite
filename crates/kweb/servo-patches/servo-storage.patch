@@ -12,6 +12,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
                  let engine = MemCacheStorageEngine {
                      name_to_cache_map: Default::default(),
                  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/Cargo.toml b/servo-storage/Cargo.toml
+--- a/servo-storage/Cargo.toml
++++ b/servo-storage/Cargo.toml
+@@ -63,7 +63,7 @@
+ package = "servo-profile-traits"
+ 
+ [dependencies.rusqlite]
+-version = "0.38"
++version = "0.41"
+ features = ["bundled"]
+ 
+ [dependencies.rustc-hash]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/client_storage.rs b/servo-storage/client_storage.rs
 --- a/servo-storage/client_storage.rs
 +++ b/servo-storage/client_storage.rs

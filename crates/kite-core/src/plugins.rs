@@ -308,11 +308,17 @@ mod tests {
         assert!(with(&format!(r#""id": "a", {action}"#)).is_err(), "no window to run it");
         assert!(with(&format!(r#""id": "a", "window": "plugins/a/W.qml", {action}"#)).is_ok());
         assert!(with(&format!(r#""id": "b", "window": "plugins/b/W.qml", {action}"#)).is_err(), "another's id");
-        let script = |world: u32, file: &str| format!(r#""id": "a", "pageScripts": [{{"files": ["{file}"], "worldId": {world}, "runsOnSubFrames": true, "injectionPoint": 0}}]"#);
+        let script = |world: u32, file: &str| {
+            format!(r#""id": "a", "pageScripts": [{{"files": ["{file}"], "worldId": {world}, "runsOnSubFrames": true, "injectionPoint": 0}}]"#)
+        };
         assert!(with(&script(1, "plugins/a/p.js")).is_ok());
         assert!(with(&script(0, "plugins/a/p.js")).is_ok(), "the page's world: Main.qml gives it nothing secret");
         assert!(with(&script(1, "plugins/b/p.js")).is_err(), "another's file");
-        let engines = |list: &str| format!(r#""id": "a", "pageScripts": [{{"files": ["plugins/a/p.js"], "worldId": 0, "runsOnSubFrames": true, "injectionPoint": 0, "engines": {list}}}]"#);
+        let engines = |list: &str| {
+            format!(
+                r#""id": "a", "pageScripts": [{{"files": ["plugins/a/p.js"], "worldId": 0, "runsOnSubFrames": true, "injectionPoint": 0, "engines": {list}}}]"#
+            )
+        };
         assert!(with(&engines(r#"["qtwebengine"]"#)).is_ok());
         assert!(with(&engines(r#"["kweb", "qtwebengine"]"#)).is_ok());
         assert!(with(&engines(r#"[]"#)).is_err(), "no engine at all");
@@ -364,7 +370,8 @@ mod tests {
 
     #[test]
     fn whats_shown_of_a_manifest_is_only_text() {
-        let with = |name: &str, description: &str| Plugin::parse(&serde_json::json!({"id": "a", "name": name, "description": description, "icon": "i"}).to_string());
+        let with =
+            |name: &str, description: &str| Plugin::parse(&serde_json::json!({"id": "a", "name": name, "description": description, "icon": "i"}).to_string());
         assert!(with("Fine & dandy", "It's > all right.").is_ok());
         for bad in ["<b>A</b>", "<img src=\"http://x/\">", "a\nb", "evil\u{202e}txt"] {
             assert!(with(bad, "d").is_err(), "name {bad:?}");
@@ -373,8 +380,13 @@ mod tests {
         assert!(with(" ", "d").is_err());
         assert!(with(&"x".repeat(65), "d").is_err());
         assert!(with("A", &"x".repeat(601)).is_err());
-        let action = |name: &str| Plugin::parse(&serde_json::json!({"id": "a", "name": "A", "description": "d", "icon": "i", "window": "plugins/a/W.qml",
-            "actions": [{"id": "a.b", "group": "G", "name": name, "icon": "i"}]}).to_string());
+        let action = |name: &str| {
+            Plugin::parse(
+                &serde_json::json!({"id": "a", "name": "A", "description": "d", "icon": "i", "window": "plugins/a/W.qml",
+            "actions": [{"id": "a.b", "group": "G", "name": name, "icon": "i"}]})
+                .to_string(),
+            )
+        };
         assert!(action("Go").is_ok());
         assert!(action("<img src=x>").is_err());
         let version = |v: &str| Plugin::parse(&serde_json::json!({"id": "a", "name": "A", "description": "d", "icon": "i", "version": v}).to_string());

@@ -54,9 +54,7 @@ pub struct Rule {
 }
 
 fn strs(v: Option<&Value>) -> Vec<String> {
-    v.and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_lowercase())).collect())
-        .unwrap_or_default()
+    v.and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_lowercase())).collect()).unwrap_or_default()
 }
 
 /// Compile a DNR `urlFilter` to a regex.
@@ -155,7 +153,11 @@ impl Rule {
         };
         let pick = |a: &str, b: &str| {
             let v = strs(c.get(a));
-            if v.is_empty() { strs(c.get(b)) } else { v }
+            if v.is_empty() {
+                strs(c.get(b))
+            } else {
+                v
+            }
         };
         Ok(Rule {
             id,
@@ -196,9 +198,7 @@ impl Rule {
         if (!self.methods.is_empty() && !self.methods.contains(&m)) || self.excluded_methods.contains(&m) {
             return false;
         }
-        if (!self.request_domains.is_empty() && !domain_match(&req.host, &self.request_domains))
-            || domain_match(&req.host, &self.excluded_request_domains)
-        {
+        if (!self.request_domains.is_empty() && !domain_match(&req.host, &self.request_domains)) || domain_match(&req.host, &self.excluded_request_domains) {
             return false;
         }
         if (!self.initiator_domains.is_empty() && !domain_match(&req.initiator_host, &self.initiator_domains))

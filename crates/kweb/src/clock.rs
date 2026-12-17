@@ -15,16 +15,16 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
 use euclid::default::Size2D as UntypedSize2D;
 use gleam::gl::Gl;
+use servo::DeviceIntRect;
 use servo::{RefreshDriver, RenderingContext, RgbaImage};
 use surfman::{Connection, Surface, SurfaceTexture};
-use servo::DeviceIntRect;
 
 use crate::Shared;
 
@@ -37,7 +37,11 @@ pub(crate) fn set_cap(hz: Option<f64>) {
 }
 
 pub(crate) fn millihertz(hz: f64) -> u32 {
-    if hz.is_finite() && hz > 0. { (hz * 1000.).round().min(1_000_000.) as u32 } else { 0 }
+    if hz.is_finite() && hz > 0. {
+        (hz * 1000.).round().min(1_000_000.) as u32
+    } else {
+        0
+    }
 }
 
 /// The period of a view's frames: its screen's (60 Hz until told), within the cap, and
@@ -71,10 +75,7 @@ fn timer() -> &'static Mutex<Sender<(Instant, Callback)>> {
     static TIMER: OnceLock<Mutex<Sender<(Instant, Callback)>>> = OnceLock::new();
     TIMER.get_or_init(|| {
         let (sender, receiver) = channel();
-        std::thread::Builder::new()
-            .name("kweb:clock".into())
-            .spawn(move || run_timer(receiver))
-            .expect("the frame clock's thread");
+        std::thread::Builder::new().name("kweb:clock".into()).spawn(move || run_timer(receiver)).expect("the frame clock's thread");
         Mutex::new(sender)
     })
 }
@@ -85,12 +86,10 @@ fn run_timer(receiver: Receiver<(Instant, Callback)>) {
     let mut callbacks: std::collections::HashMap<u64, Callback> = Default::default();
     loop {
         let message = match due.peek() {
-            Some(Reverse((at, _))) => {
-                match receiver.recv_timeout(at.saturating_duration_since(Instant::now())) {
-                    Ok(message) => Some(message),
-                    Err(RecvTimeoutError::Timeout) => None,
-                    Err(RecvTimeoutError::Disconnected) => return,
-                }
+            Some(Reverse((at, _))) => match receiver.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(message) => Some(message),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
             },
             None => match receiver.recv() {
                 Ok(message) => Some(message),
@@ -123,7 +122,7 @@ pub(crate) struct FrameClock {
 impl RefreshDriver for FrameClock {
     fn observe_next_frame(&self, start_frame_callback: Callback) {
         let at = next_tick(period(&self.shared));
-        let _ = timer().lock().unwrap().send((at, start_frame_callback));
+        let _ = timer().lock().unwrap_or_else(|e| e.into_inner()).send((at, start_frame_callback));
     }
 }
 

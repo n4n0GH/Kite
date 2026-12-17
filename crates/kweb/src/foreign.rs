@@ -57,14 +57,13 @@ pub(crate) fn answer(request: &SchemeRequest) -> Option<SchemeAnswer> {
     if request.destination != "document" {
         return None;
     }
-    let body = documents().lock().unwrap().get(path)?.clone();
+    let body = documents().lock().unwrap_or_else(|e| e.into_inner()).get(path)?.clone();
     Some(SchemeAnswer {
         mime: "application/xhtml+xml".into(),
         body,
         headers: vec![(
             "content-security-policy".into(),
-            "default-src data:; style-src data: 'unsafe-inline'; script-src 'none'; object-src 'none'; frame-src 'none'"
-                .into(),
+            "default-src data:; style-src data: 'unsafe-inline'; script-src 'none'; object-src 'none'; frame-src 'none'".into(),
         )],
     })
 }
@@ -73,7 +72,7 @@ pub(crate) fn answer(request: &SchemeRequest) -> Option<SchemeAnswer> {
 pub(crate) fn painter(tx: Sender<Cmd>) -> pixels::foreign::Painter {
     let tx = Mutex::new(tx);
     Arc::new(move |xhtml, width, height, scale| {
-        let tx = tx.lock().unwrap().clone();
+        let tx = tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
         paint(&tx, xhtml, width, height, scale)
     })
 }
@@ -98,8 +97,10 @@ fn paintings() -> &'static (Mutex<Paintings>, Condvar) {
 
 /// The painting of `key` if it is kept, as a new copy.
 fn kept(paintings: &Paintings, key: u64) -> Option<pixels::foreign::Painted> {
-    paintings.done.iter().find(|(done, ..)| *done == key).map(|(_, width, height, pixels)| {
-        pixels::foreign::Painted { width: *width, height: *height, pixels: pixels.to_vec() }
+    paintings.done.iter().find(|(done, ..)| *done == key).map(|(_, width, height, pixels)| pixels::foreign::Painted {
+        width: *width,
+        height: *height,
+        pixels: pixels.to_vec(),
     })
 }
 
@@ -109,7 +110,7 @@ struct UnderWay(u64);
 impl Drop for UnderWay {
     fn drop(&mut self) {
         let (lock, changed) = paintings();
-        lock.lock().unwrap().under_way.retain(|key| *key != self.0);
+        lock.lock().unwrap_or_else(|e| e.into_inner()).under_way.retain(|key| *key != self.0);
         changed.notify_all();
     }
 }
@@ -125,7 +126,7 @@ fn paint(tx: &Sender<Cmd>, xhtml: &str, width: f32, height: f32, scale: f32) -> 
     // among those painted at once.
     let _under_way = {
         let (lock, changed) = paintings();
-        let mut paintings = lock.lock().unwrap();
+        let mut paintings = lock.lock().unwrap_or_else(|e| e.into_inner());
         let give_up = started + AT_MOST;
         loop {
             if let Some(painted) = kept(&paintings, key) {
@@ -139,7 +140,7 @@ fn paint(tx: &Sender<Cmd>, xhtml: &str, width: f32, height: f32, scale: f32) -> 
                 log::debug!("kweb: a <foreignObject> not painted: no turn in time");
                 return None;
             }
-            paintings = changed.wait_timeout(paintings, give_up - now).unwrap().0;
+            paintings = changed.wait_timeout(paintings, give_up - now).unwrap_or_else(|e| e.into_inner()).0;
         }
         paintings.under_way.push(key);
         UnderWay(key)
@@ -153,22 +154,18 @@ fn paint(tx: &Sender<Cmd>, xhtml: &str, width: f32, height: f32, scale: f32) -> 
     let id = crate::next_id();
     let paths: Vec<String> = ["black", "white"].iter().map(|background| format!("{id}-{background}.xhtml")).collect();
     {
-        let mut documents = documents().lock().unwrap();
+        let mut documents = documents().lock().unwrap_or_else(|e| e.into_inner());
         for (path, background) in paths.iter().zip(["#000", "#fff"]) {
             documents.insert(path.clone(), xhtml.replace("{{background}}", background).into_bytes());
         }
     }
-    let views: Vec<crate::View> = paths
-        .iter()
-        .map(|path| {
-            crate::open_foreign_view(tx, device_width, device_height, scale, &format!("{SCHEME}://{}/{path}", token()))
-        })
-        .collect();
+    let views: Vec<crate::View> =
+        paths.iter().map(|path| crate::open_foreign_view(tx, device_width, device_height, scale, &format!("{SCHEME}://{}/{path}", token()))).collect();
     let deadline = Instant::now() + AT_MOST;
     let frames: Vec<Option<crate::Frame>> = views.iter().map(|view| painted(view, deadline)).collect();
     drop(views);
     {
-        let mut documents = documents().lock().unwrap();
+        let mut documents = documents().lock().unwrap_or_else(|e| e.into_inner());
         for path in &paths {
             documents.remove(path);
         }
@@ -178,9 +175,9 @@ fn paint(tx: &Sender<Cmd>, xhtml: &str, width: f32, height: f32, scale: f32) -> 
         return None;
     };
     log::debug!("kweb: a <foreignObject> of {width}×{height} painted in {:?}", started.elapsed());
-    if (black.width, black.height) != (white.width, white.height) ||
-        black.pixels.len() != white.pixels.len() ||
-        black.pixels.len() != black.width as usize * black.height as usize * 4
+    if (black.width, black.height) != (white.width, white.height)
+        || black.pixels.len() != white.pixels.len()
+        || black.pixels.len() != black.width as usize * black.height as usize * 4
     {
         return None;
     }
@@ -194,7 +191,7 @@ fn paint(tx: &Sender<Cmd>, xhtml: &str, width: f32, height: f32, scale: f32) -> 
         on_black[3] = alpha;
     }
     {
-        let mut paintings = paintings().0.lock().unwrap();
+        let mut paintings = paintings().0.lock().unwrap_or_else(|e| e.into_inner());
         if paintings.done.len() == KEPT {
             paintings.done.remove(0);
         }
@@ -216,7 +213,7 @@ fn painted(view: &crate::View, deadline: Instant) -> Option<crate::Frame> {
                 Event::Load(Load::Finished) => loaded = true,
                 Event::Frame if loaded && first_frame.is_none() => first_frame = Some(Instant::now()),
                 Event::Crashed(_) => return None,
-                _ => {},
+                _ => {}
             }
         }
         let now = Instant::now();

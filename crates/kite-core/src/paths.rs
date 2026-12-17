@@ -35,17 +35,19 @@ impl Profile {
     }
 
     pub fn open_at(root: PathBuf, name: &str) -> anyhow::Result<Self> {
-        std::fs::create_dir_all(&root)?;
         // History, cookies, passwords and settings are the user's alone. The
         // files are made with the usual umask (0644), so it's the folders that
-        // keep others out: the profile's, and the one holding all profiles.
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let private = std::fs::Permissions::from_mode(0o700);
-            let _ = std::fs::set_permissions(&root, private.clone());
-            if let Some(all) = root.parent().filter(|p| p.file_name().is_some_and(|n| n == "profiles")) {
-                let _ = std::fs::set_permissions(all, private);
+        // keep others out: the one holding all profiles, and the profile's. (One
+        // that can't be made private, on a file system without Unix permissions,
+        // is used all the same, with a warning: refusing would lock the user out.)
+        if let Some(all) = root.parent().filter(|p| p.file_name().is_some_and(|n| n == "profiles")) {
+            if let Err(e) = crate::util::private_dir(all) {
+                log::warn!("{} can't be made private, so others may read it: {e}", all.display());
             }
+        }
+        if let Err(e) = crate::util::private_dir(&root) {
+            log::warn!("the profile folder {} can't be made private, so others may read it: {e}", root.display());
+            std::fs::create_dir_all(&root)?;
         }
         for sub in ["adblock", "extensions", "webengine"] {
             std::fs::create_dir_all(root.join(sub))?;
@@ -64,5 +66,22 @@ impl Profile {
     }
     pub fn webengine_dir(&self) -> PathBuf {
         self.root.join("webengine")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_profile_is_the_users_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = dir.path().join("kite/profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let profile = super::Profile::open_at(profiles.join("default"), "default").unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(profile.root()), 0o700);
+        assert_eq!(mode(&profiles), 0o700, "the folder of all profiles");
     }
 }

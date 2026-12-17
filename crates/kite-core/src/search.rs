@@ -31,7 +31,12 @@ pub fn builtin_engines() -> Vec<SearchEngine> {
         e("Google", "https://www.google.com/search?client=kite&q=%s", "g", "https://suggestqueries.google.com/complete/search?output=firefox&q=%s"),
         e("Startpage", "https://www.startpage.com/do/search?query=%s", "sp", ""),
         e("Ecosia", "https://www.ecosia.org/search?q=%s", "eco", "https://ac.ecosia.org/autocomplete?q=%s&type=list"),
-        e("Wikipedia (en)", "https://en.wikipedia.org/wiki/Special:Search?search=%s", "w", "https://en.wikipedia.org/w/api.php?action=opensearch&search=%s&namespace=0"),
+        e(
+            "Wikipedia (en)",
+            "https://en.wikipedia.org/wiki/Special:Search?search=%s",
+            "w",
+            "https://en.wikipedia.org/w/api.php?action=opensearch&search=%s&namespace=0",
+        ),
         e("KDE Store", "https://store.kde.org/search/projectSearchText/%s", "kde", ""),
         e("Firefox Add-ons", "https://addons.mozilla.org/firefox/search/?q=%s", "amo", ""),
         e("YouTube", "https://www.youtube.com/results?search_query=%s", "yt", ""),
@@ -154,8 +159,19 @@ pub enum LoadAction {
 const KNOWN_SCHEMES: &[&str] = &[
     // (Not `ftp`: no browser engine loads it any more, Chromium and Firefox dropped it
     // in 2021. It goes to the desktop, whose file manager opens it.)
-    "http", "https", "file", "data", "about", "kite", "view-source", "javascript",
-    "moz-extension", "chrome", "devtools", "mailto", "blob",
+    "http",
+    "https",
+    "file",
+    "data",
+    "about",
+    "kite",
+    "view-source",
+    "javascript",
+    "moz-extension",
+    "chrome",
+    "devtools",
+    "mailto",
+    "blob",
 ];
 
 fn looks_like_host(s: &str) -> bool {
@@ -356,7 +372,13 @@ mod tests {
         // One of the user's own for the same site counts too.
         let mut list = load_engines(&db).unwrap();
         list.retain(|e| e.name != "Ecosia");
-        list.push(SearchEngine { name: "Trees".into(), url: "https://www.ecosia.org/search?q=%s&x=1".into(), shortcut: String::new(), suggestions_url: String::new(), post_data: String::new() });
+        list.push(SearchEngine {
+            name: "Trees".into(),
+            url: "https://www.ecosia.org/search?q=%s&x=1".into(),
+            shortcut: String::new(),
+            suggestions_url: String::new(),
+            post_data: String::new(),
+        });
         save_engines(&db, &list).unwrap();
         assert!(!add_builtin_if_missing(&db, "Ecosia").unwrap());
     }
@@ -391,8 +413,29 @@ mod tests {
 
     #[test]
     fn selection_that_is_just_text() {
-        for text in ["", "hello", "two words", "see kde.org for more", "kde.org and bbc.co.uk", "Node.js", "window.location", "e.g.", "i.e.", "v1.2.3", "1.2.3.4", "localhost", "3.14",
-            "me@kde.org", "hello.world", "foo.bar", "file.txt", "main.py", "README.md", "lib.rs", "line one\nkde.org"] {
+        for text in [
+            "",
+            "hello",
+            "two words",
+            "see kde.org for more",
+            "kde.org and bbc.co.uk",
+            "Node.js",
+            "window.location",
+            "e.g.",
+            "i.e.",
+            "v1.2.3",
+            "1.2.3.4",
+            "localhost",
+            "3.14",
+            "me@kde.org",
+            "hello.world",
+            "foo.bar",
+            "file.txt",
+            "main.py",
+            "README.md",
+            "lib.rs",
+            "line one\nkde.org",
+        ] {
             assert_eq!(selected(text), None, "{text:?}");
         }
     }
@@ -404,8 +447,20 @@ mod tests {
 
     #[test]
     fn selection_never_offers_what_a_page_could_abuse() {
-        for text in ["javascript:alert(1)", "JAVASCRIPT://kde.org/%0aalert(1)", "file:///etc/passwd", "data:text/html,x", "ftp://kde.org/", "smb://nas/share", "chrome://settings",
-            "https://kde.org@evil.com", "https://user:pw@kde.org/", "kde.org@evil.com", "kite:start", "about:blank"] {
+        for text in [
+            "javascript:alert(1)",
+            "JAVASCRIPT://kde.org/%0aalert(1)",
+            "file:///etc/passwd",
+            "data:text/html,x",
+            "ftp://kde.org/",
+            "smb://nas/share",
+            "chrome://settings",
+            "https://kde.org@evil.com",
+            "https://user:pw@kde.org/",
+            "kde.org@evil.com",
+            "kite:start",
+            "about:blank",
+        ] {
             assert_eq!(selected(text), None, "{text:?}");
         }
     }
@@ -423,7 +478,9 @@ mod tests {
         assert_eq!(act("kite:start"), LoadAction::Url("kite:start".into()));
         assert_eq!(act("kde"), LoadAction::Url("https://kde.org/".into()));
         assert!(matches!(act("rust borrow checker"), LoadAction::Search { ref engine, .. } if engine == "DuckDuckGo"));
-        assert!(matches!(act("w Rust (language)"), LoadAction::Search { ref url, .. } if url.starts_with("https://en.wikipedia.org") && url.contains("Rust%20%28language%29")));
+        assert!(
+            matches!(act("w Rust (language)"), LoadAction::Search { ref url, .. } if url.starts_with("https://en.wikipedia.org") && url.contains("Rust%20%28language%29"))
+        );
         assert!(matches!(act("hello"), LoadAction::Search { .. }));
         assert!(matches!(act("3.14"), LoadAction::Search { .. }));
         assert_eq!(act("/etc/hosts"), LoadAction::Url("file:///etc/hosts".into()));
@@ -437,7 +494,20 @@ mod tests {
         assert!(is_external_url("magnet:?xt=urn:btih:abc"));
         assert!(is_external_url("ftp://ftp.kde.org/pub/"));
         assert!(is_external_url("steam://run/1"));
-        for own in ["https://a.b/", "http://a", "file:///x", "kite:start", "about:blank", "data:text/plain,x", "blob:x", "javascript:0", "moz-extension://a/", "view-source:https://a", "wss://a", "mailto:a@b.c"] {
+        for own in [
+            "https://a.b/",
+            "http://a",
+            "file:///x",
+            "kite:start",
+            "about:blank",
+            "data:text/plain,x",
+            "blob:x",
+            "javascript:0",
+            "moz-extension://a/",
+            "view-source:https://a",
+            "wss://a",
+            "mailto:a@b.c",
+        ] {
             assert!(!is_external_url(own), "{own}");
         }
         for text in ["no scheme", "a b://c", "1abc://x", "kde.org", ""] {

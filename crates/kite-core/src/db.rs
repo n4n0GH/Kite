@@ -55,7 +55,15 @@ fn upgrade(conn: &Connection) -> anyhow::Result<()> {
         let names: Vec<String> = stmt.query_map([], |r| r.get(1))?.collect::<Result<_, _>>()?;
         Ok(names.iter().any(|n| n == col))
     };
-    for (col, kind) in [("kite_css", "TEXT DEFAULT ''"), ("kite_js", "TEXT DEFAULT ''"), ("kite_fp", "INTEGER DEFAULT 0"), ("kite_midi", "INTEGER DEFAULT 0"), ("kite_midi_sysex", "INTEGER DEFAULT 0"), ("kite_ua", "TEXT DEFAULT ''"), ("kite_handlers", "TEXT DEFAULT ''")] {
+    for (col, kind) in [
+        ("kite_css", "TEXT DEFAULT ''"),
+        ("kite_js", "TEXT DEFAULT ''"),
+        ("kite_fp", "INTEGER DEFAULT 0"),
+        ("kite_midi", "INTEGER DEFAULT 0"),
+        ("kite_midi_sysex", "INTEGER DEFAULT 0"),
+        ("kite_ua", "TEXT DEFAULT ''"),
+        ("kite_handlers", "TEXT DEFAULT ''"),
+    ] {
         if !has("site_settings", col)? {
             conn.execute_batch(&format!("ALTER TABLE site_settings ADD COLUMN {col} {kind}"))?;
         }
@@ -68,4 +76,39 @@ pub fn open_in_memory() -> anyhow::Result<Connection> {
     conn.execute_batch(SCHEMA)?;
     upgrade(&conn)?;
     Ok(conn)
+}
+
+#[cfg(test)]
+mod tests {
+    /// A profile's database from before Kite's own columns (as Falkon, or an older Kite,
+    /// left it) is brought up to date when opened, its rows kept; opening it again
+    /// changes nothing.
+    #[test]
+    fn an_old_database_is_brought_up_to_date() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("browsedata.db");
+        {
+            let old = rusqlite::Connection::open(&path).unwrap();
+            old.execute_batch(
+                "CREATE TABLE site_settings (id INTEGER PRIMARY KEY, server TEXT NOT NULL, zoom_level INTEGER DEFAULT -1);
+                 INSERT INTO site_settings (server, zoom_level) VALUES ('example.org', 5);",
+            )
+            .unwrap();
+        }
+        let columns = |c: &rusqlite::Connection| -> Vec<String> {
+            let mut stmt = c.prepare("PRAGMA table_info(site_settings)").unwrap();
+            stmt.query_map([], |r| r.get(1)).unwrap().collect::<Result<_, _>>().unwrap()
+        };
+        let db = super::open(&path).unwrap();
+        let have = columns(&db);
+        for col in ["kite_css", "kite_js", "kite_fp", "kite_midi", "kite_midi_sysex", "kite_ua", "kite_handlers"] {
+            assert!(have.iter().any(|c| c == col), "{col} added");
+        }
+        let (zoom, ua): (i64, String) =
+            db.query_row("SELECT zoom_level, kite_ua FROM site_settings WHERE server = 'example.org'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((zoom, ua.as_str()), (5, ""), "the row kept, the new column empty");
+        drop(db);
+        let again = super::open(&path).unwrap();
+        assert_eq!(columns(&again), have);
+    }
 }

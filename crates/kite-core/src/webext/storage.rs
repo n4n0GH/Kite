@@ -45,12 +45,7 @@ impl Storage {
             return Ok(Map::new());
         }
         if area == "session" {
-            return Ok(self
-                .session
-                .iter()
-                .filter(|((e, _), _)| e == ext)
-                .map(|((_, k), v)| (k.clone(), v.clone()))
-                .collect());
+            return Ok(self.session.iter().filter(|((e, _), _)| e == ext).map(|((_, k), v)| (k.clone(), v.clone())).collect());
         }
         let mut stmt = self.db.prepare_cached("SELECT key, value FROM storage WHERE ext = ?1 AND area = ?2")?;
         let rows = stmt.query_map(params![ext, area], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
@@ -70,15 +65,8 @@ impl Storage {
         Ok(Value::Object(match keys {
             Value::Null => all,
             Value::String(k) => all.get(k).map(|v| [(k.clone(), v.clone())].into_iter().collect()).unwrap_or_default(),
-            Value::Array(a) => a
-                .iter()
-                .filter_map(|k| k.as_str())
-                .filter_map(|k| all.get(k).map(|v| (k.to_owned(), v.clone())))
-                .collect(),
-            Value::Object(defaults) => defaults
-                .iter()
-                .map(|(k, d)| (k.clone(), all.get(k).cloned().unwrap_or_else(|| d.clone())))
-                .collect(),
+            Value::Array(a) => a.iter().filter_map(|k| k.as_str()).filter_map(|k| all.get(k).map(|v| (k.to_owned(), v.clone()))).collect(),
+            Value::Object(defaults) => defaults.iter().map(|(k, d)| (k.clone(), all.get(k).cloned().unwrap_or_else(|| d.clone()))).collect(),
             _ => anyhow::bail!("invalid argument for storage.get"),
         }))
     }
@@ -103,10 +91,7 @@ impl Storage {
             if area == "session" {
                 self.session.insert((ext.to_owned(), k.clone()), v.clone());
             } else {
-                tx.execute(
-                    "INSERT OR REPLACE INTO storage (ext, area, key, value) VALUES (?1, ?2, ?3, ?4)",
-                    params![ext, area, k, v.to_string()],
-                )?;
+                tx.execute("INSERT OR REPLACE INTO storage (ext, area, key, value) VALUES (?1, ?2, ?3, ?4)", params![ext, area, k, v.to_string()])?;
             }
         }
         tx.commit()?;
