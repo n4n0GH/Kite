@@ -35,6 +35,12 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.4" date="2026-12-18">
+      <description>
+        <p>In kweb, Kite's own engine, a damaged AV1 video no longer ends Kite: GStreamer's AV1 parser could abort the program when it cut a damaged video into frames for the graphics card, and kweb now carries a mended copy of it. Players in frames of other sites (kaa.lt) show the playing time again, because kweb now tells such frames which part of them is on screen.</p>
+        <p>Also in kweb: the event that tells a page a scroll has ended now comes once, when the scroll has come to rest, as in other browsers; YouTube's Shorts rely on it.</p>
+      </description>
+    </release>
     <release version="1.1.3" date="2026-12-17">
       <description>
         <p>In kweb, Kite's own engine, each connection is made as the browser its user agent names makes it, a site's own user agent included. Kite's own user agent is the Firefox identity in kweb, with "kweb, naming Servo" in the user agent list in place of the old switch, and kweb's settings have a page of their own, Web Engine.</p>
